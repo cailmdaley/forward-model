@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 logs/
 results/*.npz
+results/healpy_data/
 *.out
 *.err
 build/
