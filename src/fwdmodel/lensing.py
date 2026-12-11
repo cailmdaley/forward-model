@@ -187,6 +187,26 @@ def born_weights_matrix(
     return born_convergence(eye, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
 
 
+def born_source_weights(
+    nz_weights: jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array = 0.0,
+) -> jax.Array:
+    """Return effective Born shell weights `(..., S)` for source-bin weights `nz_weights` `(..., S)`.
+
+    Normalizes `nz_weights` to sum to 1 along the shell axis and contracts with the
+    Born transfer matrix `W`, matching `glass.multi_plane_weights`.
+    """
+    w_mat = born_weights_matrix(z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
+    nw = jnp.asarray(nz_weights, dtype=w_mat.dtype)
+    nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
+    return jnp.tensordot(nw, w_mat, axes=(-1, 0))
+
+
 def born_cmb_weights(
     z_eff: jax.Array,
     w_lens: jax.Array,
@@ -260,7 +280,7 @@ def born_cmb_convergence(
 class BornLensingResult(NamedTuple):
     """Output pytree of `born_lensing`: per-shell, projected-source, and CMB convergence."""
 
-    kappa_shells: jax.Array
+    kappa_shells: jax.Array | None
     kappa_sources: jax.Array | None = None
     kappa_cmb: jax.Array | None = None
 
@@ -281,6 +301,7 @@ def born_lensing(
     tail_key: jax.Array | None = None,
     lmax: int | None = None,
     nthreads: int = 1,
+    return_shells: bool = True,
 ) -> BornLensingResult:
     """Compute Born convergence for matter shells, optional source bins, and CMB plane.
 
@@ -299,15 +320,28 @@ def born_lensing(
         CMB last-scattering surface (`z_* ~ 1090`).
     cl_tail, tail_latents, tail_key, lmax, nthreads
         Optional independent Gaussian `z > z_max` tail added to `kappa_cmb`.
+    return_shells
+        If `False`, skips materializing the `(S, npix)` per-shell convergence stack and
+        contracts `nz_weights` directly via `born_source_weights`.
     """
-    kappa_shells = born_convergence(
-        delta_shells, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+    kappa_shells = (
+        born_convergence(
+            delta_shells, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+        )
+        if return_shells
+        else None
     )
     kappa_sources = None
     if nz_weights is not None:
-        nw = jnp.asarray(nz_weights, dtype=kappa_shells.dtype)
-        nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
-        kappa_sources = jnp.tensordot(nw, kappa_shells, axes=(-1, 0))
+        if kappa_shells is not None:
+            nw = jnp.asarray(nz_weights, dtype=kappa_shells.dtype)
+            nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
+            kappa_sources = jnp.tensordot(nw, kappa_shells, axes=(-1, 0))
+        else:
+            w_src = born_source_weights(
+                nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+            )
+            kappa_sources = jnp.tensordot(w_src, jnp.asarray(delta_shells), axes=(-1, 0))
     kappa_cmb = None
     if chi_cmb is not None:
         kappa_cmb = born_cmb_convergence(

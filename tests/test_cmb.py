@@ -128,6 +128,23 @@ def test_born_cmb_matches_glass_add_plane(omk: float):
     np.testing.assert_allclose(np.asarray(res.kappa_sources), kappa_src_glass, rtol=1e-9, atol=1e-9)
     np.testing.assert_allclose(np.asarray(res.kappa_cmb), kappa_cmb_glass, rtol=1e-9, atol=1e-9)
 
+    # return_shells=False avoids materializing kappa_shells while giving identical sources & CMB
+    res_noshells = born_lensing(
+        jnp.asarray(delta),
+        jnp.asarray(z_eff),
+        jnp.asarray(w_lens),
+        jnp.asarray(chi),
+        jnp.asarray(h_over_h0),
+        cosmo.Omega_m0,
+        omega_k0=cosmo.Omega_k0,
+        nz_weights=jnp.asarray(nz_w),
+        chi_cmb=chi_cmb,
+        return_shells=False,
+    )
+    assert res_noshells.kappa_shells is None
+    np.testing.assert_allclose(np.asarray(res_noshells.kappa_sources), np.asarray(res.kappa_sources), rtol=1e-13, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(res_noshells.kappa_cmb), np.asarray(res.kappa_cmb), rtol=1e-13, atol=1e-14)
+
     # Exact algebraic equivalence with appending a zero-matter source plane at z_cmb to born_convergence
     delta_ext = jnp.concatenate([jnp.asarray(delta), jnp.zeros((1, npix), dtype=jnp.float64)], axis=0)
     z_ext = jnp.concatenate([jnp.asarray(z_eff), jnp.asarray([1090.0])])
