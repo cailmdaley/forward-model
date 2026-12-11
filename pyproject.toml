@@ -15,6 +15,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+pixel = [
+    "galsim",
+]
+pixel-jax = [
+    "galsim",
+    "jax-galsim",
+    "equinox",
+    "quadax",
+]
 dev = [
     "camb",
     "cosmology-api",
