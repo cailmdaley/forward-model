@@ -4,11 +4,18 @@ Pure-JAX cosmology (flat w0CDM background with photons and massive neutrinos,
 linear growth ODE, Eisenstein-Hu 1998 full-BAO transfer function with EH99
 massive-neutrino suppression, and Takahashi 2012 Halofit with Bird 2012
 neutrino corrections) paired with an exact-Mellin FFTLog non-Limber + Extended
-Limber hybrid shell projector.
+Limber hybrid shell projector (`shell_cls_from_pk`).
 
-Also supports a CAMB-calibrated hybrid power spectrum (`CalibratedPowerSpectrum`)
-that preserves CAMB's exact fiducial P(k, z) while carrying smooth JAX
-cosmology derivatives.
+Supports three interchangeable `P(k, z)` sources, all explicitly parameterized
+by `matter_type` (`"total"` for CDM + baryons + neutrinos, the gravitational
+lensing default; `"cb"` for CDM + baryons, matching galaxy clustering and
+CAMB's `counts_density`):
+  1. `CloelibPowerSpectrum` / `make_cloelib_pk`: backed by `cailmdaley/cloelib@cmbx`
+     (Euclid DR1 CosmoPower-JAX linear/nonlinear/Halofit emulators + JAX HMcode-2020
+     baryonic feedback response), sharing one theory code with the likelihood.
+  2. `PowerSpectrumCorrection` / `calibrate_pk_to_oracle`: fiducial CAMB-calibrated
+     hybrid over the analytic pure-JAX backbone.
+  3. Standalone analytic pure-JAX (`linear_matter_power` / `nonlinear_matter_power`).
 """
 
 from __future__ import annotations
@@ -39,8 +46,9 @@ class Cosmology:
     """Flat w0CDM cosmology container registered as a JAX pytree.
 
     All cosmological parameters (`omega_m`, `omega_b`, `h`, `n_s`, `sigma_8`,
-    `A_s`, `w0`, `m_nu`) are traced JAX leaves so `jax.grad` / `jax.jacfwd`
-    differentiate cleanly through `shell_cls`.
+    `A_s`, `w0`, `m_nu`, and optional `log10_T_AGN`) are traced JAX leaves so
+    `jax.grad` / `jax.jacfwd` differentiate cleanly through `shell_cls` and
+    `shell_cls_from_pk`.
 
     Amplitude normalization:
         - If `sigma_8` is not None, `P_lin(k, z=0)` is normalized to hit `sigma_8`.
@@ -55,12 +63,23 @@ class Cosmology:
     A_s: float | jax.Array | None = 2.1e-9
     w0: float | jax.Array = -1.0
     m_nu: float | jax.Array = 0.06
+    log10_T_AGN: float | jax.Array | None = None
     T_cmb: float = 2.7255
     N_eff: float = 3.044
     k_pivot: float = 0.05
 
     def tree_flatten(self):
-        traced_names = ("omega_m", "omega_b", "h", "n_s", "sigma_8", "A_s", "w0", "m_nu")
+        traced_names = (
+            "omega_m",
+            "omega_b",
+            "h",
+            "n_s",
+            "sigma_8",
+            "A_s",
+            "w0",
+            "m_nu",
+            "log10_T_AGN",
+        )
         children = []
         present = []
         for name in traced_names:
@@ -74,10 +93,30 @@ class Cosmology:
     @classmethod
     def tree_unflatten(cls, aux, children):
         present, T_cmb, N_eff, k_pivot = aux
-        kwargs = {name: None for name in ("omega_m", "omega_b", "h", "n_s", "sigma_8", "A_s", "w0", "m_nu")}
+        traced_names = (
+            "omega_m",
+            "omega_b",
+            "h",
+            "n_s",
+            "sigma_8",
+            "A_s",
+            "w0",
+            "m_nu",
+            "log10_T_AGN",
+        )
+        kwargs = {name: None for name in traced_names}
         for name, val in zip(present, children, strict=True):
             kwargs[name] = val
         return cls(**kwargs, T_cmb=T_cmb, N_eff=N_eff, k_pivot=k_pivot)
+
+
+def _validate_matter_type(matter_type: str) -> str:
+    if matter_type not in ("total", "cb"):
+        raise ValueError(
+            f"Unknown matter_type={matter_type!r}; expected 'total' (CDM + baryons + neutrinos) "
+            "or 'cb' (CDM + baryons)."
+        )
+    return matter_type
 
 
 @dataclass(frozen=True)
@@ -713,8 +752,10 @@ def nonlinear_matter_power(
     nonlinear
         When False, returns linear power spectrum `P_lin(k, z)`.
     matter_type
-        `"total"` (CDM + baryons + neutrinos) or `"cb"` (CDM + baryons).
+        `"total"` (CDM + baryons + neutrinos, default for lensing) or `"cb"`
+        (CDM + baryons, matching galaxy clustering and CAMB `counts_density`).
     """
+    _validate_matter_type(matter_type)
     k = jnp.asarray(k)
     z = jnp.asarray(z)
     if not nonlinear:
@@ -816,7 +857,12 @@ def calibrate_pk_to_oracle(
     nonlinear: bool = True,
     matter_type: str = "total",
 ) -> PowerSpectrumCorrection:
-    """Build a `PowerSpectrumCorrection` matching `oracle_pk_fn(z_grid, k_grid) -> (nz, nk)`."""
+    """Build a `PowerSpectrumCorrection` matching `oracle_pk_fn(z_grid, k_grid) -> (nz, nk)`.
+
+    `matter_type` (`"total"` default for lensing; `"cb"` for galaxy clustering / CAMB
+    `counts_density`) must match the field returned by `oracle_pk_fn`.
+    """
+    _validate_matter_type(matter_type)
     z_grid = np.linspace(0.0, z_max, n_z, dtype=np.float64)
     k_grid = np.geomspace(k_min, k_max, n_k, dtype=np.float64)
     pk_oracle = np.asarray(oracle_pk_fn(z_grid, k_grid), dtype=np.float64)
@@ -835,6 +881,441 @@ def calibrate_pk_to_oracle(
         z_grid=jnp.asarray(z_grid),
         ln_k_grid=jnp.asarray(np.log(k_grid)),
         log_ratio=jnp.asarray(log_ratio),
+    )
+
+
+# ---------------------------------------------------------------------------
+# cloelib@cmbx P(k, z) source (shared theory code with CLOE likelihood)
+# ---------------------------------------------------------------------------
+
+
+class _CloelibBackgroundAdapter:
+    """Minimal `cloelib.cosmology.cosmology.Background` adapter over `Cosmology`.
+
+    All sampled parameters (`H0`, `h`, `Omega_b0`, `Omega_cdm0`, `Omega_nu0`,
+    `Omega_m0`, `As`, `ns`, `w0`, `mnu`) remain traced JAX values so gradients
+    flow through `cloelib`'s CosmoPower-JAX networks and HMcode-2020 feedback
+    response under `jax.jit` and `jax.grad`.
+    """
+
+    def __init__(
+        self,
+        cosmo: Cosmology,
+        A_s: jax.Array,
+        *,
+        n_mnu: int,
+        dtype,
+    ):
+        h = jnp.asarray(cosmo.h, dtype=dtype)
+        om = jnp.asarray(cosmo.omega_m, dtype=dtype)
+        ob = jnp.asarray(cosmo.omega_b, dtype=dtype)
+        if n_mnu > 0:
+            mnu = jnp.asarray(cosmo.m_nu, dtype=dtype)
+            onu0 = (mnu / jnp.asarray(_MNU_TO_OMEGAH2, dtype=dtype)) / (h * h)
+        else:
+            mnu = jnp.asarray(0.0, dtype=dtype)
+            onu0 = jnp.asarray(0.0, dtype=dtype)
+        self.h = h
+        self.H0 = jnp.asarray(100.0, dtype=dtype) * h
+        self.Omega_b0 = ob
+        self.Omega_nu0 = onu0
+        self.Omega_cdm0 = om - ob - onu0
+        self.Omega_m0 = om
+        self.Omega_k0 = 0.0
+        self.As = jnp.asarray(A_s, dtype=dtype)
+        self.ns = jnp.asarray(cosmo.n_s, dtype=dtype)
+        self.w0 = jnp.asarray(cosmo.w0, dtype=dtype)
+        self.wa = jnp.asarray(0.0, dtype=dtype)
+        self.alpha_s = 0.0
+        self.mnu = mnu
+        self.N_mnu = int(n_mnu)
+        self.gamma_MG = 0.545
+
+
+def _interp_z_lagrange4(table_zk: jax.Array, x_z: jax.Array) -> jax.Array:
+    """4-point Lagrange interpolation along axis 0 of `(nz_tab, nk)` with linear edge continuation."""
+    n = table_zk.shape[0]
+    x_clamped = jnp.clip(x_z, 0.0, float(n - 1))
+    i = jnp.clip(jnp.floor(x_clamped).astype(jnp.int32), 1, n - 3)
+    t = x_clamped - i
+    tm1 = t - 1.0
+    tm2 = t - 2.0
+    tp1 = t + 1.0
+    val = (
+        (-t * tm1 * tm2 / 6.0)[:, None] * table_zk[i - 1]
+        + (tp1 * tm1 * tm2 / 2.0)[:, None] * table_zk[i]
+        + (-tp1 * t * tm2 / 2.0)[:, None] * table_zk[i + 1]
+        + (tp1 * t * tm1 / 6.0)[:, None] * table_zk[i + 2]
+    )
+    hi = jnp.maximum(x_z - float(n - 1), 0.0)[:, None] * (table_zk[-1] - table_zk[-2])[None, :]
+    lo = jnp.minimum(x_z, 0.0)[:, None] * (table_zk[1] - table_zk[0])[None, :]
+    return val + hi + lo
+
+
+class CloelibPowerSpectrum:
+    """Differentiable `P(k, z)` source backed by `cailmdaley/cloelib@cmbx`.
+
+    Wraps `cloelib.cosmology.cosmopower_jax_cosmology` (Euclid DR1 CosmoPower-JAX
+    emulators) and `cloelib.cosmology.hmcode2020_feedback_jax.FeedbackResponse` so
+    forward-model mocks and CLOE likelihoods share one theory backend while feeding
+    `shell_cls_from_pk`'s exact-Mellin FFTLog + Extended Limber projector.
+
+    Parameters
+    ----------
+    z_max
+        Maximum redshift of the uniform emulator table (`<= 5.0`).
+    nonlinear_model
+        One of:
+        - `"mead2020_feedback"`: HMcode-2020 with AGN feedback (`log10_T_AGN`),
+          matching `cloelib`'s `CosmoPowerJAX*Perturbations.NonLinear`.
+        - `"mead2020"`: dark-matter-only HMcode-2020 obtained by dividing
+          `NonLinear(log10TAGN=7.8)` by `cloelib`'s JAX `FeedbackResponse`
+          (optionally plus a fiducial CAMB `ln_correction` via `correction_reference`).
+        - `"halofit"`: Takahashi+2012 Halofit (`NonLinearHalofit`).
+        - `"linear"`: linear matter power spectrum (`Linear`).
+    matter_type
+        `"total"` (CDM + baryons + neutrinos, default — required for weak lensing /
+        convergence mocks) or `"cb"` (CDM + baryons, matching galaxy clustering and
+        CAMB `counts_density`).
+    model
+        `"wcdm"` (default; supports traced `w0` and `m_nu`) or `"lcdm"`.
+    log10_T_AGN
+        Default `log10(T_AGN / K)` for `"mead2020_feedback"` when `cosmo.log10_T_AGN`
+        is `None`.
+    n_mnu
+        Number of massive neutrino species (`0`, `1`, `2`, or `3`) selecting the
+        emulator family. When `n_mnu > 0`, `cosmo.m_nu` is traced differentiably.
+    n_z, n_k
+        Redshift and uniform `ln k` table sizes for 4-point Lagrange evaluation.
+    cast_float32
+        When `True`, evaluates the CosmoPower neural networks in `float32` (their
+        weight precision, as in `cloelib.cosmology.cosmopower_jax_traced`), then
+        promotes the log-spectrum table back to `float64`.
+    correction_reference
+        Optional fiducial `Cosmology` at which to tabulate CAMB's `ln[P_CAMB / P_cloe]`
+        once for `"mead2020"` (zero CAMB dependency when `None`).
+    """
+
+    def __init__(
+        self,
+        *,
+        z_max: float = 3.5,
+        nonlinear_model: str = "mead2020_feedback",
+        matter_type: str = "total",
+        model: str = "wcdm",
+        log10_T_AGN: float = 7.8,
+        n_mnu: int = 1,
+        n_z: int = 48,
+        n_k: int = 800,
+        cast_float32: bool = False,
+        correction_reference: Cosmology | None = None,
+    ):
+        _validate_matter_type(matter_type)
+        if nonlinear_model not in ("mead2020_feedback", "mead2020", "halofit", "linear"):
+            raise ValueError(
+                f"Unknown nonlinear_model={nonlinear_model!r}; expected "
+                "'mead2020_feedback', 'mead2020', 'halofit', or 'linear'."
+            )
+        if model not in ("wcdm", "lcdm"):
+            raise ValueError(f"Unknown model={model!r}; expected 'wcdm' or 'lcdm'.")
+        if z_max <= 0.0 or z_max > 5.0:
+            raise ValueError(f"z_max={z_max} must satisfy 0 < z_max <= 5.0 for Euclid DR1 emulators.")
+        if n_z < 4 or n_k < 4:
+            raise ValueError("n_z and n_k must be >= 4 for 4-point Lagrange interpolation.")
+
+        try:
+            from cloelib.auxiliary.extrapolator import DEFAULT_K_MAX, DEFAULT_K_MIN, DEFAULT_N_K
+            from cloelib.cosmology.cosmopower_jax_cosmology import (
+                CosmoPowerJAXLCDMPerturbations,
+                CosmoPowerJAXwCDMPerturbations,
+                _emulator_files,
+                emulator_data,
+                load_pk_emulator,
+            )
+            from cloelib.cosmology.cosmopower_jax_traced import (
+                MEAD2020_LOG_T_AGN,
+                RESPONSE_K_LINEAR_MAX,
+                RESPONSE_K_MIN,
+                RESPONSE_N_K,
+                RESPONSE_N_MASS,
+                lagrange4,
+                spline_matrix,
+            )
+        except ImportError as exc:
+            raise ImportError(
+                "CloelibPowerSpectrum requires cailmdaley/cloelib@cmbx together with "
+                "`cosmopower-jax` and `interpax`."
+            ) from exc
+
+        self.z_max = float(z_max)
+        self.nonlinear_model = nonlinear_model
+        self.matter_type = matter_type
+        self.model = model
+        self.log10_T_AGN = float(log10_T_AGN)
+        self.n_mnu = int(n_mnu)
+        self.n_z = int(n_z)
+        self.n_k = int(n_k)
+        self.cast_float32 = bool(cast_float32)
+
+        self._lagrange4 = lagrange4
+        self._mead2020_log_t = float(MEAD2020_LOG_T_AGN)
+        self._pert_family = (
+            CosmoPowerJAXwCDMPerturbations if model == "wcdm" else CosmoPowerJAXLCDMPerturbations
+        )
+        sector = {
+            "mead2020_feedback": "nonlinear",
+            "mead2020": "nonlinear",
+            "halofit": "halofit",
+            "linear": "linear",
+        }[nonlinear_model]
+        self._pert_cls = {
+            "nonlinear": self._pert_family.NonLinear,
+            "halofit": self._pert_family.NonLinearHalofit,
+            "linear": self._pert_family.Linear,
+        }[sector]
+        self._linear_cls = self._pert_family.Linear
+        self._sigma_cls = (
+            self._pert_family.NonLinearHalofit if sector == "halofit" else self._pert_family.Linear
+        )
+
+        # Concrete uniform redshift grid and extended emulator k-grid
+        self.z_grid = np.linspace(0.0, self.z_max, self.n_z, dtype=np.float64)
+        self._dz = float(self.z_grid[1] - self.z_grid[0])
+
+        pk_name, _, _ = _emulator_files(self._pert_cls._spec, sector, self.n_mnu)
+        k_emu = np.asarray(load_pk_emulator(emulator_data(pk_name)).modes, dtype=np.float64)
+        self._k_emu = k_emu
+        k_base = np.geomspace(DEFAULT_K_MIN, DEFAULT_K_MAX, DEFAULT_N_K)
+        k_minus = k_base[k_base < k_emu[0]]
+        self._i0_emu = len(k_minus)
+        k_ext = np.concatenate((k_minus, k_emu, k_base[k_base > k_emu[-1]]))
+        self._lnk_unif = np.linspace(np.log(k_ext[0]), np.log(k_ext[-1]), self.n_k, dtype=np.float64)
+        self._dlnk = float(self._lnk_unif[1] - self._lnk_unif[0])
+        self._m_k = jnp.asarray(spline_matrix(np.log(k_ext), self._lnk_unif), dtype=jnp.float64)
+
+        # HMcode-2020 feedback response maps for dark-matter-only mead2020
+        self._response = None
+        self._linear_map = None
+        self._response_k = None
+        if nonlinear_model == "mead2020":
+            from cloelib.cosmology.hmcode2020_feedback_jax import FeedbackResponse
+
+            lnk_emu = np.log(k_emu)
+            lnk_linear = np.arange(np.log(1e-5), np.log(RESPONSE_K_LINEAR_MAX), 0.01)
+            inside = lnk_linear <= lnk_emu[-1]
+            linear_map = np.zeros((len(lnk_linear), len(lnk_emu)), dtype=np.float64)
+            linear_map[inside] = spline_matrix(lnk_emu, lnk_linear[inside])
+            t = (lnk_linear[~inside] - lnk_emu[-1]) / (lnk_emu[-1] - lnk_emu[-2])
+            linear_map[~inside, -1] = 1.0 + t
+            linear_map[~inside, -2] = -t
+            self._linear_map = jnp.asarray(linear_map, dtype=jnp.float64)
+
+            lnk_r = np.linspace(np.log(RESPONSE_K_MIN), lnk_emu[-1], RESPONSE_N_K)
+            self._response = FeedbackResponse(
+                self.z_grid, np.exp(lnk_r), lnk_linear, n_mass=RESPONSE_N_MASS
+            )
+            above = self._lnk_unif >= lnk_r[0]
+            resp_k = np.zeros((len(self._lnk_unif), RESPONSE_N_K), dtype=np.float64)
+            resp_k[above] = spline_matrix(lnk_r, np.minimum(self._lnk_unif[above], lnk_r[-1]))
+            self._response_k = jnp.asarray(resp_k, dtype=jnp.float64)
+
+        self._ln_correction: jax.Array | float = 0.0
+        if correction_reference is not None:
+            self._ln_correction = self._build_camb_correction(correction_reference)
+
+    def _build_camb_correction(self, cosmo_ref: Cosmology) -> jax.Array:
+        """Tabulate static `ln[P_CAMB / P_cloe]` on `(z_grid, exp(lnk_unif))` at `cosmo_ref`."""
+        import camb
+
+        h = float(cosmo_ref.h)
+        om = float(cosmo_ref.omega_m)
+        ob = float(cosmo_ref.omega_b)
+        mnu = float(cosmo_ref.m_nu) if self.n_mnu > 0 else 0.0
+        omnu_h2 = mnu / _MNU_TO_OMEGAH2
+        pars = camb.CAMBparams()
+        pars.set_cosmology(
+            H0=100.0 * h,
+            ombh2=ob * h * h,
+            omch2=om * h * h - ob * h * h - omnu_h2,
+            mnu=mnu,
+            num_massive_neutrinos=self.n_mnu,
+            omk=0.0,
+        )
+        pars.set_dark_energy(w=float(cosmo_ref.w0), wa=0.0, dark_energy_model="ppf")
+        A_s_ref = float(self._resolve_As(cosmo_ref, jnp.float64))
+        pars.InitPower.set_params(As=A_s_ref, ns=float(cosmo_ref.n_s))
+        is_nl = self.nonlinear_model != "linear"
+        if is_nl:
+            if self.nonlinear_model == "mead2020_feedback":
+                log_t = (
+                    float(cosmo_ref.log10_T_AGN)
+                    if cosmo_ref.log10_T_AGN is not None
+                    else self.log10_T_AGN
+                )
+                pars.NonLinearModel.set_params(
+                    halofit_version="mead2020_feedback", HMCode_logT_AGN=log_t
+                )
+            elif self.nonlinear_model == "mead2020":
+                pars.NonLinearModel.set_params(halofit_version="mead2020")
+            elif self.nonlinear_model == "halofit":
+                pars.NonLinearModel.set_params(halofit_version="takahashi")
+            pars.NonLinear = camb.model.NonLinear_both
+        else:
+            pars.NonLinear = camb.model.NonLinear_none
+
+        k_eval = np.exp(self._lnk_unif)
+        pars.set_matter_power(redshifts=list(self.z_grid), kmax=min(float(k_eval[-1]), 60.0), nonlinear=is_nl)
+        res = camb.get_results(pars)
+        var = "delta_tot" if self.matter_type == "total" else "delta_nonu"
+        interp = res.get_matter_power_interpolator(
+            nonlinear=is_nl,
+            hubble_units=False,
+            k_hunit=False,
+            var1=var,
+            var2=var,
+            extrap_kmax=float(k_eval[-1]) * 1.1,
+        )
+        pk_camb = np.asarray([interp.P(float(z), k_eval) for z in self.z_grid], dtype=np.float64)
+        lnp_cloe = np.asarray(self._lnp_table(cosmo_ref), dtype=np.float64)
+        return jnp.asarray(np.log(np.maximum(pk_camb, 1e-40)) - lnp_cloe, dtype=jnp.float64)
+
+    def _resolve_As(self, cosmo: Cosmology, dtype) -> jax.Array:
+        """Return `A_s`, inverting `cosmo.sigma_8` via `cloelib`'s `sigma8_0()` emulator if set."""
+        if cosmo.sigma_8 is None:
+            if cosmo.A_s is None:
+                raise ValueError("Cosmology must specify either `A_s` or `sigma_8`.")
+            return jnp.asarray(cosmo.A_s, dtype=dtype)
+
+        target_s8 = jnp.asarray(cosmo.sigma_8, dtype=dtype)
+        z_two = np.array([0.0, 1.0], dtype=np.float32 if self.cast_float32 else np.float64)
+        net_dtype = jnp.float32 if self.cast_float32 else dtype
+
+        def _s8_of_As(a_s):
+            bg = _CloelibBackgroundAdapter(cosmo, a_s, n_mnu=self.n_mnu, dtype=net_dtype)
+            if self._sigma_cls is self._pert_family.Linear:
+                pert = self._sigma_cls(bg, z_two)
+            else:
+                pert = self._sigma_cls(bg, None, z_two)
+            return jnp.asarray(pert.sigma8_0(), dtype=dtype)
+
+        a_s = jnp.asarray(2.1e-9 if cosmo.A_s is None else cosmo.A_s, dtype=dtype)
+        # Two multiplicative fixed-point steps (exact in 1 step for linear sigma_8 ~ sqrt(A_s))
+        a_s = a_s * (target_s8 / _s8_of_As(a_s)) ** 2
+        a_s = a_s * (target_s8 / _s8_of_As(a_s)) ** 2
+        return a_s
+
+    def _lnp_table(self, cosmo: Cosmology) -> jax.Array:
+        """Evaluate `ln P(z_grid, exp(lnk_unif))` via `cloelib`, shape `(n_z, n_k)`."""
+        if self.n_mnu == 0 and not isinstance(cosmo.m_nu, jax.core.Tracer):
+            if float(cosmo.m_nu) != 0.0:
+                raise ValueError(
+                    f"CloelibPowerSpectrum was configured with n_mnu=0 but cosmo.m_nu={cosmo.m_nu}; "
+                    "pass n_mnu=1 for massive neutrinos."
+                )
+
+        dtype = jnp.float64
+        net_dtype = jnp.float32 if self.cast_float32 else jnp.float64
+        z_net = self.z_grid.astype(np.float32) if self.cast_float32 else self.z_grid
+
+        A_s = self._resolve_As(cosmo, dtype)
+        bg_net = _CloelibBackgroundAdapter(cosmo, A_s, n_mnu=self.n_mnu, dtype=net_dtype)
+
+        if self.nonlinear_model == "linear":
+            pert = self._pert_cls(bg_net, z_net)
+        elif self.nonlinear_model == "halofit":
+            pert = self._pert_cls(bg_net, None, z_net)
+        else:
+            if self.nonlinear_model == "mead2020":
+                log_t = jnp.asarray(self._mead2020_log_t, dtype=net_dtype)
+            else:
+                raw_t = self.log10_T_AGN if cosmo.log10_T_AGN is None else cosmo.log10_T_AGN
+                log_t = jnp.asarray(raw_t, dtype=net_dtype)
+            pert = self._pert_cls(bg_net, None, z_net, log10TAGN=log_t)
+
+        pk_ext = pert.Pk if self.matter_type == "total" else pert.Pk_cb
+        lnp_unif = jnp.log(jnp.asarray(pk_ext, dtype=dtype)) @ self._m_k.T
+
+        if self.nonlinear_model == "mead2020":
+            z_two = np.array([0.0, 1.0], dtype=np.float32 if self.cast_float32 else np.float64)
+            lin = self._linear_cls(bg_net, z_two)
+            n_emu = len(self._k_emu)
+            i0 = self._i0_emu
+            tot0 = jnp.log(jnp.asarray(lin.Pk[0, i0 : i0 + n_emu], dtype=dtype)) @ self._linear_map.T
+            cb0 = jnp.log(jnp.asarray(lin.Pk_cb[0, i0 : i0 + n_emu], dtype=dtype)) @ self._linear_map.T
+            bg64 = _CloelibBackgroundAdapter(cosmo, A_s, n_mnu=self.n_mnu, dtype=dtype)
+            ln_s = (
+                self._response.ln_response(
+                    tot0,
+                    cb0,
+                    bg64.Omega_cdm0,
+                    bg64.Omega_b0,
+                    bg64.Omega_nu0,
+                    bg64.h,
+                    self._mead2020_log_t,
+                )
+                @ self._response_k.T
+            )
+            lnp_unif = lnp_unif - ln_s
+
+        return lnp_unif + self._ln_correction
+
+    def __call__(self, cosmo: Cosmology, k: jax.Array, z: jax.Array) -> jax.Array:
+        """Evaluate `P(k, z)` in Mpc^3 matching the `shell_cls_from_pk` `pk_fn` contract."""
+        k_arr = jnp.asarray(k, dtype=jnp.float64)
+        z_arr = jnp.asarray(z, dtype=jnp.float64)
+        scalar_z = z_arr.ndim == 0
+        z_1d = z_arr[None] if scalar_z else z_arr
+
+        lnp_table = self._lnp_table(cosmo)  # (n_z, n_k)
+        x_z = z_1d / self._dz
+        lnp_at_z = _interp_z_lagrange4(lnp_table, x_z)  # (nz, n_k)
+
+        lnk = jnp.log(k_arr)
+        lnk0 = float(self._lnk_unif[0])
+        lnk1 = float(self._lnk_unif[-1])
+        x_k = (jnp.clip(lnk, lnk0, lnk1) - lnk0) / self._dlnk
+
+        if lnk.ndim == 1:
+            x_k_2d = jnp.broadcast_to(x_k[None, :], (z_1d.shape[0], lnk.shape[0]))
+            lnk_2d = lnk[None, :]
+        else:
+            x_k_2d = x_k
+            lnk_2d = lnk
+
+        val = self._lagrange4(lnp_at_z, x_k_2d)
+        slope_hi = (lnp_at_z[:, -1] - lnp_at_z[:, -2])[:, None] / self._dlnk
+        slope_lo = (lnp_at_z[:, 1] - lnp_at_z[:, 0])[:, None] / self._dlnk
+        hi = slope_hi * jnp.maximum(lnk_2d - lnk1, 0.0)
+        lo = slope_lo * jnp.minimum(lnk_2d - lnk0, 0.0)
+        pk = jnp.exp(val + hi + lo)
+        return pk[0] if scalar_z else pk
+
+
+def make_cloelib_pk(
+    *,
+    z_max: float = 3.5,
+    nonlinear_model: str = "mead2020_feedback",
+    matter_type: str = "total",
+    model: str = "wcdm",
+    log10_T_AGN: float = 7.8,
+    n_mnu: int = 1,
+    n_z: int = 48,
+    n_k: int = 800,
+    cast_float32: bool = False,
+    correction_reference: Cosmology | None = None,
+) -> CloelibPowerSpectrum:
+    """Create a `cloelib@cmbx`-backed `P(k, z)` callable for `shell_cls_from_pk`."""
+    return CloelibPowerSpectrum(
+        z_max=z_max,
+        nonlinear_model=nonlinear_model,
+        matter_type=matter_type,
+        model=model,
+        log10_T_AGN=log10_T_AGN,
+        n_mnu=n_mnu,
+        n_z=n_z,
+        n_k=n_k,
+        cast_float32=cast_float32,
+        correction_reference=correction_reference,
     )
 
 
@@ -1355,7 +1836,12 @@ def shell_cls(
 
     Pure JAX function differentiable with respect to `cosmo` (`omega_m`, `omega_b`,
     `h`, `n_s`, `sigma_8` or `A_s`, `w0`, `m_nu`) and `bias`.
+
+    `matter_type` defaults to `"total"` (CDM + baryons + neutrinos), the Poisson source
+    needed for gravitational lensing / convergence shells. Pass `matter_type="cb"` for
+    CDM + baryon shells matching galaxy clustering and CAMB's `counts_density`.
     """
+    _validate_matter_type(matter_type)
 
     def pk_fn(c: Cosmology, k: jax.Array, z: jax.Array) -> jax.Array:
         pk = nonlinear_matter_power(c, k, z, nonlinear=nonlinear, matter_type=matter_type)

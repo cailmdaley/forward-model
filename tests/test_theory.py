@@ -208,3 +208,152 @@ def test_autodiff_all_params_and_end_to_end_lensing():
     am = list(args0); am[5] = b0 - eps * v
     fd_b = float((f_jit(*ap) - f_jit(*am)) / (2.0 * eps))
     np.testing.assert_allclose(float(jnp.sum(grads[5] * v)), fd_b, rtol=1e-5, atol=1e-10)
+
+
+def test_matter_type_validation_and_total_vs_cb():
+    """Verify matter_type validation and that P_cb > P_total by ~0.8-0.9% for m_nu=0.06 eV."""
+    cosmo = theory.Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, w0=-1.0, m_nu=0.06)
+    k = jnp.geomspace(1e-2, 1.0, 16)
+    z = jnp.array([0.0, 1.0])
+
+    with pytest.raises(ValueError, match="matter_type"):
+        theory.linear_matter_power(cosmo, k, z, matter_type="invalid")
+    with pytest.raises(ValueError, match="matter_type"):
+        theory.nonlinear_matter_power(cosmo, k, z, matter_type="invalid")
+
+    pk_tot = np.asarray(theory.nonlinear_matter_power(cosmo, k, z))
+    pk_tot_explicit = np.asarray(theory.nonlinear_matter_power(cosmo, k, z, matter_type="total"))
+    pk_cb = np.asarray(theory.nonlinear_matter_power(cosmo, k, z, matter_type="cb"))
+    np.testing.assert_array_equal(pk_tot, pk_tot_explicit)
+    ratio = pk_cb / pk_tot
+    assert np.all((ratio > 1.003) & (ratio < 1.016)), f"Unexpected cb/total ratio: {ratio}"
+    assert np.all(ratio[:, k >= 0.05] > 1.007)
+
+
+def test_cloelib_pk_and_shell_cls_match_camb():
+    """Verify cloelib@cmbx P(k,z) source plugged into shell_cls_from_pk matches CAMB without calibration."""
+    pytest.importorskip("cloelib")
+    cosmo = theory.Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, w0=-1.0, m_nu=0.06)
+
+    # 1. Total vs cb on cloelib source (default must be total for lensing)
+    pk_tot_fn = theory.make_cloelib_pk(z_max=1.5, nonlinear_model="mead2020_feedback", log10_T_AGN=7.8, n_z=24)
+    pk_cb_fn = theory.make_cloelib_pk(
+        z_max=1.5, nonlinear_model="mead2020_feedback", matter_type="cb", log10_T_AGN=7.8, n_z=24
+    )
+    assert pk_tot_fn.matter_type == "total"
+    k_chk = jnp.geomspace(1e-2, 2.0, 20)
+    z_chk = jnp.array([0.0, 0.5, 1.0])
+    p_tot = np.asarray(jax.jit(pk_tot_fn)(cosmo, k_chk, z_chk))
+    p_cb = np.asarray(jax.jit(pk_cb_fn)(cosmo, k_chk, z_chk))
+    ratio_cb = p_cb / p_tot
+    assert np.all((ratio_cb > 1.003) & (ratio_cb < 1.016)), f"Unexpected cloelib cb/total: {ratio_cb}"
+    assert np.all(ratio_cb[:, k_chk >= 0.05] > 1.007)
+
+    # 2. sigma_8 normalization matches A_s normalization
+    pars_fb = _build_camb_pars(cosmo, halofit_version="mead2020_feedback", nonlinear=True)
+    pars_fb.NonLinearModel.set_params(halofit_version="mead2020_feedback", HMCode_logT_AGN=7.8)
+    s8_camb = float(camb.get_results(pars_fb).get_sigma8_0())
+    cosmo_s8 = theory.Cosmology(
+        omega_m=cosmo.omega_m,
+        omega_b=cosmo.omega_b,
+        h=cosmo.h,
+        n_s=cosmo.n_s,
+        sigma_8=s8_camb,
+        A_s=None,
+        w0=cosmo.w0,
+        m_nu=cosmo.m_nu,
+    )
+    p_tot_s8 = np.asarray(jax.jit(pk_tot_fn)(cosmo_s8, k_chk, z_chk))
+    np.testing.assert_allclose(p_tot_s8, p_tot, rtol=2e-3)
+
+    # 3. Uncalibrated cloelib mead2020 (cb) plugged into shell_cls_from_pk vs converged CAMB non-Limber
+    pars = _build_camb_pars(cosmo, halofit_version="mead2020", nonlinear=True)
+    bg = camb.get_background(pars)
+    zb = glass.distance_grid(CambCosmology(bg), 0.0, 1.2, dx=180.0)
+    shells = glass.linear_windows(zb)[:5]
+    lmax = 180
+
+    pars_acc = pars.copy()
+    pars_acc.Accuracy.AccuracyBoost = 2.0
+    cl_camb = _glass_cls_to_mat(glass.ext.camb.matter_cls(pars_acc, lmax, shells, limber=False), len(shells), lmax)
+
+    pk_cloe_mead = theory.make_cloelib_pk(
+        z_max=1.5, nonlinear_model="mead2020", matter_type="cb", model="wcdm", n_z=24
+    )
+    cl_cloe = np.asarray(
+        jax.jit(lambda c: theory.shell_cls_from_pk(c, shells, lmax, pk_cloe_mead, method="hybrid", ell_limber=140))(
+            cosmo
+        )
+    )
+    for i in range(1, len(shells)):
+        rel_auto = np.abs(cl_cloe[i, i, 10:] / cl_camb[i, i, 10:] - 1.0)
+        assert np.max(rel_auto) < 0.008, f"cloelib shell {i} auto max err {np.max(rel_auto):.4f}"
+        if i + 1 < len(shells):
+            scale = np.sqrt(cl_camb[i, i, 10:] * cl_camb[i + 1, i + 1, 10:])
+            rel_cross = np.abs(cl_cloe[i, i + 1, 10:] - cl_camb[i, i + 1, 10:]) / scale
+            assert np.max(rel_cross) < 0.008, f"cloelib shell ({i},{i+1}) cross max CS err {np.max(rel_cross):.4f}"
+
+
+def test_cloelib_jit_and_grad_all_params():
+    """Verify exact JAX gradients flow under jax.jit through cloelib@cmbx + shell_cls_from_pk."""
+    pytest.importorskip("cloelib")
+    cosmo0 = theory.Cosmology(
+        omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, w0=-1.0, m_nu=0.06, log10_T_AGN=7.8
+    )
+    zb = theory.distance_grid(cosmo0, 0.0, 1.0, num=4)
+    shells = theory.linear_windows(zb)
+    lmax = 80
+
+    # Test mead2020_feedback (all 8 cosmo+baryon params + bias)
+    pk_fb = theory.make_cloelib_pk(z_max=1.2, nonlinear_model="mead2020_feedback", matter_type="total", n_z=16)
+
+    def loss_fb(om, ob, h_val, ns, As, w0, mnu, logt, bias):
+        c = theory.Cosmology(
+            omega_m=om, omega_b=ob, h=h_val, n_s=ns, A_s=As, w0=w0, m_nu=mnu, log10_T_AGN=logt
+        )
+        cls = theory.shell_cls_from_pk(c, shells, lmax, pk_fb, bias=bias, method="hybrid", ell_limber=40, n_k=512)
+        return jnp.sum(cls[:, :, 5:])
+
+    f_fb = jax.jit(loss_fb)
+    g_fb = jax.jit(jax.grad(loss_fb, argnums=tuple(range(9))))
+    args0 = (
+        jnp.asarray(0.3153),
+        jnp.asarray(0.0493),
+        jnp.asarray(0.6736),
+        jnp.asarray(0.9649),
+        jnp.asarray(2.1e-9),
+        jnp.asarray(-1.0),
+        jnp.asarray(0.06),
+        jnp.asarray(7.8),
+        jnp.asarray(1.3),
+    )
+    grads = g_fb(*args0)
+    assert all(bool(jnp.isfinite(g)) for g in grads)
+    for idx in range(9):
+        eps = 1e-5 * abs(float(args0[idx]))
+        ap = list(args0); ap[idx] = args0[idx] + eps
+        am = list(args0); am[idx] = args0[idx] - eps
+        fd = float((f_fb(*ap) - f_fb(*am)) / (2.0 * eps))
+        np.testing.assert_allclose(float(grads[idx]), fd, rtol=1e-4, atol=1e-12)
+
+    # Test mead2020 DMO (gradients also flow through hmcode2020_feedback_jax.FeedbackResponse + sigma_8 inversion)
+    pk_dmo = theory.make_cloelib_pk(z_max=1.2, nonlinear_model="mead2020", matter_type="total", n_z=16)
+
+    def loss_dmo(om, s8, w0, mnu):
+        c = theory.Cosmology(
+            omega_m=om, omega_b=0.0493, h=0.6736, n_s=0.9649, sigma_8=s8, A_s=None, w0=w0, m_nu=mnu
+        )
+        cls = theory.shell_cls_from_pk(c, shells, lmax, pk_dmo, method="hybrid", ell_limber=40, n_k=512)
+        return jnp.sum(cls[:, :, 5:])
+
+    f_dmo = jax.jit(loss_dmo)
+    g_dmo = jax.jit(jax.grad(loss_dmo, argnums=(0, 1, 2, 3)))
+    dmo_args = (jnp.asarray(0.3153), jnp.asarray(0.811), jnp.asarray(-0.95), jnp.asarray(0.06))
+    dmo_grads = g_dmo(*dmo_args)
+    assert all(bool(jnp.isfinite(g)) for g in dmo_grads)
+    for idx in range(4):
+        eps = 1e-5 * abs(float(dmo_args[idx]))
+        ap = list(dmo_args); ap[idx] = dmo_args[idx] + eps
+        am = list(dmo_args); am[idx] = dmo_args[idx] - eps
+        fd = float((f_dmo(*ap) - f_dmo(*am)) / (2.0 * eps))
+        np.testing.assert_allclose(float(dmo_grads[idx]), fd, rtol=1e-4, atol=1e-12)
