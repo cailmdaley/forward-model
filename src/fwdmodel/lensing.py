@@ -143,7 +143,12 @@ def born_convergence(
     h_over_h0
         Dimensionless Hubble rate `H(z_eff) / H_0` per shell.
     omega_m0
-        Present-day total matter density parameter `Omega_m0`.
+        Present-day total matter density parameter `Omega_m0` for total-matter
+        shells `delta_tot` (e.g. from `camb_matter_shell_cls(..., target="delta_tot")`).
+        Note that `glass.ext.camb.matter_cls` returns CAMB `"counts"` (CDM-only
+        `delta_cdm`) spectra, which inflate lensing power by `(1 - f_nu)^-2` at
+        `k >> k_fs` plus a redshift-dependent CDM-vs-baryon lag (`+0.2–0.7%`) when
+        weighted by total `Omega_m0`.
     omega_k0
         Present-day curvature density parameter `Omega_k0` (default `0.0`).
 
@@ -428,3 +433,132 @@ def kappa_to_shear(
     )
     shear_alm = kappa_alm_to_shear_alm(kappa_alm, lmax=lmax, pixwin_ratio=pixwin_ratio)
     return sht.alm2map(shear_alm, nside, lmax=lmax, spin=2, nthreads=nthreads)
+
+
+def camb_matter_shell_cls(
+    pars,
+    lmax: int,
+    shells,
+    *,
+    target: str = "delta_tot",
+    limber: bool = True,
+    limber_lmin: int = 100,
+    kmax: float = 20.0,
+    n_k: int = 200,
+) -> np.ndarray:
+    """Compute symmetric `(S, S, lmax + 1)` matter shell `C_ell` via CAMB for a chosen perturbation variable.
+
+    CAMB's `SplinedSourceWindow(source_type="counts")` with `counts_density=True`
+    (used by `glass.ext.camb.matter_cls`) projects synchronous-gauge CDM overdensity
+    `delta_cdm` rather than total matter `delta_tot` or CDM+baryon `delta_nonu`.
+    For `target != "delta_cdm"`, this attaches the exact scale- and redshift-dependent
+    transfer ratio `bias_kz(k, z) = sqrt(P_target(k, z) / P_cdm(k, z))` to each
+    `SplinedSourceWindow`, producing true `delta_tot` (for lensing with total
+    `Omega_m0`) or `delta_nonu` (CDM+baryon) shell spectra across all scales and
+    redshifts, including the neutrino free-streaming transition.
+
+    Parameters
+    ----------
+    pars
+        Configured `camb.CAMBparams` instance.
+    lmax
+        Maximum multipole (inclusive).
+    shells
+        Sequence of radial windows, each either a GLASS `RadialWindow` (with `.za`,
+        `.wa`) or a `(za, wa)` tuple.
+    target
+        CAMB transfer variable to project: `"delta_tot"` (default, total matter for
+        lensing), `"delta_nonu"` (CDM + baryons), or `"delta_cdm"` (matches
+        `glass.ext.camb.matter_cls`).
+    limber, limber_lmin
+        Passed to `pars.SourceTerms.limber_windows` and `limber_phi_lmin`.
+    kmax, n_k
+        Maximum wavenumber `[Mpc^-1]` and log-spaced grid size for `bias_kz(k, z)`.
+        The high-`k` asymptotic ratio at `kmax` is extended flat to `1e4 Mpc^-1` so
+        low-redshift shells never exceed the `k_bias` table bounds.
+    """
+    import camb
+
+    windows_zw = [
+        (np.asarray(w.za, dtype=np.float64), np.asarray(w.wa, dtype=np.float64))
+        if hasattr(w, "za")
+        else (np.asarray(w[0], dtype=np.float64), np.asarray(w[1], dtype=np.float64))
+        for w in shells
+    ]
+    n_shells = len(windows_zw)
+
+    want_nl = pars.NonLinear in (camb.model.NonLinear_pk, camb.model.NonLinear_both)
+    z_max_shells = max(float(np.max(za)) for za, _ in windows_zw)
+
+    if target != "delta_cdm":
+        pk_target = camb.get_matter_power_interpolator(
+            pars,
+            nonlinear=want_nl,
+            hubble_units=False,
+            k_hunit=False,
+            kmax=kmax,
+            zmax=z_max_shells + 0.1,
+            var1=target,
+            var2=target,
+        )
+        pk_cdm = camb.get_matter_power_interpolator(
+            pars,
+            nonlinear=want_nl,
+            hubble_units=False,
+            k_hunit=False,
+            kmax=kmax,
+            zmax=z_max_shells + 0.1,
+            var1="delta_cdm",
+            var2="delta_cdm",
+        )
+        k_lo = max(float(pk_target.kmin), float(pk_cdm.kmin), 1e-5)
+        k_hi = min(float(pk_target.kmax), float(pk_cdm.kmax), kmax)
+        k_eval = np.geomspace(k_lo, k_hi, n_k)
+        # Pad ends flat so SetTable2DBias covers any k required by low-z or high-l shells
+        k_bias = np.concatenate([[1e-6], k_eval, [1e4]])
+
+    p = pars.copy()
+    p.WantTransfer = False
+    p.WantCls = True
+    p.Want_CMB = False
+    p.min_l = 1
+    p.set_for_lmax(lmax)
+    p.NonLinear = pars.NonLinear
+    p.SourceTerms.limber_windows = limber
+    p.SourceTerms.limber_phi_lmin = limber_lmin
+    p.SourceTerms.counts_density = True
+    p.SourceTerms.counts_redshift = False
+    p.SourceTerms.counts_lensing = False
+    p.SourceTerms.counts_velocity = False
+    p.SourceTerms.counts_radial = False
+    p.SourceTerms.counts_timedelay = False
+    p.SourceTerms.counts_ISW = False
+    p.SourceTerms.counts_potential = False
+    p.SourceTerms.counts_evolve = False
+
+    source_windows = []
+    for za, wa in windows_zw:
+        if target == "delta_cdm":
+            sw = camb.sources.SplinedSourceWindow(z=za, W=wa, source_type="counts")
+        else:
+            p_t = pk_target.P(za, k_eval, grid=True).T  # (n_k, n_z)
+            p_c = pk_cdm.P(za, k_eval, grid=True).T
+            ratio = np.sqrt(np.maximum(p_t, 0.0) / np.maximum(p_c, 1e-300))
+            bkz = np.ascontiguousarray(
+                np.vstack([ratio[:1, :], ratio, ratio[-1:, :]]),
+                dtype=np.float64,
+            )
+            sw = camb.sources.SplinedSourceWindow(
+                z=za, W=wa, k_bias=k_bias, bias_kz=bkz, source_type="counts"
+            )
+        source_windows.append(sw)
+    p.SourceWindows = source_windows
+
+    d = camb.get_results(p).get_source_cls_dict(lmax=lmax, raw_cl=True)
+    cls = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(i + 1):
+            c_ij = np.asarray(d[f"W{i + 1}xW{j + 1}"], dtype=np.float64)[: lmax + 1]
+            cls[i, j] = c_ij
+            cls[j, i] = c_ij
+    return cls

@@ -8,6 +8,7 @@ from astropy.io import fits
 import camb
 from cosmology.compat.camb import Cosmology
 import glass
+import glass.ext.camb
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -193,3 +194,62 @@ def test_lensing_end_to_end_grad_vs_fd():
     eps_d = 1e-6
     fd_d = (f_jit(delta0 + eps_d * v, om0) - f_jit(delta0 - eps_d * v, om0)) / (2.0 * eps_d)
     np.testing.assert_allclose(float(jnp.sum(g_delta * v)), float(fd_d), rtol=1e-6, atol=1e-10)
+
+
+def test_camb_matter_shell_cls_total_matter_removes_cdm_and_neutrino_bias():
+    """Verify camb_matter_shell_cls(target='delta_tot') corrects CAMB counts' CDM-only excess."""
+    lmax = 600
+    pars = camb.set_params(
+        H0=67.66,
+        ombh2=0.02242,
+        omch2=0.11933,
+        mnu=0.06,
+        num_massive_neutrinos=1,
+        omk=0.0,
+        ns=0.9665,
+        As=2.105e-9,
+        NonLinear=camb.model.NonLinear_both,
+        halofit_version="mead2020",
+    )
+    bg = camb.get_background(pars)
+    cosmo = Cosmology(bg)
+    zb = glass.distance_grid(cosmo, 0.0, 1.2, num=7)
+    shells = glass.linear_windows(zb)
+
+    # target="delta_cdm" matches glass.ext.camb.matter_cls identically
+    cls_cdm = lensing.camb_matter_shell_cls(pars, lmax, shells, target="delta_cdm", limber=True)
+    cls_glass = glass.ext.camb.matter_cls(pars, lmax, shells, limber=True)
+    for i, j, cl in glass.enumerate_spectra(cls_glass):
+        np.testing.assert_allclose(cls_cdm[i, j], cl[: lmax + 1], rtol=1e-12, atol=1e-15)
+
+    # target="delta_tot" matches Limber delta_tot on an interior shell (removing ~0.92% nu + ~0.2% baryon lag)
+    cls_tot = lensing.camb_matter_shell_cls(pars, lmax, shells, target="delta_tot", limber=True)
+    pk_tot = camb.get_matter_power_interpolator(
+        pars,
+        nonlinear=True,
+        hubble_units=False,
+        k_hunit=False,
+        kmax=20.0,
+        zmax=1.5,
+        var1="delta_tot",
+        var2="delta_tot",
+    )
+    shell_idx = 2
+    w = shells[shell_idx]
+    z_grid = np.linspace(float(w.za[0]), float(w.za[-1]), 300)
+    w_grid = np.interp(z_grid, w.za, w.wa)
+    w_grid /= np.trapezoid(w_grid, z_grid)
+    chi = np.asarray(bg.comoving_radial_distance(z_grid), dtype=np.float64)
+    hz_c = np.asarray(bg.hubble_parameter(z_grid), dtype=np.float64) / 299792.458
+    ells = np.arange(350, lmax + 1, dtype=np.float64)
+    cl_lim_tot = np.array(
+        [
+            np.trapezoid(hz_c * (w_grid**2) / (chi**2) * pk_tot.P(z_grid, (el + 0.5) / chi, grid=False), z_grid)
+            for el in ells
+        ]
+    )
+    ratio_raw = float(np.mean(cls_cdm[shell_idx, shell_idx, 350 : lmax + 1] / cl_lim_tot))
+    ratio_tot = float(np.mean(cls_tot[shell_idx, shell_idx, 350 : lmax + 1] / cl_lim_tot))
+    # Raw CAMB counts sits ~+1.1% above delta_tot; corrected delta_tot agrees within 0.05%
+    assert 1.009 < ratio_raw < 1.013, f"Expected raw counts ~1.011x delta_tot, got {ratio_raw}"
+    assert abs(ratio_tot - 1.0) < 5e-4, f"Expected corrected delta_tot within 0.05%, got {ratio_tot}"
