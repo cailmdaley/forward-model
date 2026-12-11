@@ -1,0 +1,509 @@
+"""Off-grid weak-lensing shear painting onto real galaxy catalogues.
+
+Evaluates convergence and shear spherical harmonic coefficients at exact galaxy
+`(ra, dec)` positions via `sht.synthesis_points` (zero HEALPix pixel window),
+applies an explicit typed spin-2 sign convention (`"IAU"` or `"HEALPix"`),
+rotates intrinsic ellipticity moduli using an explicit JAX PRNG key, and
+composes intrinsic shapes with reduced shear or shear via Seitz-Schneider or
+linear addition.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Literal
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from . import lensing, sht
+
+Spin2Convention = Literal["IAU", "HEALPix"]
+Composition = Literal["seitz_schneider", "linear"]
+
+
+def _spin2_sign(spin2: Spin2Convention) -> float:
+    if not isinstance(spin2, str) or spin2 not in ("IAU", "HEALPix"):
+        raise ValueError(
+            f"spin2 must be 'IAU' or 'HEALPix', got {spin2!r} ({type(spin2).__name__})"
+        )
+    return -1.0 if spin2 == "IAU" else 1.0
+
+
+def _check_composition(composition: Composition) -> None:
+    if not isinstance(composition, str) or composition not in ("seitz_schneider", "linear"):
+        raise ValueError(
+            f"composition must be 'seitz_schneider' or 'linear', got {composition!r}"
+        )
+
+
+@jax.tree_util.register_pytree_node_class
+@dataclass(frozen=True)
+class PaintedCatalog:
+    """Observed shear catalogue painted from spherical harmonic fields.
+
+    All ellipticity and shear components `(e1, e2, e1_noise, e2_noise, g1_true,
+    g2_true)` are expressed in the declared `spin2` convention (`"IAU"` flips
+    the second component relative to `"HEALPix"`).
+    """
+
+    ra: jax.Array
+    dec: jax.Array
+    e1: jax.Array
+    e2: jax.Array
+    weight: jax.Array
+    e1_noise: jax.Array
+    e2_noise: jax.Array
+    g1_true: jax.Array
+    g2_true: jax.Array
+    kappa_true: jax.Array | None
+    tomo_bin: jax.Array | None
+    spin2: Spin2Convention
+    composition: Composition
+    reduced_shear: bool
+
+    def tree_flatten(self):
+        children = (
+            self.ra,
+            self.dec,
+            self.e1,
+            self.e2,
+            self.weight,
+            self.e1_noise,
+            self.e2_noise,
+            self.g1_true,
+            self.g2_true,
+            self.kappa_true,
+            self.tomo_bin,
+        )
+        aux = (self.spin2, self.composition, self.reduced_shear)
+        return children, aux
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        spin2, composition, reduced_shear = aux
+        return cls(*children, spin2=spin2, composition=composition, reduced_shear=reduced_shear)
+
+
+def rotate_ellipticity(
+    e_mod: jax.Array,
+    key: jax.Array | None = None,
+    *,
+    rotation_angle: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Assign each ellipticity modulus `|e|` a uniform spin-2 orientation in `[0, 2*pi)`.
+
+    Provide either an explicit JAX PRNG `key` or explicit `rotation_angle`
+    (in radians, so `e_noise = |e| * exp(i * rotation_angle)`).
+    """
+    e_mod = jnp.asarray(e_mod)
+    if (key is None) == (rotation_angle is None):
+        raise ValueError("Provide exactly one of `key` or `rotation_angle`")
+    if rotation_angle is None:
+        angle = jax.random.uniform(
+            key,
+            shape=e_mod.shape,
+            dtype=e_mod.dtype,
+            minval=0.0,
+            maxval=2.0 * math.pi,
+        )
+    else:
+        angle = jnp.asarray(rotation_angle, dtype=e_mod.dtype)
+        if angle.shape != e_mod.shape:
+            raise ValueError(
+                f"rotation_angle shape {angle.shape} does not match e_mod shape {e_mod.shape}"
+            )
+    return e_mod * jnp.cos(angle), e_mod * jnp.sin(angle)
+
+
+def compose_ellipticity(
+    e1_int: jax.Array,
+    e2_int: jax.Array,
+    g1: jax.Array,
+    g2: jax.Array,
+    *,
+    composition: Composition = "seitz_schneider",
+) -> tuple[jax.Array, jax.Array]:
+    """Compose intrinsic ellipticity `(e1_int, e2_int)` with lensing shear `(g1, g2)`.
+
+    With `composition="seitz_schneider"`, returns
+    `(e_int + g) / (1 + conj(g) * e_int)`.
+    With `composition="linear"`, returns `e_int + g`.
+    """
+    _check_composition(composition)
+    dtype = jnp.result_type(e1_int, e2_int, g1, g2)
+    e1_int = jnp.asarray(e1_int, dtype=dtype)
+    e2_int = jnp.asarray(e2_int, dtype=dtype)
+    g1 = jnp.asarray(g1, dtype=dtype)
+    g2 = jnp.asarray(g2, dtype=dtype)
+    if composition == "linear":
+        return e1_int + g1, e2_int + g2
+    e_c = jax.lax.complex(e1_int, e2_int)
+    g_c = jax.lax.complex(g1, g2)
+    obs = (e_c + g_c) / (1.0 + jnp.conj(g_c) * e_c)
+    return jnp.real(obs), jnp.imag(obs)
+
+
+def _normalize_alms(
+    kappa_alm: jax.Array | None,
+    shear_alm: jax.Array | None,
+    lmax: int | None,
+    reduced_shear: bool,
+) -> tuple[jax.Array | None, jax.Array, int, int]:
+    """Normalize `(kappa_alm, shear_alm)` to `(nbins, nalm)` and `(nbins, 2, nalm)`."""
+    if kappa_alm is None and shear_alm is None:
+        raise ValueError("Provide at least one of `kappa_alm` or `shear_alm`")
+    if reduced_shear and kappa_alm is None:
+        raise ValueError("reduced_shear=True requires `kappa_alm`")
+
+    kap_2d: jax.Array | None = None
+    if kappa_alm is not None:
+        kap = jnp.asarray(kappa_alm)
+        if kap.ndim == 1:
+            kap_2d = kap[None, :]
+        elif kap.ndim == 2:
+            kap_2d = kap
+        else:
+            raise ValueError(f"Expected kappa_alm with 1 or 2 dims, got shape {kap.shape}")
+        if lmax is None:
+            lmax = sht.alm_size_to_lmax(kap_2d.shape[-1])
+
+    if shear_alm is not None:
+        sh = jnp.asarray(shear_alm)
+        if sh.ndim == 2:
+            sh_3d = sh[None, :, :]
+        elif sh.ndim == 3:
+            sh_3d = sh
+        else:
+            raise ValueError(f"Expected shear_alm with 2 or 3 dims, got shape {sh.shape}")
+        if sh_3d.shape[1] != 2:
+            raise ValueError(f"Expected shear_alm spin axis of length 2, got {sh_3d.shape}")
+        if lmax is None:
+            lmax = sht.alm_size_to_lmax(sh_3d.shape[-1])
+        if kap_2d is not None and sh_3d.shape[0] != kap_2d.shape[0]:
+            raise ValueError(
+                f"kappa_alm nbins ({kap_2d.shape[0]}) != shear_alm nbins ({sh_3d.shape[0]})"
+            )
+    else:
+        assert kap_2d is not None and lmax is not None
+        sh_3d = jnp.stack(
+            [lensing.kappa_alm_to_shear_alm(kap_2d[b], lmax=lmax) for b in range(kap_2d.shape[0])],
+            axis=0,
+        )
+
+    assert lmax is not None
+    nbins = sh_3d.shape[0]
+    return kap_2d, sh_3d, nbins, int(lmax)
+
+
+def _eval_bins(
+    kap_2d: jax.Array | None,
+    sh_3d: jax.Array,
+    ra: jax.Array,
+    dec: jax.Array,
+    tomo_bin: jax.Array | np.ndarray | None,
+    nbins: int,
+    lmax: int,
+    epsilon: float | None,
+    nthreads: int,
+) -> tuple[jax.Array | None, jax.Array, jax.Array]:
+    """Evaluate per-bin `(kappa, gamma1_hp, gamma2_hp)` at galaxy positions."""
+    n_pts = ra.shape[0]
+    rdtype = sht._real_dtype(sh_3d.dtype)
+    if nbins == 1 and tomo_bin is None:
+        gamma_hp = sht.synthesis_points(
+            sh_3d[0], ra, dec, lmax=lmax, spin=2, epsilon=epsilon, nthreads=nthreads
+        )
+        kappa = (
+            sht.synthesis_points(
+                kap_2d[0], ra, dec, lmax=lmax, spin=0, epsilon=epsilon, nthreads=nthreads
+            )
+            if kap_2d is not None
+            else None
+        )
+        return kappa, gamma_hp[0], gamma_hp[1]
+
+    if isinstance(tomo_bin, jax.core.Tracer):
+        raise ValueError("tomo_bin must be a concrete array for multi-bin painting")
+    bin_np = np.asarray(tomo_bin, dtype=np.int64)
+    if bin_np.shape != (n_pts,):
+        raise ValueError(f"Expected tomo_bin shape {(n_pts,)}, got {bin_np.shape}")
+    if n_pts > 0 and (int(bin_np.min()) < 0 or int(bin_np.max()) >= nbins):
+        raise ValueError(f"tomo_bin entries must lie in [0, {nbins - 1}]")
+
+    g1 = jnp.zeros(n_pts, dtype=rdtype)
+    g2 = jnp.zeros(n_pts, dtype=rdtype)
+    kappa_out = jnp.zeros(n_pts, dtype=rdtype) if kap_2d is not None else None
+
+    for b in range(nbins):
+        idx = np.flatnonzero(bin_np == b)
+        if idx.size == 0:
+            continue
+        ra_b = ra[idx]
+        dec_b = dec[idx]
+        gamma_b = sht.synthesis_points(
+            sh_3d[b], ra_b, dec_b, lmax=lmax, spin=2, epsilon=epsilon, nthreads=nthreads
+        )
+        g1 = g1.at[idx].set(gamma_b[0])
+        g2 = g2.at[idx].set(gamma_b[1])
+        if kap_2d is not None and kappa_out is not None:
+            kap_b = sht.synthesis_points(
+                kap_2d[b], ra_b, dec_b, lmax=lmax, spin=0, epsilon=epsilon, nthreads=nthreads
+            )
+            kappa_out = kappa_out.at[idx].set(kap_b)
+
+    return kappa_out, g1, g2
+
+
+def _paint_block(
+    ra: jax.Array,
+    dec: jax.Array,
+    e_mod: jax.Array,
+    weight: jax.Array,
+    kap_2d: jax.Array | None,
+    sh_3d: jax.Array,
+    tomo_bin: jax.Array | np.ndarray | None,
+    nbins: int,
+    lmax: int,
+    key: jax.Array | None,
+    rotation_angle: jax.Array | None,
+    reduced_shear: bool,
+    composition: Composition,
+    spin2: Spin2Convention,
+    sign: float,
+    epsilon: float | None,
+    nthreads: int,
+) -> PaintedCatalog:
+    rdtype = sht._real_dtype(sh_3d.dtype)
+    e_mod_j = jnp.asarray(e_mod, dtype=rdtype)
+    weight_j = jnp.asarray(weight, dtype=rdtype)
+    kappa, g1_hp, g2_hp = _eval_bins(
+        kap_2d, sh_3d, ra, dec, tomo_bin, nbins, lmax, epsilon, nthreads
+    )
+    g1 = g1_hp
+    g2 = sign * g2_hp
+    if reduced_shear:
+        assert kappa is not None
+        inv_one_minus_k = 1.0 / (1.0 - kappa)
+        g1 = g1 * inv_one_minus_k
+        g2 = g2 * inv_one_minus_k
+
+    e1_noise, e2_noise = rotate_ellipticity(e_mod_j, key=key, rotation_angle=rotation_angle)
+    e1_obs, e2_obs = compose_ellipticity(
+        e1_noise, e2_noise, g1, g2, composition=composition
+    )
+    tomo_out = None if tomo_bin is None else jnp.asarray(tomo_bin)
+    return PaintedCatalog(
+        ra=ra,
+        dec=dec,
+        e1=e1_obs,
+        e2=e2_obs,
+        weight=weight_j,
+        e1_noise=e1_noise,
+        e2_noise=e2_noise,
+        g1_true=g1,
+        g2_true=g2,
+        kappa_true=kappa,
+        tomo_bin=tomo_out,
+        spin2=spin2,
+        composition=composition,
+        reduced_shear=reduced_shear,
+    )
+
+
+def paint_sources(
+    ra: jax.Array,
+    dec: jax.Array,
+    e_mod: jax.Array,
+    weight: jax.Array | None = None,
+    *,
+    kappa_alm: jax.Array | None = None,
+    shear_alm: jax.Array | None = None,
+    tomo_bin: jax.Array | np.ndarray | None = None,
+    key: jax.Array | None = None,
+    rotation_angle: jax.Array | None = None,
+    reduced_shear: bool = True,
+    composition: Composition = "seitz_schneider",
+    spin2: Spin2Convention = "IAU",
+    lmax: int | None = None,
+    epsilon: float | None = None,
+    nthreads: int = 1,
+    block_size: int | None = None,
+) -> PaintedCatalog:
+    """Paint off-grid lensing shear onto real galaxy positions and ellipticity moduli.
+
+    Pure function with explicit PRNG `key` (or explicit `rotation_angle`) and no
+    hidden RNG. Differentiable with respect to `kappa_alm`, `shear_alm`, and
+    `e_mod` when `block_size is None` (or `block_size >= N`).
+
+    Parameters
+    ----------
+    ra, dec
+        1D ICRS positions in degrees (`float64` recommended).
+    e_mod
+        1D intrinsic ellipticity moduli `|e|` of length `N`.
+    weight
+        Optional 1D galaxy weights of length `N` (defaults to ones).
+    kappa_alm
+        Convergence `alm` of shape `(nalm,)` or `(nbins, nalm)`. If `shear_alm`
+        is omitted, pure-E shear `alm`s are computed via
+        `lensing.kappa_alm_to_shear_alm`.
+    shear_alm
+        Optional spin-2 `[E, B]` `alm` of shape `(2, nalm)` or `(nbins, 2, nalm)`.
+    tomo_bin
+        Optional 1D integer bin index in `0..nbins-1` (required if `nbins > 1`).
+    key
+        Explicit JAX PRNG key for uniform spin-2 rotation of `e_mod`.
+    rotation_angle
+        Explicit spin-2 rotation angles in radians (`[0, 2*pi)`), mutually
+        exclusive with `key`.
+    reduced_shear
+        If `True` (default), compute `g = gamma / (1 - kappa)`; if `False`, use
+        `g = gamma`.
+    composition
+        `"seitz_schneider"` (default) or `"linear"`.
+    spin2
+        Typed spin-2 sign convention: `"IAU"` (default, `e2 = -gamma2_HEALPix`)
+        or `"HEALPix"` (`e2 = +gamma2_HEALPix`).
+    lmax
+        Maximum multipole (inferred from `alm` if omitted).
+    epsilon
+        Accuracy target for `ducc0.sht.synthesis_general` (defaults to `1e-10`
+        for float64 and `1e-5` for float32).
+    nthreads
+        Number of threads passed to `ducc0`.
+    block_size
+        Optional row-chunk size for bounded-memory painting of large catalogues
+        (`10^7`–`1.4e8` galaxies). When active, `key` is folded with the block
+        index via `jax.random.fold_in` and outputs are accumulated in
+        pre-allocated NumPy arrays.
+    """
+    sign = _spin2_sign(spin2)
+    _check_composition(composition)
+    if (key is None) == (rotation_angle is None):
+        raise ValueError("Provide exactly one of `key` or `rotation_angle`")
+
+    kap_2d, sh_3d, nbins, lmax_val = _normalize_alms(kappa_alm, shear_alm, lmax, reduced_shear)
+    if nbins > 1 and tomo_bin is None:
+        raise ValueError("`tomo_bin` is required when painting multiple source bins")
+
+    n_pts = int(np.shape(ra)[0])
+    if np.shape(dec) != (n_pts,) or np.shape(e_mod) != (n_pts,):
+        raise ValueError("ra, dec, and e_mod must be 1D arrays of equal length")
+    if weight is not None and np.shape(weight) != (n_pts,):
+        raise ValueError(f"weight shape {np.shape(weight)} does not match length {n_pts}")
+
+    if block_size is not None and block_size <= 0:
+        raise ValueError(f"block_size must be positive, got {block_size}")
+
+    rdtype = sht._real_dtype(sh_3d.dtype)
+
+    if block_size is None or block_size >= n_pts:
+        pos_dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+        ra_j = jnp.asarray(ra, dtype=pos_dtype)
+        dec_j = jnp.asarray(dec, dtype=pos_dtype)
+        w_j = jnp.ones(n_pts, dtype=rdtype) if weight is None else jnp.asarray(weight, dtype=rdtype)
+        return _paint_block(
+            ra_j,
+            dec_j,
+            jnp.asarray(e_mod, dtype=rdtype),
+            w_j,
+            kap_2d,
+            sh_3d,
+            tomo_bin,
+            nbins,
+            lmax_val,
+            key,
+            rotation_angle,
+            reduced_shear,
+            composition,
+            spin2,
+            sign,
+            epsilon,
+            nthreads,
+        )
+
+    # Chunked streaming path for large catalogues (10^7 - 1.4e8 rows).
+    # For multi-bin catalogues, group indices by tomo_bin first so each bin pays
+    # ceil(N_b / block_size) SHT setups instead of nbins * ceil(N / block_size).
+    np_rdtype = np.dtype(rdtype)
+    e1_out = np.empty(n_pts, dtype=np_rdtype)
+    e2_out = np.empty(n_pts, dtype=np_rdtype)
+    e1_noise_out = np.empty(n_pts, dtype=np_rdtype)
+    e2_noise_out = np.empty(n_pts, dtype=np_rdtype)
+    g1_out = np.empty(n_pts, dtype=np_rdtype)
+    g2_out = np.empty(n_pts, dtype=np_rdtype)
+    kap_out = np.empty(n_pts, dtype=np_rdtype) if kap_2d is not None else None
+    w_arr = np.ones(n_pts, dtype=np_rdtype) if weight is None else np.asarray(weight, dtype=np_rdtype)
+
+    pos_dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+    if tomo_bin is None:
+        bin_slices: list[tuple[int, slice | np.ndarray]] = [
+            (0, slice(lo, min(lo + block_size, n_pts))) for lo in range(0, n_pts, block_size)
+        ]
+    else:
+        if isinstance(tomo_bin, jax.core.Tracer):
+            raise ValueError("tomo_bin must be a concrete array for multi-bin painting")
+        bin_np = np.asarray(tomo_bin, dtype=np.int64)
+        if bin_np.shape != (n_pts,):
+            raise ValueError(f"Expected tomo_bin shape {(n_pts,)}, got {bin_np.shape}")
+        if n_pts > 0 and (int(bin_np.min()) < 0 or int(bin_np.max()) >= nbins):
+            raise ValueError(f"tomo_bin entries must lie in [0, {nbins - 1}]")
+        bin_slices = []
+        for b in range(nbins):
+            idx_b = np.flatnonzero(bin_np == b)
+            for lo in range(0, idx_b.size, block_size):
+                bin_slices.append((b, idx_b[lo : lo + block_size]))
+
+    for block_idx, (b, sel) in enumerate(bin_slices):
+        key_blk = None if key is None else jax.random.fold_in(key, block_idx)
+        ang_blk = None if rotation_angle is None else rotation_angle[sel]
+        kap_b = None if kap_2d is None else kap_2d[b : b + 1]
+        sh_b = sh_3d[b : b + 1]
+        blk = _paint_block(
+            jnp.asarray(ra[sel], dtype=pos_dtype),
+            jnp.asarray(dec[sel], dtype=pos_dtype),
+            jnp.asarray(e_mod[sel], dtype=rdtype),
+            jnp.asarray(w_arr[sel], dtype=rdtype),
+            kap_b,
+            sh_b,
+            None,
+            1,
+            lmax_val,
+            key_blk,
+            ang_blk,
+            reduced_shear,
+            composition,
+            spin2,
+            sign,
+            epsilon,
+            nthreads,
+        )
+        e1_out[sel] = np.asarray(blk.e1)
+        e2_out[sel] = np.asarray(blk.e2)
+        e1_noise_out[sel] = np.asarray(blk.e1_noise)
+        e2_noise_out[sel] = np.asarray(blk.e2_noise)
+        g1_out[sel] = np.asarray(blk.g1_true)
+        g2_out[sel] = np.asarray(blk.g2_true)
+        if kap_out is not None and blk.kappa_true is not None:
+            kap_out[sel] = np.asarray(blk.kappa_true)
+        del blk
+
+    return PaintedCatalog(
+        ra=ra,
+        dec=dec,
+        e1=e1_out,
+        e2=e2_out,
+        weight=w_arr,
+        e1_noise=e1_noise_out,
+        e2_noise=e2_noise_out,
+        g1_true=g1_out,
+        g2_true=g2_out,
+        kappa_true=kap_out,
+        tomo_bin=tomo_bin,
+        spin2=spin2,
+        composition=composition,
+        reduced_shear=reduced_shear,
+    )

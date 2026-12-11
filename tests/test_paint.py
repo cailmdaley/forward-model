@@ -1,0 +1,353 @@
+"""Tests for off-grid ducc0 SHTs (`sht.synthesis_points`) and shear painting (`catalog.paint_sources`)."""
+
+from __future__ import annotations
+
+import ducc0
+import glass
+import healpy as hp
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from fwdmodel import catalog, lensing, sht
+
+jax.config.update("jax_enable_x64", True)
+
+
+def _random_alm(rng: np.random.Generator, lmax: int, spin: int = 0) -> np.ndarray:
+    size = sht.nalm(lmax)
+    ncomp = 1 if spin == 0 else 2
+    re = rng.standard_normal((ncomp, size))
+    im = rng.standard_normal((ncomp, size))
+    im[:, : lmax + 1] = 0.0
+    ell, _ = sht.alm_ell_m(lmax)
+    alm = (re + 1j * im) / (ell[None, :] + 4.0) ** 1.5
+    if spin == 2:
+        alm[:, ell < 2] = 0.0
+    else:
+        alm[:, 0] = 0.0
+    return alm[0] if spin == 0 else alm
+
+
+def _random_sky_positions(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray]:
+    ra = rng.uniform(0.0, 360.0, size=n)
+    dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=n)))
+    return ra, dec
+
+
+@pytest.mark.parametrize("spin", [0, 2])
+@pytest.mark.parametrize("epsilon,tol", [(1e-10, 1e-9), (1e-12, 1e-11)])
+def test_synthesis_points_matches_healpy_at_pixel_centers(spin: int, epsilon: float, tol: float):
+    """Validation (1): off-grid synthesis at HEALPix pixel centres matches healpy/sht.alm2map."""
+    nside, lmax = 32, 64
+    npix = sht.nside2npix(nside)
+    rng = np.random.default_rng(1000 + spin * 10 + (1 if epsilon < 1e-11 else 0))
+    alm = _random_alm(rng, lmax, spin=spin)
+    ra, dec = hp.pix2ang(nside, np.arange(npix), lonlat=True)
+
+    vals = np.asarray(
+        jax.jit(lambda a, r, d: sht.synthesis_points(a, r, d, lmax=lmax, spin=spin, epsilon=epsilon))(
+            jnp.asarray(alm), jnp.asarray(ra), jnp.asarray(dec)
+        )
+    )
+    if spin == 0:
+        ref_hp = hp.alm2map(alm, nside, lmax=lmax, pol=False)
+    else:
+        ref_hp = np.stack(hp.alm2map_spin([alm[0], alm[1]], nside, 2, lmax))
+    ref_sht = np.asarray(sht.alm2map(jnp.asarray(alm), nside, lmax=lmax, spin=spin))
+
+    scale = float(np.max(np.abs(ref_hp)))
+    np.testing.assert_allclose(vals, ref_hp, rtol=tol, atol=tol * scale)
+    np.testing.assert_allclose(vals, ref_sht, rtol=tol, atol=tol * scale)
+
+
+@pytest.mark.parametrize("reduced_shear,composition", [(True, "seitz_schneider"), (False, "linear")])
+def test_paint_sources_matches_glass_galaxy_shear_at_pixel_centers(
+    reduced_shear: bool, composition: str
+):
+    """Validation (1): paint_sources at HEALPix pixel centres matches glass.galaxy_shear."""
+    nside, lmax = 16, 32
+    npix = sht.nside2npix(nside)
+    rng = np.random.default_rng(1100 + int(reduced_shear))
+    kappa_alm = _random_alm(rng, lmax, spin=0) * 0.05
+    shear_alm = np.asarray(lensing.kappa_alm_to_shear_alm(jnp.asarray(kappa_alm), lmax=lmax))
+
+    kappa_map = hp.alm2map(kappa_alm, nside, lmax=lmax, pol=False)
+    g1_map, g2_map = hp.alm2map_spin([shear_alm[0], shear_alm[1]], nside, 2, lmax)
+    ra, dec = hp.pix2ang(nside, np.arange(npix), lonlat=True)
+
+    e_mod = rng.uniform(0.0, 0.5, size=npix)
+    angles = rng.uniform(0.0, 2.0 * np.pi, size=npix)
+    eps_int = e_mod * np.exp(1j * angles)
+
+    obs_glass = glass.galaxy_shear(
+        ra, dec, eps_int, kappa_map, g1_map, g2_map, reduced_shear=reduced_shear
+    )
+    painted = catalog.paint_sources(
+        jnp.asarray(ra),
+        jnp.asarray(dec),
+        jnp.asarray(e_mod),
+        kappa_alm=jnp.asarray(kappa_alm),
+        rotation_angle=jnp.asarray(angles),
+        reduced_shear=reduced_shear,
+        composition=composition,
+        spin2="HEALPix",
+        epsilon=1e-12,
+    )
+    np.testing.assert_allclose(np.asarray(painted.e1), obs_glass.real, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(np.asarray(painted.e2), obs_glass.imag, rtol=1e-11, atol=1e-11)
+
+
+@pytest.mark.parametrize("spin2,pol_factor", [("IAU", -1), ("HEALPix", 1)])
+@pytest.mark.parametrize("reduced_shear,shear_mode", [(False, "gamma"), (True, "reduced")])
+def test_paint_sources_matches_sp_validation_value_for_value(
+    spin2: str, pol_factor: int, reduced_shear: bool, shear_mode: str
+):
+    """Validation (2): exact value-for-value match against sp_validation/mocks/painted.py (PR #543)."""
+    lmax = 64
+    n_pts = 500
+    rng = np.random.default_rng(2000 + (0 if pol_factor == -1 else 10) + int(reduced_shear))
+    kappa_alm = _random_alm(rng, lmax, spin=0) * 0.05
+    ra, dec = _random_sky_positions(rng, n_pts)
+    e1_in = rng.normal(0.0, 0.25, size=n_pts)
+    e2_in = rng.normal(0.0, 0.25, size=n_pts)
+    weight = rng.uniform(0.5, 2.0, size=n_pts)
+
+    # Exact sp_validation/mocks/painted.py (PR #543) reference equations:
+    # shear_alm + evaluate_alm + paint_shear
+    ell = np.arange(lmax + 1, dtype=float)
+    factor = np.zeros_like(ell)
+    factor[2:] = -np.sqrt((ell[2:] + 2) * (ell[2:] - 1) / (ell[2:] * (ell[2:] + 1)))
+    e_alm_ref = hp.almxfl(kappa_alm, factor)
+    loc = np.column_stack([np.radians(90.0 - dec), np.radians(np.mod(ra, 360.0))])
+    kap_ref = ducc0.sht.experimental.synthesis_general(
+        alm=np.ascontiguousarray(kappa_alm[None, :], dtype=complex),
+        spin=0,
+        lmax=lmax,
+        loc=loc,
+        epsilon=1e-10,
+        nthreads=1,
+    )[0]
+    gam_ref = ducc0.sht.experimental.synthesis_general(
+        alm=np.ascontiguousarray(np.stack([e_alm_ref, np.zeros_like(e_alm_ref)]), dtype=complex),
+        spin=2,
+        lmax=lmax,
+        loc=loc,
+        epsilon=1e-10,
+        nthreads=1,
+    )
+    g_ref = gam_ref[0] + 1j * pol_factor * gam_ref[1]
+    if shear_mode == "reduced":
+        g_ref = g_ref / (1.0 - kap_ref)
+    theta_rot = rng.uniform(0.0, np.pi, size=n_pts)
+    noise_ref = np.hypot(e1_in, e2_in) * np.exp(2j * theta_rot)
+    mock_ref = (g_ref + noise_ref) / (1.0 + np.conj(g_ref) * noise_ref)
+
+    painted = catalog.paint_sources(
+        jnp.asarray(ra),
+        jnp.asarray(dec),
+        jnp.asarray(np.hypot(e1_in, e2_in)),
+        jnp.asarray(weight),
+        kappa_alm=jnp.asarray(kappa_alm),
+        rotation_angle=jnp.asarray(2.0 * theta_rot),
+        reduced_shear=reduced_shear,
+        composition="seitz_schneider",
+        spin2=spin2,
+        epsilon=1e-10,
+    )
+
+    np.testing.assert_allclose(np.asarray(painted.kappa_true), kap_ref, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(painted.g1_true), g_ref.real, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(painted.g2_true), g_ref.imag, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(painted.e1_noise), noise_ref.real, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(painted.e2_noise), noise_ref.imag, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(painted.e1), mock_ref.real, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(painted.e2), mock_ref.imag, rtol=1e-14, atol=1e-14)
+    np.testing.assert_array_equal(np.asarray(painted.weight), weight)
+
+
+@pytest.mark.parametrize("spin", [0, 2])
+@pytest.mark.parametrize("epsilon", [1e-10, 1e-5])
+def test_synthesis_points_adjoint_dot_product(spin: int, epsilon: float):
+    """Validation (3): exact discrete adjoint identity <S a, v>_pts == <a, S^T v>_alm."""
+    lmax = 48
+    n_pts = 300
+    rng = np.random.default_rng(3000 + spin * 10 + (0 if epsilon < 1e-7 else 1))
+    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
+    ra, dec = _random_sky_positions(rng, n_pts)
+    ra_j, dec_j = jnp.asarray(ra), jnp.asarray(dec)
+    v_shape = (n_pts,) if spin == 0 else (2, n_pts)
+    v = jnp.asarray(rng.standard_normal(v_shape))
+
+    fwd = sht.synthesis_points(alm, ra_j, dec_j, lmax=lmax, spin=spin, epsilon=epsilon)
+    adj = sht.adjoint_synthesis_points(v, ra_j, dec_j, lmax=lmax, spin=spin, epsilon=epsilon)
+    lhs = float(jnp.sum(fwd * v))
+    rhs = float(sht.alm_inner_product(alm, adj, lmax=lmax))
+    np.testing.assert_allclose(lhs, rhs, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("composition", ["seitz_schneider", "linear"])
+@pytest.mark.parametrize("reduced_shear", [True, False])
+@pytest.mark.parametrize("spin2", ["IAU", "HEALPix"])
+def test_paint_sources_grad_and_jvp_vs_finite_differences(
+    composition: str, reduced_shear: bool, spin2: str
+):
+    """Validation (3): JVP, VJP/grad, and central finite differences of loss on painted ellipticities."""
+    lmax = 16
+    nbins = 2
+    n_pts = 120
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    rng = np.random.default_rng(
+        4000 + (0 if composition == "seitz_schneider" else 10) + int(reduced_shear) * 2 + (0 if spin2 == "IAU" else 1)
+    )
+    x0 = jnp.asarray(0.02 * rng.standard_normal((nbins, n_real)))
+    ra, dec = _random_sky_positions(rng, n_pts)
+    ra_j, dec_j = jnp.asarray(ra), jnp.asarray(dec)
+    e_mod = jnp.asarray(rng.uniform(0.05, 0.45, size=n_pts))
+    weight = jnp.asarray(rng.uniform(0.5, 2.0, size=n_pts))
+    tomo_bin = rng.integers(0, nbins, size=n_pts)
+    key = jax.random.PRNGKey(123)
+    target_e1 = jnp.asarray(rng.normal(0.0, 0.2, size=n_pts))
+    target_e2 = jnp.asarray(rng.normal(0.0, 0.2, size=n_pts))
+
+    def loss(real_kappa_alms):
+        kappa_alm = sht.real_to_complex_alm(real_kappa_alms, lmax)
+        cat = catalog.paint_sources(
+            ra_j,
+            dec_j,
+            e_mod,
+            weight,
+            kappa_alm=kappa_alm,
+            tomo_bin=tomo_bin,
+            key=key,
+            reduced_shear=reduced_shear,
+            composition=composition,
+            spin2=spin2,
+            lmax=lmax,
+        )
+        return 0.5 * jnp.sum(cat.weight * ((cat.e1 - target_e1) ** 2 + (cat.e2 - target_e2) ** 2))
+
+    loss_jit = jax.jit(loss)
+    grad_jit = jax.jit(jax.grad(loss))
+    g = grad_jit(x0)
+
+    eps = 1e-6
+    for _ in range(4):
+        v = jnp.asarray(rng.standard_normal(x0.shape))
+        v = v / jnp.linalg.norm(v)
+        _, jvp_val = jax.jvp(loss_jit, (x0,), (v,))
+        grad_dir = jnp.sum(g * v)
+        fd_val = (loss_jit(x0 + eps * v) - loss_jit(x0 - eps * v)) / (2.0 * eps)
+        np.testing.assert_allclose(float(jvp_val), float(grad_dir), rtol=1e-11, atol=1e-11)
+        np.testing.assert_allclose(float(grad_dir), float(fd_val), rtol=1e-7, atol=1e-10)
+
+
+def test_synthesis_points_vmap_float32_and_edge_cases():
+    """Verify vmap, float32 precision, exact poles, wrapping RA, and empty inputs."""
+    lmax = 16
+    rng = np.random.default_rng(5000)
+
+    # vmap over batch of 3 spin-0 alms
+    batch_alm = jnp.stack([jnp.asarray(_random_alm(rng, lmax, spin=0)) for _ in range(3)], axis=0)
+    ra = jnp.asarray([0.0, 360.0, -30.0, 123.45, 210.0])
+    dec = jnp.asarray([90.0, -90.0, 0.0, 45.0, -45.0])
+    batched = jax.vmap(lambda a: sht.synthesis_points(a, ra, dec, lmax=lmax, spin=0))(batch_alm)
+    assert batched.shape == (3, 5)
+    for b in range(3):
+        single = sht.synthesis_points(batch_alm[b], ra, dec, lmax=lmax, spin=0)
+        np.testing.assert_allclose(np.asarray(batched[b]), np.asarray(single), rtol=1e-14, atol=1e-14)
+
+    # float32 / complex64 path
+    alm32 = jnp.asarray(_random_alm(rng, lmax, spin=2), dtype=jnp.complex64)
+    vals32 = sht.synthesis_points(alm32, ra, dec, lmax=lmax, spin=2)
+    vals64 = sht.synthesis_points(alm32.astype(jnp.complex128), ra, dec, lmax=lmax, spin=2)
+    assert vals32.dtype == jnp.float32
+    np.testing.assert_allclose(np.asarray(vals32), np.asarray(vals64), rtol=1e-4, atol=1e-5)
+
+    # Empty catalogue
+    empty = jnp.zeros((0,), dtype=jnp.float64)
+    out0 = sht.synthesis_points(batch_alm[0], empty, empty, lmax=lmax, spin=0)
+    out2 = sht.synthesis_points(alm32, empty, empty, lmax=lmax, spin=2)
+    adj2 = sht.adjoint_synthesis_points(out2, empty, empty, lmax=lmax, spin=2)
+    assert out0.shape == (0,)
+    assert out2.shape == (2, 0)
+    assert adj2.shape == (2, sht.nalm(lmax))
+    assert float(jnp.max(jnp.abs(adj2))) == 0.0
+
+
+def test_paint_sources_chunking_and_validation_errors():
+    """Verify chunked streaming matches single-shot painting and invalid arguments raise clearly."""
+    lmax = 24
+    n_pts = 250
+    rng = np.random.default_rng(6000)
+    kappa_alm = jnp.asarray(np.stack([_random_alm(rng, lmax, spin=0) * 0.05 for _ in range(3)]))
+    ra, dec = _random_sky_positions(rng, n_pts)
+    e_mod = rng.uniform(0.0, 0.5, size=n_pts)
+    weight = rng.uniform(0.5, 2.0, size=n_pts)
+    tomo_bin = rng.integers(0, 3, size=n_pts)
+    angles = rng.uniform(0.0, 2.0 * np.pi, size=n_pts)
+
+    full = catalog.paint_sources(
+        jnp.asarray(ra),
+        jnp.asarray(dec),
+        jnp.asarray(e_mod),
+        jnp.asarray(weight),
+        kappa_alm=kappa_alm,
+        tomo_bin=tomo_bin,
+        rotation_angle=jnp.asarray(angles),
+        spin2="IAU",
+    )
+    chunked = catalog.paint_sources(
+        ra,
+        dec,
+        e_mod,
+        weight,
+        kappa_alm=kappa_alm,
+        tomo_bin=tomo_bin,
+        rotation_angle=angles,
+        spin2="IAU",
+        block_size=73,
+    )
+    np.testing.assert_allclose(np.asarray(chunked.e1), np.asarray(full.e1), rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(chunked.e2), np.asarray(full.e2), rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(
+        np.asarray(chunked.kappa_true), np.asarray(full.kappa_true), rtol=1e-9, atol=1e-9
+    )
+
+    # Chunking with explicit key preserves |e_noise| == e_mod and is deterministic
+    key = jax.random.PRNGKey(99)
+    c1 = catalog.paint_sources(
+        ra, dec, e_mod, weight, kappa_alm=kappa_alm, tomo_bin=tomo_bin, key=key, block_size=73
+    )
+    c2 = catalog.paint_sources(
+        ra, dec, e_mod, weight, kappa_alm=kappa_alm, tomo_bin=tomo_bin, key=key, block_size=73
+    )
+    np.testing.assert_array_equal(np.asarray(c1.e1), np.asarray(c2.e1))
+    np.testing.assert_allclose(
+        np.hypot(np.asarray(c1.e1_noise), np.asarray(c1.e2_noise)), e_mod, rtol=1e-14, atol=1e-14
+    )
+
+    # Typed spin2 must reject ints and booleans
+    for bad_spin2 in (-1, 1, True, False, "iau", "COSMO"):
+        with pytest.raises(ValueError, match="spin2"):
+            catalog.paint_sources(
+                ra, dec, e_mod, kappa_alm=kappa_alm[0], key=key, spin2=bad_spin2  # type: ignore[arg-type]
+            )
+
+    # Missing kappa_alm with reduced_shear=True
+    shear_alm = lensing.kappa_alm_to_shear_alm(kappa_alm[0], lmax=lmax)
+    with pytest.raises(ValueError, match="kappa_alm"):
+        catalog.paint_sources(ra, dec, e_mod, shear_alm=shear_alm, key=key, reduced_shear=True)
+
+    # shear_alm-only with reduced_shear=False works and leaves kappa_true=None
+    only_shear = catalog.paint_sources(
+        jnp.asarray(ra),
+        jnp.asarray(dec),
+        jnp.asarray(e_mod),
+        shear_alm=shear_alm,
+        key=key,
+        reduced_shear=False,
+    )
+    assert only_shear.kappa_true is None
+    assert only_shear.e1.shape == (n_pts,)
