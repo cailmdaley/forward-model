@@ -1,5 +1,16 @@
 """Differentiable JAX spherical lightcone forward model."""
 
-from . import catalog, condition, lensing, lognormal, sht
+from . import catalog, cmb, condition, lensing, lognormal, sht
+from .cmb import observe_cmb
+from .lensing import born_lensing
 
-__all__ = ["catalog", "condition", "lensing", "lognormal", "sht"]
+__all__ = [
+    "born_lensing",
+    "catalog",
+    "cmb",
+    "condition",
+    "lensing",
+    "lognormal",
+    "observe_cmb",
+    "sht",
+]
