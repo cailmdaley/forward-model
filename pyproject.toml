@@ -17,8 +17,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "camb",
-    "cosmology",
+    "cosmology-api",
+    "cosmology-compat-camb",
     "glass",
+    "glass-ext-camb",
     "healpy",
     "matplotlib",
     "pytest",

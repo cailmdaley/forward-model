@@ -1,5 +1,5 @@
 """Differentiable JAX spherical lightcone forward model."""
 
-from . import lognormal, sht
+from . import lensing, lognormal, sht
 
-__all__ = ["lognormal", "sht"]
+__all__ = ["lensing", "lognormal", "sht"]

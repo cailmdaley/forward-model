@@ -1,0 +1,195 @@
+"""Tests for Born multi-plane convergence and spherical kappa -> shear transforms."""
+
+from __future__ import annotations
+
+import os
+
+from astropy.io import fits
+import camb
+from cosmology.compat.camb import Cosmology
+import glass
+import healpy as hp
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from fwdmodel import lensing, sht
+
+jax.config.update("jax_enable_x64", True)
+
+
+def _camb_cosmo_and_shells(n_shells: int = 5):
+    pars = camb.set_params(
+        H0=67.4, ombh2=0.0224, omch2=0.120, mnu=0.06, omk=0.0, ns=0.965, As=2.1e-9
+    )
+    cosmo = Cosmology(camb.get_background(pars))
+    zb = glass.distance_grid(cosmo, 0.0, 1.5, num=n_shells + 1)
+    shells = glass.linear_windows(zb)
+    z_eff = np.array([w.zeff for w in shells], dtype=np.float64)
+    w_lens = np.array(
+        [float(lensing.shell_lensing_weight(w.za, w.wa, w.zeff)) for w in shells],
+        dtype=np.float64,
+    )
+    chi = np.array(
+        [cosmo.transverse_comoving_distance(z) / cosmo.hubble_distance for z in z_eff],
+        dtype=np.float64,
+    )
+    h_over_h0 = np.array([cosmo.H_over_H0(z) for z in z_eff], dtype=np.float64)
+    return cosmo, shells, z_eff, w_lens, chi, h_over_h0
+
+
+def test_born_convergence_and_matrix_match_glass():
+    cosmo, shells, z_eff, w_lens, chi, h_over_h0 = _camb_cosmo_and_shells(n_shells=6)
+    rng = np.random.default_rng(42)
+    npix = sht.nside2npix(16)
+    delta = rng.standard_normal((len(shells), npix))
+
+    # GLASS MultiPlaneConvergence
+    mpc = glass.MultiPlaneConvergence(cosmo)
+    kappas_glass = []
+    for d, w in zip(delta, shells, strict=True):
+        mpc.add_window(d.copy(), w)
+        kappas_glass.append(mpc.kappa.copy())
+    kappas_glass = np.stack(kappas_glass, axis=0)
+
+    # fwdmodel born_convergence
+    kappas_ours = np.asarray(
+        jax.jit(lensing.born_convergence)(
+            jnp.asarray(delta),
+            jnp.asarray(z_eff),
+            jnp.asarray(w_lens),
+            jnp.asarray(chi),
+            jnp.asarray(h_over_h0),
+            cosmo.Omega_m0,
+        )
+    )
+    # Matches to ~1e-12 (CAMB's angular_diameter_distance2 spline vs flat chi(z2) - chi(z1))
+    np.testing.assert_allclose(kappas_ours, kappas_glass, rtol=1e-11, atol=1e-11)
+
+    # Matrix form matches glass.multi_plane_matrix and recurrence
+    wmat_glass = np.asarray(glass.multi_plane_matrix(shells, cosmo))
+    wmat_ours = np.asarray(
+        lensing.born_weights_matrix(
+            jnp.asarray(z_eff),
+            jnp.asarray(w_lens),
+            jnp.asarray(chi),
+            jnp.asarray(h_over_h0),
+            cosmo.Omega_m0,
+        )
+    )
+    np.testing.assert_allclose(wmat_ours, wmat_glass, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(wmat_ours @ delta, kappas_ours, rtol=1e-13, atol=1e-14)
+
+
+def test_flat_lcdm_background_matches_camb():
+    pars = camb.set_params(H0=70.0, ombh2=0.0245, omch2=0.1225, mnu=0.0, omk=0.0)
+    # Remove radiation by comparing at low-z or checking agreement within radiation contribution
+    cosmo = Cosmology(camb.get_background(pars))
+    z = np.array([0.1, 0.5, 1.0, 2.0])
+    chi_ours, e_ours = lensing.flat_lcdm_background(jnp.asarray(z), cosmo.Omega_m0)
+    chi_camb = np.array([cosmo.transverse_comoving_distance(zi) / cosmo.hubble_distance for zi in z])
+    e_camb = np.array([cosmo.H_over_H0(zi) for zi in z])
+    # Flat LCDM without radiation agrees with CAMB (which includes photons/neutrinos) to ~1e-4 at z<=2
+    np.testing.assert_allclose(np.asarray(chi_ours), chi_camb, rtol=5e-4)
+    np.testing.assert_allclose(np.asarray(e_ours), e_camb, rtol=5e-4)
+
+
+@pytest.mark.parametrize("discretized", [False, True])
+def test_kappa_to_shear_matches_glass(discretized: bool):
+    """Compare kappa_to_shear against glass.from_convergence on a bandlimited map."""
+    nside = 32
+    lmax = 2 * nside
+    rng = np.random.default_rng(7)
+    nalm = sht.nalm(lmax)
+    alm = rng.standard_normal(nalm) + 1j * rng.standard_normal(nalm)
+    alm[: lmax + 1] = alm[: lmax + 1].real
+    ell, _ = sht.alm_ell_m(lmax)
+    # Realistic smooth power spectrum so map is smooth
+    alm = alm / (ell + 5.0) ** 1.5
+    alm[0] = 0.0
+    kappa = hp.alm2map(alm, nside, lmax=lmax, pol=False)
+
+    (gamma_glass,) = glass.from_convergence(
+        kappa, lmax=lmax, shear=True, discretized=discretized
+    )
+    g1_glass, g2_glass = gamma_glass.real, gamma_glass.imag
+
+    pw_ratio = None
+    if discretized:
+        pw0, pw2 = hp.pixwin(nside, lmax=lmax, pol=True, datapath=os.environ.get("HEALPY_DATAPATH"))
+        pw_ratio = jnp.asarray(pw2 / pw0)
+
+    # Exact match against GLASS when using the same single-pass HEALPix pixel weights
+    # (healpy ignores iter > 0 when use_pixel_weights=True, running a single pass).
+    dp = os.environ["HEALPY_DATAPATH"]
+    with fits.open(os.path.join(dp, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")) as hdul:
+        pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
+    w_pix = jnp.asarray(sht.expand_pixel_weights(nside, pw_comp))
+    gamma_matched = np.asarray(
+        jax.jit(
+            lambda k: lensing.kappa_to_shear(
+                k, lmax=lmax, niter=0, weights=w_pix, pixwin_ratio=pw_ratio
+            )
+        )(jnp.asarray(kappa))
+    )
+    np.testing.assert_allclose(gamma_matched[0], g1_glass, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(gamma_matched[1], g2_glass, rtol=1e-12, atol=1e-13)
+
+    # Uniform-weight niter=3 map->shear recovers exact ground-truth shear of the bandlimited map
+    # much more accurately than single-pass pixel weights at lmax = 2 * nside.
+    gamma_true = np.asarray(
+        sht.alm2map(
+            lensing.kappa_alm_to_shear_alm(jnp.asarray(alm), lmax=lmax, pixwin_ratio=pw_ratio),
+            nside,
+            lmax=lmax,
+            spin=2,
+        )
+    )
+    gamma_ours = np.asarray(
+        jax.jit(
+            lambda k: lensing.kappa_to_shear(
+                k, lmax=lmax, niter=3, pixwin_ratio=pw_ratio
+            )
+        )(jnp.asarray(kappa))
+    )
+    rms_true = np.sqrt(np.mean(gamma_true**2))
+    rel_err_ours = np.sqrt(np.mean((gamma_ours - gamma_true) ** 2)) / rms_true
+    assert rel_err_ours < 1e-5, f"Expected <1e-5 RMS error vs exact truth, got {rel_err_ours}"
+
+
+def test_lensing_end_to_end_grad_vs_fd():
+    """Verify gradients through Born convergence -> kappa_to_shear -> masked bandpower."""
+    nside, lmax, n_shells = 16, 24, 4
+    npix = sht.nside2npix(nside)
+    rng = np.random.default_rng(99)
+    delta0 = jnp.asarray(0.1 * rng.standard_normal((n_shells, npix)))
+    z_eff = jnp.asarray([0.2, 0.5, 0.8, 1.2])
+    w_lens = jnp.asarray([0.3, 0.3, 0.35, 0.4])
+    om0 = jnp.asarray(0.31)
+    # Southern-cap sky mask
+    mask = jnp.asarray((np.arange(npix) < npix // 2).astype(np.float64))
+    ell = np.arange(lmax + 1)
+    band = jnp.asarray(((ell >= 6) & (ell <= 18)).astype(np.float64))
+
+    def bandpower(delta, omega_m0):
+        chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, omega_m0)
+        kappas = lensing.born_convergence(delta, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        gamma = lensing.kappa_to_shear(kappas[-1], lmax=lmax, niter=3)
+        masked_gamma = gamma * mask[None, :]
+        g_alm = sht.map2alm(masked_gamma, lmax, spin=2, niter=3)
+        cl_ee = sht.alm2cl(g_alm[0], lmax=lmax)
+        return jnp.sum(band * cl_ee) / jnp.sum(band)
+
+    f_jit = jax.jit(bandpower)
+    g_delta, g_om = jax.jit(jax.grad(bandpower, argnums=(0, 1)))(delta0, om0)
+
+    eps_om = 1e-6
+    fd_om = (f_jit(delta0, om0 + eps_om) - f_jit(delta0, om0 - eps_om)) / (2.0 * eps_om)
+    np.testing.assert_allclose(float(g_om), float(fd_om), rtol=1e-6, atol=1e-10)
+
+    v = jnp.asarray(rng.standard_normal(delta0.shape))
+    v = v / jnp.linalg.norm(v)
+    eps_d = 1e-6
+    fd_d = (f_jit(delta0 + eps_d * v, om0) - f_jit(delta0 - eps_d * v, om0)) / (2.0 * eps_d)
+    np.testing.assert_allclose(float(jnp.sum(g_delta * v)), float(fd_d), rtol=1e-6, atol=1e-10)

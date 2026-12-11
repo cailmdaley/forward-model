@@ -1,9 +1,11 @@
 .venv/
+.healpy_data/
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
 logs/
+results/*.npz
 *.out
 *.err
 build/

@@ -29,10 +29,58 @@ from __future__ import annotations
 from functools import lru_cache
 import math
 
+import ducc0
 import jax
 import jax.numpy as jnp
 from jaxbind.contrib.jaxducc0 import get_healpix_sht
 import numpy as np
+
+
+def expand_ring_weights(nside: int, ring_weights: np.ndarray) -> np.ndarray:
+    """Expand HEALPix `2 * nside` northern ring weights into full `(npix,)` quadrature weights."""
+    ring_weights = np.asarray(ring_weights, dtype=np.float64).ravel()
+    if ring_weights.shape[0] != 2 * nside:
+        raise ValueError(f"Expected {2 * nside} ring weights, got {ring_weights.shape[0]}")
+    npix = nside2npix(nside)
+    om = 4.0 * math.pi / npix
+    hpx = ducc0.healpix.Healpix_Base(nside, "RING").sht_info()
+    nrings = len(hpx["ringstart"])
+    out = np.empty(npix, dtype=np.float64)
+    for r in range(nrings):
+        idx = min(r, nrings - 1 - r)
+        s, nphi = int(hpx["ringstart"][r]), int(hpx["nphi"][r])
+        out[s : s + nphi] = om * (1.0 + ring_weights[idx])
+    return out
+
+
+def expand_pixel_weights(nside: int, compressed_weights: np.ndarray) -> np.ndarray:
+    """Expand HEALPix 1/8th-octant compressed pixel weights into full `(npix,)` quadrature weights."""
+    pw_comp = np.asarray(compressed_weights, dtype=np.float64).ravel()
+    npix = nside2npix(nside)
+    om = 4.0 * math.pi / npix
+    hpx = ducc0.healpix.Healpix_Base(nside, "RING").sht_info()
+    nrings = len(hpx["ringstart"])
+    out = np.empty(npix, dtype=np.float64)
+    pos = 0
+    for r in range(2 * nside):
+        nphi = int(hpx["nphi"][r])
+        shifted = float(hpx["phi0"][r]) > 1e-12
+        q = nphi // 4
+        n_u = (q + 1) // 2 if shifted else (q // 2 + 1)
+        vals = pw_comp[pos : pos + n_u]
+        pos += n_u
+        k = np.arange(q)
+        idx = np.minimum(k, (q - 1 - k) if shifted else (q - k))
+        ring_vals = np.tile(vals[idx], 4)
+        s_n = int(hpx["ringstart"][r])
+        out[s_n : s_n + nphi] = om * (1.0 + ring_vals)
+        r_s = nrings - 1 - r
+        if r_s != r:
+            s_s = int(hpx["ringstart"][r_s])
+            out[s_s : s_s + nphi] = om * (1.0 + ring_vals)
+    if pos != pw_comp.shape[0]:
+        raise ValueError(f"Compressed weight length {pw_comp.shape[0]} != expected {pos}")
+    return out
 
 
 def nalm(lmax: int, mmax: int | None = None) -> int:
