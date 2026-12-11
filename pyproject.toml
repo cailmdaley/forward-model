@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fwdmodel"
+version = "0.1.0"
+description = "Differentiable JAX spherical lightcone forward model"
+requires-python = ">=3.11"
+dependencies = [
+    "ducc0",
+    "jax",
+    "jaxbind",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = [
+    "camb",
+    "cosmology",
+    "glass",
+    "healpy",
+    "matplotlib",
+    "pytest",
+    "scipy",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
