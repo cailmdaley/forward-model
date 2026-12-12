@@ -11,7 +11,18 @@ from __future__ import annotations
 import importlib
 
 _SUBMODULES = frozenset(
-    {"catalog", "cmb", "condition", "contracts", "lensing", "lognormal", "sht", "theory"}
+    {
+        "catalog",
+        "cmb",
+        "condition",
+        "contracts",
+        "galaxies",
+        "lensing",
+        "lognormal",
+        "redshift_clustering",
+        "sht",
+        "theory",
+    }
 )
 
 __all__ = [
@@ -20,9 +31,11 @@ __all__ = [
     "cmb",
     "condition",
     "contracts",
+    "galaxies",
     "lensing",
     "lognormal",
     "observe_cmb",
+    "redshift_clustering",
     "sht",
     "stream_born_lensing",
     "theory",
