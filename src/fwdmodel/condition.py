@@ -33,7 +33,7 @@ and no internal RNG:
 from __future__ import annotations
 
 import math
-from functools import lru_cache
+from functools import lru_cache, partial
 import time
 from typing import NamedTuple
 import warnings
@@ -101,6 +101,7 @@ def _safe_solve_spd(a: jax.Array, b: jax.Array) -> jax.Array:
     return jnp.where(active[:, :, None], x, 0.0)
 
 
+@partial(jax.custom_jvp, nondiff_argnums=(2,))
 def _safe_pinv_spd(a: jax.Array, b: jax.Array, rtol: float = 1e-12) -> jax.Array:
     """Pseudoinverse solve `a^+ b` for batched symmetric PSD matrices `(nl, n, n)`."""
     a_sym = 0.5 * (a + jnp.swapaxes(a, -1, -2))
@@ -111,6 +112,38 @@ def _safe_pinv_spd(a: jax.Array, b: jax.Array, rtol: float = 1e-12) -> jax.Array
     inv_eig = jnp.where(keep, 1.0 / jnp.where(keep, eigvals, 1.0), 0.0)
     vt_b = jnp.einsum("lji,ljk->lik", eigvecs, b)
     return jnp.einsum("lij,lj,ljk->lik", eigvecs, inv_eig, vt_b)
+
+
+@_safe_pinv_spd.defjvp
+def _safe_pinv_spd_jvp(rtol: float, primals, tangents):
+    """Exact constant-rank Moore-Penrose JVP avoiding `eigh` eigenvector NaNs on repeated/zero eigenvalues."""
+    a, b = primals
+    da, db = tangents
+    a_sym = 0.5 * (a + jnp.swapaxes(a, -1, -2))
+    da_sym = 0.5 * (da + jnp.swapaxes(da, -1, -2))
+    eigvals, eigvecs = jnp.linalg.eigh(a_sym)
+    max_eig = jnp.maximum(eigvals[:, -1:], 0.0)
+    tol = max_eig * jnp.asarray(rtol, dtype=a.dtype)
+    keep = eigvals > tol
+    inv_eig = jnp.where(keep, 1.0 / jnp.where(keep, eigvals, 1.0), 0.0)
+    keep_f = keep.astype(a.dtype)
+
+    def apply_pinv(v):
+        vt_v = jnp.einsum("lji,ljk->lik", eigvecs, v)
+        return jnp.einsum("lij,lj,ljk->lik", eigvecs, inv_eig, vt_v)
+
+    def apply_proj(v):
+        vt_v = jnp.einsum("lji,ljk->lik", eigvecs, v)
+        return jnp.einsum("lij,lj,ljk->lik", eigvecs, keep_f, vt_v)
+
+    x = apply_pinv(b)
+    y = apply_pinv(x)
+    r = b - apply_proj(b)
+    da_x = jnp.einsum("lij,ljk->lik", da_sym, x)
+    da_r = jnp.einsum("lij,ljk->lik", da_sym, r)
+    da_y = jnp.einsum("lij,ljk->lik", da_sym, y)
+    dx = apply_pinv(db - da_x) + apply_pinv(apply_pinv(da_r)) + (da_y - apply_proj(da_y))
+    return x, dx
 
 
 def _safe_cholesky_batch(a: jax.Array) -> jax.Array:
