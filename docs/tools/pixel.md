@@ -42,6 +42,8 @@ sbatch --account=<gpu account> --cpus-per-task=4 --mem=16G --time=00:25:00 --gpu
 ```
 
 The injection numbers were measured on real UNIONS tile 253.246 (8 exposures, 58 CCDs) on the Nibi cluster and are reported by the implementing worker; the synthetic versions of the same checks are in `tests/test_slice1_inject.py`.
+`inject` sets each stamp's integer bounds and sub-pixel offset explicitly, because GalSim 2.6.1 as installed on Narval (the Alliance wheel) draws an even-sized stamp with `drawImage(nx, ny, center=pos)` exactly one pixel high along any axis whose fractional position is below 0.5.
+With explicit bounds, positions on a blank image are recovered to $3\times10^{-6}$ px on Narval; the real-tile numbers below were measured on Nibi, where the same blank-image test passed, before this change, and have not been re-run.
 
 | What | Reference | Agreement |
 |---|---|---|
