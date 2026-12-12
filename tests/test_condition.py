@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-import sys
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -34,32 +30,23 @@ def _toy_shell_cls(n_shells: int, lmax: int, ncorr: int | None = None) -> np.nda
     return cls
 
 
-def _load_dcsbi_draw_fn():
-    """Load `_draw_multivariate_alms` from dcsbi/glass_sim.py for value-for-value verification."""
-    path = Path("/project/def-waerbeke/cdaley/data-conditioned-sbi/src/dcsbi/glass_sim.py")
-    if not path.exists():
-        pytest.skip(f"Reference implementation not found at {path}")
-    src_root = str(path.parent.parent)
-    if src_root not in sys.path:
-        sys.path.insert(0, src_root)
-    spec = importlib.util.spec_from_file_location("dcsbi.glass_sim", path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["dcsbi.glass_sim"] = mod
-    # Stub lightweight dcsbi.cosmology if heavy dependencies aren't needed by _draw_multivariate_alms
-    try:
-        spec.loader.exec_module(mod)
-    except Exception:
-        import types
+def _dcsbi_conditional_mean(cov_ell, lmax, constrained_lmax, d_lm_obs, w_partner, n_ell_partner):
+    """Conditional mean drawn by dcsbi's `_draw_multivariate_alms` when its fluctuations are zero.
 
-        pkg = types.ModuleType("dcsbi")
-        pkg.__path__ = [str(path.parent)]
-        cosmo_stub = types.ModuleType("dcsbi.cosmology")
-        cosmo_stub.CosmologyEmulator = object
-        cosmo_stub.s8_to_sigma8 = lambda om, s8: s8
-        sys.modules.setdefault("dcsbi", pkg)
-        sys.modules["dcsbi.cosmology"] = cosmo_stub
-        spec.loader.exec_module(mod)
-    return mod._draw_multivariate_alms
+    The conditioning lines of `_draw_multivariate_alms` in data-conditioned-sbi
+    (Cail Daley), `src/dcsbi/glass_sim.py` at commit 1d78095, with healpy indexing
+    replaced by `sht.alm_ell_m` (same ordering).
+    """
+    ell_alm, _ = sht.alm_ell_m(lmax)
+    ell_obs, _ = sht.alm_ell_m(sht.alm_size_to_lmax(d_lm_obs.shape[1]))
+    alms = np.zeros((cov_ell.shape[1], ell_alm.size), dtype=np.complex128)
+    for ell in range(2, constrained_lmax + 1):
+        eigvals, eigvecs = np.linalg.eigh(cov_ell[ell])
+        C_reg = (eigvecs * np.maximum(eigvals, 0.0)) @ eigvecs.T
+        S = w_partner @ C_reg @ w_partner.T + np.diag(n_ell_partner[ell])
+        K = C_reg @ w_partner.T @ np.linalg.solve(S, np.eye(S.shape[0]))
+        alms[:, ell_alm == ell] = K @ d_lm_obs[:, ell_obs == ell]
+    return alms
 
 
 def test_iternorm_covariance_matches_band_truncated_gls():
@@ -238,7 +225,6 @@ def test_analytic_conditional_mean_and_covariance_ensemble():
 
 def test_value_for_value_against_dcsbi_and_dr1_cmbx():
     """Compare value-for-value against dcsbi._draw_multivariate_alms and dr1_cmbx two-pass HR."""
-    dcsbi_draw = _load_dcsbi_draw_fn()
 
     n_shells, n_obs, lmax, l_split = 4, 2, 24, 14
     gls_np = _toy_shell_cls(n_shells, lmax)
@@ -259,20 +245,8 @@ def test_value_for_value_against_dcsbi_and_dr1_cmbx():
     a_obs_true = lognormal.correlate_latents(jnp.asarray(gls_np), z_obs, lmax=lmax)
     d_obs_np = np.asarray(jnp.einsum("ms,sp->mp", jnp.asarray(w_np), a_obs_true))
 
-    # (1) Zero-fluctuation RNG in dcsbi extracts its exact conditional mean mu = K @ d_obs
-    class _ZeroRng:
-        def standard_normal(self, shape):
-            return np.zeros(shape, dtype=np.float64)
-
-    mu_dcsbi = dcsbi_draw(
-        cov_ell,
-        lmax,
-        _ZeroRng(),
-        constrained_lmax=l_split,
-        d_lm_obs=d_obs_np,
-        w_partner=w_np,
-        n_ell_partner=n_ell_dcsbi,
-    )
+    # (1) dcsbi's exact conditional mean mu = K @ d_obs
+    mu_dcsbi = _dcsbi_conditional_mean(cov_ell, lmax, l_split, d_obs_np, w_np, n_ell_dcsbi)
     mu_fwd = np.asarray(
         condition.condition_hr(
             jnp.asarray(gls_np),

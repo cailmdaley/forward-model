@@ -1013,7 +1013,7 @@ def run_part_c(
         )
 
         gls_j = jnp.asarray(gls_use)
-        iternorm_w = lognormal._iternorm_weights(gls_j, ncorr)
+        iternorm_w = lognormal.iternorm_weights(gls_j, ncorr)
         variances = np.asarray(lognormal.cl2var(jnp.diagonal(gls_j, axis1=0, axis2=1).T))
 
         ee_om_list = []
@@ -1141,6 +1141,41 @@ def run_part_c(
 
         ens_out[tag] = entry
 
+    # Save per-realisation spectra so the figure can be re-plotted without rerunning
+    spectra_payload = {
+        "nside": nside,
+        "lmax": lmax,
+        "dx": dx,
+        "ncorr": ncorr,
+        "n_ens": n_ens,
+        "arms": {
+            k: {sk: np.asarray(sv).tolist() for sk, sv in d.items()}
+            for k, d in plot_data.items()
+        },
+    }
+    (RESULTS_DIR / "neutrino_ensemble_spectra.json").write_text(json.dumps(spectra_payload))
+    plot_part_c_ensemble(spectra_payload)
+
+    return {
+        "nside": nside,
+        "lmax": lmax,
+        "dx": dx,
+        "ncorr": ncorr,
+        "n_ens": n_ens,
+        "cases": ens_out,
+    }
+
+
+def plot_part_c_ensemble(spectra_payload: dict) -> None:
+    nside = int(spectra_payload["nside"])
+    lmax = int(spectra_payload["lmax"])
+    dx = float(spectra_payload["dx"])
+    n_ens = int(spectra_payload["n_ens"])
+    plot_data = {
+        k: {sk: np.asarray(sv, dtype=np.float64) for sk, sv in d.items()}
+        for k, d in spectra_payload["arms"].items()
+    }
+
     # Plot 3: Part 2(c) ensemble shear C_ell^EE / CAMB lensing theory
     edges = np.unique(np.round(np.geomspace(20, lmax + 1, 22)).astype(int))
     fig, axes = plt.subplots(1, 2, figsize=(13.6, 4.8), sharey=True)
@@ -1154,7 +1189,7 @@ def run_part_c(
     for ax, (ref_key, ref_title) in zip(
         axes,
         [
-            ("cl_camb", "vs CAMB exact lensing theory (`source_type='lensing'`)"),
+            ("cl_camb", "vs CAMB exact lensing theory (source_type='lensing')"),
             ("cl_lim_tot", r"vs Limber $P_{\rm tot}$ theory (CCL equivalent)"),
         ],
     ):
@@ -1193,20 +1228,11 @@ def run_part_c(
     axes[0].set_ylabel(r"$(C_\ell^{EE,\rm mock} / C_\ell^{EE,\rm theory} - 1)$ [%]")
     axes[0].legend(loc="upper left")
     fig.suptitle(
-        rf"UNIONS-like shear ensemble (`narcissus`, `nside={nside}`, `dx={int(dx)}` Mpc, $z_{{\max}}=3$, $N={n_ens}$); lines = discrete Born theory",
+        rf"UNIONS-like shear ensemble (narcissus, nside={nside}, dx={int(dx)} Mpc, $z_{{\max}}=3$, $N={n_ens}$); lines = discrete Born theory",
     )
     fig.tight_layout()
     fig.savefig(PLOTS_DIR / "neutrino_ensemble_shear_check.png")
     plt.close(fig)
-
-    return {
-        "nside": nside,
-        "lmax": lmax,
-        "dx": dx,
-        "ncorr": ncorr,
-        "n_ens": n_ens,
-        "cases": ens_out,
-    }
 
 
 def main():
@@ -1216,7 +1242,18 @@ def main():
         action="store_true",
         help="Re-run Part 2(a) and shell-thickness scan, preserving existing Part 2(c) ensemble JSON.",
     )
+    parser.add_argument(
+        "--replot-ensemble",
+        action="store_true",
+        help="Re-plot Part 2(c) ensemble figure from results/neutrino_ensemble_spectra.json.",
+    )
     args = parser.parse_args()
+
+    if args.replot_ensemble:
+        spectra_payload = json.loads((RESULTS_DIR / "neutrino_ensemble_spectra.json").read_text())
+        plot_part_c_ensemble(spectra_payload)
+        print("Re-plotted docs/figures/neutrino_ensemble_shear_check.png")
+        return
 
     t_start = time.perf_counter()
     nthreads = int(os.environ.get("OMP_NUM_THREADS", "8"))

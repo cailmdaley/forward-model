@@ -57,12 +57,7 @@ DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
 NANOMAGGY_ZP = 22.5
 
-_FFT_SIZE_WARNING = getattr(galsim, "GalSimFFTSizeWarning", None)
-_FFT_SIZE_EXCEPTIONS: tuple[type[BaseException], ...] = (
-    (galsim.GalSimFFTSizeError, _FFT_SIZE_WARNING)
-    if _FFT_SIZE_WARNING is not None
-    else (galsim.GalSimFFTSizeError,)
-)
+_FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
 
 
 def default_gsparams(
@@ -763,8 +758,7 @@ def inject_arms(
 
                 try:
                     with warnings.catch_warnings():
-                        if _FFT_SIZE_WARNING is not None:
-                            warnings.simplefilter("error", _FFT_SIZE_WARNING)
+                        warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
                         base_prof = _build_base_profile(
                             object_type=int(rc["object_type"][oi]),
                             morph_type=int(rc["morph_type"][oi]),
@@ -823,8 +817,7 @@ def inject_arms(
 
                     try:
                         with warnings.catch_warnings():
-                            if _FFT_SIZE_WARNING is not None:
-                                warnings.simplefilter("error", _FFT_SIZE_WARNING)
+                            warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
                             if flux_adu == ref_flux_adu:
                                 prof = base_prof
                             else:

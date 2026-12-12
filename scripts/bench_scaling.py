@@ -660,12 +660,14 @@ def cmd_stages(args: argparse.Namespace) -> dict:
         return out
 
     if args.code == "narcissus":
+        import ducc0
         import jax
         import jax.numpy as jnp
 
         jax.config.update("jax_enable_x64", True)
         from narcissus import lensing, lognormal, sht
 
+        out["ducc0_version"] = ducc0.__version__
         cls_mat = jnp.asarray(data["cls_mat"])
         z_eff = jnp.asarray(data["z_eff"])
         w_lens = jnp.asarray(data["w_lens"])
@@ -673,6 +675,17 @@ def cmd_stages(args: argparse.Namespace) -> dict:
         h_over_h0 = jnp.asarray(data["h_over_h0"])
         omega_m0 = float(data["omega_m0"])
         pw_ratio = jnp.asarray(data["pw_ratio"])
+
+        # Match lensing.kappa_to_shear default: pixel weights with niter=1 when available,
+        # uniform weights with niter=3 at nside=8192 where no pixel-weight file exists.
+        if sht.has_pixel_weights(nside):
+            w_pix = jnp.asarray(sht.load_pixel_weights(nside), dtype=jnp.float64)
+            eff_niter = 1
+            out["kappa_to_shear_weights"] = "pixel_niter1"
+        else:
+            w_pix = "uniform"
+            eff_niter = 3
+            out["kappa_to_shear_weights"] = "uniform_niter3"
 
         # Stage 0: solve
         if args.skip_solve:
@@ -702,7 +715,7 @@ def cmd_stages(args: argparse.Namespace) -> dict:
         )
         fn_k2s = jax.jit(
             lambda k: lensing.kappa_to_shear(
-                k, lmax=lmax, niter=3, pixwin_ratio=pw_ratio, nthreads=nthreads
+                k, lmax=lmax, niter=eff_niter, weights=w_pix, pixwin_ratio=pw_ratio, nthreads=nthreads
             )
         )
 
@@ -714,7 +727,7 @@ def cmd_stages(args: argparse.Namespace) -> dict:
             )
             kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
             gamma = lensing.kappa_to_shear(
-                kappas[-1], lmax=lmax, niter=3, pixwin_ratio=pw_ratio, nthreads=nthreads
+                kappas[-1], lmax=lmax, niter=eff_niter, weights=w_pix, pixwin_ratio=pw_ratio, nthreads=nthreads
             )
             return gamma
 
@@ -798,6 +811,7 @@ def cmd_stages(args: argparse.Namespace) -> dict:
 
 def cmd_grad(args: argparse.Namespace) -> dict:
     """Measure forward and value_and_grad time and peak RSS for scalar loss on final shear map."""
+    import ducc0
     import jax
     import jax.numpy as jnp
 
@@ -822,15 +836,22 @@ def cmd_grad(args: argparse.Namespace) -> dict:
     data = _make_shell_inputs(nside, lmax, n_shells, ncorr=ncorr, base_npz=base_npz)
     # Build gls directly (use cls_mat as gls for grad memory/timing benchmark so we don't spend
     # minutes solving 200 spectra at lmax=16384 just to benchmark reverse-mode memory)
-    gls = jnp.asarray(data["cls_mat"], dtype=rdtype)
+    gls = jnp.asarray(data["cls_mat"], dtype=jnp.float64)
     diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T
-    variances = lognormal.cl2var(diag_gls)
-    z_eff = jnp.asarray(data["z_eff"], dtype=rdtype)
-    w_lens = jnp.asarray(data["w_lens"], dtype=rdtype)
-    chi = jnp.asarray(data["chi"], dtype=rdtype)
-    h_over_h0 = jnp.asarray(data["h_over_h0"], dtype=rdtype)
-    omega_m0 = jnp.asarray(data["omega_m0"], dtype=rdtype)
+    variances = lognormal.cl2var(diag_gls).astype(rdtype)
+    z_eff = jnp.asarray(data["z_eff"], dtype=jnp.float64)
+    w_lens = jnp.asarray(data["w_lens"], dtype=jnp.float64)
+    chi = jnp.asarray(data["chi"], dtype=jnp.float64)
+    h_over_h0 = jnp.asarray(data["h_over_h0"], dtype=jnp.float64)
+    omega_m0 = float(data["omega_m0"])
     pw_ratio = jnp.asarray(data["pw_ratio"], dtype=rdtype)
+
+    if sht.has_pixel_weights(nside):
+        w_pix = jnp.asarray(sht.load_pixel_weights(nside), dtype=rdtype)
+        eff_niter = 1
+    else:
+        w_pix = "uniform"
+        eff_niter = 3
 
     n_real = 2 * sht.nalm(lmax) - lmax - 1
     rng = np.random.default_rng(123)
@@ -845,53 +866,35 @@ def cmd_grad(args: argparse.Namespace) -> dict:
             )
             kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
             gamma = lensing.kappa_to_shear(
-                kappas[-1], lmax=lmax, niter=3, pixwin_ratio=pw_ratio, nthreads=nthreads
+                kappas[-1], lmax=lmax, niter=eff_niter, weights=w_pix, pixwin_ratio=pw_ratio, nthreads=nthreads
             )
             return gamma
     else:
-        # Checkpointed + streaming Born accumulation via jax.lax.scan:
-        # 1) Fix correlate_latents O(S^2) reverse-mode buffer blowup by splitting u ONCE
-        #    with jnp.split (transpose = concatenate, O(S * nalm) instead of O(S^2 * ncorr * nalm)).
-        # 2) Never materialize (S, npix) arrays for g_maps, deltas, or kappas:
-        #    accumulate final kappa = sum_i w_i * delta_i inside jax.lax.scan with jax.checkpoint.
-        w_born_last = lensing.born_weights_matrix(z_eff, w_lens, chi, h_over_h0, omega_m0)[-1]
-        ell_arr, _ = sht.alm_ell_m(lmax)
-        ell_j = jnp.asarray(ell_arr)
-
-        def _correlate_linear_mem(z):
-            u = sht.real_to_complex_alm(z, lmax)  # (S, nalm)
-            weights = lognormal._iternorm_weights(gls[:, :, : lmax + 1], int(ncorr))
-            u_list = [x[0] for x in jnp.split(u, n_shells, axis=0)]
-            alms_list = []
-            for i in range(n_shells):
-                w_i = weights[i]
-                n_used = w_i.shape[-1]
-                j0 = i - n_used + 1
-                acc = u_list[j0] * w_i[ell_j, 0]
-                for r in range(1, n_used):
-                    acc = acc + u_list[j0 + r] * w_i[ell_j, r]
-                alms_list.append(acc)
-            return jnp.stack(alms_list, axis=0)
-
-        @jax.checkpoint
-        def _scan_step(kappa_acc, xs):
-            alm_i, var_i, w_i = xs
-            g_map = sht.alm2map(alm_i, nside, lmax=lmax, spin=0, nthreads=nthreads)
-            delta_i = jnp.expm1(g_map - 0.5 * var_i)
-            return kappa_acc + w_i * delta_i, None
-
         def forward_gamma(z):
-            alms = _correlate_linear_mem(z)
-            kappa_init = jnp.zeros((sht.nside2npix(nside),), dtype=rdtype)
-            kappa_last, _ = jax.lax.scan(
-                _scan_step,
-                kappa_init,
-                (alms[:-1], variances[:-1], w_born_last[:-1]),
+            alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=ncorr)
+            res = lensing.stream_born_lensing(
+                alms,
+                variances,
+                z_eff,
+                w_lens,
+                chi,
+                h_over_h0,
+                omega_m0,
+                nside=nside,
+                lmax=lmax,
+                grid="healpix",
+                checkpoint=True,
+                nthreads=nthreads,
             )
-            gamma = lensing.kappa_to_shear(
-                kappa_last, lmax=lmax, niter=3, pixwin_ratio=pw_ratio, nthreads=nthreads
+            return lensing.kappa_to_shear(
+                res.kappa_sources,
+                lmax=lmax,
+                nside=nside,
+                niter=eff_niter,
+                weights=w_pix,
+                pixwin_ratio=pw_ratio,
+                nthreads=nthreads,
             )
-            return gamma
 
     def loss_fn(z):
         gamma = forward_gamma(z)
@@ -912,6 +915,7 @@ def cmd_grad(args: argparse.Namespace) -> dict:
 
     return {
         "bench": "grad",
+        "ducc0_version": ducc0.__version__,
         "mode": args.mode,
         "nside": nside,
         "lmax": lmax,

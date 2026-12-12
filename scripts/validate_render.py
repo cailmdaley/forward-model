@@ -19,15 +19,8 @@ import time
 from pathlib import Path
 
 import galsim
-import galsim.errors
 import numpy as np
 from scipy.optimize import minimize
-
-# Shim GalSim 2.7+ symbol when running on Alliance wheelhouse GalSim 2.6.1
-if not hasattr(galsim.errors, "GalSimFFTSizeWarning"):
-    class _GalSimFFTSizeWarning(galsim.errors.GalSimWarning):
-        pass
-    galsim.errors.GalSimFFTSizeWarning = _GalSimFFTSizeWarning
 
 import jax
 jax.config.update("jax_enable_x64", True)
