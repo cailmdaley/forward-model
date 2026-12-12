@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from fwdmodel.contracts import (
+from narcissus.contracts import (
     CatalogMetadata,
     EllipticityType,
     ExposureMetadata,

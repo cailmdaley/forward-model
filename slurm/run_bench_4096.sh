@@ -44,12 +44,12 @@ run_one() {
 echo "=== Head-to-head at nside=4096 (lmax=8192, 5 shells, nt=8 and 32) ==="
 for nt in 8 32; do
     run_one "glass_4096"         "$nt" --code glass --nside 4096 --nruns 2 --skip-solve
-    run_one "hpx_unif3_f64_4096" "$nt" --code fwdmodel --mode hpx_unif3_f64 --nside 4096 --nruns 2 --skip-solve
-    run_one "hpx_pix1_f64_4096"  "$nt" --code fwdmodel --mode hpx_pix1_f64 --nside 4096 --nruns 2 --skip-solve
-    run_one "gl_to_hpx_f64_4096" "$nt" --code fwdmodel --mode gl_to_hpx_f64 --nside 4096 --nruns 2 --stages
-    run_one "gl_to_alm_f64_4096" "$nt" --code fwdmodel --mode gl_to_alm_f64 --nside 4096 --nruns 2 --skip-solve --stages
-    run_one "gl_to_hpx_f32_4096" "$nt" --code fwdmodel --mode gl_to_hpx_f32 --nside 4096 --nruns 2 --skip-solve --stages
-    run_one "gl_to_alm_f32_4096" "$nt" --code fwdmodel --mode gl_to_alm_f32 --nside 4096 --nruns 2 --skip-solve --stages
+    run_one "hpx_unif3_f64_4096" "$nt" --code narcissus --mode hpx_unif3_f64 --nside 4096 --nruns 2 --skip-solve
+    run_one "hpx_pix1_f64_4096"  "$nt" --code narcissus --mode hpx_pix1_f64 --nside 4096 --nruns 2 --skip-solve
+    run_one "gl_to_hpx_f64_4096" "$nt" --code narcissus --mode gl_to_hpx_f64 --nside 4096 --nruns 2 --stages
+    run_one "gl_to_alm_f64_4096" "$nt" --code narcissus --mode gl_to_alm_f64 --nside 4096 --nruns 2 --skip-solve --stages
+    run_one "gl_to_hpx_f32_4096" "$nt" --code narcissus --mode gl_to_hpx_f32 --nside 4096 --nruns 2 --skip-solve --stages
+    run_one "gl_to_alm_f32_4096" "$nt" --code narcissus --mode gl_to_alm_f32 --nside 4096 --nruns 2 --skip-solve --stages
 done
 
 echo "=== DONE ==="

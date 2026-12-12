@@ -15,7 +15,7 @@ cd /project/def-waerbeke/cdaley/forward-model-render
 mkdir -p logs results
 
 module load python/3.12.4 cuda/12.6
-source /scratch/cdaley/fwdmodel-render-gpu-venv/bin/activate
+source /scratch/cdaley/narcissus-render-gpu-venv/bin/activate
 
 export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1

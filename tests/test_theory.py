@@ -1,4 +1,4 @@
-"""Tests for differentiable shell angular power spectra (`fwdmodel.theory`)."""
+"""Tests for differentiable shell angular power spectra (`narcissus.theory`)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from scipy.special import spherical_jn
 
-from fwdmodel import lensing, lognormal, sht, theory
+from narcissus import lensing, lognormal, sht, theory
 
 jax.config.update("jax_enable_x64", True)
 

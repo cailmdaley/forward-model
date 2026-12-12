@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --account=def-waerbeke_cpu
-#SBATCH --job-name=fwdmodel-paint-tests
+#SBATCH --job-name=narcissus-paint-tests
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4

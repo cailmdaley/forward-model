@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --account=def-waerbeke_cpu
-#SBATCH --job-name=fwdmodel-cmb-tests
+#SBATCH --job-name=narcissus-cmb-tests
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
@@ -25,5 +25,5 @@ export MKL_NUM_THREADS=1
 export XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=${SLURM_CPUS_PER_TASK:-4}"
 export HEALPY_DATAPATH=/project/def-waerbeke/cdaley/forward-model/.healpy_data
 
-python -c "import fwdmodel; print('Importing fwdmodel from:', fwdmodel.__file__)"
+python -c "import narcissus; print('Importing narcissus from:', narcissus.__file__)"
 pytest -v "${@:-tests/}"

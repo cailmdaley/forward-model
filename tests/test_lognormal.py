@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import transformcl
 
-from fwdmodel import lognormal, sht
+from narcissus import lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 

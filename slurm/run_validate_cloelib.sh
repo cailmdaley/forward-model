@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --account=def-waerbeke_cpu
-#SBATCH --job-name=fwdmodel-cloe-val
+#SBATCH --job-name=narcissus-cloe-val
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8

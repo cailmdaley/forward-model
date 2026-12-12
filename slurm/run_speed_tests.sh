@@ -23,5 +23,5 @@ export MKL_NUM_THREADS=1
 export XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=${SLURM_CPUS_PER_TASK:-8}"
 export HEALPY_DATAPATH=$WORKDIR/.healpy_data
 
-python -c "import ducc0, fwdmodel; print('ducc0:', ducc0.__version__, ducc0.__file__); print('fwdmodel:', fwdmodel.__file__)"
+python -c "import ducc0, narcissus; print('ducc0:', ducc0.__version__, ducc0.__file__); print('narcissus:', narcissus.__file__)"
 pytest -v tests/

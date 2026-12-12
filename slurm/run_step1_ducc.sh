@@ -59,7 +59,7 @@ run_suite() {
         PYTHONPATH="$py_extra" "$venv/bin/python" benchmarks/bench_step1_ducc.py --nside 2048 --lmax 4096 --nthreads "$nt" --nrep 3 \
             | python3 -c "import sys,json; d=json.loads(sys.stdin.read()); d['label']='$label'; d['kind']='raw'; print(json.dumps(d))" | tee -a "$OUT_JSONL"
         echo "--- $label | bench_single nside=1024 nt=$nt ---"
-        PYTHONPATH="$py_extra" "$venv/bin/python" benchmarks/bench_single.py --code fwdmodel --inputs results/bench_inputs_nside1024.npz --nside 1024 --lmax 2048 --nruns 5 --nthreads "$nt" \
+        PYTHONPATH="$py_extra" "$venv/bin/python" benchmarks/bench_single.py --code narcissus --inputs results/bench_inputs_nside1024.npz --nside 1024 --lmax 2048 --nruns 5 --nthreads "$nt" \
             | tail -n 1 | python3 -c "import sys,json; d=json.loads(sys.stdin.read()); d['label']='$label'; d['kind']='pipeline'; d['nthreads']=$nt; print(json.dumps(d))" | tee -a "$OUT_JSONL"
     done
 }

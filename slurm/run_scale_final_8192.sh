@@ -45,7 +45,7 @@ run_case() {
 # 1. Missing stages at nside=8192, lmax=8192
 run_case 32 stages --code glass --nside 8192 --lmax 8192 --nthreads 32 --nshells 5 --ncorr 3 --nruns 1 --skip-solve
 run_case 64 stages --code glass --nside 8192 --lmax 8192 --nthreads 64 --nshells 5 --ncorr 3 --nruns 1 --skip-solve
-run_case 64 stages --code fwdmodel --nside 8192 --lmax 8192 --nthreads 64 --nshells 5 --ncorr 3 --nruns 1 --skip-solve
+run_case 64 stages --code narcissus --nside 8192 --lmax 8192 --nthreads 64 --nshells 5 --ncorr 3 --nruns 1 --skip-solve
 
 # 2. Grad at nside=8192, lmax=16384 (64 threads)
 run_case 64 grad --mode standard_f32 --nside 8192 --lmax 16384 --nshells 5 --nthreads 64 --nruns 1

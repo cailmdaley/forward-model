@@ -53,7 +53,7 @@ for ns in 2048 4096; do
     done
 done
 
-# 2. Missing stages: glass at 2048 & 4096, fwdmodel at 4096 (32, 64t)
+# 2. Missing stages: glass at 2048 & 4096, narcissus at 4096 (32, 64t)
 run_case 64 stages --code glass --nside 2048 --lmax 4096 --nthreads 64 --nshells 5 --ncorr 3 --nruns 2
 for nt in 8 32; do
     run_case "$nt" stages --code glass --nside 2048 --lmax 4096 --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 2 --skip-solve
@@ -65,7 +65,7 @@ for nt in 8 32; do
 done
 
 for nt in 32 64; do
-    run_case "$nt" stages --code fwdmodel --nside 4096 --lmax 8192 --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 2
+    run_case "$nt" stages --code narcissus --nside 4096 --lmax 8192 --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 2
 done
 
 # 3. Missing grad scaling at nside 1024, 2048, 4096

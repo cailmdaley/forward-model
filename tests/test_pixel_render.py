@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fwdmodel.pixel import GalaxyParams, PsfSpec, render_batch, render_stamp
+from narcissus.pixel import GalaxyParams, PsfSpec, render_batch, render_stamp
 
 MEGAMCAM_SCALE = 0.187
 PSF_SCALE = 0.187 * 0.7

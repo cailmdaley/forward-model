@@ -67,7 +67,7 @@ done
 for lmax in 16384 8192; do
     for nt in 8 32 64; do
         run_case "$nt" stages --code glass --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1
-        run_case "$nt" stages --code fwdmodel --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1
+        run_case "$nt" stages --code narcissus --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1
     done
 done
 

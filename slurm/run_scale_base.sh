@@ -73,7 +73,7 @@ for ns in 1024 2048 4096; do
     if [ "$ns" -eq 4096 ]; then nruns=2; fi
     for nt in 8 32 64; do
         run_case "$nt" stages --code glass --nside "$ns" --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns "$nruns"
-        run_case "$nt" stages --code fwdmodel --nside "$ns" --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns "$nruns"
+        run_case "$nt" stages --code narcissus --nside "$ns" --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns "$nruns"
     done
 done
 

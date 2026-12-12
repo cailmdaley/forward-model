@@ -51,13 +51,13 @@ for op in jax_alm2map_s0 jax_alm2map_s2 jax_adj_s0 jax_adj_s2 jax_map2alm_s0_uni
 done
 run_case 64 jaxbind_overhead --nside 8192 --lmax 8192 --nthreads 64 --nruns 1
 
-# 2. Per-stage realization breakdown at nside=8192, lmax=16384 and lmax=8192 (skip glass solve at 16384; run fwdmodel solve at 64t)
+# 2. Per-stage realization breakdown at nside=8192, lmax=16384 and lmax=8192 (skip glass solve at 16384; run narcissus solve at 64t)
 for lmax in 16384 8192; do
     for nt in 8 32 64; do
         if [ "$nt" -eq 64 ]; then
-            run_case "$nt" stages --code fwdmodel --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1
+            run_case "$nt" stages --code narcissus --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1
         else
-            run_case "$nt" stages --code fwdmodel --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1 --skip-solve
+            run_case "$nt" stages --code narcissus --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1 --skip-solve
         fi
         run_case "$nt" stages --code glass --nside 8192 --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns 1 --skip-solve
     done

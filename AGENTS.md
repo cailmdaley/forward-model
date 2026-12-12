@@ -14,8 +14,9 @@ This is a shared toolbox for forward-modeling a survey: lightcone mocks, survey 
 
 ## Layout
 
-- `src/fwdmodel/` holds the tools (`sht`, `lognormal`, `lensing`, and more as they land). The package name is a placeholder.
-- `docs/` holds one short page per tool with its validation and plots; `VALIDATION.md` is the head-to-head of the lightcone engine against GLASS.
-- `benchmarks/`, `slurm/` hold the scripts that produced those numbers.
+- `src/narcissus/` holds the tools, one module each.
+- `docs/` is the documentation: `index.md` is the map, `tools/` has one page per tool, `validation/` has the cross-tool checks, `figures/` the plots. Every tool page has the same four parts: what it does, how to call it, what it was checked against, its limits. Keep pages short; numbers carry their units and the command that produced them.
+- `scripts/` holds the validation and benchmark scripts that produce the numbers and figures in `docs/`; `slurm/` holds the launchers for running them on a cluster.
+- `docs/assets/` holds the header image and `narcissus.mplstyle`. Every figure uses that style.
 
 Licence: GPL-3.0-or-later (the spherical harmonic transforms use `ducc0`, which is GPL).

@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --account=def-waerbeke_cpu
-#SBATCH --job-name=fwdmodel-bench
+#SBATCH --job-name=narcissus-bench
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
@@ -28,11 +28,11 @@ mkdir -p "$MPLCONFIGDIR"
 echo "=== Fresh-process benchmarks (4 cores) ==="
 B_G256=$(python benchmarks/bench_single.py --code glass --inputs results/bench_inputs_nside256.npz --nside 256 --lmax 512 --nruns 5 --nthreads 4 | tail -n 1)
 echo "$B_G256"
-B_F256=$(python benchmarks/bench_single.py --code fwdmodel --inputs results/bench_inputs_nside256.npz --nside 256 --lmax 512 --nruns 5 --nthreads 4 | tail -n 1)
+B_F256=$(python benchmarks/bench_single.py --code narcissus --inputs results/bench_inputs_nside256.npz --nside 256 --lmax 512 --nruns 5 --nthreads 4 | tail -n 1)
 echo "$B_F256"
 B_G1024=$(python benchmarks/bench_single.py --code glass --inputs results/bench_inputs_nside1024.npz --nside 1024 --lmax 2048 --nruns 5 --nthreads 4 | tail -n 1)
 echo "$B_G1024"
-B_F1024=$(python benchmarks/bench_single.py --code fwdmodel --inputs results/bench_inputs_nside1024.npz --nside 1024 --lmax 2048 --nruns 5 --nthreads 4 | tail -n 1)
+B_F1024=$(python benchmarks/bench_single.py --code narcissus --inputs results/bench_inputs_nside1024.npz --nside 1024 --lmax 2048 --nruns 5 --nthreads 4 | tail -n 1)
 echo "$B_F1024"
 
 echo "=== Updated gradient diagnostic (nside=256) ==="
