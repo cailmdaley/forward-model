@@ -3,7 +3,8 @@
 `fwdmodel.condition` provides pure-JAX, end-to-end differentiable constrained realization tools with explicit white-noise latents and no internal RNG:
 
 1. **`condition_hr` (+ `condition_hr_operators`, `min_norm_cross_cov`)**: exact per-$\ell$ harmonic-space Hoffman–Ribak conditioning of correlated Gaussian shell $a_{\ell m}$s, unifying the three legacy implementations (`dr1_cmbx`, `sp_validation` branch `feat/unions-synthetic-toolbox`, and `data-conditioned-sbi/src/dcsbi/glass_sim.py`).
-2. **`solve_map_latents` / `masked_convergence_neg_log_posterior`**: gradient-based MAP and Perturbed-Data MAP (Randomize-then-Optimize, RTO) conditioning of the lognormal + Born convergence forward model on masked, noisy pixel-space convergence maps via `jax.value_and_grad` and L-BFGS-B.
+2. **`condition_hr_masked_resid`**: 1-step pixel-masked residual Hoffman–Ribak conditioning (`HR-masked-resid`) for masked HEALPix maps with homogeneous noise, reusing `condition_hr_operators` and the memory-safe shell-scan projection/gain path.
+3. **`solve_map_latents` / `masked_convergence_neg_log_posterior`**: gradient-based MAP and Perturbed-Data MAP (Randomize-then-Optimize, RTO) conditioning of the Gaussian or lognormal + Born convergence forward model on masked, noisy pixel-space convergence maps via `jax.value_and_grad` and L-BFGS-B. Calling `solve_map_latents(..., model="lognormal")` emits a `UserWarning` flagging that `LN-MAP` and uncorrected `LN-RTO` are biased and not valid posterior samples.
 
 ---
 
@@ -38,6 +39,11 @@ Tested on 5 correlated Planck18 CAMB matter shells ($z \in [0, 1.5]$, `ncorr=3`,
   - Normalized covariance pulls across all $(i, j, \ell)$: mean $+0.019$, std $0.977$, max $|z| = 3.49$.
 - **Gradients (`jax.grad`) vs central finite differences**: relative error $< 10^{-6}$ w.r.t. `gls`, `obs_alm`, `obs_weights`, `noise_cov`, `latents`, and `noise_latents`, with zero NaNs when $\ell = 0, 1$ are zero.
 - **Exact masked Gaussian RTO unit test (`nside=8, lmax=10`)**: L-BFGS-B MAP matches dense matrix-inversion posterior mean $(I + A^T W A)^{-1} A^T W d$ to $< 10^{-6}$, and 120 RTO draws match the closed-form posterior mean and pixel variance inside and outside the half-sky mask within Monte Carlo error.
+- **`condition_hr_masked_resid` unit tests (`nside=32, lmax=64, S=3`, northern cap $\theta < 65^\circ$, $N=80$ paired draws)**:
+  - Matches the inline `HR-masked-resid` formula value-for-value to `< 1e-14`, returns bit-identical unconstrained `a_sim` on an empty mask, and matches full-sky `condition_hr` to `4.77e-6` relative L2 (`niter=3`).
+  - Preserves outside-mask variance (`Var_out / Var_uncond = 0.9985`; far exterior $\theta > 100^\circ$: `1.0001`), fixing naive `HR-masked`'s outside-mask zero-pull (`0.5937`), while cutting inside-mask low-pass ($\ell \le 20$) residual RMS to `0.6761×` unconstrained (`0.7777×` full-band).
+  - Supports both linear (`obs_weights`, auto-derived homogeneous white noise from `sigma_pix` or explicit `noise_cov`) and external-field (`cross_cov`, `obs_cov`, `projection`, `f_cond_cap`) modes.
+- **Runtime warnings on biased lognormal modes**: `solve_map_latents(..., model="lognormal")` emits `UserWarning` for both `LN-MAP` and uncorrected `LN-RTO`, while `model="gaussian"` (exact masked Gaussian RTO) runs silently.
 
 ![Hoffman-Ribak validation](condition_hr_validation.png)
 

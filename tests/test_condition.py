@@ -604,3 +604,291 @@ def test_min_norm_projection_avoids_c_inversion_and_handles_rank_deficiency():
         noise_latents=zn, f_cond_cap=0.98,
     )
     np.testing.assert_allclose(np.asarray(a_with_h), np.asarray(a_inv), rtol=1e-11, atol=1e-14)
+
+
+def test_condition_hr_masked_resid_preserves_outside_mask_variance():
+    """Verify HR-masked-resid matches reference formula, limits, and preserves outside-mask variance."""
+    nside, lmax, n_shells = 32, 64, 3
+    npix = sht.nside2npix(nside)
+    n_real = (lmax + 1) ** 2
+    gls = jnp.asarray(_toy_shell_cls(n_shells, lmax, ncorr=2))
+    bw = jnp.asarray([0.2, 0.35, 0.45], dtype=jnp.float64)
+
+    # Northern cap mask (theta < 65 deg, f_sky ~ 0.29) with interior & exterior regions
+    hpx_info = sht._hpx_sht_info(nside)
+    theta_pix = np.repeat(hpx_info["theta"], hpx_info["nphi"].astype(np.int64))
+    mask = (theta_pix < np.deg2rad(65.0)).astype(np.float64)
+    in_mask = mask > 0.5
+    far_out = theta_pix > np.deg2rad(100.0)
+    out_mask = ~in_mask
+
+    # Choose homogeneous white pixel noise with SNR ~ 1 at ell = 20
+    cl_k = np.einsum("s,t,stl->l", np.asarray(bw), np.asarray(bw), np.asarray(gls))
+    n_ell_val = float(cl_k[20])
+    omega_pix = 4.0 * np.pi / npix
+    sigma_pix = float(np.sqrt(n_ell_val / omega_pix))
+    n_ell = np.full(lmax + 1, n_ell_val, dtype=np.float64)
+    n_ell[:2] = 0.0
+
+    rng = np.random.default_rng(2026)
+    z_true = jnp.asarray(rng.standard_normal((n_shells, n_real)))
+    a_true = lognormal.correlate_latents(gls, z_true, lmax=lmax, ncorr=2)
+    k_true_map = sht.alm2map(jnp.einsum("s,sp->p", bw, a_true), nside, lmax=lmax, spin=0)
+    obs_full = k_true_map + jnp.asarray(sigma_pix * rng.standard_normal(npix))
+    obs_masked = obs_full * jnp.asarray(mask)
+
+    # (1) Exact value-for-value match against reference inline HR-masked-resid formula
+    z_one = jnp.asarray(rng.standard_normal((n_shells, n_real)))
+    pn_one = jnp.asarray(rng.standard_normal(npix))
+    a_helper = condition.condition_hr_masked_resid(
+        gls,
+        obs_masked,
+        jnp.asarray(mask),
+        z_one,
+        obs_weights=bw,
+        noise_cov=jnp.asarray(n_ell),
+        pix_noise_std=pn_one,
+        sigma_pix=sigma_pix,
+        lmin=2,
+        ncorr=2,
+    )
+    ops_ref = condition.condition_hr_operators(gls, obs_weights=bw, noise_cov=jnp.asarray(n_ell), lmin=2, ncorr=2)
+    ell_j = jnp.asarray(sht.alm_ell_m(lmax)[0])
+    a_sim_ref = lognormal.correlate_latents(gls, z_one, lmax=lmax, ncorr=2)
+    k_sim_map = sht.alm2map(jnp.einsum("s,sp->p", bw, a_sim_ref), nside, lmax=lmax, spin=0)
+    resid_alm = sht.map2alm(jnp.asarray(mask) * (obs_masked - k_sim_map - sigma_pix * pn_one), lmax, spin=0, niter=3)
+    a_ref = a_sim_ref + ops_ref.gain[:, 0, ell_j] * resid_alm[None, :]
+    np.testing.assert_allclose(np.asarray(a_helper), np.asarray(a_ref), rtol=1e-14, atol=1e-16)
+
+    # Auto-derived homogeneous white noise_cov matches explicit n_ell (for lmin=2)
+    a_auto = condition.condition_hr_masked_resid(
+        gls,
+        obs_masked,
+        jnp.asarray(mask),
+        z_one,
+        obs_weights=bw,
+        pix_noise_std=pn_one,
+        sigma_pix=sigma_pix,
+        lmin=2,
+        ncorr=2,
+    )
+    np.testing.assert_allclose(np.asarray(a_auto), np.asarray(a_helper), rtol=1e-14, atol=1e-16)
+
+    # (2) Empty mask returns bit-identical unconstrained draw
+    a_empty = condition.condition_hr_masked_resid(
+        gls,
+        obs_masked,
+        jnp.zeros(npix, dtype=jnp.float64),
+        z_one,
+        obs_weights=bw,
+        pix_noise_std=pn_one,
+        sigma_pix=sigma_pix,
+        lmin=2,
+        ncorr=2,
+    )
+    np.testing.assert_array_equal(np.asarray(a_empty), np.asarray(a_sim_ref))
+
+    # (3) Full-sky mask with harmonic noise_latents matches condition_hr to SHT quadrature accuracy
+    nh_one = jnp.asarray(rng.standard_normal(n_real))
+    obs_band = sht.alm2map(sht.map2alm(obs_full, lmax, spin=0, niter=3), nside, lmax=lmax, spin=0)
+    obs_band_alm = sht.map2alm(obs_band, lmax, spin=0, niter=3)
+    a_full_resid = condition.condition_hr_masked_resid(
+        gls,
+        obs_band,
+        jnp.ones(npix, dtype=jnp.float64),
+        z_one,
+        obs_weights=bw,
+        noise_cov=jnp.asarray(n_ell),
+        noise_latents=nh_one,
+        lmin=2,
+        ncorr=2,
+    )
+    a_full_hr = condition.condition_hr(
+        gls,
+        obs_band_alm,
+        z_one,
+        obs_weights=bw,
+        noise_cov=jnp.asarray(n_ell),
+        noise_latents=nh_one,
+        lmin=2,
+        ncorr=2,
+    )
+    rel_full = float(jnp.linalg.norm(a_full_resid - a_full_hr) / jnp.linalg.norm(a_full_hr))
+    assert rel_full < 1e-4, f"Full-sky HR-masked-resid vs HR mismatch: {rel_full}"
+
+    # (4) Ensemble variance preservation outside the mask vs naive HR-masked
+    obs_masked_alm = sht.map2alm(obs_masked, lmax, spin=0, niter=3)
+    mask_j = jnp.asarray(mask)
+
+    @jax.jit
+    def draw_uncond(z):
+        a = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        return sht.alm2map(jnp.einsum("s,sp->p", bw, a), nside, lmax=lmax, spin=0)
+
+    @jax.jit
+    def draw_hr_naive(z, nh):
+        a = condition.condition_hr(
+            gls, obs_masked_alm, z, obs_weights=bw, noise_cov=jnp.asarray(n_ell),
+            noise_latents=nh, lmin=2, ncorr=2,
+        )
+        return sht.alm2map(jnp.einsum("s,sp->p", bw, a), nside, lmax=lmax, spin=0)
+
+    @jax.jit
+    def draw_hr_resid(z, pn):
+        a = condition.condition_hr_masked_resid(
+            gls, obs_masked, mask_j, z, obs_weights=bw,
+            pix_noise_std=pn, sigma_pix=sigma_pix, lmin=2, ncorr=2,
+        )
+        return sht.alm2map(jnp.einsum("s,sp->p", bw, a), nside, lmax=lmax, spin=0)
+
+    n_ens = 80
+    k_unc = np.empty((n_ens, npix))
+    k_naive = np.empty((n_ens, npix))
+    k_resid = np.empty((n_ens, npix))
+    for i in range(n_ens):
+        zi = jnp.asarray(rng.standard_normal((n_shells, n_real)))
+        nhi = jnp.asarray(rng.standard_normal(n_real))
+        pni = jnp.asarray(rng.standard_normal(npix))
+        k_unc[i] = np.asarray(draw_uncond(zi))
+        k_naive[i] = np.asarray(draw_hr_naive(zi, nhi))
+        k_resid[i] = np.asarray(draw_hr_resid(zi, pni))
+
+    # Unconditional second moment E[kappa^2] outside mask: naive HR pulls to zero, HR-masked-resid preserves 1.00
+    var_unc_out = float(np.mean(k_unc[:, out_mask] ** 2))
+    var_naive_out = float(np.mean(k_naive[:, out_mask] ** 2))
+    var_resid_out = float(np.mean(k_resid[:, out_mask] ** 2))
+    var_unc_far = float(np.mean(k_unc[:, far_out] ** 2))
+    var_resid_far = float(np.mean(k_resid[:, far_out] ** 2))
+
+    assert var_naive_out / var_unc_out < 0.85, (
+        f"Expected naive HR-masked to lose outside-mask variance, got {var_naive_out / var_unc_out:.4f}"
+    )
+    assert 0.96 < var_resid_out / var_unc_out < 1.04, (
+        f"HR-masked-resid outside-mask variance ratio out of bounds: {var_resid_out / var_unc_out:.4f}"
+    )
+    assert 0.98 < var_resid_far / var_unc_far < 1.02, (
+        f"HR-masked-resid far-outside-mask variance ratio out of bounds: {var_resid_far / var_unc_far:.4f}"
+    )
+
+    # Inside the mask, HR-masked-resid tracks truth much better than unconstrained draws
+    # (especially on SNR >= 1 scales ell <= 20) and matches oracle full-sky HR closely
+    k_true_np = np.asarray(k_true_map)
+    rms_unc_in = float(np.sqrt(np.mean((k_unc[:, in_mask] - k_true_np[in_mask]) ** 2)))
+    rms_resid_in = float(np.sqrt(np.mean((k_resid[:, in_mask] - k_true_np[in_mask]) ** 2)))
+    assert rms_resid_in < 0.82 * rms_unc_in, (
+        f"Expected HR-masked-resid to condition inside mask, got {rms_resid_in:.5f} vs {rms_unc_in:.5f}"
+    )
+    # Low-pass (ell <= 20, SNR >= 1) RMS inside the mask drops substantially
+    lp_filt = jnp.asarray((np.arange(lmax + 1) <= 20).astype(np.float64))
+    lp_true = np.asarray(
+        sht.alm2map(sht.almxfl(sht.map2alm(k_true_map, lmax, niter=3), lp_filt, lmax=lmax), nside, lmax=lmax)
+    )
+    lp_unc = np.array(
+        [
+            np.asarray(
+                sht.alm2map(
+                    sht.almxfl(sht.map2alm(jnp.asarray(m), lmax, niter=3), lp_filt, lmax=lmax),
+                    nside,
+                    lmax=lmax,
+                )
+            )
+            for m in k_unc[:20]
+        ]
+    )
+    lp_resid = np.array(
+        [
+            np.asarray(
+                sht.alm2map(
+                    sht.almxfl(sht.map2alm(jnp.asarray(m), lmax, niter=3), lp_filt, lmax=lmax),
+                    nside,
+                    lmax=lmax,
+                )
+            )
+            for m in k_resid[:20]
+        ]
+    )
+    lp_rms_unc_in = float(np.sqrt(np.mean((lp_unc[:, in_mask] - lp_true[in_mask]) ** 2)))
+    lp_rms_resid_in = float(np.sqrt(np.mean((lp_resid[:, in_mask] - lp_true[in_mask]) ** 2)))
+    assert lp_rms_resid_in < 0.72 * lp_rms_unc_in, (
+        f"Expected strong low-pass conditioning inside mask, got {lp_rms_resid_in:.5f} vs {lp_rms_unc_in:.5f}"
+    )
+
+    # (5) External-field mode (cross_cov, obs_cov, projection, f_cond_cap) runs cleanly and preserves cap
+    obs_w2 = jnp.asarray([[0.5, 0.35, 0.15], [0.1, 0.3, 0.6]], dtype=jnp.float64)
+    t_cross = jnp.einsum("ks,srl,r->kl", obs_w2, gls, bw)
+    c_in = jnp.einsum("s,srl,r->l", bw, gls, bw) * 1.6
+    c_ad, h_proj = condition.min_norm_cross_cov(
+        gls, obs_w2, t_cross, ncorr=2, eigenvalue_rtol=1e-12, return_projection=True
+    )
+    a_ext = condition.condition_hr_masked_resid(
+        gls,
+        obs_masked,
+        mask_j,
+        z_one,
+        cross_cov=c_ad,
+        obs_cov=c_in,
+        projection=h_proj,
+        noise_latents=nh_one,
+        f_cond_cap=0.98,
+        lmin=2,
+        ncorr=2,
+    )
+    assert a_ext.shape == (n_shells, sht.nalm(lmax))
+    assert np.all(np.isfinite(np.asarray(a_ext)))
+    print(
+        f"\n[HR-masked-resid] var_out/unc={var_resid_out/var_unc_out:.4f} "
+        f"(far_out={var_resid_far/var_unc_far:.4f}, naive={var_naive_out/var_unc_out:.4f}), "
+        f"rms_in/unc={rms_resid_in/rms_unc_in:.4f}, lp_rms_in/unc={lp_rms_resid_in/lp_rms_unc_in:.4f}, "
+        f"fullsky_rel_err={rel_full:.2e}"
+    )
+
+
+def test_solve_map_latents_lognormal_warnings():
+    """Verify solve_map_latents warns for LN-MAP and uncorrected LN-RTO, and stays silent for Gaussian RTO."""
+    nside, lmax, n_shells = 8, 8, 2
+    npix = sht.nside2npix(nside)
+    n_real = (lmax + 1) ** 2
+    gls = jnp.asarray(_toy_shell_cls(n_shells, lmax))
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+    born_w = jnp.asarray([0.4, 0.6], dtype=jnp.float64)
+    inv_var = jnp.ones(npix, dtype=jnp.float64) * 100.0
+    data = jnp.zeros(npix, dtype=jnp.float64)
+
+    with pytest.warns(UserWarning, match="LN-MAP"):
+        condition.solve_map_latents(
+            data, inv_var, gls, variances, born_w, nside, lmax=lmax, model="lognormal", maxiter=2
+        )
+
+    with pytest.warns(UserWarning, match="LN-RTO"):
+        condition.solve_map_latents(
+            data,
+            inv_var,
+            gls,
+            variances,
+            born_w,
+            nside,
+            prior_mean=jnp.zeros((n_shells, n_real)),
+            pix_noise_std=jnp.zeros(npix),
+            lmax=lmax,
+            model="lognormal",
+            maxiter=2,
+        )
+
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        condition.solve_map_latents(
+            data,
+            inv_var,
+            gls,
+            variances,
+            born_w,
+            nside,
+            prior_mean=jnp.zeros((n_shells, n_real)),
+            pix_noise_std=jnp.zeros(npix),
+            lmax=lmax,
+            model="gaussian",
+            maxiter=2,
+        )
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
