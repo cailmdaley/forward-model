@@ -231,7 +231,7 @@ svg += [
     f'<text x="88" y="{WATER - 22}" font-family="{serif}" font-size="92" font-style="italic" '
     f'letter-spacing="1" fill="{IVORY}">narcissus</text>',
     f'<text x="92" y="{WATER + 44}" font-family="{serif}" font-size="21" letter-spacing="0.6" '
-    f'fill="{IVORY}" opacity="0.72">a differentiable forward model of the sky conditioned on its image</text>',
+    f'fill="{IVORY}" opacity="0.72">a differentiable forward model of the sky conditioned on the image</text>',
     "</svg>",
 ]
 Path(__file__).with_name("header.svg").write_text("\n".join(svg))
