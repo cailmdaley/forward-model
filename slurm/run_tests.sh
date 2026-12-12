@@ -13,7 +13,7 @@ set -euo pipefail
 cd /project/def-waerbeke/cdaley/forward-model
 mkdir -p logs
 
-module load python/3.12.4
+module load python/3.12.4 arrow
 source .venv/bin/activate
 
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4}

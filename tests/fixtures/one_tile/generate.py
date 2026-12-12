@@ -1,9 +1,12 @@
-"""Generate the deterministic synthetic one-tile fixture for Day-0 contract tests.
+"""Generate the deterministic synthetic one-tile fixture for contract tests.
 
 Produces:
-    - `truth_catalog.parquet`: 500-object UNIONS-like `cfis_r` truth catalogue
-      (450 galaxies with Sérsic/BDF morphology, 45 stars, 5 quasars).
-    - `exposure_table.parquet`: 3 overlapping MegaCam-like `cfis_r` exposures.
+    - `truth_catalog.parquet`: 500-object UNIONS-like `cfis_megacam_r` truth catalogue
+      (450 galaxies split across Sérsic and BDF profiles with 5-tier Balrog importance
+      weights + 1/3 unweighted anchor and 90-deg ring-clone pair IDs, 45 point-source
+      stars, and 5 quasars).
+    - `exposure_table.parquet`: 3 overlapping trimmed MegaCam-like `cfis_megacam_r`
+      CCDs with per-amp gains, `-32` px overscan trim offset, and CRN seed manifest.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import numpy as np
 from fwdmodel.contracts import (
     CatalogMetadata,
     EllipticityType,
+    ExposureMetadata,
     ExposureTable,
     MorphType,
     ObjectType,
@@ -27,13 +31,22 @@ TILE_RA_MIN = 253.0
 TILE_RA_MAX = 253.5
 TILE_DEC_MIN = 24.6
 TILE_DEC_MAX = 25.1
+BAND_R = "cfis_megacam_r"
+SEED_MANIFEST = {
+    "population": 42,
+    "shot_noise": 1001,
+    "background": 2002,
+    "measurement": 3003,
+}
 
 
-def _minimal_tan_wcs(crval1: float, crval2: float, crpix1: float, crpix2: float, scale_deg: float) -> str:
+def _minimal_tan_wcs(
+    crval1: float, crval2: float, crpix1: float, crpix2: float, scale_deg: float
+) -> str:
     cards = [
-        f"NAXIS   =                    2",
-        f"CTYPE1  = 'RA---TAN'",
-        f"CTYPE2  = 'DEC--TAN'",
+        "NAXIS   =                    2",
+        "CTYPE1  = 'RA---TAN'",
+        "CTYPE2  = 'DEC--TAN'",
         f"CRVAL1  = {crval1:18.10f}",
         f"CRVAL2  = {crval2:18.10f}",
         f"CRPIX1  = {crpix1:18.4f}",
@@ -42,13 +55,13 @@ def _minimal_tan_wcs(crval1: float, crval2: float, crpix1: float, crpix2: float,
         f"CD1_2   = {0.0:18.12e}",
         f"CD2_1   = {0.0:18.12e}",
         f"CD2_2   = {scale_deg:18.12e}",
-        f"EQUINOX =               2000.0",
+        "EQUINOX =               2000.0",
     ]
     return "\n".join(cards)
 
 
 def build_one_tile_truth(n_objects: int = 500, seed: int = 42) -> TruthCatalog:
-    """Build a deterministic 500-object synthetic UNIONS `cfis_r` truth catalogue."""
+    """Build a deterministic 500-object synthetic UNIONS `cfis_megacam_r` truth catalogue."""
     rng = np.random.default_rng(seed)
 
     n_gal = int(0.90 * n_objects)
@@ -124,11 +137,29 @@ def build_one_tile_truth(n_objects: int = 500, seed: int = 42) -> TruthCatalog:
     tomo_bin = np.full(n_objects, -1, dtype=np.int16)
     tomo_bin[:n_gal] = np.digitize(z_true[:n_gal], bins=[0.3, 0.6, 0.9, 1.2]).astype(np.int16)
 
+    # Tier 0 = 1/3 unweighted anchor; tiers 1..4 = importance-weighted tiers.
+    inj_tier = np.zeros(n_objects, dtype=np.uint8)
+    tier_weights = np.array([1.0, 0.6, 0.4, 0.25, 0.15], dtype=np.float32)
+    n_anchor = n_gal // 3
+    inj_tier[n_anchor:n_gal] = rng.integers(1, 5, size=n_gal - n_anchor, dtype=np.uint8)
+    inj_weight = tier_weights[inj_tier].astype(np.float32)
+
+    # First 40 galaxies form 20 orthogonal 90-degree ring pairs for variance reduction tests.
+    pair_id = np.full(n_objects, -1, dtype=np.int64)
+    rot_angle = np.zeros(n_objects, dtype=np.float32)
+    n_pairs = min(20, n_gal // 2)
+    for idx in range(n_pairs):
+        pair_id[2 * idx] = idx
+        pair_id[2 * idx + 1] = idx
+        rot_angle[2 * idx] = np.float32(0.0)
+        rot_angle[2 * idx + 1] = np.float32(0.5 * np.pi)
+
     metadata = CatalogMetadata(
         spin2=Spin2Convention.IAU,
         ellipticity_type=EllipticityType.SHEAR,
         reddening=Reddening.EXTINCTED,
-        bands=("cfis_r",),
+        bands=(BAND_R,),
+        seed_manifest=SEED_MANIFEST,
     )
     return TruthCatalog.from_arrays(
         {
@@ -150,14 +181,18 @@ def build_one_tile_truth(n_objects: int = 500, seed: int = 42) -> TruthCatalog:
             "bulge_frac": bulge_frac,
             "bulge_hlr": bulge_hlr,
             "tomo_bin": tomo_bin,
-            "flux_cfis_r": flux_r,
+            "inj_tier": inj_tier,
+            "inj_weight": inj_weight,
+            "pair_id": pair_id,
+            "rot_angle": rot_angle,
+            f"flux_{BAND_R}": flux_r,
         },
         metadata=metadata,
     )
 
 
 def build_one_tile_exposures() -> ExposureTable:
-    """Build a deterministic 3-exposure MegaCam-like `cfis_r` exposure table."""
+    """Build a deterministic 3-exposure trimmed MegaCam-like `cfis_megacam_r` exposure table."""
     pixel_scale = 0.187
     scale_deg = pixel_scale / 3600.0
     centers = [
@@ -168,11 +203,16 @@ def build_one_tile_exposures() -> ExposureTable:
     half_ra = 0.28
     half_dec = 0.28
 
+    metadata = ExposureMetadata(
+        spin2=Spin2Convention.IAU,
+        seed_manifest=SEED_MANIFEST,
+        survey="unions_cfis",
+    )
     return ExposureTable.from_columns(
         {
             "exp_id": np.array([2410001, 2410002, 2410003], dtype=np.int64),
             "ccd_id": np.array([12, 13, 14], dtype=np.int32),
-            "band": ["cfis_r", "cfis_r", "cfis_r"],
+            "band": [BAND_R, BAND_R, BAND_R],
             "ra_min": np.array([c[0] - half_ra for c in centers], dtype=np.float64),
             "ra_max": np.array([c[0] + half_ra for c in centers], dtype=np.float64),
             "dec_min": np.array([c[1] - half_dec for c in centers], dtype=np.float64),
@@ -183,10 +223,14 @@ def build_one_tile_exposures() -> ExposureTable:
             "naxis1": np.array([2048, 2048, 2048], dtype=np.int32),
             "naxis2": np.array([4612, 4612, 4612], dtype=np.int32),
             "pixel_scale": np.array([pixel_scale] * 3, dtype=np.float32),
+            "trim_offset_x": np.array([-32.0, -32.0, -32.0], dtype=np.float32),
+            "trim_offset_y": np.array([0.0, 0.0, 0.0], dtype=np.float32),
             "zeropoint": np.array([30.00, 29.96, 30.04], dtype=np.float32),
             "exptime": np.array([300.0, 300.0, 300.0], dtype=np.float32),
             "sky_bg": np.array([245.0, 260.0, 238.0], dtype=np.float32),
             "noise_var": np.array([34.5, 38.0, 33.0], dtype=np.float32),
+            "gain": np.array([1.62, 1.59, 1.65], dtype=np.float32),
+            "blank_sky_var_ratio": np.array([1.0, 1.0, 1.0], dtype=np.float32),
             "saturation_adu": np.array([32600.0, 32600.0, 32600.0], dtype=np.float32),
             "airmass": np.array([1.08, 1.15, 1.24], dtype=np.float32),
             "zenith_pa": np.array([12.0, 28.5, -18.0], dtype=np.float32),
@@ -195,7 +239,11 @@ def build_one_tile_exposures() -> ExposureTable:
             "image_path": ["", "", ""],
             "weight_path": ["", "", ""],
             "mask_path": ["", "", ""],
-        }
+            "noise_corr_path": ["", "", ""],
+            "amp_gains": [[1.60, 1.64], [1.58, 1.60], [1.63, 1.67]],
+            "gain_is_empirical": np.array([False, False, False], dtype=np.bool_),
+        },
+        metadata=metadata,
     )
 
 
