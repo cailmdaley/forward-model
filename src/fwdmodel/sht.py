@@ -1365,3 +1365,178 @@ def adjoint_synthesis_points(
         nthreads=int(nthreads),
     )
     return alm[0] if squeeze else alm
+
+
+# ---------------------------------------------------------------------------
+# Precomputed oversampled sphere planes for streaming point evaluation
+# ---------------------------------------------------------------------------
+
+
+def _ra_dec_to_theta_phi_np(
+    ra,
+    dec,
+    *,
+    th_out: np.ndarray | None = None,
+    ph_out: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Convert ICRS `(ra, dec)` degrees to contiguous `float64` `(theta, phi)` radians."""
+    ra_np = np.asarray(ra, dtype=np.float64)
+    dec_np = np.asarray(dec, dtype=np.float64)
+    if ra_np.ndim != 1 or dec_np.shape != ra_np.shape:
+        raise ValueError(
+            f"Expected matching 1D ra and dec arrays, got {ra_np.shape} and {dec_np.shape}"
+        )
+    if th_out is None:
+        th_out = np.empty(ra_np.shape[0], dtype=np.float64)
+    if ph_out is None:
+        ph_out = np.empty(ra_np.shape[0], dtype=np.float64)
+    np.subtract(90.0, dec_np, out=th_out)
+    np.deg2rad(th_out, out=th_out)
+    np.clip(th_out, 0.0, math.pi, out=th_out)
+    np.mod(ra_np, 360.0, out=ph_out)
+    np.deg2rad(ph_out, out=ph_out)
+    return th_out, ph_out
+
+
+def prepare_synthesis_points(
+    alm: np.ndarray | jax.Array,
+    lmax: int | None = None,
+    *,
+    spin: int = 0,
+    epsilon: float | None = None,
+    nthreads: int = 1,
+    npoints_estimate: int = 100_000_000,
+) -> dict:
+    """Precompute oversampled sphere plane(s) once for streaming off-grid synthesis.
+
+    Runs the Legendre transform and azimuthal FFT once via
+    `ducc0.totalconvolve.ConvolverPlan.getPlane` (the same `SphereInterpol`
+    engine backing `ducc0.sht.synthesis_general`), returning pre-deconvolved
+    real oversampled plane(s) that `eval_prepared_points` interpolates across
+    arbitrary `(ra, dec)` row blocks using `float64` coordinates.
+    """
+    ncomp = _check_spin(spin)
+    alm_np = np.asarray(alm)
+    if lmax is None:
+        lmax = alm_size_to_lmax(alm_np.shape[-1])
+    lmax = int(lmax)
+    squeeze = spin == 0 and alm_np.ndim == 1
+    alm_2d = alm_np[None, :] if squeeze else alm_np
+    if alm_2d.shape != (ncomp, nalm(lmax)):
+        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
+
+    rdtype = np.dtype(np.float32 if alm_2d.dtype in (np.float32, np.complex64) else np.float64)
+    eps = _default_epsilon(rdtype, epsilon)
+    nt = int(nthreads)
+    npts = max(int(npoints_estimate), 1)
+
+    if spin == 2 and lmax < 2:
+        return {
+            "plan": None,
+            "planes": None,
+            "spin": spin,
+            "squeeze": squeeze,
+            "rdtype": rdtype,
+            "npsi": 0,
+        }
+
+    p0 = ducc0.totalconvolve.ConvolverPlan(
+        lmax=lmax, kmax=0, npoints=npts, epsilon=eps, nthreads=nt
+    )
+    npsi = p0.Npsi()
+    dummy = np.zeros((npsi, 1, 1), dtype=np.float64)
+    dummy[0, 0, 0] = 1.0
+    p0.prepPsi(dummy)
+    psi_scale = float(dummy[0, 0, 0])
+
+    if spin == 0:
+        ell = np.arange(lmax + 1, dtype=np.float64)
+        blm = np.sqrt((2.0 * ell + 1.0) / (4.0 * math.pi)).astype(np.complex128)
+        planes = np.empty((1, p0.Ntheta(), p0.Nphi()), dtype=np.float64)
+        p0.getPlane(np.ascontiguousarray(alm_2d[0], dtype=np.complex128), blm, 0, planes)
+        planes *= psi_scale
+    else:
+        p2 = ducc0.totalconvolve.ConvolverPlan(
+            lmax=lmax, kmax=2, npoints=npts, epsilon=eps, nthreads=nt
+        )
+        nalm_b = 3 * lmax
+        m2_start = 2 * lmax + 1
+        ell2 = np.arange(2, lmax + 1, dtype=np.float64)
+        amp = -np.sqrt((2.0 * ell2 + 1.0) / (4.0 * math.pi))
+        planes = np.zeros((2, p2.Ntheta(), p2.Nphi()), dtype=np.float64)
+        if np.any(alm_2d[0]):
+            blm_e = np.zeros(nalm_b, dtype=np.complex128)
+            blm_e[m2_start:] = amp
+            p2.getPlane(np.ascontiguousarray(alm_2d[0], dtype=np.complex128), blm_e, 2, planes)
+        if np.any(alm_2d[1]):
+            blm_b = np.zeros(nalm_b, dtype=np.complex128)
+            blm_b[m2_start:] = 1j * amp
+            planes_b = np.empty_like(planes)
+            p2.getPlane(np.ascontiguousarray(alm_2d[1], dtype=np.complex128), blm_b, 2, planes_b)
+            planes += planes_b
+            del planes_b
+        planes *= psi_scale
+
+    return {
+        "plan": p0,
+        "planes": planes,
+        "spin": spin,
+        "squeeze": squeeze,
+        "rdtype": rdtype,
+        "npsi": npsi,
+    }
+
+
+def _eval_prepared_theta_phi(
+    prepared: dict,
+    theta: np.ndarray,
+    phi: np.ndarray,
+    psi: np.ndarray,
+    out_bufs: tuple[np.ndarray, ...],
+) -> None:
+    """Interpolate prepared sphere plane(s) into `out_bufs` (`float64` 1D views)."""
+    n_pts = theta.shape[0]
+    if n_pts == 0:
+        return
+    plan = prepared["plan"]
+    planes = prepared["planes"]
+    if plan is None or planes is None:
+        for buf in out_bufs:
+            buf[:n_pts] = 0.0
+        return
+    npsi = prepared["npsi"]
+    nt, nph = planes.shape[1], planes.shape[2]
+    for c, buf in enumerate(out_bufs):
+        view = np.broadcast_to(planes[c : c + 1], (npsi, nt, nph))
+        plan.interpol(view, 0, 0, theta, phi, psi, buf[:n_pts])
+
+
+def eval_prepared_points(
+    prepared: dict,
+    ra: np.ndarray | jax.Array,
+    dec: np.ndarray | jax.Array,
+) -> np.ndarray:
+    """Evaluate plane(s) from `prepare_synthesis_points` at `(ra, dec)` degrees."""
+    th, ph = _ra_dec_to_theta_phi_np(ra, dec)
+    n_pts = th.shape[0]
+    spin = prepared["spin"]
+    squeeze = prepared["squeeze"]
+    rdtype = prepared["rdtype"]
+    ncomp = 1 if spin == 0 else 2
+    if n_pts == 0:
+        return np.empty((0,) if squeeze else (ncomp, 0), dtype=rdtype)
+
+    psi = np.zeros(n_pts, dtype=np.float64)
+    if spin == 0:
+        buf = np.empty(n_pts, dtype=np.float64)
+        _eval_prepared_theta_phi(prepared, th, ph, psi, (buf,))
+        out = buf if rdtype == np.float64 else buf.astype(rdtype)
+        return out if squeeze else out[None, :]
+
+    b0 = np.empty(n_pts, dtype=np.float64)
+    b1 = np.empty(n_pts, dtype=np.float64)
+    _eval_prepared_theta_phi(prepared, th, ph, psi, (b0, b1))
+    out = np.empty((2, n_pts), dtype=rdtype)
+    out[0] = b0
+    out[1] = b1
+    return out

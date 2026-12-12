@@ -17,11 +17,11 @@ Key behaviors:
 - **Typed spin-2 convention:** `spin2` accepts only `"IAU"` ($e_2 = -\gamma_{2,\mathrm{HEALPix}}$, matching UNIONS ShapePipe, DES metadetect, TreeCorr, and GalSim) or `"HEALPix"` ($e_2 = +\gamma_{2,\mathrm{HEALPix}}$, matching `ducc0`, `healpy`, GLASS, and Euclid `dr1_cmbx`); integers and booleans raise `ValueError`.
 - **Explicit rotation:** each intrinsic ellipticity modulus `|e|` receives a uniform spin-2 orientation in $[0, 2\pi)$ drawn from an explicit JAX PRNG `key`, or from caller-supplied `rotation_angle` arrays in radians.
 - **Shear and composition switches:** `reduced_shear=True` computes $g = \gamma / (1 - \kappa)$ while `reduced_shear=False` uses $g = \gamma$ (allowing `kappa_alm=None` when only `shear_alm` is supplied); `composition="seitz_schneider"` evaluates $(\epsilon_{\mathrm{int}} + g)/(1 + g^*\epsilon_{\mathrm{int}})$ and `composition="linear"` evaluates $\epsilon_{\mathrm{int}} + g$.
-- **Multi-bin and chunked evaluation:** when `tomo_bin` selects among multiple source bins, rows are grouped by bin so each bin runs `synthesis_points` only on its own galaxies; setting `block_size` streams bin-grouped blocks into pre-allocated NumPy arrays for memory-bounded runs.
+- **Multi-bin and chunked evaluation:** `block_size=None` is the production default—it runs one `synthesis_points` call per populated `tomo_bin` and remains differentiable end-to-end. Setting a finite `block_size < N` switches to a streaming path backed by `sht.prepare_synthesis_points` and `sht.eval_prepared_points` (`ducc0.totalconvolve.ConvolverPlan`), which runs the Legendre transform and azimuthal FFT once per field per populated tomographic bin and streams only local NUFFT interpolation across row blocks into pre-allocated NumPy arrays while keeping coordinates in `float64`.
 
 ## Validation
 
-All unit tests (`pytest -v tests/`, 55 passed including 24 in `tests/test_paint.py`) and validation scripts (`benchmarks/validate_paint.py`, `benchmarks/bench_paint_scale.py`) ran on Narval CPU compute nodes (`ducc0 0.41.0`, `jax 0.11.1`, `healpy 1.19.0`, `glass 2026.5`, `camb 2.0.5`).
+All unit tests (`pytest -v tests/`, 142 passed including 34 in `tests/test_paint.py`) and validation/scaling scripts (`benchmarks/validate_paint.py`, `benchmarks/bench_paint_scale.py`) ran on Narval CPU compute nodes (`ducc0 0.41.0`, `jax 0.11.1`, `healpy 1.19.0`, `glass 2026.5`, `camb 2.0.5`).
 
 ### 1. HEALPix Pixel Centres vs `healpy` and `GLASS`
 
@@ -78,58 +78,79 @@ We compared `paint_sources` against nearest-pixel lookup (`hp.ang2pix`) on HEALP
 
 ![Catalog pseudo-Cl of 4M painted galaxies comparing off-grid painting against nearest-pixel HEALPix lookup](plots/paint_pseudo_cl_pixel_window.png)
 
+### 5. Chunked vs Unchunked Parity (`lmax=8192`, $N = 2.4 \times 10^7$, `block_size=8M`)
+
+Comparing chunked `paint_sources(..., block_size=8_000_000)` (3 row blocks) against unchunked `block_size=None` with identical rotation angles, `reduced_shear=True`, `composition="seitz_schneider"`, `spin2="IAU"`, and cosmological-amplitude convergence ($\mathrm{RMS}(\kappa) = 3.27 \times 10^{-3}$, $\mathrm{RMS}(g_1) = 2.31 \times 10^{-3}$):
+
+| Dtype / `epsilon` | `getPlane` calls (`mbeam`) | Max abs $\Delta \kappa$ | Max abs $\Delta g_1$ | Max abs $\Delta e_1$ | Rel RMS $\Delta \kappa$ | Rel RMS $\Delta g_1$ |
+|---|---|---:|---:|---:|---:|---:|
+| `float64` / `1e-10` | 2 (`[0, 2]`) | `1.00e-13` | `9.19e-14` | `9.37e-14` | `4.42e-12` | `5.51e-12` |
+| `float64` / `1e-12` | 2 (`[0, 2]`) | `4.79e-14` | `3.05e-14` | `2.99e-14` | `1.13e-12` | `1.13e-12` |
+| `float32` / `1e-5` | 2 (`[0, 2]`) | `1.35e-08` | `1.05e-08` | `8.94e-08` | `6.16e-07` | `6.90e-07` |
+
+Unit tests (`tests/test_paint.py`) also verify `prepare_synthesis_points` / `eval_prepared_points` across pure-E, pure-B, mixed E+B, and spin-0 fields including exact poles (`dec = ±90°`), and verify that multi-bin chunking executes `getPlane` once per field per populated bin while skipping empty bins.
+
 ## Scaling and Production Chunking
 
-All timings and uncontaminated peak RSS (`VmHWM`) measurements ran in fresh subprocesses on 16 cores of a Narval CPU node (64 cores, 249 GB RAM per node) using `benchmarks/bench_paint_scale.py`.
+All timings and uncontaminated peak RSS (`VmHWM`) measurements ran in fresh subprocesses on 16 cores of a Narval CPU node (64 cores, 249 GB RAM per node) using `benchmarks/bench_paint_scale.py` (`results/paint_bench_chunked.jsonl`).
 
 ### Single-Bin Scaling (`reduced_shear=True`, both `kappa` and `gamma`, 16 threads)
 
 | `lmax` | $N$ | Dtype / `epsilon` | `block_size` | Wall time (s) | Peak RSS `VmHWM` (GB) |
 |---:|---:|---|---:|---:|---:|
-| 2048 | `1e6` | `float64` / `1e-10` | `None` | 1.61 | 0.96 |
-| 2048 | `1e7` | `float64` / `1e-10` | `None` | 1.81 | 2.48 |
-| 2048 | `1e8` | `float64` / `1e-10` | `None` | 11.52 | 15.37 |
-| 2048 | `1e8` | `float64` / `1e-10` | `16M` | 11.91 | 9.74 |
-| 2048 | `1e8` | `float32` / `1e-5` | `16M` | 7.81 | 6.05 |
-| 8192 | `1e6` | `float64` / `1e-10` | `None` | 7.05 | 10.03 |
-| 8192 | `1e7` | `float64` / `1e-10` | `None` | 7.13 | 10.78 |
-| 8192 | `1e8` | `float64` / `1e-10` | `None` | 18.22 | 19.31 |
-| 8192 | `1e8` | `float64` / `1e-10` | `16M` | 60.12 | 18.16 |
-| 8192 | `1e6` | `float32` / `1e-5` | `None` | 6.74 | 5.95 |
-| 8192 | `1e7` | `float32` / `1e-5` | `None` | 6.57 | 6.43 |
-| 8192 | `1e8` | `float32` / `1e-5` | `None` | 10.75 | 13.37 |
+| 2048 | `1e6` | `float64` / `1e-10` | `None` | 0.98 | 0.89 |
+| 2048 | `1e7` | `float64` / `1e-10` | `None` | 1.08 | 2.49 |
+| 2048 | `1e8` | `float64` / `1e-10` | `None` | 6.57 | 15.36 |
+| 2048 | `1e8` | `float64` / `1e-10` | `16M` | 10.08 | 10.41 |
+| 2048 | `1e8` | `float32` / `1e-5` | `16M` | 7.98 | 6.51 |
+| 8192 | `1e6` | `float64` / `1e-10` | `None` | 5.42 | 9.05 |
+| 8192 | `1e7` | `float64` / `1e-10` | `None` | 5.35 | 9.74 |
+| 8192 | `1e8` | `float64` / `1e-10` | `None` | 12.06 | 18.36 |
+| 8192 | `1e8` | `float64` / `1e-10` | `16M` | 18.94 | 18.08 |
+| 8192 | `1e6` | `float32` / `1e-5` | `None` | 4.99 | 5.46 |
+| 8192 | `1e7` | `float32` / `1e-5` | `None` | 5.07 | 5.97 |
+| 8192 | `1e8` | `float32` / `1e-5` | `None` | 9.04 | 12.92 |
 
-### Chunk-Size Sweep at `lmax=8192`, $N = 10^8$ (`float32`, `reduced_shear=True`, 16 threads)
+### Chunk-Size Sweep at `lmax=8192`, $N = 10^8$ (`reduced_shear=True`, 16 threads)
 
-| `block_size` | `synthesis_general` calls per field | Wall time (s) | Peak RSS `VmHWM` (GB) |
-|---:|---:|---:|---:|
-| `8M` | 13 | 71.50 | 11.25 |
-| `16M` | 7 | 43.24 | 10.97 |
-| `32M` | 4 | 25.62 | 11.51 |
-| `None` | 1 | 10.75 | 13.37 |
+Every finite `block_size` runs the Legendre + FFT stage once per field (`1` call per field) and streams only NUFFT interpolation across blocks:
+
+| Dtype / `epsilon` | `block_size` | Row blocks | Legendre calls per field | Wall time (s) | Peak RSS `VmHWM` (GB) |
+|---|---:|---:|---:|---:|---:|
+| `float32` / `1e-5` | `8M` | 13 | 1 | 14.97 | 11.61 |
+| `float32` / `1e-5` | `16M` | 7 | 1 | 14.77 | 11.11 |
+| `float32` / `1e-5` | `32M` | 4 | 1 | 13.79 | 12.19 |
+| `float32` / `1e-5` | `None` | 1 | 1 | 9.04 | 12.92 |
+| `float64` / `1e-10` | `8M` | 13 | 1 | 20.41 | 17.46 |
+| `float64` / `1e-10` | `16M` | 7 | 1 | 18.94 | 18.08 |
+| `float64` / `1e-10` | `32M` | 4 | 1 | 18.66 | 19.51 |
+| `float64` / `1e-10` | `None` | 1 | 1 | 12.06 | 18.36 |
+
+For gamma-only painting (`reduced_shear=False`, $N = 10^8$, `lmax=8192`, 16 threads): `float32` runs in `6.01 s` (`12.17 GB`) unchunked versus `10.96 s` (`10.76 GB`) at `block_size=8M` and `10.04 s` (`10.43 GB`) at `block_size=16M`; `float64` runs in `7.69 s` (`16.93 GB`) unchunked versus `14.30 s` (`16.19 GB`) at `block_size=8M`.
 
 ### UNIONS Production Scale (`lmax=8192`, $1.4 \times 10^8$ Galaxies, 4 Tomographic Bins, 16 threads)
 
 | Mode | Dtype / `epsilon` | `block_size` | Wall time (s) | Peak RSS `VmHWM` (GB) |
 |---|---|---:|---:|---:|
-| `reduced_shear=True` (`kappa + gamma`) | `float32` / `1e-5` | `None` (1 call/bin) | 44.24 | 20.29 |
-| `reduced_shear=False` (`gamma` only) | `float32` / `1e-5` | `None` (1 call/bin) | 29.44 | 20.47 |
-| `reduced_shear=True` (`kappa + gamma`) | `float64` / `1e-10` | `None` (1 call/bin) | 54.16 | 30.54 |
-| `reduced_shear=False` (`gamma` only) | `float64` / `1e-10` | `None` (1 call/bin) | 37.19 | 30.04 |
+| `reduced_shear=True` (`kappa + gamma`) | `float32` / `1e-5` | `None` (1 call/bin) | 27.11 | 20.27 |
+| `reduced_shear=True` (`kappa + gamma`) | `float32` / `1e-5` | `8M` | 39.60 | 19.82 |
+| `reduced_shear=False` (`gamma` only) | `float32` / `1e-5` | `None` (1 call/bin) | 19.01 | 20.03 |
+| `reduced_shear=True` (`kappa + gamma`) | `float64` / `1e-10` | `None` (1 call/bin) | 40.15 | 30.17 |
+| `reduced_shear=True` (`kappa + gamma`) | `float64` / `1e-10` | `8M` | 52.61 | 29.72 |
+| `reduced_shear=False` (`gamma` only) | `float64` / `1e-10` | `None` (1 call/bin) | 28.79 | 29.15 |
 
 ![Wall time, peak RSS, and chunking trade-off across N=1e6 to 1e8 and lmax=2048, 8192](plots/paint_scaling.png)
 
 ### Single-Node Capacity and Recommended Chunking
 
-One Narval CPU node (64 cores, 249 GB RAM) handles UNIONS production (`nside=4096`, `lmax=8192`, `1.4e8` galaxies, 4 tomographic bins) comfortably with wide headroom, running **4 independent realizations concurrently** (16 cores and 20–31 GB each, ~80–125 GB total) in under a minute per batch.
+One Narval CPU node (64 cores, 249 GB RAM) handles UNIONS production (`nside=4096`, `lmax=8192`, `1.4e8` galaxies, 4 tomographic bins) with wide headroom, running **4 independent realizations concurrently** (16 cores and 20–30 GB each, ~80–120 GB total) in 27–40 s per batch.
 
-The key chunking lesson runs opposite to the `8M`-row block default in `sp_validation/mocks/painted.py` and `architecture-draft.md` §1.2.
-Because `ducc0.sht.synthesis_general` allocates a constant `lmax`-dependent oversampled NUFFT grid (~5–7 GB at `lmax=8192`) and already streams points against it internally, splitting `1e8` galaxies into `8M`-row chunks pays the full-sky SHT setup 13 times (`71.5 s`, `11.25 GB`) instead of once (`10.75 s`, `13.37 GB`)—a **6.6× wall-time penalty for only 2.1 GB of RAM saved**.
-For UNIONS production, chunk **by tomographic bin** (one `synthesis_points` call per bin, ~35M galaxies per bin, `block_size=None`).
-Use a finite `block_size` only when out-of-core I/O forces bounded row reads on a memory-constrained node (< 32 GB), and in that case group rows by `tomo_bin` first and keep `block_size >= 32M`–`40M`.
+- **Production default (`block_size=None`):** runs one `synthesis_points` call per populated tomographic bin (~35M galaxies per bin for UNIONS), stays end-to-end differentiable with respect to `(kappa_alm, shear_alm, e_mod)`, and achieves the fastest wall time (`9.04 s` single-bin `f32`, `27.11 s` 4-bin UNIONS `f32`).
+- **Memory-bounded chunking (`block_size=8M`–`16M`):** when a finite `block_size` is requested, `prepare_synthesis_points` computes the Legendre transform and azimuthal FFT once per field per populated bin (`1.60 GB` spin-0 / `3.21 GB` spin-2 at `epsilon=1e-5`; `2.46 GB` / `4.93 GB` at `epsilon=1e-10`) and frees the `kappa` plane before building the `gamma` planes. Wall time stays nearly flat across `block_size=8M`–`32M` (`14.97–13.79 s` `f32`, `20.41–18.66 s` `f64` at $N = 10^8$; `39.60 s` `f32` / `52.61 s` `f64` for 4-bin UNIONS), within `1.31–1.66×` of unchunked while reducing peak RSS by `0.5–1.8 GB` at `lmax=8192` (`5.0 GB` at `lmax=2048`).
 
 ## Design Notes
 
-- **`ducc0.sht.synthesis_general` is no longer experimental:** `ducc0 0.41.0` exposes `synthesis_general` and `adjoint_synthesis_general` directly under `ducc0.sht`.
+- **`ducc0.sht.synthesis_general` API:** `ducc0 0.41.0` exposes `synthesis_general` and `adjoint_synthesis_general` directly under `ducc0.sht`.
+- **Why `ConvolverPlan` backs chunked streaming:** `ducc0.totalconvolve.ConvolverPlan` exposes the same `SphereInterpol` Legendre + azimuthal-FFT + local NUFFT interpolation pipeline as `synthesis_general` in two stages (`getPlane` once per bin, `interpol` per block) on compact real oversampled planes with `float64` coordinates for both `float32` and `float64` outputs. By contrast, constructing a complex `(2*lmax+1)^2` doubled Fourier-sphere grid for `ducc0.nufft.u2nu` either repeats the 2D oversampled FFT (`4.81 GB`, `87%` of `u2nu` time) on every `float32` block (because `incremental_u2nu` enforces `float32` coordinates for `complex64` grids, losing phase accuracy at `lmax=8192`) or holds `4.3 + 7.3 = 11.6 GB` of complex grids simultaneously in `float64`.
 - **`mode="GRAD_ONLY"` is slower than `mode="STANDARD"`:** at `lmax=8192`, $N = 10^7$ (`float32`, 16 threads), `mode="STANDARD"` finished in `2.83 s` versus `4.28 s` for `mode="GRAD_ONLY"`, so `synthesis_points` uses `mode="STANDARD"` unconditionally.
-- **Minimal signature for `catalog.paint_sources`:** `architecture-draft.md` §2.2 couples `paint_sources` to `SurveyConditions.sky`, `TruthCatalog`, metacal recalibration, and discrete redshift draws (`clustered_z`). Keeping `paint_sources` as a pure array-level function over `(ra, dec, e_mod, weight, kappa_alm/shear_alm, tomo_bin, key)` keeps it cleanly differentiable end-to-end and independent of downstream catalogue/survey schemas.
+- **Minimal signature for `catalog.paint_sources`:** keeping `paint_sources` as a pure array-level function over `(ra, dec, e_mod, weight, kappa_alm/shear_alm, tomo_bin, key)` keeps it cleanly differentiable end-to-end and independent of downstream catalogue/survey schemas.
