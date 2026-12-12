@@ -166,13 +166,14 @@ def born_convergence(
     f_arr = f_arr.astype(map_dtype)
     one = jnp.asarray(1.0, dtype=map_dtype)
     n_shells = delta_shells.shape[0]
-    zeros = jnp.zeros_like(delta_shells[0])
+    delta_list = [x[0] for x in jnp.split(delta_shells, n_shells, axis=0)]
+    zeros = jnp.zeros_like(delta_list[0])
     kappa2 = zeros
     kappa3 = zeros
     delta3 = zeros
     kappas = []
     for i in range(n_shells):
-        delta2, delta3 = delta3, delta_shells[i]
+        delta2, delta3 = delta3, delta_list[i]
         kappa_next = (one - t_arr[i]) * kappa2 + t_arr[i] * kappa3 + f_arr[i] * delta2
         kappa2, kappa3 = kappa3, kappa_next
         kappas.append(kappa3)
@@ -390,6 +391,296 @@ def born_lensing(
         )
     return BornLensingResult(
         kappa_shells=kappa_shells,
+        kappa_sources=kappa_sources,
+        kappa_cmb=kappa_cmb,
+    )
+
+
+def _cmb_tail_map(
+    cl_tail: jax.Array,
+    *,
+    grid_key: str,
+    nside: int | None,
+    gl_dims: tuple[int, int] | None,
+    dtype,
+    tail_latents: jax.Array | None,
+    tail_key: jax.Array | None,
+    lmax: int | None,
+    nthreads: int,
+) -> jax.Array:
+    if grid_key == "healpix":
+        assert nside is not None
+        return cmb.gaussian_map(
+            cl_tail,
+            nside,
+            latents=tail_latents,
+            key=tail_key,
+            lmax=lmax,
+            dtype=dtype,
+            nthreads=nthreads,
+        )
+    assert gl_dims is not None
+    tail_alm = cmb.gaussian_alm(
+        cl_tail,
+        latents=tail_latents,
+        key=tail_key,
+        lmax=lmax,
+        dtype=dtype,
+    )
+    return sht.alm2map_gl(
+        tail_alm,
+        lmax=sht.alm_size_to_lmax(tail_alm.shape[-1]),
+        spin=0,
+        ntheta=gl_dims[0],
+        nphi=gl_dims[1],
+        nthreads=nthreads,
+    )
+
+
+def stream_born_convergence(
+    alms: jax.Array,
+    variances: jax.Array,
+    weights: jax.Array,
+    *,
+    nside: int | None = None,
+    lmax: int | None = None,
+    shifts: float | jax.Array = 1.0,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
+    checkpoint: bool = True,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Stream correlated Gaussian `alms` `(S, nalm)` through lognormal + Born accumulation.
+
+    Synthesizes one shell at a time inside `jax.lax.scan` (checkpointed by default)
+    so reverse-mode differentiation never holds `(S, *map_shape)` arrays in memory.
+
+    Parameters
+    ----------
+    alms
+        Correlated Gaussian shell `alm` array of shape `(S, nalm)`.
+    variances
+        Per-shell Gaussian point variance of shape `(S,)`.
+    weights
+        Linear shell combination weights of shape `(S,)` (returns one map) or
+        `(K, S)` (returns `K` projected maps simultaneously in a single SHT pass).
+    nside
+        HEALPix resolution (required when `grid="healpix"`).
+    lmax
+        Maximum multipole (inferred from `alms.shape[-1]` when `None`).
+    shifts
+        Scalar or length-`S` lognormal shift parameter.
+    grid
+        `"healpix"` or `"GL"`.
+    gl_oversample
+        Oversampling factor for `grid="GL"`.
+    checkpoint
+        If `True` (default), wraps each scan shell step in `jax.checkpoint` so
+        reverse-mode memory scales with one shell map rather than `S` maps.
+    nthreads
+        Number of `ducc0` threads.
+    """
+    alms = jnp.asarray(alms)
+    n_shells = alms.shape[0]
+    if lmax is None:
+        lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    rdtype = sht._real_dtype(alms.dtype)
+    variances_arr = jnp.asarray(variances, dtype=rdtype)
+    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
+    weights_arr = jnp.asarray(weights, dtype=rdtype)
+    if weights_arr.ndim == 1:
+        single_out = True
+        w_scan = weights_arr  # (S,)
+    elif weights_arr.ndim == 2:
+        single_out = False
+        w_scan = jnp.swapaxes(weights_arr, 0, 1)  # (S, K)
+    else:
+        raise ValueError(f"Expected 1D (S,) or 2D (K, S) weights, got shape {weights_arr.shape}")
+
+    grid_key = grid.lower()
+    if grid_key == "healpix":
+        if nside is None:
+            raise ValueError("nside is required when grid='healpix'")
+        map_shape: tuple[int, ...] = (sht.nside2npix(nside),)
+        gl_dims = None
+    elif grid_key == "gl":
+        gl_dims = sht.gl_shape(lmax, oversample=gl_oversample)
+        map_shape = gl_dims
+    else:
+        raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
+
+    half = jnp.asarray(0.5, dtype=rdtype)
+    acc_shape = map_shape if single_out else (weights_arr.shape[0],) + map_shape
+    init_acc = jnp.zeros(acc_shape, dtype=rdtype)
+
+    def _step(kappa_acc, xs):
+        alm_i, var_i, shift_i, w_i = xs
+        if grid_key == "gl":
+            assert gl_dims is not None
+            g_map = sht.alm2map_gl(
+                alm_i,
+                lmax=lmax,
+                spin=0,
+                ntheta=gl_dims[0],
+                nphi=gl_dims[1],
+                nthreads=nthreads,
+            )
+        else:
+            assert nside is not None
+            g_map = sht.alm2map(alm_i, nside, lmax=lmax, spin=0, nthreads=nthreads)
+        delta_i = shift_i * jnp.expm1(g_map - half * var_i)
+        if single_out:
+            return kappa_acc + w_i * delta_i, None
+        w_bcast = w_i.reshape((w_i.shape[0],) + (1,) * len(map_shape))
+        return kappa_acc + w_bcast * delta_i[None, ...], None
+
+    scan_body = jax.checkpoint(_step) if checkpoint else _step
+    kappa_out, _ = jax.lax.scan(
+        scan_body,
+        init_acc,
+        (alms, variances_arr, shifts_arr, w_scan),
+    )
+    return kappa_out
+
+
+def stream_born_lensing(
+    alms: jax.Array,
+    variances: jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    *,
+    nside: int | None = None,
+    lmax: int | None = None,
+    shifts: float | jax.Array = 1.0,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
+    omega_k0: float | jax.Array = 0.0,
+    nz_weights: jax.Array | None = None,
+    chi_cmb: float | jax.Array | None = None,
+    cl_tail: jax.Array | None = None,
+    tail_latents: jax.Array | None = None,
+    tail_key: jax.Array | None = None,
+    checkpoint: bool = True,
+    nthreads: int = 1,
+) -> BornLensingResult:
+    """Memory-efficient streaming Born lensing directly from correlated Gaussian `alms`.
+
+    Uses a single checkpointed `jax.lax.scan` over matter shells to project
+    source-bin convergence (`kappa_sources`) and/or CMB lensing (`kappa_cmb`)
+    without materializing `(S, *map_shape)` shell stacks. When both `nz_weights`
+    and `chi_cmb` are `None`, `kappa_sources` is the final shell's convergence
+    (matching `born_convergence(...)[-1]`).
+    """
+    alms = jnp.asarray(alms)
+    n_shells = alms.shape[0]
+    if lmax is None:
+        lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    rdtype = sht._real_dtype(alms.dtype)
+    variances_arr = jnp.asarray(variances, dtype=rdtype)
+    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
+
+    rows: list[jax.Array] = []
+    src_ndim: int | None = None
+    n_src = 0
+    if nz_weights is not None:
+        w_src = born_source_weights(
+            nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+        ).astype(rdtype)
+        src_ndim = w_src.ndim
+        if w_src.ndim == 1:
+            rows.append(w_src[None, :])
+            n_src = 1
+        elif w_src.ndim == 2:
+            rows.append(w_src)
+            n_src = w_src.shape[0]
+        else:
+            raise ValueError(f"Expected 1D or 2D nz_weights, got shape {w_src.shape}")
+    elif chi_cmb is None:
+        w_last = born_weights_matrix(
+            z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+        )[-1].astype(rdtype)
+        rows.append(w_last[None, :])
+        src_ndim = 1
+        n_src = 1
+
+    has_cmb = chi_cmb is not None
+    if has_cmb:
+        w_cmb = born_cmb_weights(
+            z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
+        ).astype(rdtype)
+        rows.append(w_cmb[None, :])
+
+    w_all = jnp.concatenate(rows, axis=0)  # (K, S)
+    # Without a CMB plane, the Born matrix's last column is identically zero, so skip shell S-1.
+    if not has_cmb and n_shells > 1:
+        alms_use = alms[:-1]
+        vars_use = variances_arr[:-1]
+        shifts_use = shifts_arr[:-1]
+        w_use = w_all[:, :-1]
+    else:
+        alms_use = alms
+        vars_use = variances_arr
+        shifts_use = shifts_arr
+        w_use = w_all
+
+    if w_use.shape[0] == 1:
+        maps_1 = stream_born_convergence(
+            alms_use,
+            vars_use,
+            w_use[0],
+            nside=nside,
+            lmax=lmax,
+            shifts=shifts_use,
+            grid=grid,
+            gl_oversample=gl_oversample,
+            checkpoint=checkpoint,
+            nthreads=nthreads,
+        )
+        kappa_sources = maps_1 if n_src == 1 and src_ndim == 1 else (maps_1[None, ...] if n_src == 1 else None)
+        kappa_cmb = maps_1 if (has_cmb and n_src == 0) else None
+    else:
+        maps_k = stream_born_convergence(
+            alms_use,
+            vars_use,
+            w_use,
+            nside=nside,
+            lmax=lmax,
+            shifts=shifts_use,
+            grid=grid,
+            gl_oversample=gl_oversample,
+            checkpoint=checkpoint,
+            nthreads=nthreads,
+        )
+        if n_src == 0:
+            kappa_sources = None
+        elif src_ndim == 1:
+            kappa_sources = maps_k[0]
+        else:
+            kappa_sources = maps_k[:n_src]
+        kappa_cmb = maps_k[-1] if has_cmb else None
+
+    if has_cmb and cl_tail is not None:
+        assert kappa_cmb is not None
+        grid_key = grid.lower()
+        gl_dims = (kappa_cmb.shape[0], kappa_cmb.shape[1]) if grid_key == "gl" else None
+        tail = _cmb_tail_map(
+            cl_tail,
+            grid_key=grid_key,
+            nside=nside,
+            gl_dims=gl_dims,
+            dtype=kappa_cmb.dtype,
+            tail_latents=tail_latents,
+            tail_key=tail_key,
+            lmax=lmax,
+            nthreads=nthreads,
+        )
+        kappa_cmb = kappa_cmb + tail
+
+    return BornLensingResult(
+        kappa_shells=None,
         kappa_sources=kappa_sources,
         kappa_cmb=kappa_cmb,
     )

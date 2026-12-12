@@ -506,15 +506,16 @@ def gaussian_alms_to_lognormal_shells(
     elif grid_key != "gl":
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
+    alms_list = [x[0] for x in jnp.split(alms, n_shells, axis=0)]
     shells = []
     for i in range(n_shells):
         if grid_key == "gl":
             g_map = sht.alm2map_gl(
-                alms[i], lmax=lmax, spin=0, oversample=gl_oversample, nthreads=nthreads
+                alms_list[i], lmax=lmax, spin=0, oversample=gl_oversample, nthreads=nthreads
             )
         else:
             assert nside is not None
-            g_map = sht.alm2map(alms[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
+            g_map = sht.alm2map(alms_list[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
         delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         shells.append(delta)
     return jnp.stack(shells, axis=0)

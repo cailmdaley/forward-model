@@ -341,41 +341,36 @@ def _check_spin(spin: int) -> int:
     return 1 if spin == 0 else 2
 
 
-def _realalm_to_complex_np(realalm: np.ndarray, lmax: int) -> np.ndarray:
-    """Unpack isometric real harmonic vector `(ncomp, n_real)` to complex `(ncomp, nalm)`."""
-    cdtype = np.complex128 if realalm.dtype == np.float64 else np.complex64
-    ncomp, n_real = realalm.shape
-    out = np.empty((ncomp, (n_real + lmax + 1) // 2), dtype=cdtype)
-    out[:, : lmax + 1] = realalm[:, : lmax + 1]
-    mp = np.ascontiguousarray(realalm[:, lmax + 1 :]).view(cdtype)
-    out[:, lmax + 1 :] = mp
-    out[:, lmax + 1 :] *= np.asarray(math.sqrt(0.5), dtype=realalm.dtype)
+def _scale_and_conj_2_inplace(alm: np.ndarray, lmax: int) -> None:
+    """In-place JAX complex transpose scaling: m=0 -> Re(alm), m>0 -> 2 * conj(alm)."""
+    alm[:, : lmax + 1].imag = 0.0
+    mp = alm[:, lmax + 1 :]
+    np.conjugate(mp, out=mp)
+    mp *= alm.real.dtype.type(2.0)
+
+
+def _scale_and_conj_half(alm: np.ndarray, lmax: int) -> np.ndarray:
+    """Return copy with m=0 -> Re(alm), m>0 -> 0.5 * conj(alm) for JAX complex transpose."""
+    out = np.empty_like(alm)
+    out[:, : lmax + 1] = alm[:, : lmax + 1].real
+    mp = out[:, lmax + 1 :]
+    np.conjugate(alm[:, lmax + 1 :], out=mp)
+    mp *= alm.real.dtype.type(0.5)
     return out
 
 
-def _complex_to_realalm_np(
-    alm: np.ndarray, lmax: int, rdtype: np.dtype, out: np.ndarray
-) -> None:
-    """Pack complex `(ncomp, nalm)` into preallocated isometric real `(ncomp, n_real)`."""
-    out[:, : lmax + 1] = alm[:, : lmax + 1].real
-    mp = np.ascontiguousarray(alm[:, lmax + 1 :]).view(rdtype)
-    out[:, lmax + 1 :] = mp
-    out[:, lmax + 1 :] *= np.asarray(math.sqrt(2.0), dtype=rdtype)
-
-
 # ---------------------------------------------------------------------------
-# Full-sky HEALPix RING SHT primitives (works in both x64=True and x64=False)
+# Full-sky HEALPix RING SHT primitives (zero-copy complex alm via jaxbind)
 # ---------------------------------------------------------------------------
 
 
 def _hpx_syn_impl(out, args, kwargs_dump):
-    (realalm,) = args
+    (alm,) = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
     hpx = _hpx_sht_info(kw["nside"])
-    alm_c = _realalm_to_complex_np(realalm, lmax)
     ducc0.sht.synthesis(
-        alm=alm_c,
+        alm=alm,
         map=out[0],
         theta=hpx["theta"],
         phi0=hpx["phi0"],
@@ -388,13 +383,14 @@ def _hpx_syn_impl(out, args, kwargs_dump):
     )
 
 
-def _hpx_adj_impl(out, args, kwargs_dump):
+def _hpx_syn_T_impl(out, args, kwargs_dump):
     (maps,) = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
     hpx = _hpx_sht_info(kw["nside"])
-    alm_c = ducc0.sht.adjoint_synthesis(
+    ducc0.sht.adjoint_synthesis(
         map=maps,
+        alm=out[0],
         theta=hpx["theta"],
         phi0=hpx["phi0"],
         nphi=hpx["nphi"],
@@ -404,25 +400,63 @@ def _hpx_adj_impl(out, args, kwargs_dump):
         mmax=lmax,
         nthreads=kw["nthreads"],
     )
-    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
+    _scale_and_conj_2_inplace(out[0], lmax)
+
+
+def _hpx_adj_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    hpx = _hpx_sht_info(kw["nside"])
+    ducc0.sht.adjoint_synthesis(
+        map=maps,
+        alm=out[0],
+        theta=hpx["theta"],
+        phi0=hpx["phi0"],
+        nphi=hpx["nphi"],
+        ringstart=hpx["ringstart"],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
+
+
+def _hpx_adj_T_impl(out, args, kwargs_dump):
+    (alm,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    hpx = _hpx_sht_info(kw["nside"])
+    alm_in = _scale_and_conj_half(alm, lmax)
+    ducc0.sht.synthesis(
+        alm=alm_in,
+        map=out[0],
+        theta=hpx["theta"],
+        phi0=hpx["phi0"],
+        nphi=hpx["nphi"],
+        ringstart=hpx["ringstart"],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
 
 
 def _hpx_syn_abstract(*args, **kwargs):
-    (realalm,) = args
+    (alm,) = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
-    return (((ncomp, nside2npix(kwargs["nside"])), realalm.dtype),)
+    return (((ncomp, nside2npix(kwargs["nside"])), _real_dtype(alm.dtype)),)
 
 
 def _hpx_adj_abstract(*args, **kwargs):
     (maps,) = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
     lmax = kwargs["lmax"]
-    n_real = 2 * nalm(lmax) - lmax - 1
-    return (((ncomp, n_real), maps.dtype),)
+    return (((ncomp, nalm(lmax)), _complex_dtype(maps.dtype)),)
 
 
-_hpx_syn_prim = get_linear_call(_hpx_syn_impl, _hpx_adj_impl, _hpx_syn_abstract, _hpx_adj_abstract)
-_hpx_adj_prim = get_linear_call(_hpx_adj_impl, _hpx_syn_impl, _hpx_adj_abstract, _hpx_syn_abstract)
+_hpx_syn_prim = get_linear_call(_hpx_syn_impl, _hpx_syn_T_impl, _hpx_syn_abstract, _hpx_adj_abstract)
+_hpx_adj_prim = get_linear_call(_hpx_adj_impl, _hpx_adj_T_impl, _hpx_adj_abstract, _hpx_syn_abstract)
 
 
 def alm2map(
@@ -448,9 +482,9 @@ def alm2map(
     if alm_2d.shape != (ncomp, nalm(lmax)):
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
-    realalm = complex_alm_to_real(alm_2d, lmax)
+    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
     (maps,) = _hpx_syn_prim(
-        realalm, nside=int(nside), lmax=int(lmax), spin=int(spin), nthreads=int(nthreads)
+        alm_2d, nside=int(nside), lmax=int(lmax), spin=int(spin), nthreads=int(nthreads)
     )
     return maps[0] if squeeze else maps
 
@@ -478,10 +512,9 @@ def adjoint_alm2map(
             f"Expected map shape {(ncomp, nside2npix(nside))}, got {maps_2d.shape}"
         )
 
-    (realalm,) = _hpx_adj_prim(
+    (alm,) = _hpx_adj_prim(
         maps_2d, nside=int(nside), lmax=int(lmax), spin=int(spin), nthreads=int(nthreads)
     )
-    alm = real_to_complex_alm(realalm, lmax)
     return alm[0] if squeeze else alm
 
 
@@ -558,12 +591,11 @@ def adjoint_map2alm(
 
 
 def _rings_syn_impl(out, args, kwargs_dump):
-    theta, phi0, nphi, ringstart, realalm = args
+    theta, phi0, nphi, ringstart, alm = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = _realalm_to_complex_np(realalm, lmax)
     ducc0.sht.synthesis(
-        alm=alm_c,
+        alm=alm,
         map=out[0],
         theta=np.ascontiguousarray(theta, dtype=np.float64),
         phi0=np.ascontiguousarray(phi0, dtype=np.float64),
@@ -576,12 +608,13 @@ def _rings_syn_impl(out, args, kwargs_dump):
     )
 
 
-def _rings_adj_impl(out, args, kwargs_dump):
+def _rings_syn_T_impl(out, args, kwargs_dump):
     theta, phi0, nphi, ringstart, maps = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = ducc0.sht.adjoint_synthesis(
+    ducc0.sht.adjoint_synthesis(
         map=maps,
+        alm=out[0],
         theta=np.ascontiguousarray(theta, dtype=np.float64),
         phi0=np.ascontiguousarray(phi0, dtype=np.float64),
         nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
@@ -591,33 +624,69 @@ def _rings_adj_impl(out, args, kwargs_dump):
         mmax=lmax,
         nthreads=kw["nthreads"],
     )
-    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
+    _scale_and_conj_2_inplace(out[0], lmax)
+
+
+def _rings_adj_impl(out, args, kwargs_dump):
+    theta, phi0, nphi, ringstart, maps = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    ducc0.sht.adjoint_synthesis(
+        map=maps,
+        alm=out[0],
+        theta=np.ascontiguousarray(theta, dtype=np.float64),
+        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
+        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
+        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
+
+
+def _rings_adj_T_impl(out, args, kwargs_dump):
+    theta, phi0, nphi, ringstart, alm = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_in = _scale_and_conj_half(alm, lmax)
+    ducc0.sht.synthesis(
+        alm=alm_in,
+        map=out[0],
+        theta=np.ascontiguousarray(theta, dtype=np.float64),
+        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
+        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
+        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
 
 
 def _rings_syn_abstract(*args, **kwargs):
-    _, _, _, _, realalm = args
+    _, _, _, _, alm = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
-    return (((ncomp, kwargs["npix"]), realalm.dtype),)
+    return (((ncomp, kwargs["npix"]), _real_dtype(alm.dtype)),)
 
 
 def _rings_adj_abstract(*args, **kwargs):
     _, _, _, _, maps = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
     lmax = kwargs["lmax"]
-    n_real = 2 * nalm(lmax) - lmax - 1
-    return (((ncomp, n_real), maps.dtype),)
+    return (((ncomp, nalm(lmax)), _complex_dtype(maps.dtype)),)
 
 
 _rings_syn_prim = get_linear_call(
     _rings_syn_impl,
-    _rings_adj_impl,
+    _rings_syn_T_impl,
     _rings_syn_abstract,
     _rings_adj_abstract,
     first_n_args_fixed=4,
 )
 _rings_adj_prim = get_linear_call(
     _rings_adj_impl,
-    _rings_syn_impl,
+    _rings_adj_T_impl,
     _rings_adj_abstract,
     _rings_syn_abstract,
     first_n_args_fixed=4,
@@ -714,13 +783,13 @@ def alm2map_rings(
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
     th_j, ph_j, nphi_j, rs_j, npix = _pack_ring_geom(theta, nphi, phi0, ringstart)
-    realalm = complex_alm_to_real(alm_2d, lmax)
+    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
     (maps,) = _rings_syn_prim(
         th_j,
         ph_j,
         nphi_j,
         rs_j,
-        realalm,
+        alm_2d,
         lmax=int(lmax),
         spin=int(spin),
         npix=npix,
@@ -748,7 +817,7 @@ def adjoint_alm2map_rings(
     th_j, ph_j, nphi_j, rs_j, npix = _pack_ring_geom(theta, nphi, phi0, ringstart)
     if maps_2d.shape != (ncomp, npix):
         raise ValueError(f"Expected map shape {(ncomp, npix)}, got {maps_2d.shape}")
-    (realalm,) = _rings_adj_prim(
+    (alm,) = _rings_adj_prim(
         th_j,
         ph_j,
         nphi_j,
@@ -759,7 +828,6 @@ def adjoint_alm2map_rings(
         npix=npix,
         nthreads=int(nthreads),
     )
-    alm = real_to_complex_alm(realalm, lmax)
     return alm[0] if squeeze else alm
 
 
@@ -797,12 +865,11 @@ def gl_weights(ntheta: int, nphi: int) -> np.ndarray:
 
 
 def _gl_syn_2d_impl(out, args, kwargs_dump):
-    (realalm,) = args
+    (alm,) = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = _realalm_to_complex_np(realalm, lmax)
     ducc0.sht.synthesis_2d(
-        alm=alm_c,
+        alm=alm,
         map=out[0],
         spin=kw["spin"],
         lmax=lmax,
@@ -812,45 +879,46 @@ def _gl_syn_2d_impl(out, args, kwargs_dump):
         nphi=kw["nphi"],
         nthreads=kw["nthreads"],
     )
+
+
+def _gl_syn_2d_T_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    ducc0.sht.adjoint_synthesis_2d(
+        map=maps,
+        alm=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        nthreads=kw["nthreads"],
+    )
+    _scale_and_conj_2_inplace(out[0], lmax)
 
 
 def _gl_adj_syn_2d_impl(out, args, kwargs_dump):
     (maps,) = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = ducc0.sht.adjoint_synthesis_2d(
+    ducc0.sht.adjoint_synthesis_2d(
         map=maps,
+        alm=out[0],
         spin=kw["spin"],
         lmax=lmax,
         mmax=lmax,
         geometry="GL",
         nthreads=kw["nthreads"],
     )
-    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
 
 
-def _gl_ana_2d_impl(out, args, kwargs_dump):
-    (maps,) = args
+def _gl_adj_syn_2d_T_impl(out, args, kwargs_dump):
+    (alm,) = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = ducc0.sht.analysis_2d(
-        map=maps,
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        nthreads=kw["nthreads"],
-    )
-    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
-
-
-def _gl_adj_ana_2d_impl(out, args, kwargs_dump):
-    (realalm,) = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    alm_c = _realalm_to_complex_np(realalm, lmax)
-    ducc0.sht.adjoint_analysis_2d(
-        alm=alm_c,
+    alm_in = _scale_and_conj_half(alm, lmax)
+    ducc0.sht.synthesis_2d(
+        alm=alm_in,
         map=out[0],
         spin=kw["spin"],
         lmax=lmax,
@@ -862,31 +930,96 @@ def _gl_adj_ana_2d_impl(out, args, kwargs_dump):
     )
 
 
+def _gl_ana_2d_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    ducc0.sht.analysis_2d(
+        map=maps,
+        alm=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        nthreads=kw["nthreads"],
+    )
+
+
+def _gl_ana_2d_T_impl(out, args, kwargs_dump):
+    (alm,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_in = _scale_and_conj_half(alm, lmax)
+    ducc0.sht.adjoint_analysis_2d(
+        alm=alm_in,
+        map=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        ntheta=kw["ntheta"],
+        nphi=kw["nphi"],
+        nthreads=kw["nthreads"],
+    )
+
+
+def _gl_adj_ana_2d_impl(out, args, kwargs_dump):
+    (alm,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    ducc0.sht.adjoint_analysis_2d(
+        alm=alm,
+        map=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        ntheta=kw["ntheta"],
+        nphi=kw["nphi"],
+        nthreads=kw["nthreads"],
+    )
+
+
+def _gl_adj_ana_2d_T_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    ducc0.sht.analysis_2d(
+        map=maps,
+        alm=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        nthreads=kw["nthreads"],
+    )
+    _scale_and_conj_2_inplace(out[0], lmax)
+
+
 def _gl_2d_map_abstract(*args, **kwargs):
-    (realalm,) = args
+    (alm,) = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
-    return (((ncomp, kwargs["ntheta"], kwargs["nphi"]), realalm.dtype),)
+    return (((ncomp, kwargs["ntheta"], kwargs["nphi"]), _real_dtype(alm.dtype)),)
 
 
 def _gl_2d_alm_abstract(*args, **kwargs):
     (maps,) = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
     lmax = kwargs["lmax"]
-    n_real = 2 * nalm(lmax) - lmax - 1
-    return (((ncomp, n_real), maps.dtype),)
+    return (((ncomp, nalm(lmax)), _complex_dtype(maps.dtype)),)
 
 
 _gl_syn_2d_prim = get_linear_call(
-    _gl_syn_2d_impl, _gl_adj_syn_2d_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
+    _gl_syn_2d_impl, _gl_syn_2d_T_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
 )
 _gl_adj_syn_2d_prim = get_linear_call(
-    _gl_adj_syn_2d_impl, _gl_syn_2d_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
+    _gl_adj_syn_2d_impl, _gl_adj_syn_2d_T_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
 )
 _gl_ana_2d_prim = get_linear_call(
-    _gl_ana_2d_impl, _gl_adj_ana_2d_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
+    _gl_ana_2d_impl, _gl_ana_2d_T_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
 )
 _gl_adj_ana_2d_prim = get_linear_call(
-    _gl_adj_ana_2d_impl, _gl_ana_2d_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
+    _gl_adj_ana_2d_impl, _gl_adj_ana_2d_T_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
 )
 
 
@@ -915,9 +1048,9 @@ def alm2map_gl(
         ntheta = nt_def if ntheta is None else int(ntheta)
         nphi = np_def if nphi is None else int(nphi)
 
-    realalm = complex_alm_to_real(alm_2d, lmax)
+    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
     (maps,) = _gl_syn_2d_prim(
-        realalm,
+        alm_2d,
         lmax=int(lmax),
         spin=int(spin),
         ntheta=int(ntheta),
@@ -942,7 +1075,7 @@ def adjoint_alm2map_gl(
     if maps_3d.ndim != 3 or maps_3d.shape[0] != ncomp:
         raise ValueError(f"Expected GL map shape {(ncomp, 'ntheta', 'nphi')}, got {maps_3d.shape}")
     ntheta, nphi = int(maps_3d.shape[1]), int(maps_3d.shape[2])
-    (realalm,) = _gl_adj_syn_2d_prim(
+    (alm,) = _gl_adj_syn_2d_prim(
         maps_3d,
         lmax=int(lmax),
         spin=int(spin),
@@ -950,7 +1083,6 @@ def adjoint_alm2map_gl(
         nphi=nphi,
         nthreads=int(nthreads),
     )
-    alm = real_to_complex_alm(realalm, lmax)
     return alm[0] if squeeze else alm
 
 
@@ -978,7 +1110,7 @@ def map2alm_gl(
             f"GL grid {(ntheta, nphi)} too small for exact analysis at lmax={lmax} "
             f"(need ntheta >= {lmax + 1}, nphi >= {2 * lmax + 1})"
         )
-    (realalm,) = _gl_ana_2d_prim(
+    (alm,) = _gl_ana_2d_prim(
         maps_3d,
         lmax=int(lmax),
         spin=int(spin),
@@ -986,7 +1118,6 @@ def map2alm_gl(
         nphi=nphi,
         nthreads=int(nthreads),
     )
-    alm = real_to_complex_alm(realalm, lmax)
     return alm[0] if squeeze else alm
 
 
@@ -1012,9 +1143,9 @@ def adjoint_map2alm_gl(
     if alm_2d.shape != (ncomp, nalm(lmax)):
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
-    realalm = complex_alm_to_real(alm_2d, lmax)
+    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
     (maps,) = _gl_adj_ana_2d_prim(
-        realalm,
+        alm_2d,
         lmax=int(lmax),
         spin=int(spin),
         ntheta=int(ntheta),
@@ -1030,12 +1161,11 @@ def adjoint_map2alm_gl(
 
 
 def _general_sht_impl(out, args, kwargs_dump):
-    loc, realalm = args
+    loc, alm = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = _realalm_to_complex_np(realalm, lmax)
     ducc0.sht.synthesis_general(
-        alm=alm_c,
+        alm=alm,
         spin=kw["spin"],
         lmax=lmax,
         mmax=lmax,
@@ -1050,8 +1180,9 @@ def _general_sht_T_impl(out, args, kwargs_dump):
     loc, values = args
     kw = load_kwargs(kwargs_dump)
     lmax = kw["lmax"]
-    alm_c = ducc0.sht.adjoint_synthesis_general(
+    ducc0.sht.adjoint_synthesis_general(
         map=values,
+        alm=out[0],
         spin=kw["spin"],
         lmax=lmax,
         mmax=lmax,
@@ -1059,21 +1190,53 @@ def _general_sht_T_impl(out, args, kwargs_dump):
         epsilon=kw["epsilon"],
         nthreads=kw["nthreads"],
     )
-    _complex_to_realalm_np(alm_c, lmax, values.dtype, out=out[0])
+    _scale_and_conj_2_inplace(out[0], lmax)
+
+
+def _general_sht_adj_impl(out, args, kwargs_dump):
+    loc, values = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    ducc0.sht.adjoint_synthesis_general(
+        map=values,
+        alm=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        loc=np.ascontiguousarray(loc, dtype=np.float64),
+        epsilon=kw["epsilon"],
+        nthreads=kw["nthreads"],
+    )
+
+
+def _general_sht_adj_T_impl(out, args, kwargs_dump):
+    loc, alm = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_in = _scale_and_conj_half(alm, lmax)
+    ducc0.sht.synthesis_general(
+        alm=alm_in,
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        loc=np.ascontiguousarray(loc, dtype=np.float64),
+        epsilon=kw["epsilon"],
+        nthreads=kw["nthreads"],
+        map=out[0],
+    )
 
 
 def _general_sht_abstract(*args, **kwargs):
-    loc, realalm = args
+    loc, alm = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
-    return (((ncomp, loc.shape[0]), realalm.dtype),)
+    return (((ncomp, loc.shape[0]), _real_dtype(alm.dtype)),)
 
 
 def _general_sht_abstract_T(*args, **kwargs):
     _, values = args
     ncomp = 1 if kwargs["spin"] == 0 else 2
     lmax = kwargs["lmax"]
-    n_real = 2 * nalm(lmax) - lmax - 1
-    return (((ncomp, n_real), values.dtype),)
+    return (((ncomp, nalm(lmax)), _complex_dtype(values.dtype)),)
 
 
 _general_sht_prim = get_linear_call(
@@ -1085,8 +1248,8 @@ _general_sht_prim = get_linear_call(
 )
 
 _general_sht_T_prim = get_linear_call(
-    _general_sht_T_impl,
-    _general_sht_impl,
+    _general_sht_adj_impl,
+    _general_sht_adj_T_impl,
     _general_sht_abstract_T,
     _general_sht_abstract,
     first_n_args_fixed=1,
@@ -1148,10 +1311,10 @@ def synthesis_points(
         return out[0] if squeeze else out
 
     eps = _default_epsilon(rdtype, epsilon)
-    realalm = complex_alm_to_real(alm_2d, lmax)
+    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
     (values,) = _general_sht_prim(
         loc,
-        realalm,
+        alm_2d,
         lmax=int(lmax),
         spin=int(spin),
         epsilon=eps,
@@ -1193,7 +1356,7 @@ def adjoint_synthesis_points(
         return out[0] if squeeze else out
 
     eps = _default_epsilon(values_2d.dtype, epsilon)
-    (realalm,) = _general_sht_T_prim(
+    (alm,) = _general_sht_T_prim(
         loc,
         values_2d,
         lmax=int(lmax),
@@ -1201,5 +1364,4 @@ def adjoint_synthesis_points(
         epsilon=eps,
         nthreads=int(nthreads),
     )
-    alm = real_to_complex_alm(realalm, lmax)
     return alm[0] if squeeze else alm

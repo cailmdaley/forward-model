@@ -253,3 +253,119 @@ def test_camb_matter_shell_cls_total_matter_removes_cdm_and_neutrino_bias():
     # Raw CAMB counts sits ~+1.1% above delta_tot; corrected delta_tot agrees within 0.05%
     assert 1.009 < ratio_raw < 1.013, f"Expected raw counts ~1.011x delta_tot, got {ratio_raw}"
     assert abs(ratio_tot - 1.0) < 5e-4, f"Expected corrected delta_tot within 0.05%, got {ratio_tot}"
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
+    """Verify checkpointed streaming Born matches stacked born_lensing in value and gradients."""
+    from fwdmodel import lognormal
+
+    n_shells, nside, lmax = 4, 16, 24
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    base = np.zeros(lmax + 1, dtype=np.float64)
+    base[1:] = 2e-4 / (ell[1:] + 20.0) ** 1.3
+    gls_np = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(n_shells):
+            gls_np[i, j] = np.exp(-0.6 * abs(i - j)) * base
+
+    gls = jnp.asarray(gls_np, dtype=jnp.float64)
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T).astype(dtype)
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    rng = np.random.default_rng(1234)
+    z0 = jnp.asarray(rng.standard_normal((n_shells, n_real)), dtype=dtype)
+    z_eff = jnp.asarray([0.2, 0.5, 0.85, 1.3], dtype=jnp.float64)
+    w_lens = jnp.asarray([0.25, 0.3, 0.35, 0.4], dtype=jnp.float64)
+    om0 = jnp.asarray(0.31, dtype=jnp.float64)
+    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    nz_bins = jnp.asarray(
+        [
+            [0.0, 0.2, 0.5, 0.3],
+            [0.0, 0.0, 0.3, 0.7],
+        ],
+        dtype=jnp.float64,
+    )
+
+    def stacked(z):
+        alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        deltas = lognormal.gaussian_alms_to_lognormal_shells(
+            alms, variances, nside, lmax=lmax, grid=grid
+        )
+        return lensing.born_lensing(
+            deltas,
+            z_eff,
+            w_lens,
+            chi,
+            h_over_h0,
+            om0,
+            nz_weights=nz_bins,
+            chi_cmb=chi_cmb,
+            return_shells=False,
+        )
+
+    def streamed(z):
+        alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        return lensing.stream_born_lensing(
+            alms,
+            variances,
+            z_eff,
+            w_lens,
+            chi,
+            h_over_h0,
+            om0,
+            nside=nside,
+            lmax=lmax,
+            grid=grid,
+            nz_weights=nz_bins,
+            chi_cmb=chi_cmb,
+            checkpoint=True,
+        )
+
+    res_ref = jax.jit(stacked)(z0)
+    res_str = jax.jit(streamed)(z0)
+    assert res_str.kappa_shells is None
+    assert res_str.kappa_sources.dtype == dtype
+    assert res_str.kappa_cmb.dtype == dtype
+
+    rtol = 1e-12 if dtype == jnp.float64 else 1e-5
+    atol = 1e-13 if dtype == jnp.float64 else 1e-6
+    np.testing.assert_allclose(
+        np.asarray(res_str.kappa_sources), np.asarray(res_ref.kappa_sources), rtol=rtol, atol=atol
+    )
+    np.testing.assert_allclose(
+        np.asarray(res_str.kappa_cmb), np.asarray(res_ref.kappa_cmb), rtol=rtol, atol=atol
+    )
+
+    # Also test default single last-shell mode (nz_weights=None, chi_cmb=None)
+    def streamed_last(z):
+        alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        return lensing.stream_born_lensing(
+            alms, variances, z_eff, w_lens, chi, h_over_h0, om0, nside=nside, lmax=lmax, grid=grid
+        ).kappa_sources
+
+    def stacked_last(z):
+        alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        deltas = lognormal.gaussian_alms_to_lognormal_shells(
+            alms, variances, nside, lmax=lmax, grid=grid
+        )
+        return lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, om0)[-1]
+
+    np.testing.assert_allclose(
+        np.asarray(jax.jit(streamed_last)(z0)), np.asarray(jax.jit(stacked_last)(z0)), rtol=rtol, atol=atol
+    )
+
+    # Gradients match identically between stacked and checkpointed streaming
+    def loss_ref(z):
+        r = stacked(z)
+        return 0.5 * jnp.mean(r.kappa_sources**2) + 0.3 * jnp.mean(r.kappa_cmb**2)
+
+    def loss_str(z):
+        r = streamed(z)
+        return 0.5 * jnp.mean(r.kappa_sources**2) + 0.3 * jnp.mean(r.kappa_cmb**2)
+
+    g_ref = np.asarray(jax.jit(jax.grad(loss_ref))(z0))
+    g_str = np.asarray(jax.jit(jax.grad(loss_str))(z0))
+    np.testing.assert_allclose(g_str, g_ref, rtol=rtol, atol=atol)
+    assert g_str.dtype == np.dtype(dtype)
