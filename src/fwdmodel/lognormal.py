@@ -342,6 +342,7 @@ def solve_gaussian_spectra(
     shifts: float | jax.Array = 1.0,
     *,
     ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     pad: int | None = None,
     cltol: float = 1e-10,
     maxiter: int = 30,
@@ -351,31 +352,80 @@ def solve_gaussian_spectra(
     """Solve for the symmetric `(S, S, lmax + 1)` matrix of Gaussian shell spectra.
 
     Solves the lower triangle `(i, j)` with `i - j <= ncorr` (or all `j <= i`
-    when `ncorr is None`) and zeroes pairs beyond `ncorr`.
+    when `ncorr is None`) across all multipoles, and zeroes pairs beyond `ncorr`
+    at `ell >= ncorr_full_below_ell`. When `ncorr_full_below_ell > 0` and
+    `ncorr` truncates distant pairs, solves distant pairs (`i - j > ncorr`) on
+    `ell < ncorr_full_below_ell` so low-ell full-Cholesky correlation retains
+    negative distant-shell cross-correlations.
     """
     shell_cls = jnp.asarray(shell_cls)
     n_shells, _, n_ell = shell_cls.shape
     shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=shell_cls.dtype), (n_shells,))
     if pad is None:
         pad = 2 * n_ell
-    max_lag = (n_shells - 1) if ncorr is None else min(int(ncorr), n_shells - 1)
+    l_cut = max(0, min(int(ncorr_full_below_ell), n_ell))
+    if ncorr is None or l_cut >= n_ell:
+        max_lag = n_shells - 1
+    else:
+        max_lag = min(int(ncorr), n_shells - 1)
+
+    band_i: list[int] = []
+    band_j: list[int] = []
+    far_i: list[int] = []
+    far_j: list[int] = []
+    for i in range(n_shells):
+        for j in range(i + 1):
+            if i - j <= max_lag:
+                band_i.append(i)
+                band_j.append(j)
+            elif l_cut > 0:
+                far_i.append(i)
+                far_j.append(j)
 
     gls = jnp.zeros_like(shell_cls)
-    for i in range(n_shells):
-        j_start = max(0, i - max_lag)
-        for j in range(j_start, i + 1):
-            gl = _solve_single_cl_core(
-                shell_cls[i, j],
-                shifts_arr[i] * shifts_arr[j],
+    if band_i:
+        bi = np.asarray(band_i, dtype=np.int32)
+        bj = np.asarray(band_j, dtype=np.int32)
+        cls_band = shell_cls[bi, bj]
+        sp_band = shifts_arr[bi] * shifts_arr[bj]
+        gl_band = jax.lax.map(
+            lambda pair: _solve_single_cl_core(
+                pair[0],
+                pair[1],
                 int(pad),
                 float(cltol),
                 int(maxiter),
                 bool(fix_monopole),
                 int(nthreads),
-            )
-            gls = gls.at[i, j].set(gl)
-            if i != j:
-                gls = gls.at[j, i].set(gl)
+            ),
+            (cls_band, sp_band),
+        )
+        gls = gls.at[bi, bj].set(gl_band)
+        off = bi != bj
+        if np.any(off):
+            gls = gls.at[bj[off], bi[off]].set(gl_band[off])
+
+    if far_i:
+        fi = np.asarray(far_i, dtype=np.int32)
+        fj = np.asarray(far_j, dtype=np.int32)
+        cls_far = shell_cls[fi, fj, :l_cut]
+        sp_far = shifts_arr[fi] * shifts_arr[fj]
+        pad_low = 2 * l_cut
+        gl_far = jax.lax.map(
+            lambda pair: _solve_single_cl_core(
+                pair[0],
+                pair[1],
+                int(pad_low),
+                float(cltol),
+                int(maxiter),
+                bool(fix_monopole),
+                int(nthreads),
+            ),
+            (cls_far, sp_far),
+        )
+        gls = gls.at[fi, fj, :l_cut].set(gl_far)
+        gls = gls.at[fj, fi, :l_cut].set(gl_far)
+
     return gls
 
 
@@ -501,6 +551,7 @@ def correlate_latents(
     lmax: int | None = None,
     *,
     ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
 ) -> jax.Array:
     """Correlate real white-noise `latents` of shape `(S, n_real)` into complex `alms` `(S, nalm)`.
 
@@ -508,6 +559,10 @@ def correlate_latents(
     packed in the isometric real harmonic ordering of `sht.real_to_complex_alm`.
     Preserves `latents.dtype` (`float32 -> complex64`, `float64 -> complex128`)
     while computing the small 1D spectral factorization in `gls.dtype`.
+
+    When `ncorr` is set and `ncorr_full_below_ell > 0`, multipoles
+    `ell < ncorr_full_below_ell` use the full `(S, S)` Cholesky factor while
+    `ell >= ncorr_full_below_ell` use banded `iternorm` of lag `ncorr`.
     """
     gls = jnp.asarray(gls)
     latents = jnp.asarray(latents)
@@ -520,8 +575,9 @@ def correlate_latents(
     u_list = [x[0] for x in jnp.split(u, n_shells, axis=0)]
     ell, _ = sht.alm_ell_m(lmax)
     ell_j = jnp.asarray(ell)
+    l_cut = max(0, min(int(ncorr_full_below_ell), lmax + 1))
 
-    if ncorr is None or ncorr >= n_shells - 1:
+    if ncorr is None or ncorr >= n_shells - 1 or l_cut >= lmax + 1:
         chol = _safe_cholesky_per_ell(gls_use).astype(rdtype)  # (lmax+1, S, S)
         alms = []
         for i in range(n_shells):
@@ -531,17 +587,41 @@ def correlate_latents(
             alms.append(acc)
         return jnp.stack(alms, axis=0)
 
-    weights = iternorm_weights(gls_use, int(ncorr))
-    alms = []
+    if l_cut == 0:
+        weights = iternorm_weights(gls_use, int(ncorr))
+        alms = []
+        for i in range(n_shells):
+            w_i = weights[i].astype(rdtype)  # (lmax+1, n_used)
+            n_used = w_i.shape[-1]
+            j0 = i - n_used + 1
+            acc = u_list[j0] * w_i[ell_j, 0]
+            for r in range(1, n_used):
+                acc = acc + u_list[j0 + r] * w_i[ell_j, r]
+            alms.append(acc)
+        return jnp.stack(alms, axis=0)
+
+    # Hybrid: full (S, S) Cholesky for ell < l_cut, banded iternorm for ell >= l_cut.
+    weights_hi = iternorm_weights(gls_use[:, :, l_cut:], int(ncorr))
+    alms_list = []
     for i in range(n_shells):
-        w_i = weights[i].astype(rdtype)  # (lmax+1, n_used)
-        n_used = w_i.shape[-1]
+        w_hi = weights_hi[i].astype(rdtype)
+        n_used = w_hi.shape[-1]
+        w_i = jnp.concatenate([jnp.zeros((l_cut, n_used), dtype=rdtype), w_hi], axis=0)
         j0 = i - n_used + 1
         acc = u_list[j0] * w_i[ell_j, 0]
         for r in range(1, n_used):
             acc = acc + u_list[j0 + r] * w_i[ell_j, r]
-        alms.append(acc)
-    return jnp.stack(alms, axis=0)
+        alms_list.append(acc)
+    alms = jnp.stack(alms_list, axis=0)
+
+    low_idx = np.flatnonzero(ell < l_cut)
+    ell_low = jnp.asarray(ell[low_idx])
+    chol_low = _safe_cholesky_per_ell(gls_use[:, :, :l_cut]).astype(rdtype)  # (l_cut, S, S)
+    u_low = u[:, low_idx]  # (S, n_low)
+    alms_low = jax.vmap(lambda ek, uk: chol_low[ek] @ uk, in_axes=(0, 1), out_axes=1)(
+        ell_low, u_low
+    )
+    return alms.at[:, low_idx].set(alms_low)
 
 
 def gaussian_alms_to_lognormal_shells(
@@ -608,6 +688,7 @@ def lognormal_shells(
     shifts: float | jax.Array = 1.0,
     lmax: int | None = None,
     ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     pad: int | None = None,
     cltol: float = 1e-10,
     maxiter: int = 30,
@@ -637,6 +718,11 @@ def lognormal_shells(
         Maximum multipole (defaults to `shell_cls.shape[-1] - 1`).
     ncorr
         Maximum shell lag to correlate (`None` correlates all shells via Cholesky).
+    ncorr_full_below_ell
+        Multipole threshold below which full `(S, S)` Cholesky correlation is used
+        even when `ncorr` is set (default `0`, pure banded `iternorm`). Setting
+        e.g. `ncorr_full_below_ell=50` retains negative distant-shell cross-correlations
+        at low `ell`.
     pad, cltol, maxiter, fix_monopole
         Parameters for the Gauss-Newton Gaussian-spectrum solver (always solved in
         `float64` when `jax_enable_x64=True`).
@@ -665,6 +751,7 @@ def lognormal_shells(
         cls_use,
         shifts=shifts,
         ncorr=ncorr,
+        ncorr_full_below_ell=ncorr_full_below_ell,
         pad=pad,
         cltol=cltol,
         maxiter=maxiter,
@@ -673,7 +760,13 @@ def lognormal_shells(
     )
     target_dtype = sht._real_dtype(latents.dtype) if dtype is None else jnp.dtype(dtype)
     latents_use = latents.astype(target_dtype)
-    alms = correlate_latents(gls, latents_use, lmax=lmax, ncorr=ncorr)
+    alms = correlate_latents(
+        gls,
+        latents_use,
+        lmax=lmax,
+        ncorr=ncorr,
+        ncorr_full_below_ell=ncorr_full_below_ell,
+    )
     diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T  # (S, lmax + 1)
     variances = cl2var(diag_gls).astype(target_dtype)
     return gaussian_alms_to_lognormal_shells(

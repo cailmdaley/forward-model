@@ -471,3 +471,187 @@ def test_cmb_x_galaxy_bandpower_grad_vs_fd():
         fd_dir = (f_jit(*args_p) - f_jit(*args_m)) / (2 * eps)
         ad_dir = jnp.sum(g_arr * v)
         np.testing.assert_allclose(float(ad_dir), float(fd_dir), rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+def test_born_cmb_power_matched_tail_default_and_streaming(grid: str):
+    """Verify (cl_cmb_full, shell_cls) power-matched residual tail across stacked, streaming, HEALPix, and GL."""
+    nside, lmax, n_shells = 16, 24, 5
+    ncorr, l_switch = 1, 10
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    base = np.zeros(lmax + 1, dtype=np.float64)
+    base[2:] = 2e-4 / (ell[2:] + 15.0) ** 1.3
+    cls_shells = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(n_shells):
+            lag = abs(i - j)
+            if lag <= ncorr:
+                cls_shells[i, j] = np.exp(-0.6 * lag) * base
+            else:
+                cls_shells[i, j] = np.where((ell >= 2) & (ell < l_switch), -0.02 * np.exp(-0.2 * lag) * base, 0.0)
+    cls_j = jnp.asarray(cls_shells)
+
+    z_eff = jnp.asarray([0.2, 0.5, 0.85, 1.3, 1.8])
+    w_lens = jnp.asarray([0.25, 0.30, 0.35, 0.40, 0.45])
+    om0 = jnp.asarray(0.31)
+    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0, omega_r0=9.2e-5)
+    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0, omega_r0=9.2e-5)
+    w_cmb = lensing.born_cmb_weights(z_eff, w_lens, chi, h_over_h0, chi_cmb, om0)
+
+    cl_shells_eff = jnp.einsum(
+        "i,j,ijl->l",
+        w_cmb,
+        w_cmb,
+        jnp.where(
+            jnp.asarray(
+                (np.abs(np.arange(n_shells)[:, None] - np.arange(n_shells)[None, :]) <= ncorr)[:, :, None]
+                | (ell < l_switch)[None, None, :]
+            ),
+            cls_j,
+            0.0,
+        ),
+    )
+    cl_cmb_full = 1.6 * cl_shells_eff
+    cl_tail_exp = cmb.tail_power_spectrum(
+        cl_cmb_full, cls_j, w_cmb, ncorr=ncorr, ncorr_full_below_ell=l_switch
+    )
+    np.testing.assert_allclose(np.asarray(cl_shells_eff + cl_tail_exp), np.asarray(cl_cmb_full), rtol=1e-13, atol=1e-16)
+
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    rng = np.random.default_rng(777)
+    z_m = jnp.asarray(rng.standard_normal((n_shells, n_real)))
+    z_t = jnp.asarray(rng.standard_normal(n_real))
+
+    gls = lognormal.solve_gaussian_spectra(
+        cls_j, ncorr=ncorr, ncorr_full_below_ell=l_switch, cltol=1e-12
+    )
+    alms = lognormal.correlate_latents(
+        gls, z_m, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_switch
+    )
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+    deltas = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, nside, lmax=lmax, grid=grid)
+
+    k_default = lensing.born_cmb_convergence(
+        deltas,
+        z_eff,
+        w_lens,
+        chi,
+        h_over_h0,
+        chi_cmb,
+        om0,
+        cl_cmb_full=cl_cmb_full,
+        shell_cls=cls_j,
+        ncorr=ncorr,
+        ncorr_full_below_ell=l_switch,
+        tail_latents=z_t,
+        lmax=lmax,
+    )
+    k_explicit = lensing.born_cmb_convergence(
+        deltas,
+        z_eff,
+        w_lens,
+        chi,
+        h_over_h0,
+        chi_cmb,
+        om0,
+        cl_tail=cl_tail_exp,
+        tail_latents=z_t,
+        lmax=lmax,
+    )
+    res_lensing = born_lensing(
+        deltas,
+        z_eff,
+        w_lens,
+        chi,
+        h_over_h0,
+        om0,
+        chi_cmb=chi_cmb,
+        cl_cmb_full=cl_cmb_full,
+        shell_cls=cls_j,
+        ncorr=ncorr,
+        ncorr_full_below_ell=l_switch,
+        tail_latents=z_t,
+        lmax=lmax,
+        return_shells=False,
+    )
+    res_stream = lensing.stream_born_lensing(
+        alms,
+        variances,
+        z_eff,
+        w_lens,
+        chi,
+        h_over_h0,
+        om0,
+        nside=nside,
+        lmax=lmax,
+        grid=grid,
+        chi_cmb=chi_cmb,
+        cl_cmb_full=cl_cmb_full,
+        shell_cls=cls_j,
+        ncorr=ncorr,
+        ncorr_full_below_ell=l_switch,
+        tail_latents=z_t,
+    )
+    np.testing.assert_allclose(np.asarray(k_default), np.asarray(k_explicit), rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(res_lensing.kappa_cmb), np.asarray(k_explicit), rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(res_stream.kappa_cmb), np.asarray(k_explicit), rtol=1e-13, atol=1e-15)
+
+    # Error handling for conflicting or incomplete tail arguments
+    with pytest.raises(ValueError):
+        lensing.born_cmb_convergence(
+            deltas, z_eff, w_lens, chi, h_over_h0, chi_cmb, om0, cl_cmb_full=cl_cmb_full, tail_latents=z_t
+        )
+    with pytest.raises(ValueError):
+        lensing.born_cmb_convergence(
+            deltas,
+            z_eff,
+            w_lens,
+            chi,
+            h_over_h0,
+            chi_cmb,
+            om0,
+            cl_cmb_full=cl_cmb_full,
+            shell_cls=cls_j,
+            cl_tail=cl_tail_exp,
+            tail_latents=z_t,
+        )
+
+    # Differentiability w.r.t. omega_m0, cl_cmb_full scale, and tail latents
+    def loss_fn(om, amp_full, zt):
+        chi_l, h_l = lensing.flat_lcdm_background(z_eff, om, omega_r0=9.2e-5)
+        chi_c, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om, omega_r0=9.2e-5)
+        r = lensing.stream_born_lensing(
+            alms,
+            variances,
+            z_eff,
+            w_lens,
+            chi_l,
+            h_l,
+            om,
+            nside=nside,
+            lmax=lmax,
+            grid=grid,
+            chi_cmb=chi_c,
+            cl_cmb_full=amp_full * cl_cmb_full,
+            shell_cls=cls_j,
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+            tail_latents=zt,
+        )
+        return jnp.mean(r.kappa_cmb**2)
+
+    loss_jit = jax.jit(loss_fn)
+    g_om, g_af, g_zt = jax.jit(jax.grad(loss_fn, argnums=(0, 1, 2)))(om0, jnp.asarray(1.0), z_t)
+    eps = 1e-6
+    fd_om = (loss_jit(om0 + eps, 1.0, z_t) - loss_jit(om0 - eps, 1.0, z_t)) / (2 * eps)
+    fd_af = (loss_jit(om0, 1.0 + eps, z_t) - loss_jit(om0, 1.0 - eps, z_t)) / (2 * eps)
+    np.testing.assert_allclose(float(g_om), float(fd_om), rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(float(g_af), float(fd_af), rtol=1e-6, atol=1e-12)
+
+    v = jnp.asarray(rng.standard_normal(z_t.shape))
+    v = v / jnp.linalg.norm(v)
+    _, jvp_zt = jax.jvp(lambda z: loss_jit(om0, 1.0, z), (z_t,), (v,))
+    vjp_zt = float(jnp.sum(g_zt * v))
+    fd_zt = (loss_jit(om0, 1.0, z_t + eps * v) - loss_jit(om0, 1.0, z_t - eps * v)) / (2 * eps)
+    np.testing.assert_allclose(float(jvp_zt), vjp_zt, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(vjp_zt, float(fd_zt), rtol=1e-6, atol=1e-12)

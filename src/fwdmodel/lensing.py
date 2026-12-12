@@ -248,6 +248,32 @@ def born_cmb_weights(
     return 1.5 * om0 * (chi * r_j_cmb) * ((1.0 + z_eff) / h_over_h0) * w_lens
 
 
+def _resolve_cmb_tail_cl(
+    cl_cmb_full: jax.Array | None,
+    shell_cls: jax.Array | None,
+    w_cmb: jax.Array,
+    cl_tail: jax.Array | None,
+    *,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
+) -> jax.Array | None:
+    if cl_cmb_full is not None or shell_cls is not None:
+        if cl_tail is not None:
+            raise ValueError("Provide either (cl_cmb_full, shell_cls) or cl_tail, not both")
+        if cl_cmb_full is None or shell_cls is None:
+            raise ValueError(
+                "Both cl_cmb_full and shell_cls are required to compute the power-matched residual tail"
+            )
+        return cmb.tail_power_spectrum(
+            cl_cmb_full,
+            shell_cls,
+            w_cmb,
+            ncorr=ncorr,
+            ncorr_full_below_ell=ncorr_full_below_ell,
+        )
+    return cl_tail
+
+
 def born_cmb_convergence(
     delta_shells: jax.Array,
     z_eff: jax.Array,
@@ -258,6 +284,10 @@ def born_cmb_convergence(
     omega_m0: float | jax.Array,
     omega_k0: float | jax.Array = 0.0,
     *,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     cl_tail: jax.Array | None = None,
     tail_latents: jax.Array | None = None,
     tail_key: jax.Array | None = None,
@@ -267,45 +297,48 @@ def born_cmb_convergence(
     """Compute CMB lensing convergence at `chi_cmb` from matter shells plus optional `z > z_max` tail.
 
     The Born contribution sums all `S` simulated matter shells weighted by
-    `born_cmb_weights`. When `cl_tail` is provided, adds an independent Gaussian
-    convergence field synthesized from `cl_tail` using explicit `tail_latents` or
-    `tail_key` to supply the uncorrelated `z > z_max` lensing power.
+    `born_cmb_weights`. By default, passing `(cl_cmb_full, shell_cls)` adds an
+    independent Gaussian tail synthesized from the power-matched residual
+    `cmb.tail_power_spectrum(cl_cmb_full, shell_cls, w_cmb, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell)`
+    using explicit `tail_latents` or `tail_key`, avoiding the `-0.5%` tapering
+    outer-shell deficit of a hard redshift split at `z_outer`. An explicit
+    `cl_tail` may be supplied instead. Works on both 1D HEALPix and 2D GL maps.
     """
     delta_shells = jnp.asarray(delta_shells)
-    weights = born_cmb_weights(
+    weights_f64 = born_cmb_weights(
         z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
-    ).astype(delta_shells.dtype)
-    kappa = jnp.tensordot(weights, delta_shells, axes=(0, 0))
-    if cl_tail is not None:
+    )
+    kappa = jnp.tensordot(weights_f64.astype(delta_shells.dtype), delta_shells, axes=(0, 0))
+    eff_cl_tail = _resolve_cmb_tail_cl(
+        cl_cmb_full,
+        shell_cls,
+        weights_f64,
+        cl_tail,
+        ncorr=ncorr,
+        ncorr_full_below_ell=ncorr_full_below_ell,
+    )
+    if eff_cl_tail is not None:
         if kappa.ndim == 1:
-            nside = sht.npix2nside(kappa.shape[-1])
-            tail = cmb.gaussian_map(
-                cl_tail,
-                nside,
-                latents=tail_latents,
-                key=tail_key,
-                lmax=lmax,
-                dtype=kappa.dtype,
-                nthreads=nthreads,
-            )
+            grid_key = "healpix"
+            nside: int | None = sht.npix2nside(kappa.shape[-1])
+            gl_dims: tuple[int, int] | None = None
         elif kappa.ndim == 2:
-            tail_alm = cmb.gaussian_alm(
-                cl_tail,
-                latents=tail_latents,
-                key=tail_key,
-                lmax=lmax,
-                dtype=kappa.dtype,
-            )
-            tail = sht.alm2map_gl(
-                tail_alm,
-                lmax=sht.alm_size_to_lmax(tail_alm.shape[-1]),
-                spin=0,
-                ntheta=kappa.shape[0],
-                nphi=kappa.shape[1],
-                nthreads=nthreads,
-            )
+            grid_key = "gl"
+            nside = None
+            gl_dims = (kappa.shape[0], kappa.shape[1])
         else:
             raise ValueError(f"Expected 1D HEALPix or 2D GL kappa map, got shape {kappa.shape}")
+        tail = _cmb_tail_map(
+            eff_cl_tail,
+            grid_key=grid_key,
+            nside=nside,
+            gl_dims=gl_dims,
+            dtype=kappa.dtype,
+            tail_latents=tail_latents,
+            tail_key=tail_key,
+            lmax=lmax,
+            nthreads=nthreads,
+        )
         kappa = kappa + tail
     return kappa
 
@@ -329,6 +362,10 @@ def born_lensing(
     omega_k0: float | jax.Array = 0.0,
     nz_weights: jax.Array | None = None,
     chi_cmb: float | jax.Array | None = None,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     cl_tail: jax.Array | None = None,
     tail_latents: jax.Array | None = None,
     tail_key: jax.Array | None = None,
@@ -351,8 +388,11 @@ def born_lensing(
     chi_cmb
         Optional dimensionless transverse comoving distance `D_M(z_*) / D_H` of the
         CMB last-scattering surface (`z_* ~ 1090`).
+    cl_cmb_full, shell_cls, ncorr, ncorr_full_below_ell
+        Full CMB convergence spectrum and shell matter spectra `(S, S, nl)` for
+        the power-matched residual `z > z_max` tail (`cmb.tail_power_spectrum`).
     cl_tail, tail_latents, tail_key, lmax, nthreads
-        Optional independent Gaussian `z > z_max` tail added to `kappa_cmb`.
+        Optional explicit tail spectrum override and Gaussian tail synthesis options.
     return_shells
         If `False`, skips materializing the `(S, npix)` per-shell convergence stack and
         contracts `nz_weights` directly via `born_source_weights`.
@@ -386,6 +426,10 @@ def born_lensing(
             chi_cmb,
             omega_m0,
             omega_k0=omega_k0,
+            cl_cmb_full=cl_cmb_full,
+            shell_cls=shell_cls,
+            ncorr=ncorr,
+            ncorr_full_below_ell=ncorr_full_below_ell,
             cl_tail=cl_tail,
             tail_latents=tail_latents,
             tail_key=tail_key,
@@ -563,6 +607,10 @@ def stream_born_lensing(
     omega_k0: float | jax.Array = 0.0,
     nz_weights: jax.Array | None = None,
     chi_cmb: float | jax.Array | None = None,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     cl_tail: jax.Array | None = None,
     tail_latents: jax.Array | None = None,
     tail_key: jax.Array | None = None,
@@ -575,7 +623,9 @@ def stream_born_lensing(
     source-bin convergence (`kappa_sources`) and/or CMB lensing (`kappa_cmb`)
     without materializing `(S, *map_shape)` shell stacks. When both `nz_weights`
     and `chi_cmb` are `None`, `kappa_sources` is the final shell's convergence
-    (matching `born_convergence(...)[-1]`).
+    (matching `born_convergence(...)[-1]`). Passing `(cl_cmb_full, shell_cls)`
+    adds the power-matched residual `z > z_max` tail (`cmb.tail_power_spectrum`)
+    to `kappa_cmb` on either HEALPix or GL grids.
     """
     alms = jnp.asarray(alms)
     n_shells = alms.shape[0]
@@ -610,11 +660,12 @@ def stream_born_lensing(
         n_src = 1
 
     has_cmb = chi_cmb is not None
+    w_cmb_f64: jax.Array | None = None
     if has_cmb:
-        w_cmb = born_cmb_weights(
+        w_cmb_f64 = born_cmb_weights(
             z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
-        ).astype(rdtype)
-        rows.append(w_cmb[None, :])
+        )
+        rows.append(w_cmb_f64.astype(rdtype)[None, :])
 
     w_all = jnp.concatenate(rows, axis=0)  # (K, S)
     # Without a CMB plane, the Born matrix's last column is identically zero, so skip shell S-1.
@@ -665,22 +716,32 @@ def stream_born_lensing(
             kappa_sources = maps_k[:n_src]
         kappa_cmb = maps_k[-1] if has_cmb else None
 
-    if has_cmb and cl_tail is not None:
-        assert kappa_cmb is not None
-        grid_key = grid.lower()
-        gl_dims = (kappa_cmb.shape[0], kappa_cmb.shape[1]) if grid_key == "gl" else None
-        tail = _cmb_tail_map(
+    if has_cmb:
+        assert w_cmb_f64 is not None
+        eff_cl_tail = _resolve_cmb_tail_cl(
+            cl_cmb_full,
+            shell_cls,
+            w_cmb_f64,
             cl_tail,
-            grid_key=grid_key,
-            nside=nside,
-            gl_dims=gl_dims,
-            dtype=kappa_cmb.dtype,
-            tail_latents=tail_latents,
-            tail_key=tail_key,
-            lmax=lmax,
-            nthreads=nthreads,
+            ncorr=ncorr,
+            ncorr_full_below_ell=ncorr_full_below_ell,
         )
-        kappa_cmb = kappa_cmb + tail
+        if eff_cl_tail is not None:
+            assert kappa_cmb is not None
+            grid_key = grid.lower()
+            gl_dims = (kappa_cmb.shape[0], kappa_cmb.shape[1]) if grid_key == "gl" else None
+            tail = _cmb_tail_map(
+                eff_cl_tail,
+                grid_key=grid_key,
+                nside=nside,
+                gl_dims=gl_dims,
+                dtype=kappa_cmb.dtype,
+                tail_latents=tail_latents,
+                tail_key=tail_key,
+                lmax=lmax,
+                nthreads=nthreads,
+            )
+            kappa_cmb = kappa_cmb + tail
 
     return BornLensingResult(
         kappa_shells=None,
