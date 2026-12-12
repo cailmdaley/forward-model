@@ -620,21 +620,26 @@ class TruthCatalog(_ColumnarCatalog):
         *,
         shear_positions: bool = False,
         tangent_center: tuple[float, float] | None = None,
+        mask: np.ndarray | None = None,
     ) -> TruthCatalog:
         """Return a copy with `(dg1, dg2)` added to extragalactic `(gamma1, gamma2)`.
 
-        Stars (`object_type == ObjectType.STAR`) are never sheared. When
-        `shear_positions=True`, extragalactic `(ra, dec)` are gnomonically sheared
-        around `tangent_center=(ra0_deg, dec0_deg)` using the area-preserving
-        GalSim shear matrix in `(West, North)` tangent coordinates (respecting
-        `metadata.spin2`), and the pre-lensing coordinates are preserved in
-        `prelensed_ra` and `prelensed_dec`.
+        Stars (`object_type == ObjectType.STAR`) are never sheared. When `mask` is
+        provided, only extragalactic rows where `mask` is true are sheared (and
+        position-sheared when `shear_positions=True`). When `shear_positions=True`,
+        selected `(ra, dec)` are gnomonically sheared around
+        `tangent_center=(ra0_deg, dec0_deg)` using the area-preserving GalSim shear
+        matrix in `(West, North)` tangent coordinates (respecting `metadata.spin2`),
+        and the pre-lensing coordinates are preserved in `prelensed_ra` and
+        `prelensed_dec`.
         """
-        extragal = self["object_type"] != int(ObjectType.STAR)
+        selected = self["object_type"] != int(ObjectType.STAR)
+        if mask is not None:
+            selected = selected & np.asarray(mask, dtype=np.bool_)
         g1 = self["gamma1"].copy()
         g2 = self["gamma2"].copy()
-        g1[extragal] = g1[extragal] + np.float32(dg1)
-        g2[extragal] = g2[extragal] + np.float32(dg2)
+        g1[selected] = g1[selected] + np.float32(dg1)
+        g2[selected] = g2[selected] + np.float32(dg2)
 
         updated = self._with_column(self.table, "gamma1", pa.array(g1, type=pa.float32()))
         updated = self._with_column(updated, "gamma2", pa.array(g2, type=pa.float32()))
@@ -656,8 +661,8 @@ class TruthCatalog(_ColumnarCatalog):
 
             ra_new = ra_cur.copy()
             dec_new = dec_cur.copy()
-            if np.any(extragal):
-                u, v = _gnomonic_project_west_north(ra_cur[extragal], dec_cur[extragal], ra0, dec0)
+            if np.any(selected):
+                u, v = _gnomonic_project_west_north(ra_cur[selected], dec_cur[selected], ra0, dec0)
                 # Convert (dg1, dg2) into IAU / GalSim (West, North) tangent convention.
                 g1_iau = float(dg1)
                 g2_iau = float(dg2) if self.metadata.spin2 is Spin2Convention.IAU else -float(dg2)
@@ -665,8 +670,8 @@ class TruthCatalog(_ColumnarCatalog):
                 u_s = inv_norm * ((1.0 + g1_iau) * u + g2_iau * v)
                 v_s = inv_norm * (g2_iau * u + (1.0 - g1_iau) * v)
                 ra_s, dec_s = _gnomonic_deproject_west_north(u_s, v_s, ra0, dec0)
-                ra_new[extragal] = ra_s
-                dec_new[extragal] = dec_s
+                ra_new[selected] = ra_s
+                dec_new[selected] = dec_s
 
             updated = self._with_column(updated, "ra", pa.array(ra_new, type=pa.float64()))
             updated = self._with_column(updated, "dec", pa.array(dec_new, type=pa.float64()))

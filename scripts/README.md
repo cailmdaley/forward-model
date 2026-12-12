@@ -24,3 +24,4 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`pixel`](../docs/tools/pixel.md) |
 | `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`pixel`](../docs/tools/pixel.md) |
 | `plot_render.py` | Figures for the rendering section | [`pixel`](../docs/tools/pixel.md) |
+| `validate_blending.py` | Parity against `sp_validation`, synthetic `(m, n_eff(z))` recovery, jackknife pulls and tile scaling | [`blending`](../docs/tools/blending.md), [`sampling`](../docs/tools/sampling.md) |
