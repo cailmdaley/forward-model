@@ -49,8 +49,7 @@ def load_all() -> dict:
             elif b == "jaxbind_overhead":
                 overhead[(r["nside"], r["lmax"], r["nthreads"])] = r
             elif b == "stages":
-                code = "narcissus" if r["code"] == "fwdmodel" else r["code"]  # results predate the package name
-                stages[(code, r["nside"], r["lmax"], r["nthreads"])] = r
+                stages[(r["code"], r["nside"], r["lmax"], r["nthreads"])] = r
             elif b == "grad":
                 grad[(r["mode"], r["nside"], r["lmax"], r["nshells"], r["nthreads"])] = r
 
@@ -166,16 +165,16 @@ def make_plot_stage_breakdown(data: dict) -> None:
                 label=label if idx_c == 1 else None,
             )
             bottom += vals
-        # Label G / F above bars
+        # Label G / N above bars
         for xi in x:
-            ax1.text(xi + offset, 101.5, "G" if code == "glass" else "F",
+            ax1.text(xi + offset, 101.5, "G" if code == "glass" else "N",
                      ha="center", va="bottom")
 
     ax1.set_xticks(x)
     ax1.set_xticklabels([c[2] for c in configs])
     ax1.set_ylim(0, 112)
     ax1.set_ylabel("Share of realization time [%] (64 threads)")
-    ax1.set_title("Share of time per stage: G = GLASS (hatched), F = narcissus", pad=44)
+    ax1.set_title("Share of time per stage: G = GLASS (hatched), N = narcissus", pad=44)
     ax1.legend(loc="upper center", bbox_to_anchor=(0.5, 1.15), ncol=3)
 
     # Right: Absolute wall time (e2e) at 64 threads, SHT vs Non-SHT

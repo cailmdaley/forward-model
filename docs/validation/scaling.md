@@ -53,7 +53,7 @@ The one-time Gaussian-spectrum solve for 14 shell pairs takes `narcissus` 5.74 s
 
 ![Share of realisation time per stage, and absolute SHT against non-SHT time, at 64 threads](../figures/scaling_stage_breakdown.png)
 
-*Left: share of realisation time per stage, GLASS hatched, `narcissus` solid; GLASS's non-SHT stages (blue, orange, green) take most of its time, `narcissus`'s almost none. Right: absolute time split into transforms and the rest. The figure labels `narcissus` by an earlier package name.*
+*Left: share of realisation time per stage, GLASS hatched, `narcissus` solid; GLASS's non-SHT stages (blue, orange, green) take most of its time, `narcissus`'s almost none. Right: absolute time split into transforms and the rest.*
 
 ## Gradients and shell count
 

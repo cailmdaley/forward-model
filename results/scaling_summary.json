@@ -5620,7 +5620,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 1024,
       "lmax": 2048,
       "nshells": 5,
@@ -5670,7 +5670,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 1024,
       "lmax": 2048,
       "nshells": 5,
@@ -5720,7 +5720,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 1024,
       "lmax": 2048,
       "nshells": 5,
@@ -5743,7 +5743,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 2048,
       "lmax": 4096,
       "nshells": 5,
@@ -5766,7 +5766,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 2048,
       "lmax": 4096,
       "nshells": 5,
@@ -5789,7 +5789,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 2048,
       "lmax": 4096,
       "nshells": 5,
@@ -5812,7 +5812,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 4096,
       "lmax": 8192,
       "nshells": 5,
@@ -5943,7 +5943,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 4096,
       "lmax": 8192,
       "nshells": 5,
@@ -5966,7 +5966,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 4096,
       "lmax": 8192,
       "nshells": 5,
@@ -5989,7 +5989,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 8192,
       "lmax": 16384,
       "nshells": 5,
@@ -6039,7 +6039,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 8192,
       "lmax": 16384,
       "nshells": 5,
@@ -6089,7 +6089,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 8192,
       "lmax": 16384,
       "nshells": 5,
@@ -6139,7 +6139,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 8192,
       "lmax": 8192,
       "nshells": 5,
@@ -6189,7 +6189,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 8192,
       "lmax": 8192,
       "nshells": 5,
@@ -6320,7 +6320,7 @@
     },
     {
       "bench": "stages",
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 8192,
       "lmax": 8192,
       "nshells": 5,

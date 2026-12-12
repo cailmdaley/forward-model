@@ -482,7 +482,7 @@
       "nthreads": 4
     },
     {
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 256,
       "lmax": 512,
       "t_solve_s": 4.327835955889896,
@@ -507,7 +507,7 @@
       "nthreads": 4
     },
     {
-      "code": "fwdmodel",
+      "code": "narcissus",
       "nside": 1024,
       "lmax": 2048,
       "t_solve_s": 6.590773025993258,
