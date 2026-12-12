@@ -2,7 +2,7 @@
 
 `narcissus` is a toolbox for forward-modelling a galaxy survey: from a cosmology to matter on the lightcone, to lensed galaxies, to the catalogue a real survey would have measured. It is written in JAX, so most of the chain is differentiable, and each tool is checked against an established code before anyone relies on it.
 
-It is built for two analyses, UNIONS 3×2pt and Euclid × CMB lensing, and is used by `sp_validation` and `dr1_cmbx`.
+It is built for two analyses, UNIONS 3×2pt and Euclid × CMB lensing, and is being adopted by `sp_validation` and `dr1_cmbx`.
 
 ## The tools
 
