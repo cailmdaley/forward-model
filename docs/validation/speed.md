@@ -47,7 +47,7 @@ Every case, including `f64` `alm` output and `f32` HEALPix output, is in `result
 
 ![Wall time and peak memory per realisation against GLASS, nside 1024 to 4096, 8 and 32 threads](../figures/speed_head_to_head.png)
 
-*Top: wall time per realisation, including random numbers, at 8 and 32 threads; every `narcissus` mode sits below GLASS (grey) at every resolution. Bottom left: reverse-mode gradient time. Bottom right: peak memory at 32 threads; GL → HPX sits slightly above GLASS in `float64` and below it in `float32`. (The figure labels `narcissus` by its former name, `fwdmodel`.)*
+*Top: wall time per realisation, including random numbers, at 8 and 32 threads; every `narcissus` mode sits below GLASS (grey) at every resolution. Bottom left: reverse-mode gradient time. Bottom right: peak memory at 32 threads; GL → HPX sits slightly above GLASS in `float64` and below it in `float32`.*
 
 Where GLASS is still ahead:
 
