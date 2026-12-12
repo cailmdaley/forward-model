@@ -49,6 +49,8 @@ The [neutrinos page](../validation/neutrinos.md) explains why the difference mat
 These comparisons used `matter_type="cb"` against CAMB's counts shells, which are CDM alone ([neutrinos](../validation/neutrinos.md)); that mismatch accounts for 0.18% to 0.37% of the residual between $z = 0.2$ and $z = 2$.
 
 Cost on 8 cores for all 43 shells at `lmax = 1500`, after compilation: 1.36 s with `cloelib` `mead2020` and 2.20 s with `mead2020_feedback`, against 90 s for CAMB; the emulator table itself takes 2.6 ms to 7.3 ms, so the projection dominates.
+`jax.value_and_grad` of the summed `mead2020_feedback` spectra with respect to the cosmology takes 1.69 s (mean of 5, blocking on value and gradient), less than the forward call that returns the full `(43, 43, 1501)` array (2.23 s in the same run).
+Reproduce the timings alone with `sbatch --account=<account> --cpus-per-task=8 --mem=16G --time=0:15:00 slurm/run.sh python scripts/validate_theory_cloelib.py --timing-only`.
 
 ![cloelib shell spectra against CAMB, fiducial and perturbed, and parameter derivatives](../figures/cloelib_vs_hybrid.png)
 

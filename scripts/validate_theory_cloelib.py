@@ -13,6 +13,7 @@ CAMB (mead2020 and mead2020_feedback) and our fiducial-calibrated hybrid route o
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 import time
 
@@ -146,7 +147,39 @@ def shell_err_summary(cl_test: np.ndarray, cl_ref: np.ndarray, l_lo: int = 10, l
     }
 
 
+def time_call(fn, arg, n_rep: int = 5) -> dict:
+    """Compile time and mean run time of `fn(arg)`, blocking on every output leaf."""
+    t0 = time.perf_counter()
+    jax.block_until_ready(fn(arg))
+    t_comp = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    for _ in range(n_rep):
+        jax.block_until_ready(fn(arg))
+    return {"compile_s": t_comp, "run_s": (time.perf_counter() - t0) / n_rep, "n_rep": n_rep}
+
+
+def time_shell_cls(cosmo, shells, lmax: int) -> dict:
+    """Forward and value_and_grad cost of 43-shell `cloelib` shell spectra at the fiducial cosmology."""
+    pk_mead = theory.make_cloelib_pk(z_max=3.2, nonlinear_model="mead2020", matter_type="cb", model="wcdm", cast_float32=False)
+    pk_fb = theory.make_cloelib_pk(z_max=3.2, nonlinear_model="mead2020_feedback", matter_type="cb", model="wcdm", log10_T_AGN=7.8, cast_float32=False)
+
+    def cls(c, pk):
+        return theory.shell_cls_from_pk(c, shells, lmax, pk, method="hybrid", ell_limber=400)
+
+    out = {
+        "cloelib_mead2020_f64": time_call(jax.jit(lambda c: cls(c, pk_mead)), cosmo),
+        "cloelib_feedback_f64": time_call(jax.jit(lambda c: cls(c, pk_fb)), cosmo),
+        "cloelib_feedback_f64_43shells_val_and_grad": time_call(
+            jax.jit(jax.value_and_grad(lambda c: jnp.sum(cls(c, pk_fb)))), cosmo
+        ),
+    }
+    for name, t in out.items():
+        print(f"  Timing {name:44s}: compile={t['compile_s']:.2f}s, run={t['run_s']:.3f}s (mean of {t['n_rep']})", flush=True)
+    return out
+
+
 def main():
+    timing_only = "--timing-only" in sys.argv
     cosmo_fid = theory.Cosmology(
         omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, w0=-1.0, m_nu=0.06
     )
@@ -158,6 +191,13 @@ def main():
     cosmo_pert = theory.Cosmology(
         omega_m=0.3353, omega_b=0.0493, h=0.6736, n_s=0.9649, sigma_8=s8_fid + 0.03, A_s=None, w0=-0.85, m_nu=0.06
     )
+    if timing_only:
+        bg = camb.get_background(pars_fid)
+        shells = glass.linear_windows(glass.distance_grid(CambCosmology(bg), 0.0, 3.0, dx=150.0))
+        print(f"=== Timing only: {len(shells)} shells, lmax=1500, {jax.device_count()} device(s) ===", flush=True)
+        print(json.dumps(time_shell_cls(cosmo_fid, shells, 1500)), flush=True)
+        return
+
     # ------------------------------------------------------------------
     # PART 1: Diagnose w0=-0.85 and m_nu=0.12 3D P(k,z) accuracy vs CAMB
     # ------------------------------------------------------------------
@@ -317,21 +357,15 @@ def main():
         timings[name] = {"compile_s": t_c, "run_ms": t_r * 1e3}
         print(f"  Timing {name:24s}: compile={t_c:.2f}s, run={t_r*1e3:.2f}ms", flush=True)
 
-    # Full value_and_grad timing on 43 shells, lmax=1500
-    def loss_43(c):
-        return jnp.sum(theory.shell_cls_from_pk(c, shells_150, lmax_150, pk_cloe_fb_cb_64, method="hybrid", ell_limber=400))
-
-    vg_43 = jax.jit(jax.value_and_grad(loss_43))
-    t0 = time.perf_counter()
-    v43, g43 = vg_43(cosmo_fid)
-    v43.block_until_ready()
-    t_vg_c = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    v43, g43 = vg_43(cosmo_fid)
-    v43.block_until_ready()
-    t_vg_r = time.perf_counter() - t0
-    timings["cloelib_feedback_f64_43shells_val_and_grad"] = {"compile_s": t_vg_c, "run_s": t_vg_r}
-    print(f"  Timing 43-shell value_and_grad (cloelib_fb f64): compile={t_vg_c:.2f}s, run={t_vg_r:.3f}s", flush=True)
+    # Full value_and_grad timing on 43 shells, lmax=1500, blocking on value and gradient
+    timings["cloelib_feedback_f64_43shells_val_and_grad"] = time_call(
+        jax.jit(jax.value_and_grad(
+            lambda c: jnp.sum(theory.shell_cls_from_pk(c, shells_150, lmax_150, pk_cloe_fb_cb_64, method="hybrid", ell_limber=400))
+        )),
+        cosmo_fid,
+    )
+    t_vg = timings["cloelib_feedback_f64_43shells_val_and_grad"]
+    print(f"  Timing 43-shell value_and_grad (cloelib_fb f64): compile={t_vg['compile_s']:.2f}s, run={t_vg['run_s']:.3f}s", flush=True)
 
     cl_cloe_mead_fid = np.asarray(fn_cloe_mead_64(cosmo_fid))
     cl_cloe_mead_pert = np.asarray(fn_cloe_mead_64(cosmo_pert))
