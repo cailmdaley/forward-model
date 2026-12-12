@@ -1,6 +1,9 @@
-"""Differentiable JAX spherical lightcone forward model."""
+"""Differentiable JAX spherical lightcone forward model.
 
-from . import catalog, cmb, condition, lensing, lognormal, sht
+The `pixel` subpackage needs GalSim and is imported explicitly (`import fwdmodel.pixel`).
+"""
+
+from . import catalog, cmb, condition, lensing, lognormal, sht, theory
 from .cmb import observe_cmb
 from .lensing import born_lensing
 
@@ -13,4 +16,5 @@ __all__ = [
     "lognormal",
     "observe_cmb",
     "sht",
+    "theory",
 ]
