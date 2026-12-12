@@ -36,7 +36,7 @@ from narcissus import lensing, lognormal, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
-PLOTS_DIR = ROOT / "plots"
+PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(exist_ok=True)
 RESULTS_DIR.mkdir(exist_ok=True)
@@ -930,7 +930,7 @@ def main():
         "benchmarks": bench,
         "gradients": grad_demo,
     }
-    out_json = RESULTS_DIR / "validation_metrics.json"
+    out_json = RESULTS_DIR / "glass_validation.json"
     out_json.write_text(json.dumps(summary, indent=2))
     print(f"=== Validation complete in {summary['total_wall_s']:.1f}s; saved {out_json} ===", flush=True)
 

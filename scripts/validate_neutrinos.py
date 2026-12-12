@@ -15,7 +15,7 @@ Runs three checks on Narval CPU compute nodes:
         - m_nu = 0.06 eV with Omega_cb weights
         - m_nu = 0.00 eV with Omega_m weights
 
-Saves metrics to results/neutrino_cb_check.json and plots to docs/plots/.
+Saves metrics to results/neutrino_validation.json and plots to docs/figures/.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ from narcissus import cmb, lensing, lognormal, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
-PLOTS_DIR = ROOT / "docs" / "plots"
+PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1241,7 +1241,7 @@ def main():
 
     res_a = run_part_a()
     res_scan = run_shell_thickness_scan(z_src, nz_src)
-    out_path = RESULTS_DIR / "neutrino_cb_check.json"
+    out_path = RESULTS_DIR / "neutrino_validation.json"
     if args.refresh_part_a_and_scan and out_path.exists():
         prev = json.loads(out_path.read_text())
         res_c = prev["part_c_ensemble"]

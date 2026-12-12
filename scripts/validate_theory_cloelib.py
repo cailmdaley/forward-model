@@ -7,7 +7,7 @@ CAMB (mead2020 and mead2020_feedback) and our fiducial-calibrated hybrid route o
      and perturbed cosmology (Delta Om=+0.02, Delta s8=+0.03, Delta w0=+0.15)
   3. Parameter derivatives d ln C_ell / d theta (JAX AD under jit vs CAMB mead2020 FD)
   4. Cost per call (compile, forward, value_and_grad) for float64 vs float32 networks
-  5. Summary comparison figure: docs/plots/cloelib_vs_hybrid.png
+  5. Summary comparison figure: docs/figures/cloelib_vs_hybrid.png
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from narcissus import theory
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
-PLOTS_DIR = ROOT / "docs" / "plots"
+PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)

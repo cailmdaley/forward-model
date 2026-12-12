@@ -1,6 +1,6 @@
 """Comprehensive validation of CMB lensing convergence plane, tail, and observation model.
 
-Produces JSON metrics (`results/cmbkappa_validation.json`) and plots under `docs/plots/`:
+Produces JSON metrics (`results/cmb_validation.json`) and plots under `docs/figures/`:
   1. `tail_fraction_vs_zmax.png`:
        - Fraction of kappa_CMB power in the z > z_max tail across z_max in [1, 20]
        - Audit of dr1_cmbx 56-shell (dx=150 Mpc, z_max=6) closure: hard split at z_max
@@ -40,7 +40,7 @@ from narcissus import born_lensing, cmb, lensing, lognormal, observe_cmb, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
-PLOTS_DIR = ROOT / "docs" / "plots"
+PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1104,7 +1104,7 @@ def main():
         "ensemble_1024": ens_1024,
         "gradients": grad_res,
     }
-    out_json = RESULTS_DIR / "cmbkappa_validation.json"
+    out_json = RESULTS_DIR / "cmb_validation.json"
     out_json.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Wrote {out_json}", flush=True)
 

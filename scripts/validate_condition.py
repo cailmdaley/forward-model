@@ -54,7 +54,7 @@ from narcissus import condition, lensing, lognormal, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS_DIR = ROOT / "docs"
+DOCS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 DOCS_DIR.mkdir(exist_ok=True)
 RESULTS_DIR.mkdir(exist_ok=True)
@@ -225,7 +225,7 @@ def run_hr_validation(setup: dict) -> dict:
     mu_ana = np.einsum("ps,p->sp", gain_l[ell_alm, :, 0], np.asarray(d_obs))
     cov_ana = np.asarray(ops.cond_cov)
 
-    dcsbi_path = Path("/project/def-waerbeke/cdaley/data-conditioned-sbi/src/dcsbi/glass_sim.py")
+    dcsbi_path = Path(os.environ.get("DCSBI_GLASS_SIM", "../data-conditioned-sbi/src/dcsbi/glass_sim.py"))
     spec = importlib.util.spec_from_file_location("dcsbi.glass_sim", dcsbi_path)
     dcsbi_mod = importlib.util.module_from_spec(spec)
     pkg = types.ModuleType("dcsbi")

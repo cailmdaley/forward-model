@@ -2,10 +2,10 @@
 
 Produces:
   - `results/theory_validation.json` (all quantitative metrics & timings)
-  - `docs/plots/shell_cl_ratios_dx150.png` (ratios per shell pair vs ell + perturbed cosmo)
-  - `docs/plots/pk_comparison.png` (3D P_lin and P_nl comparison vs CAMB mead2020/takahashi)
-  - `docs/plots/parameter_derivatives.png` (d ln C_ell / d theta vs CAMB central FD)
-  - `docs/plots/convergence_realization_impact.png` (real lognormal + Born kappa spectrum impact)
+  - `docs/figures/shell_cl_ratios_dx150.png` (ratios per shell pair vs ell + perturbed cosmo)
+  - `docs/figures/pk_comparison.png` (3D P_lin and P_nl comparison vs CAMB mead2020/takahashi)
+  - `docs/figures/parameter_derivatives.png` (d ln C_ell / d theta vs CAMB central FD)
+  - `docs/figures/convergence_realization_impact.png` (real lognormal + Born kappa spectrum impact)
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "results"
-PLOTS_DIR = ROOT / "docs" / "plots"
+PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -854,7 +854,7 @@ def main():
     print(f"  Convergence impact: {metrics['convergence_impact']}", flush=True)
 
     (RESULTS_DIR / "theory_validation.json").write_text(json.dumps(metrics, indent=2))
-    print("\nSaved results/theory_validation.json and all 4 plots under docs/plots/!", flush=True)
+    print("\nSaved results/theory_validation.json and all 4 plots under docs/figures/!", flush=True)
 
 
 if __name__ == "__main__":

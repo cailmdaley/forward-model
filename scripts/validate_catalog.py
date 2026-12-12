@@ -33,7 +33,7 @@ from narcissus import catalog, lensing, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
-PLOTS_DIR = ROOT / "docs" / "plots"
+PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 SP_PAINTED_PATH = Path(
     "/home/cdaley/.gemini/antigravity-cli/brain/69b863fa-8797-44c6-9f34-01d2175396b7"
@@ -627,8 +627,8 @@ def main():
     print(json.dumps(v4, indent=2), flush=True)
 
     summary = {"v1_pixel_centers": v1, "v2_sp_validation": v2, "v3_adjoint_grad": v3, "v4_pseudo_cl": v4}
-    (RESULTS_DIR / "paint_validation.json").write_text(json.dumps(summary, indent=2))
-    print("Saved results/paint_validation.json and docs/plots/*.png", flush=True)
+    (RESULTS_DIR / "catalog_validation.json").write_text(json.dumps(summary, indent=2))
+    print("Saved results/catalog_validation.json and docs/figures/*.png", flush=True)
 
 
 if __name__ == "__main__":

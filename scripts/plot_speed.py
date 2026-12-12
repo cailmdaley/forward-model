@@ -13,7 +13,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
-PLOTS = ROOT / "docs" / "plots"
+PLOTS = ROOT / "docs" / "figures"
 PLOTS.mkdir(parents=True, exist_ok=True)
 
 plt.rcParams.update(
@@ -396,10 +396,10 @@ def plot_validation_accuracy() -> None:
 
 def main():
     rows = _load_jsonl(
-        "bench_progression.jsonl",
-        "bench_4096.jsonl",
-        "bench_4096_nt8_rest.jsonl",
-        "bench_4096_nt32.jsonl",
+        "bench_speed_1024_2048.jsonl",
+        "bench_speed_4096.jsonl",
+        "bench_speed_4096_nt8_rest.jsonl",
+        "bench_speed_4096_nt32.jsonl",
     )
     by_key = _dedup(rows)
     print(f"Loaded {len(by_key)} unique benchmark configurations.")

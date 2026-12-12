@@ -281,7 +281,7 @@ def plot_throughput(cpu_data: dict, gpu_data: dict | None, out_path: Path):
 def main():
     setup_style()
     res_dir = Path("results")
-    plot_dir = Path("plots")
+    plot_dir = Path("docs/figures")
     plot_dir.mkdir(parents=True, exist_ok=True)
 
     cpu_data = json.loads((res_dir / "render_audit_cpu.json").read_text())

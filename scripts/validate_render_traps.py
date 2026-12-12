@@ -161,7 +161,7 @@ def main():
         print(f"  {label}: m_bias_ad={recovery[label]['m_bias_ad']}, m_bias_fd01={recovery[label]['m_bias_fd01']}", flush=True)
 
     out["shear_recovery"] = recovery
-    Path("results/render_extra_checks.json").write_text(json.dumps(out, indent=2))
+    Path("results/render_traps.json").write_text(json.dumps(out, indent=2))
     print("Saved results/render_extra_checks.json", flush=True)
 
 
