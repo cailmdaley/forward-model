@@ -29,6 +29,7 @@ class _LazySubmodule:
 
 
 cmb = _LazySubmodule("cmb")
+lognormal = _LazySubmodule("lognormal")
 sht = _LazySubmodule("sht")
 
 
@@ -216,6 +217,124 @@ def born_weights_matrix(
     return born_convergence(eye, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
 
 
+def _z_of_chi(
+    chi_q: jax.Array, z_eff: jax.Array, chi: jax.Array, h_over_h0: jax.Array, omega_k0: jax.Array
+) -> jax.Array:
+    """Cubic Hermite interpolation of `z(D_M)` through the origin and the shell centres.
+
+    Slopes are `dz / dD_M = E(z) / sqrt(1 + Omega_k D_M^2)`, with `E(0) = 1`; beyond the
+    last shell centre the last cubic is extrapolated.
+    """
+    zero = jnp.zeros((1,), dtype=chi.dtype)
+    knots = jnp.concatenate([zero, chi])
+    z_k = jnp.concatenate([zero, z_eff])
+    slope = jnp.concatenate([zero + 1.0, h_over_h0]) / jnp.sqrt(1.0 + omega_k0 * knots**2)
+    k = jnp.clip(jnp.searchsorted(knots, chi_q) - 1, 0, chi.shape[0] - 1)
+    x0, x1 = knots[k], knots[k + 1]
+    h = x1 - x0
+    t = (chi_q - x0) / h
+    return (
+        (1.0 + 2.0 * t) * (1.0 - t) ** 2 * z_k[k]
+        + t * (1.0 - t) ** 2 * h * slope[k]
+        + t**2 * (3.0 - 2.0 * t) * z_k[k + 1]
+        + t**2 * (t - 1.0) * h * slope[k + 1]
+    )
+
+
+def shell_cells(chi: jax.Array) -> jax.Array:
+    """Quadrature cells `(S + 1,)` for shells centred at `chi`: midpoints between neighbouring centres.
+
+    The first cell starts at the observer and the last extends half a spacing beyond the
+    last centre. For top-hat shells on a uniform distance grid these are the shell edges;
+    for GLASS linear windows they are the midpoints between window peaks.
+    """
+    chi = jnp.asarray(chi)
+    mid = 0.5 * (chi[1:] + chi[:-1])
+    top = 2.0 * chi[-1:] if chi.shape[0] == 1 else chi[-1:] + 0.5 * (chi[-1:] - chi[-2:-1])
+    return jnp.concatenate([jnp.zeros((1,), dtype=chi.dtype), mid, top])
+
+
+def born_quadrature_weights(
+    chi_sources: float | jax.Array,
+    z_eff: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array = 0.0,
+    *,
+    chi_edges: jax.Array | None = None,
+    n_quad: int = 16,
+) -> jax.Array:
+    """Born weights `(*chi_sources.shape, S)` from the lensing kernel integrated over each shell's cell.
+
+    Shell `j` stands for the matter in its cell `[chi_lo, chi_hi]` (`chi_edges`, default
+    `shell_cells(chi)`). Its weight for a source at `chi_s` is
+
+        1.5 * omega_m0 * integral_{chi_lo}^{min(chi_hi, chi_s)} (1 + z) D_M D_M(chi, chi_s) / D_M(chi_s) dchi_r,
+
+    evaluated with `n_quad`-node Gauss-Legendre quadrature on the truncated cell, so the
+    integrand never crosses the kink at `chi_s` and a source inside a cell is lensed by
+    the matter in front of it in that cell. Distances are `D_M / D_H` as in `chi`;
+    `dchi_r = dD_M / sqrt(1 + Omega_k D_M^2)` is the radial element, and `z(D_M)` is
+    interpolated through the shell centres (`_z_of_chi`), so the caller's background is used.
+    """
+    chi = jnp.asarray(chi)
+    dtype = chi.dtype
+    z_eff = jnp.asarray(z_eff, dtype=dtype)
+    h_over_h0 = jnp.asarray(h_over_h0, dtype=dtype)
+    edges = shell_cells(chi) if chi_edges is None else jnp.asarray(chi_edges, dtype=dtype)
+    chi_s = jnp.asarray(chi_sources, dtype=dtype)
+    om0 = jnp.asarray(omega_m0, dtype=dtype)
+    ok0 = jnp.asarray(omega_k0, dtype=dtype)
+    nodes, gl_w = np.polynomial.legendre.leggauss(int(n_quad))
+
+    xs = chi_s[..., None]
+    lo, hi = edges[:-1], edges[1:]
+    upper = jnp.clip(xs, lo, hi)
+    half = 0.5 * (upper - lo)
+    chi_q = (0.5 * (upper + lo))[..., None] + half[..., None] * jnp.asarray(nodes, dtype=dtype)
+    z_q = _z_of_chi(chi_q, z_eff, chi, h_over_h0, ok0)
+    xs_q = jnp.where(xs > 0.0, xs, 1.0)[..., None]  # a source at the observer has zero weight
+    r_q = _transverse_distance_between(chi_q, xs_q, ok0) / xs_q
+    integrand = (1.0 + z_q) * chi_q * r_q / jnp.sqrt(1.0 + ok0 * chi_q**2)
+    return 1.5 * om0 * half * jnp.sum(jnp.asarray(gl_w, dtype=dtype) * integrand, axis=-1)
+
+
+def born_weights(
+    chi_sources: float | jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array = 0.0,
+    *,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
+) -> jax.Array:
+    """Born weights `(*chi_sources.shape, S)`: convergence of a source at `chi_s` is `w @ delta`.
+
+    With `quadrature=True` (default), `born_quadrature_weights`. With `quadrature=False`,
+    GLASS's point weights, which put each shell's matter at `chi_j`:
+    `1.5 * omega_m0 * chi_j * D_M(chi_j, chi_s) / D_M(chi_s) * (1 + z_j) / E_j * w_lens_j`
+    for `chi_j < chi_s`; at the shell planes (`chi_sources = chi`) this is
+    `born_weights_matrix`, and at `chi_cmb` it is `MultiPlaneConvergence.add_plane(zeros, z_*)`.
+    """
+    if quadrature:
+        return born_quadrature_weights(
+            chi_sources, z_eff, chi, h_over_h0, omega_m0, omega_k0, chi_edges=chi_edges
+        )
+    chi = jnp.asarray(chi)
+    dtype = chi.dtype
+    xs = jnp.asarray(chi_sources, dtype=dtype)[..., None]
+    ok0 = jnp.asarray(omega_k0, dtype=dtype)
+    xs_safe = jnp.where(xs > 0.0, xs, 1.0)
+    r = _transverse_distance_between(chi, xs_safe, ok0) / xs_safe
+    w = 1.5 * jnp.asarray(omega_m0, dtype=dtype) * chi * r * (1.0 + jnp.asarray(z_eff, dtype=dtype))
+    w = w / jnp.asarray(h_over_h0, dtype=dtype) * jnp.asarray(w_lens, dtype=dtype)
+    return jnp.where(chi < xs, w, 0.0)
+
+
 def born_source_weights(
     nz_weights: jax.Array,
     z_eff: jax.Array,
@@ -224,13 +343,21 @@ def born_source_weights(
     h_over_h0: jax.Array,
     omega_m0: float | jax.Array,
     omega_k0: float | jax.Array = 0.0,
+    *,
+    chi_sources: jax.Array | None = None,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
 ) -> jax.Array:
-    """Return effective Born shell weights `(..., S)` for source-bin weights `nz_weights` `(..., S)`.
+    """Effective Born shell weights `(..., S)` of source bins `nz_weights` `(..., M)`.
 
-    Normalizes `nz_weights` to sum to 1 along the shell axis and contracts with the
-    Born transfer matrix `W`, matching `glass.multi_plane_weights`.
+    `nz_weights` weight sources at distances `chi_sources` `(M,)`, by default the shell
+    planes `chi` (`M = S`, as `glass.partition` gives); they are normalised to sum to one
+    along the last axis, as in `glass.multi_plane_weights`, and contracted with `born_weights`.
     """
-    w_mat = born_weights_matrix(z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
+    src = chi if chi_sources is None else chi_sources
+    w_mat = born_weights(
+        src, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0, quadrature=quadrature, chi_edges=chi_edges
+    )
     nw = jnp.asarray(nz_weights, dtype=w_mat.dtype)
     nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
     return jnp.tensordot(nw, w_mat, axes=(-1, 0))
@@ -244,24 +371,14 @@ def born_cmb_weights(
     chi_cmb: float | jax.Array,
     omega_m0: float | jax.Array,
     omega_k0: float | jax.Array = 0.0,
+    *,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
 ) -> jax.Array:
-    """Born convergence weights `(S,)` for a CMB source plane at `chi_cmb = D_M(z_*) / D_H`.
-
-    Exact equivalent of advancing `glass.MultiPlaneConvergence` to `z_*` with
-    `add_plane(zeros, z_cmb)`: every matter shell `j = 0..S-1` contributes
-    `1.5 * omega_m0 * (chi_j * D_M(z_j, z_*) / D_M(z_*)) * ((1 + z_j) / E_j) * w_j`.
-    """
-    z_eff = jnp.asarray(z_eff)
-    dtype = z_eff.dtype
-    w_lens = jnp.asarray(w_lens, dtype=dtype)
-    chi = jnp.asarray(chi, dtype=dtype)
-    h_over_h0 = jnp.asarray(h_over_h0, dtype=dtype)
-    x_cmb = jnp.asarray(chi_cmb, dtype=dtype)
-    om0 = jnp.asarray(omega_m0, dtype=dtype)
-    ok0 = jnp.asarray(omega_k0, dtype=dtype)
-
-    r_j_cmb = _transverse_distance_between(chi, x_cmb, ok0) / x_cmb
-    return 1.5 * om0 * (chi * r_j_cmb) * ((1.0 + z_eff) / h_over_h0) * w_lens
+    """Born weights `(S,)` for a CMB source plane at `chi_cmb = D_M(z_*) / D_H`; see `born_weights`."""
+    return born_weights(
+        chi_cmb, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0, quadrature=quadrature, chi_edges=chi_edges
+    )
 
 
 def born_cmb_convergence(
@@ -274,56 +391,61 @@ def born_cmb_convergence(
     omega_m0: float | jax.Array,
     omega_k0: float | jax.Array = 0.0,
     *,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     cl_tail: jax.Array | None = None,
     tail_latents: jax.Array | None = None,
     tail_key: jax.Array | None = None,
     lmax: int | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
-    """Compute CMB lensing convergence at `chi_cmb` from matter shells plus optional `z > z_max` tail.
+    """CMB-lensing convergence at `chi_cmb`: the shells weighted by `born_cmb_weights`, plus a tail.
 
-    The Born contribution sums all `S` simulated matter shells weighted by
-    `born_cmb_weights`. When `cl_tail` is provided, adds an independent Gaussian
-    convergence field synthesized from `cl_tail` using explicit `tail_latents` or
-    `tail_key` to supply the uncorrelated `z > z_max` lensing power.
+    The tail is an independent Gaussian field for the power beyond the shells. Pass the
+    full `kappa_CMB` spectrum `cl_cmb_full` and the shell spectra `shell_cls`, with the
+    `ncorr` and `ncorr_full_below_ell` the shells were drawn with, and its spectrum is
+    `cmb.tail_power_spectrum` of them: shells plus tail then have the full power. Or pass
+    `cl_tail` directly. Draw it from `tail_latents` or `tail_key`. Works on HEALPix
+    `(npix,)` and GL `(ntheta, nphi)` maps.
     """
     delta_shells = jnp.asarray(delta_shells)
-    weights = born_cmb_weights(
-        z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
-    ).astype(delta_shells.dtype)
-    kappa = jnp.tensordot(weights, delta_shells, axes=(0, 0))
-    if cl_tail is not None:
-        if kappa.ndim == 1:
-            nside = sht.npix2nside(kappa.shape[-1])
-            tail = cmb.gaussian_map(
-                cl_tail,
-                nside,
-                latents=tail_latents,
-                key=tail_key,
-                lmax=lmax,
-                dtype=kappa.dtype,
-                nthreads=nthreads,
-            )
-        elif kappa.ndim == 2:
-            tail_alm = cmb.gaussian_alm(
-                cl_tail,
-                latents=tail_latents,
-                key=tail_key,
-                lmax=lmax,
-                dtype=kappa.dtype,
-            )
-            tail = sht.alm2map_gl(
-                tail_alm,
-                lmax=sht.alm_size_to_lmax(tail_alm.shape[-1]),
-                spin=0,
-                ntheta=kappa.shape[0],
-                nphi=kappa.shape[1],
-                nthreads=nthreads,
-            )
-        else:
-            raise ValueError(f"Expected 1D HEALPix or 2D GL kappa map, got shape {kappa.shape}")
-        kappa = kappa + tail
-    return kappa
+    w_cmb = born_cmb_weights(
+        z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0, quadrature=quadrature, chi_edges=chi_edges
+    )
+    kappa = jnp.tensordot(w_cmb.astype(delta_shells.dtype), delta_shells, axes=(0, 0))
+    return _add_cmb_tail(
+        kappa, w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
+        ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
+        tail_key=tail_key, lmax=lmax, nthreads=nthreads,
+    )
+
+
+def _add_cmb_tail(
+    kappa, w_cmb, *, cl_cmb_full, shell_cls, ncorr, ncorr_full_below_ell, cl_tail, tail_latents, tail_key, lmax, nthreads
+):
+    """Add the Gaussian tail of `born_cmb_convergence` to a HEALPix or GL `kappa_cmb` map."""
+    if cl_cmb_full is not None:
+        cl_tail = cmb.tail_power_spectrum(
+            cl_cmb_full, shell_cls, w_cmb, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell
+        )
+    if cl_tail is None:
+        return kappa
+    if kappa.ndim == 1:
+        tail = cmb.gaussian_map(
+            cl_tail, sht.npix2nside(kappa.shape[0]), latents=tail_latents, key=tail_key,
+            lmax=lmax, dtype=kappa.dtype, nthreads=nthreads,
+        )
+    else:
+        tail_alm = cmb.gaussian_alm(cl_tail, latents=tail_latents, key=tail_key, lmax=lmax, dtype=kappa.dtype)
+        tail = sht.alm2map_gl(
+            tail_alm, lmax=sht.alm_size_to_lmax(tail_alm.shape[-1]), spin=0,
+            ntheta=kappa.shape[0], nphi=kappa.shape[1], nthreads=nthreads,
+        )
+    return kappa + tail
 
 
 class BornLensingResult(NamedTuple):
@@ -343,8 +465,15 @@ def born_lensing(
     omega_m0: float | jax.Array,
     *,
     omega_k0: float | jax.Array = 0.0,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
+    chi_sources: jax.Array | None = None,
     nz_weights: jax.Array | None = None,
     chi_cmb: float | jax.Array | None = None,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     cl_tail: jax.Array | None = None,
     tail_latents: jax.Array | None = None,
     tail_key: jax.Array | None = None,
@@ -352,108 +481,56 @@ def born_lensing(
     nthreads: int = 1,
     return_shells: bool = True,
 ) -> BornLensingResult:
-    """Compute Born convergence for matter shells, optional source bins, and CMB plane.
+    """Born convergence of matter shells at each shell plane, for source bins, and for the CMB.
 
     Parameters
     ----------
     delta_shells
-        Matter overdensity shells `(S, npix)` (or `(S, ...)`).
+        Matter overdensity shells `(S, npix)` (HEALPix) or `(S, ntheta, nphi)` (GL).
     z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0
-        Shell effective redshifts, lensing weights, dimensionless comoving distances,
-        Hubble rates, and background density parameters.
-    nz_weights
-        Optional source-bin shell weights of shape `(S,)` or `(B, S)`. Normalized to
-        sum to 1 along the shell axis, matching `glass.multi_plane_weights`.
+        Shell effective redshifts, GLASS lensing weights (`shell_lensing_weight`),
+        distances `D_M / D_H`, Hubble rates `H / H0`, and density parameters.
+    quadrature, chi_edges
+        Born weights (`born_weights`): kernel integrated over each shell's cell (default),
+        or GLASS's point weights with `quadrature=False`; `chi_edges` overrides the cells.
+    nz_weights, chi_sources
+        Source-bin weights `(M,)` or `(B, M)` at distances `chi_sources` `(M,)`, by default
+        the shell planes (`M = S`); normalised to sum to one along the last axis.
     chi_cmb
-        Optional dimensionless transverse comoving distance `D_M(z_*) / D_H` of the
-        CMB last-scattering surface (`z_* ~ 1090`).
-    cl_tail, tail_latents, tail_key, lmax, nthreads
-        Optional independent Gaussian `z > z_max` tail added to `kappa_cmb`.
+        Distance `D_M(z_*) / D_H` of the last-scattering surface, for `kappa_cmb`.
+    cl_cmb_full, shell_cls, ncorr, ncorr_full_below_ell, cl_tail, tail_latents, tail_key, lmax, nthreads
+        The CMB tail; see `born_cmb_convergence`.
     return_shells
-        If `False`, skips materializing the `(S, npix)` per-shell convergence stack and
-        contracts `nz_weights` directly via `born_source_weights`.
+        If `False`, skips the `(S, ...)` per-shell convergence stack.
     """
-    kappa_shells = (
-        born_convergence(
-            delta_shells, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
-        )
-        if return_shells
-        else None
-    )
+    delta = jnp.asarray(delta_shells)
+    kappa_shells = None
+    if return_shells:
+        if quadrature:
+            w_mat = born_weights(chi, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0, chi_edges=chi_edges)
+            kappa_shells = jnp.tensordot(w_mat.astype(delta.dtype), delta, axes=(1, 0))
+        else:
+            kappa_shells = born_convergence(delta, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
     kappa_sources = None
     if nz_weights is not None:
-        if kappa_shells is not None:
+        if kappa_shells is not None and chi_sources is None:
             nw = jnp.asarray(nz_weights, dtype=kappa_shells.dtype)
-            nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
-            kappa_sources = jnp.tensordot(nw, kappa_shells, axes=(-1, 0))
+            kappa_sources = jnp.tensordot(nw / jnp.sum(nw, axis=-1, keepdims=True), kappa_shells, axes=(-1, 0))
         else:
             w_src = born_source_weights(
-                nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
-            ).astype(jnp.asarray(delta_shells).dtype)
-            kappa_sources = jnp.tensordot(w_src, jnp.asarray(delta_shells), axes=(-1, 0))
+                nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0,
+                chi_sources=chi_sources, quadrature=quadrature, chi_edges=chi_edges,
+            )
+            kappa_sources = jnp.tensordot(w_src.astype(delta.dtype), delta, axes=(-1, 0))
     kappa_cmb = None
     if chi_cmb is not None:
         kappa_cmb = born_cmb_convergence(
-            delta_shells,
-            z_eff,
-            w_lens,
-            chi,
-            h_over_h0,
-            chi_cmb,
-            omega_m0,
-            omega_k0=omega_k0,
-            cl_tail=cl_tail,
-            tail_latents=tail_latents,
-            tail_key=tail_key,
-            lmax=lmax,
-            nthreads=nthreads,
+            delta, z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0,
+            quadrature=quadrature, chi_edges=chi_edges, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls,
+            ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail,
+            tail_latents=tail_latents, tail_key=tail_key, lmax=lmax, nthreads=nthreads,
         )
-    return BornLensingResult(
-        kappa_shells=kappa_shells,
-        kappa_sources=kappa_sources,
-        kappa_cmb=kappa_cmb,
-    )
-
-
-def _cmb_tail_map(
-    cl_tail: jax.Array,
-    *,
-    grid_key: str,
-    nside: int | None,
-    gl_dims: tuple[int, int] | None,
-    dtype,
-    tail_latents: jax.Array | None,
-    tail_key: jax.Array | None,
-    lmax: int | None,
-    nthreads: int,
-) -> jax.Array:
-    if grid_key == "healpix":
-        assert nside is not None
-        return cmb.gaussian_map(
-            cl_tail,
-            nside,
-            latents=tail_latents,
-            key=tail_key,
-            lmax=lmax,
-            dtype=dtype,
-            nthreads=nthreads,
-        )
-    assert gl_dims is not None
-    tail_alm = cmb.gaussian_alm(
-        cl_tail,
-        latents=tail_latents,
-        key=tail_key,
-        lmax=lmax,
-        dtype=dtype,
-    )
-    return sht.alm2map_gl(
-        tail_alm,
-        lmax=sht.alm_size_to_lmax(tail_alm.shape[-1]),
-        spin=0,
-        ntheta=gl_dims[0],
-        nphi=gl_dims[1],
-        nthreads=nthreads,
-    )
+    return BornLensingResult(kappa_shells=kappa_shells, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
 
 
 def stream_born_convergence(
@@ -469,97 +546,83 @@ def stream_born_convergence(
     checkpoint: bool = True,
     nthreads: int = 1,
 ) -> jax.Array:
-    """Stream correlated Gaussian `alms` `(S, nalm)` through lognormal + Born accumulation.
+    """Stream correlated Gaussian `alms` `(S, nalm)` through the lognormal transform into weighted sums.
 
-    Synthesizes one shell at a time inside `jax.lax.scan` (checkpointed by default)
-    so reverse-mode differentiation never holds `(S, *map_shape)` arrays in memory.
+    Synthesises one shell at a time inside `jax.lax.scan` (checkpointed by default), so
+    reverse mode never holds `(S, *map_shape)` arrays.
 
     Parameters
     ----------
     alms
-        Correlated Gaussian shell `alm` array of shape `(S, nalm)`.
+        Correlated Gaussian shell `alm` `(S, nalm)`; their band limit is the synthesis band limit.
     variances
-        Per-shell Gaussian point variance of shape `(S,)`.
+        Gaussian point variance of each shell `(S,)`.
     weights
-        Linear shell combination weights of shape `(S,)` (returns one map) or
-        `(K, S)` (returns `K` projected maps simultaneously in a single SHT pass).
+        Shell weights `(S,)` (returns one map) or `(K, S)` (returns `K` maps from one pass).
     nside
-        HEALPix resolution (required when `grid="healpix"`).
+        HEALPix resolution, for `grid="healpix"`.
     lmax
-        Maximum multipole (inferred from `alms.shape[-1]` when `None`).
-    shifts
-        Scalar or length-`S` lognormal shift parameter.
-    grid
-        `"healpix"` or `"GL"`.
-    gl_oversample
-        Oversampling factor for `grid="GL"`.
-    checkpoint
-        If `True` (default), wraps each scan shell step in `jax.checkpoint` so
-        reverse-mode memory scales with one shell map rather than `S` maps.
-    nthreads
-        Number of `ducc0` threads.
+        Output band limit (default: that of `alms`). When the `alms` reach higher, the
+        shells are exponentiated on a Gauss-Legendre grid fine enough that the products
+        do not alias below `lmax` (see `lognormal.gaussian_alms_to_lognormal_shells`),
+        and each weighted sum is band-limited to `lmax` once at the end.
+    shifts, grid, gl_oversample, checkpoint, nthreads
+        Lognormal shift, output grid (`"healpix"` or `"GL"`), GL oversampling, per-shell
+        checkpointing, and `ducc0` threads.
     """
     alms = jnp.asarray(alms)
     n_shells = alms.shape[0]
-    if lmax is None:
-        lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    gen_lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    lmax = gen_lmax if lmax is None else int(lmax)
     rdtype = sht._real_dtype(alms.dtype)
     variances_arr = jnp.asarray(variances, dtype=rdtype)
     shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
     weights_arr = jnp.asarray(weights, dtype=rdtype)
-    if weights_arr.ndim == 1:
-        single_out = True
-        w_scan = weights_arr  # (S,)
-    elif weights_arr.ndim == 2:
-        single_out = False
-        w_scan = jnp.swapaxes(weights_arr, 0, 1)  # (S, K)
-    else:
-        raise ValueError(f"Expected 1D (S,) or 2D (K, S) weights, got shape {weights_arr.shape}")
+    single_out = weights_arr.ndim == 1
+    w_scan = weights_arr if single_out else jnp.swapaxes(weights_arr, 0, 1)  # (S,) or (S, K)
 
-    grid_key = grid.lower()
-    if grid_key == "healpix":
-        if nside is None:
-            raise ValueError("nside is required when grid='healpix'")
-        map_shape: tuple[int, ...] = (sht.nside2npix(nside),)
-        gl_dims = None
-    elif grid_key == "gl":
-        gl_dims = sht.gl_shape(lmax, oversample=gl_oversample)
-        map_shape = gl_dims
+    is_gl = grid.lower() == "gl"
+    out_gl_dims = sht.gl_shape(lmax, oversample=gl_oversample) if is_gl else None
+    if gen_lmax > lmax:
+        scan_gl_dims = lognormal._oversampled_gl_shape(lmax, gen_lmax, gl_oversample)
     else:
-        raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
+        scan_gl_dims = out_gl_dims
+    scan_map_shape = scan_gl_dims if scan_gl_dims is not None else (sht.nside2npix(nside),)
 
     half = jnp.asarray(0.5, dtype=rdtype)
-    acc_shape = map_shape if single_out else (weights_arr.shape[0],) + map_shape
-    init_acc = jnp.zeros(acc_shape, dtype=rdtype)
+    acc_shape = scan_map_shape if single_out else (weights_arr.shape[0],) + scan_map_shape
 
     def _step(kappa_acc, xs):
         alm_i, var_i, shift_i, w_i = xs
-        if grid_key == "gl":
-            assert gl_dims is not None
+        if scan_gl_dims is not None:
             g_map = sht.alm2map_gl(
-                alm_i,
-                lmax=lmax,
-                spin=0,
-                ntheta=gl_dims[0],
-                nphi=gl_dims[1],
-                nthreads=nthreads,
+                alm_i, lmax=gen_lmax, spin=0, ntheta=scan_gl_dims[0], nphi=scan_gl_dims[1], nthreads=nthreads
             )
         else:
-            assert nside is not None
             g_map = sht.alm2map(alm_i, nside, lmax=lmax, spin=0, nthreads=nthreads)
         delta_i = shift_i * jnp.expm1(g_map - half * var_i)
         if single_out:
             return kappa_acc + w_i * delta_i, None
-        w_bcast = w_i.reshape((w_i.shape[0],) + (1,) * len(map_shape))
-        return kappa_acc + w_bcast * delta_i[None, ...], None
+        return kappa_acc + w_i.reshape((-1,) + (1,) * len(scan_map_shape)) * delta_i[None, ...], None
 
     scan_body = jax.checkpoint(_step) if checkpoint else _step
     kappa_out, _ = jax.lax.scan(
-        scan_body,
-        init_acc,
-        (alms, variances_arr, shifts_arr, w_scan),
+        scan_body, jnp.zeros(acc_shape, dtype=rdtype), (alms, variances_arr, shifts_arr, w_scan)
     )
-    return kappa_out
+    if gen_lmax == lmax:
+        return kappa_out
+
+    def _band_limit(k_hi: jax.Array) -> jax.Array:
+        k_alm = sht.map2alm_gl(k_hi, lmax, spin=0, nthreads=nthreads)
+        if is_gl:
+            return sht.alm2map_gl(
+                k_alm, lmax=lmax, spin=0, ntheta=out_gl_dims[0], nphi=out_gl_dims[1], nthreads=nthreads
+            )
+        return sht.alm2map(k_alm, nside, lmax=lmax, spin=0, nthreads=nthreads)
+
+    if single_out:
+        return _band_limit(kappa_out)
+    return jnp.stack([_band_limit(k) for k in kappa_out], axis=0)
 
 
 def stream_born_lensing(
@@ -577,132 +640,67 @@ def stream_born_lensing(
     grid: str = "healpix",
     gl_oversample: float = 1.0,
     omega_k0: float | jax.Array = 0.0,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
+    chi_sources: jax.Array | None = None,
     nz_weights: jax.Array | None = None,
     chi_cmb: float | jax.Array | None = None,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     cl_tail: jax.Array | None = None,
     tail_latents: jax.Array | None = None,
     tail_key: jax.Array | None = None,
     checkpoint: bool = True,
     nthreads: int = 1,
 ) -> BornLensingResult:
-    """Memory-efficient streaming Born lensing directly from correlated Gaussian `alms`.
+    """`born_lensing` from correlated Gaussian `alms`, one shell at a time (`stream_born_convergence`).
 
-    Uses a single checkpointed `jax.lax.scan` over matter shells to project
-    source-bin convergence (`kappa_sources`) and/or CMB lensing (`kappa_cmb`)
-    without materializing `(S, *map_shape)` shell stacks. When both `nz_weights`
-    and `chi_cmb` are `None`, `kappa_sources` is the final shell's convergence
-    (matching `born_convergence(...)[-1]`).
+    Returns `kappa_sources` and `kappa_cmb` as `born_lensing` does, without holding the
+    `(S, *map_shape)` shell stack; without `nz_weights` or `chi_cmb`, `kappa_sources` is the
+    convergence at the last shell plane. Arguments are those of `born_lensing` and
+    `stream_born_convergence`; `alms` reaching above `lmax` oversample as described there.
     """
     alms = jnp.asarray(alms)
-    n_shells = alms.shape[0]
-    if lmax is None:
-        lmax = sht.alm_size_to_lmax(alms.shape[-1])
     rdtype = sht._real_dtype(alms.dtype)
-    variances_arr = jnp.asarray(variances, dtype=rdtype)
-    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
-
-    rows: list[jax.Array] = []
-    src_ndim: int | None = None
-    n_src = 0
+    geometry = (z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0)
+    rows = []
     if nz_weights is not None:
         w_src = born_source_weights(
-            nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
-        ).astype(rdtype)
-        src_ndim = w_src.ndim
-        if w_src.ndim == 1:
-            rows.append(w_src[None, :])
-            n_src = 1
-        elif w_src.ndim == 2:
-            rows.append(w_src)
-            n_src = w_src.shape[0]
-        else:
-            raise ValueError(f"Expected 1D or 2D nz_weights, got shape {w_src.shape}")
+            nz_weights, *geometry, chi_sources=chi_sources, quadrature=quadrature, chi_edges=chi_edges
+        )
+        rows.append(jnp.atleast_2d(w_src))
     elif chi_cmb is None:
-        w_last = born_weights_matrix(
-            z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
-        )[-1].astype(rdtype)
-        rows.append(w_last[None, :])
-        src_ndim = 1
-        n_src = 1
-
-    has_cmb = chi_cmb is not None
-    if has_cmb:
-        w_cmb = born_cmb_weights(
-            z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
-        ).astype(rdtype)
+        w_src = born_weights(jnp.asarray(chi)[-1], *geometry, quadrature=quadrature, chi_edges=chi_edges)
+        rows.append(w_src[None, :])
+    n_src = rows[0].shape[0] if rows else 0
+    if chi_cmb is not None:
+        w_cmb = born_cmb_weights(*geometry[:4], chi_cmb, *geometry[4:], quadrature=quadrature, chi_edges=chi_edges)
         rows.append(w_cmb[None, :])
 
-    w_all = jnp.concatenate(rows, axis=0)  # (K, S)
-    # Without a CMB plane, the Born matrix's last column is identically zero, so skip shell S-1.
-    if not has_cmb and n_shells > 1:
-        alms_use = alms[:-1]
-        vars_use = variances_arr[:-1]
-        shifts_use = shifts_arr[:-1]
-        w_use = w_all[:, :-1]
-    else:
-        alms_use = alms
-        vars_use = variances_arr
-        shifts_use = shifts_arr
-        w_use = w_all
-
-    if w_use.shape[0] == 1:
-        maps_1 = stream_born_convergence(
-            alms_use,
-            vars_use,
-            w_use[0],
-            nside=nside,
-            lmax=lmax,
-            shifts=shifts_use,
-            grid=grid,
-            gl_oversample=gl_oversample,
-            checkpoint=checkpoint,
-            nthreads=nthreads,
-        )
-        kappa_sources = maps_1 if n_src == 1 and src_ndim == 1 else (maps_1[None, ...] if n_src == 1 else None)
-        kappa_cmb = maps_1 if (has_cmb and n_src == 0) else None
-    else:
-        maps_k = stream_born_convergence(
-            alms_use,
-            vars_use,
-            w_use,
-            nside=nside,
-            lmax=lmax,
-            shifts=shifts_use,
-            grid=grid,
-            gl_oversample=gl_oversample,
-            checkpoint=checkpoint,
-            nthreads=nthreads,
-        )
-        if n_src == 0:
-            kappa_sources = None
-        elif src_ndim == 1:
-            kappa_sources = maps_k[0]
-        else:
-            kappa_sources = maps_k[:n_src]
-        kappa_cmb = maps_k[-1] if has_cmb else None
-
-    if has_cmb and cl_tail is not None:
-        assert kappa_cmb is not None
-        grid_key = grid.lower()
-        gl_dims = (kappa_cmb.shape[0], kappa_cmb.shape[1]) if grid_key == "gl" else None
-        tail = _cmb_tail_map(
-            cl_tail,
-            grid_key=grid_key,
-            nside=nside,
-            gl_dims=gl_dims,
-            dtype=kappa_cmb.dtype,
-            tail_latents=tail_latents,
-            tail_key=tail_key,
-            lmax=lmax,
-            nthreads=nthreads,
-        )
-        kappa_cmb = kappa_cmb + tail
-
-    return BornLensingResult(
-        kappa_shells=None,
-        kappa_sources=kappa_sources,
-        kappa_cmb=kappa_cmb,
+    w_all = jnp.concatenate(rows, axis=0).astype(rdtype)
+    if lmax is None:
+        lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    shifts = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (alms.shape[0],))
+    if not quadrature and chi_cmb is None:
+        # Point weights give the last shell no weight unless there is a CMB plane behind it.
+        alms, variances, shifts, w_all = alms[:-1], jnp.asarray(variances)[:-1], shifts[:-1], w_all[:, :-1]
+    maps = stream_born_convergence(
+        alms, variances, w_all, nside=nside, lmax=lmax,
+        shifts=shifts, grid=grid, gl_oversample=gl_oversample, checkpoint=checkpoint, nthreads=nthreads,
     )
+    kappa_sources = None
+    if n_src:
+        kappa_sources = maps[0] if w_src.ndim == 1 else maps[:n_src]
+    kappa_cmb = None
+    if chi_cmb is not None:
+        kappa_cmb = _add_cmb_tail(
+            maps[-1], w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
+            ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
+            tail_key=tail_key, lmax=lmax, nthreads=nthreads,
+        )
+    return BornLensingResult(kappa_shells=None, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
 
 
 def kappa_to_shear_factor(

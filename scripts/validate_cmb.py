@@ -3,15 +3,18 @@
 Produces JSON metrics (`results/cmb_validation.json`) and plots under `docs/figures/`:
   1. `tail_fraction_vs_zmax.png`:
        - Fraction of kappa_CMB power in the z > z_max tail across z_max in [1, 20]
-       - Audit of dr1_cmbx 56-shell (dx=150 Mpc, z_max=6) closure: hard split at z_max
-         vs exact residual kernel vs power-matched tail_power_spectrum (and ncorr=3 effect)
+       - Audit of 56-shell (dx=150 Mpc, z_max=6) closure: raw CAMB counts vs delta_tot,
+         hard split at z_outer vs residual kernel vs power-matched tail_power_spectrum,
+         and ncorr=3 vs hybrid ncorr_full_below_ell=50.
   2. `ensemble_cmb_spectra_nside512.png` and `ensemble_cmb_spectra_nside1024.png`:
-       - 56-shell z_max=6 ensemble validation of kappa_CMB auto (shells-only, shells+tail,
-         and observed with response/filter/N_ell), kappa_CMB x shell-delta,
-         kappa_CMB x source-kappa (3 tomographic bins), and explicit zero-cross null check
-         for the Gaussian tail against CAMB and discrete Born theory.
+       - 56-shell z_max=6 ensemble validation (delta_tot, ncorr=3, ncorr_full_below_ell=50,
+         power-matched residual tail via stream_born_lensing) of kappa_CMB auto
+         (shells-only, shells+tail, observed with response/filter/N_ell),
+         kappa_CMB x shell-delta, kappa_CMB x source-kappa (3 tomographic bins),
+         and explicit zero-cross null check for the Gaussian tail across ell in [10, lmax].
   3. `cmb_x_gal_gradients.png`:
-       - End-to-end JAX gradients of a masked kappa_CMB_obs x galaxy bandpower w.r.t.
+       - End-to-end JAX gradients of a masked kappa_CMB_obs x galaxy bandpower using
+         delta_tot, ncorr_full_below_ell=50, and power-matched tail default w.r.t.
          amplitude, response amplitude, matter latents, tail latents, and noise latents
          checked against central finite differences at nside=256, lmax=512.
 """
@@ -19,13 +22,13 @@ Produces JSON metrics (`results/cmb_validation.json`) and plots under `docs/figu
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import time
 
 import camb
 from cosmology.compat.camb import Cosmology
 import glass
-import glass.ext.camb
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -93,19 +96,14 @@ def compute_camb_limber_cmb_cl(
     n_chi: int = 800,
     custom_kernel_fn=None,
 ) -> np.ndarray:
-    """Limber integral for CMB lensing C_ell over [z_min, z_max] using CAMB's P(k, z).
-
-    Uses spherical Limber prefactor (l+2)(l+1)l(l-1) / (l+1/2)^4 matching CAMB.
-    """
+    """Limber integral for CMB lensing C_ell over [z_min, z_max] using CAMB's P(k, z)."""
     chi_cmb = float(bg.comoving_radial_distance(Z_CMB))
     chi_lo = float(bg.comoving_radial_distance(z_min))
     chi_hi = float(bg.comoving_radial_distance(z_max))
     if chi_hi <= chi_lo:
         return np.zeros(len(ells), dtype=np.float64)
 
-    # Dense grid in comoving distance (smooth kernel in chi)
     chi_grid = np.linspace(chi_lo, chi_hi, n_chi)
-    # Exclude exact chi=0 endpoint to avoid k=(l+1/2)/0
     if chi_grid[0] == 0.0:
         chi_grid[0] = 1e-3 * (chi_grid[1] - chi_grid[0])
     z_grid = np.asarray(bg.redshift_at_comoving_radial_distance(chi_grid), dtype=np.float64)
@@ -116,7 +114,6 @@ def compute_camb_limber_cmb_cl(
     if custom_kernel_fn is not None:
         w_cmb = custom_kernel_fn(z_grid, chi_grid, w_cmb)
 
-    # Evaluate P(k, z) on (z_grid, k = (ell + 0.5) / chi_grid)
     cl = np.zeros(len(ells), dtype=np.float64)
     k_max_pk = float(pk_interp.kmax)
     k_min_pk = float(pk_interp.kmin)
@@ -138,8 +135,23 @@ def compute_camb_limber_cmb_cl(
     return cl
 
 
-def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150.0, ncorr: int = 3):
-    """Compute 56-shell matter C_ells, full CMB kappa auto, and exact CAMB cross-spectra."""
+def _apply_hybrid_mask(cls_full: np.ndarray, ncorr: int, ncorr_full_below_ell: int) -> np.ndarray:
+    n_shells, _, nl = cls_full.shape
+    idx = np.arange(n_shells)
+    keep = (np.abs(idx[:, None] - idx[None, :]) <= ncorr)[:, :, None] | (
+        np.arange(nl) < ncorr_full_below_ell
+    )[None, None, :]
+    return np.where(keep, cls_full, 0.0)
+
+
+def compute_camb_shells_and_theory(
+    lmax: int,
+    zmax: float = 6.0,
+    dx: float = 150.0,
+    ncorr: int = 3,
+    ncorr_full_below_ell: int = 50,
+):
+    """Compute 56-shell delta_tot matter C_ells, full CMB kappa auto, and exact CAMB cross-spectra."""
     pars = build_camb_params(lmax)
     bg = camb.get_background(pars)
     cosmo = Cosmology(bg)
@@ -151,7 +163,34 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
     src_bins = build_source_bins(z_src_grid)
     n_bins = len(src_bins)
 
-    # Single CAMB call with all 56 matter shells + 3 source lensing bins + CMB lensing potential P
+    # Build delta_tot / delta_cdm transfer ratio matching lensing.camb_matter_shell_cls(..., target="delta_tot")
+    z_max_shells = max(float(np.max(w.za)) for w in shells)
+    pk_tot = camb.get_matter_power_interpolator(
+        pars,
+        nonlinear=True,
+        hubble_units=False,
+        k_hunit=False,
+        kmax=20.0,
+        zmax=z_max_shells + 0.1,
+        var1="delta_tot",
+        var2="delta_tot",
+    )
+    pk_cdm = camb.get_matter_power_interpolator(
+        pars,
+        nonlinear=True,
+        hubble_units=False,
+        k_hunit=False,
+        kmax=20.0,
+        zmax=z_max_shells + 0.1,
+        var1="delta_cdm",
+        var2="delta_cdm",
+    )
+    k_lo = max(float(pk_tot.kmin), float(pk_cdm.kmin), 1e-5)
+    k_hi = min(float(pk_tot.kmax), float(pk_cdm.kmax), 20.0)
+    k_eval = np.geomspace(k_lo, k_hi, 200)
+    k_bias = np.concatenate([[1e-6], k_eval, [1e4]])
+
+    # Single CAMB call with all 56 delta_tot matter shells + 3 source lensing bins + CMB lensing potential P
     pars_src = pars.copy()
     pars_src.WantTransfer = False
     pars_src.WantCls = True
@@ -173,7 +212,15 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
 
     windows = []
     for w in shells:
-        windows.append(camb.sources.SplinedSourceWindow(z=w.za, W=w.wa, source_type="counts"))
+        p_t = pk_tot.P(w.za, k_eval, grid=True).T
+        p_c = pk_cdm.P(w.za, k_eval, grid=True).T
+        ratio = np.sqrt(np.maximum(p_t, 0.0) / np.maximum(p_c, 1e-300))
+        bkz = np.ascontiguousarray(np.vstack([ratio[:1, :], ratio, ratio[-1:, :]]), dtype=np.float64)
+        windows.append(
+            camb.sources.SplinedSourceWindow(
+                z=w.za, W=w.wa, k_bias=k_bias, bias_kz=bkz, source_type="counts"
+            )
+        )
     for _, zs, nzs in src_bins:
         windows.append(camb.sources.SplinedSourceWindow(z=zs, W=nzs, source_type="lensing"))
     pars_src.SourceWindows = windows
@@ -184,7 +231,7 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
     ell = np.arange(lmax + 1, dtype=np.float64)
     phi_to_kappa = 0.5 * ell * (ell + 1.0)
 
-    # Full matter shell C_ell matrix (S, S, lmax+1) and ncorr-banded copy
+    # Full total-matter shell C_ell matrix (S, S, lmax+1), pure banded, and hybrid
     cls_full = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
     for i in range(n_shells):
         for j in range(i + 1):
@@ -192,13 +239,15 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
             cls_full[i, j] = cl_ij
             cls_full[j, i] = cl_ij
 
-    cls_banded = np.zeros_like(cls_full)
-    for i in range(n_shells):
-        for j in range(max(0, i - ncorr), i + 1):
-            cls_banded[i, j] = cls_full[i, j]
-            cls_banded[j, i] = cls_full[i, j]
+    cls_banded = _apply_hybrid_mask(cls_full, ncorr, 0)
+    cls_hybrid = _apply_hybrid_mask(cls_full, ncorr, ncorr_full_below_ell)
 
-    # Exact CAMB CMB lensing auto, CMB x shell-delta, CMB x source-kappa, and source-kappa auto
+    # Raw CAMB counts (delta_cdm) for closure comparison
+    cls_cdm_full = lensing.camb_matter_shell_cls(
+        pars, lmax, shells, target="delta_cdm", limber=True, limber_lmin=100
+    )
+
+    # Exact CAMB CMB lensing auto, CMB x shell-delta_tot, CMB x source-kappa, and source-kappa auto
     cl_kk_camb_full = (phi_to_kappa**2) * np.asarray(d["PxP"], dtype=np.float64)[: lmax + 1]
     cl_k_delta_camb = np.stack(
         [phi_to_kappa * np.asarray(d[f"PxW{i + 1}"], dtype=np.float64)[: lmax + 1] for i in range(n_shells)],
@@ -243,23 +292,51 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
             omega_m0,
         )
     )
-    w_born_mat = np.asarray(
-        lensing.born_weights_matrix(
+    w_cmb_point = np.asarray(
+        lensing.born_cmb_weights(
+            jnp.asarray(z_eff),
+            jnp.asarray(w_lens),
+            jnp.asarray(chi),
+            jnp.asarray(h_over_h0),
+            chi_cmb,
+            omega_m0,
+            quadrature=False,
+        )
+    )
+    chi_src_grid = np.array(
+        [cosmo.transverse_comoving_distance(z) / cosmo.hubble_distance for z in z_src_grid],
+        dtype=np.float64,
+    )
+    dz_w = np.gradient(z_src_grid)
+    nz_cont_weights = np.stack([nzs * dz_w for _, _, nzs in src_bins], axis=0)
+    nz_cont_weights = nz_cont_weights / np.sum(nz_cont_weights, axis=-1, keepdims=True)
+    w_src_eff = np.asarray(
+        lensing.born_source_weights(
+            jnp.asarray(nz_cont_weights),
             jnp.asarray(z_eff),
             jnp.asarray(w_lens),
             jnp.asarray(chi),
             jnp.asarray(h_over_h0),
             omega_m0,
+            chi_sources=jnp.asarray(chi_src_grid),
         )
     )
-
-    # Partition source n(z) onto shells (matching GLASS)
-    nz_weights = np.stack(
+    nz_part = np.stack(
         [np.asarray(glass.partition(zs, nzs, shells), dtype=np.float64) for _, zs, nzs in src_bins],
         axis=0,
     )
-    nz_weights = nz_weights / np.sum(nz_weights, axis=-1, keepdims=True)
-    w_src_eff = nz_weights @ w_born_mat  # (n_bins, n_shells)
+    nz_part = nz_part / np.sum(nz_part, axis=-1, keepdims=True)
+    w_src_point = np.asarray(
+        lensing.born_source_weights(
+            jnp.asarray(nz_part),
+            jnp.asarray(z_eff),
+            jnp.asarray(w_lens),
+            jnp.asarray(chi),
+            jnp.asarray(h_over_h0),
+            omega_m0,
+            quadrature=False,
+        )
+    )
 
     return {
         "pars": pars,
@@ -268,7 +345,8 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
         "zb": np.asarray(zb, dtype=np.float64),
         "shells": shells,
         "src_bins": src_bins,
-        "nz_weights": nz_weights,
+        "chi_src_grid": chi_src_grid,
+        "nz_weights": nz_cont_weights,
         "z_eff": z_eff,
         "w_lens": w_lens,
         "chi": chi,
@@ -276,14 +354,19 @@ def compute_camb_shells_and_theory(lmax: int, zmax: float = 6.0, dx: float = 150
         "chi_cmb": chi_cmb,
         "omega_m0": omega_m0,
         "w_cmb": w_cmb,
+        "w_cmb_point": w_cmb_point,
         "w_src_eff": w_src_eff,
+        "w_src_point": w_src_point,
         "cls_full": cls_full,
         "cls_banded": cls_banded,
+        "cls_hybrid": cls_hybrid,
+        "cls_cdm_full": cls_cdm_full,
         "cl_kk_camb_full": cl_kk_camb_full,
         "cl_k_delta_camb": cl_k_delta_camb,
         "cl_k_src_camb": cl_k_src_camb,
         "cl_src_auto_camb": cl_src_auto_camb,
         "ncorr": ncorr,
+        "ncorr_full_below_ell": ncorr_full_below_ell,
         "lmax": lmax,
     }
 
@@ -300,20 +383,47 @@ def bin_cl(cl: np.ndarray, edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.array(centers), np.array(vals)
 
 
+def _weighted_band_ratio(ens_arr: np.ndarray, theory_arr: np.ndarray, lmin: int, lmax: int) -> dict:
+    """Compute (2*ell + 1)-weighted ratio over [lmin, lmax] across ensemble realizations."""
+    ell = np.arange(len(theory_arr), dtype=np.float64)
+    m = (ell >= lmin) & (ell <= lmax)
+    w = 2.0 * ell[m] + 1.0
+    th_sum = float(np.sum(w * theory_arr[m]))
+    ens_sums = np.sum(w[None, :] * ens_arr[:, m], axis=-1)
+    ratios = ens_sums / th_sum
+    mean_r = float(np.mean(ratios))
+    se_r = float(np.std(ratios, ddof=1) / np.sqrt(len(ratios)))
+    return {
+        "lmin": lmin,
+        "lmax": lmax,
+        "mean_ratio": mean_r,
+        "se_ratio": se_r,
+        "z_score": (mean_r - 1.0) / se_r if se_r > 0 else 0.0,
+    }
+
+
 def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
-    """Measure f_tail(ell, z_max) and audit dr1_cmbx 56-shell tail splitting."""
+    """Measure f_tail(ell, z_max) and audit 56-shell delta_tot + hybrid ncorr closure."""
     lmax = setup["lmax"]
+    ncorr = setup["ncorr"]
+    l_switch = setup["ncorr_full_below_ell"]
     ells = np.arange(lmax + 1, dtype=np.float64)
     pars = setup["pars"].copy()
     bg = setup["bg"]
     pk = camb.get_matter_power_interpolator(
-        pars, nonlinear=True, hubble_units=False, k_hunit=False, kmax=20.0, zmax=1100.0
+        pars,
+        nonlinear=True,
+        hubble_units=False,
+        k_hunit=False,
+        kmax=20.0,
+        zmax=1100.0,
+        var1="delta_tot",
+        var2="delta_tot",
     )
 
     cl_limber_full = compute_camb_limber_cmb_cl(bg, pk, ells, 0.0, Z_CMB, n_chi=1200)
     cl_camb_full = setup["cl_kk_camb_full"]
 
-    # Check Limber vs CAMB full PxP agreement
     m_mid = (ells >= 50) & (ells <= lmax)
     limber_vs_camb_rel = np.abs(cl_limber_full[m_mid] / cl_camb_full[m_mid] - 1.0)
 
@@ -325,25 +435,21 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
         frac[2:] = cl_tail_zm[2:] / cl_limber_full[2:]
         tail_fracs[zm] = frac
 
-    # Audit dr1_cmbx 56-shell z_max=6.0 setup (dx=150 Mpc)
     w_cmb = setup["w_cmb"]
-    cl_shells_full = np.einsum("i,j,ijl->l", w_cmb, w_cmb, setup["cls_full"])
-    cl_shells_nc3 = np.einsum("i,j,ijl->l", w_cmb, w_cmb, setup["cls_banded"])
+    cls_cdm_nc3 = _apply_hybrid_mask(setup["cls_cdm_full"], ncorr, 0)
+    cl_shells_cdm_nc3 = np.einsum("i,j,ijl->l", w_cmb, w_cmb, cls_cdm_nc3)
+    cl_shells_tot_full = np.einsum("i,j,ijl->l", w_cmb, w_cmb, setup["cls_full"])
+    cl_shells_tot_nc3 = np.einsum("i,j,ijl->l", w_cmb, w_cmb, setup["cls_banded"])
+    cl_shells_tot_hyb = np.einsum("i,j,ijl->l", w_cmb, w_cmb, setup["cls_hybrid"])
 
-    # (a) Hard kernel split at zb[-1] (= z_max ~ 6.0), replicating dr1_cmbx's CCL split
     z_boundary_outer = float(setup["zb"][-1])
     z_last_peak = float(setup["z_eff"][-1])
-    cl_tail_hard_split = compute_camb_limber_cmb_cl(bg, pk, ells, z_boundary_outer, Z_CMB, n_chi=900)
-
-    # (b) Exact residual kernel W_cmb(z) - K_shells(z) above z_last_peak (captures the tapering last half-shell!)
-    # On [z_last_peak, z_boundary_outer], K_shells(z) tapers linearly from W_cmb(z_last_peak) to 0.
-    w_last_shell_cmb = float(w_cmb[-1] / setup["w_lens"][-1])  # W_cmb(z_last_peak) in dimensionless d/dz units
     chi_peak = float(bg.comoving_radial_distance(z_last_peak))
     chi_outer = float(bg.comoving_radial_distance(z_boundary_outer))
 
+    cl_tail_hard_split = compute_camb_limber_cmb_cl(bg, pk, ells, z_boundary_outer, Z_CMB, n_chi=900)
+
     def residual_tail_kernel(z_grid, chi_grid, w_cmb_grid):
-        # For chi in [chi_peak, chi_outer], subtract the linear shell taper (chi_outer - chi)/(chi_outer - chi_peak)
-        # Note: in GLASS linear_windows, the triangle is linear in z between z_last_peak and z_boundary_outer.
         taper = np.where(
             z_grid < z_boundary_outer,
             np.clip((z_boundary_outer - z_grid) / (z_boundary_outer - z_last_peak), 0.0, 1.0),
@@ -355,17 +461,26 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
         bg, pk, ells, z_last_peak, Z_CMB, n_chi=900, custom_kernel_fn=residual_tail_kernel
     )
 
-    # (c) Exact power-matched tail from narcissus.cmb.tail_power_spectrum
     cl_tail_matched_nc3 = np.asarray(
-        cmb.tail_power_spectrum(jnp.asarray(cl_camb_full), jnp.asarray(setup["cls_banded"]), jnp.asarray(w_cmb))
+        cmb.tail_power_spectrum(
+            jnp.asarray(cl_camb_full),
+            jnp.asarray(setup["cls_full"]),
+            jnp.asarray(w_cmb),
+            ncorr=ncorr,
+            ncorr_full_below_ell=0,
+        )
+    )
+    cl_tail_matched_hyb = np.asarray(
+        cmb.tail_power_spectrum(
+            jnp.asarray(cl_camb_full),
+            jnp.asarray(setup["cls_full"]),
+            jnp.asarray(w_cmb),
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+        )
     )
 
-    # (d) Check cb-vs-total neutrino scaling: CAMB counts_density computes delta_cb,
-    # while Born weights use Omega_m0 = Omega_cb0 + Omega_nu0. Scaling w_cmb by (1 - f_nu)
-    # isolates the exact neutrino free-streaming excess (+2 f_nu ~ +0.91% on shell power).
     f_nu = float(bg.get_Omega("nu", 0.0) / setup["omega_m0"])
-    w_cmb_cb = w_cmb * (1.0 - f_nu)
-    cl_shells_full_cb = np.einsum("i,j,ijl->l", w_cmb_cb, w_cmb_cb, setup["cls_full"])
 
     # Plot 2-panel diagnostic figure
     fig, axes = plt.subplots(1, 2, figsize=(13.8, 5.1))
@@ -387,35 +502,34 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
     ax = axes[1]
     m_p = ells >= 10
     ep = ells[m_p]
-    r_hard_nc3 = (cl_shells_nc3[m_p] + cl_tail_hard_split[m_p]) / cl_camb_full[m_p]
-    r_hard_all = (cl_shells_full[m_p] + cl_tail_hard_split[m_p]) / cl_camb_full[m_p]
-    r_resid_all = (cl_shells_full[m_p] + cl_tail_resid_kernel[m_p]) / cl_camb_full[m_p]
-    r_resid_cb = (cl_shells_full_cb[m_p] + cl_tail_resid_kernel[m_p]) / cl_camb_full[m_p]
-    r_hard_cb = (cl_shells_full_cb[m_p] + cl_tail_hard_split[m_p]) / cl_camb_full[m_p]
-    r_matched = (cl_shells_nc3[m_p] + cl_tail_matched_nc3[m_p]) / cl_camb_full[m_p]
+    r_cdm_hard_nc3 = (cl_shells_cdm_nc3[m_p] + cl_tail_hard_split[m_p]) / cl_camb_full[m_p]
+    r_tot_hard_hyb = (cl_shells_tot_hyb[m_p] + cl_tail_hard_split[m_p]) / cl_camb_full[m_p]
+    r_tot_resid_hyb = (cl_shells_tot_hyb[m_p] + cl_tail_resid_kernel[m_p]) / cl_camb_full[m_p]
+    r_tot_matched_nc3 = (cl_shells_tot_nc3[m_p] + cl_tail_matched_nc3[m_p]) / cl_camb_full[m_p]
+    r_tot_matched_hyb = (cl_shells_tot_hyb[m_p] + cl_tail_matched_hyb[m_p]) / cl_camb_full[m_p]
 
-    ax.plot(ep, r_hard_nc3, color="C3", label=r"$\Omega_m$ shells ($n_{\rm corr}=3$) + hard split $z_{\max}$ (dr1_cmbx)")
-    ax.plot(ep, r_hard_all, ls="--", color="C1", label=r"$\Omega_m$ shells (all pairs) + hard split $z_{\max}$")
-    ax.plot(ep, r_resid_all, color="C2", label=r"$\Omega_m$ shells + residual-kernel tail ($z > z_N$)")
-    ax.plot(ep, r_resid_cb, color="C4", label=r"$\Omega_{cb}$ shells + residual-kernel tail (no $\nu$ mismatch)")
-    ax.plot(ep, r_hard_cb, ls="-.", color="C5", label=r"$\Omega_{cb}$ shells + hard split $z_{\max}$ (exposes half-shell gap)")
-    ax.plot(ep, r_matched, ls=":", color="C0", label=r"$\Omega_m$ shells ($n_{\rm corr}=3$) + `tail_power_spectrum`")
-    ax.axhline(1.0, color="k", lw=0.8)
-    ax.axhspan(0.99, 1.01, color="gray", alpha=0.15)
+    ax.plot(ep, r_cdm_hard_nc3, color="C3", label=r"Raw counts ($\delta_{\rm cdm}$), $n_{\rm corr}=3$ + hard split")
+    ax.plot(ep, r_tot_hard_hyb, ls="-.", color="C5", label=r"$\delta_{\rm tot}$, hybrid $\ell<50$ + hard split (half-shell gap)")
+    ax.plot(ep, r_tot_resid_hyb, color="C2", label=r"$\delta_{\rm tot}$, hybrid $\ell<50$ + residual kernel ($z > z_N$)")
+    ax.plot(ep, r_tot_matched_nc3, ls="--", color="C1", label=r"$\delta_{\rm tot}$, $n_{\rm corr}=3$ + power-matched tail ($\ell \leq 17$ overshoot)")
+    ax.plot(ep, r_tot_matched_hyb, color="C0", label=r"$\delta_{\rm tot}$, hybrid $\ell<50$ + power-matched tail (default)")
+    ax.axhline(1.0, color="k")
+    ax.axhspan(0.998, 1.002, color="gray", alpha=0.22, label=r"$\pm 0.2\%$ band")
     ax.set_xscale("log")
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{\kappa\kappa,\rm model} / C_\ell^{\kappa\kappa,\rm CAMB}$")
     ax.set_title(f"56-shell ($\\Delta\\chi=150$ Mpc, $z_{{\\max}}={z_boundary_outer:.2f}$) closure audit")
-    ax.set_ylim(0.97, 1.03)
-    ax.legend(loc="lower right")
+    ax.set_ylim(0.97, 1.07)
+    ax.legend(loc="upper right")
 
     fig.tight_layout()
     fig.savefig(PLOTS_DIR / "tail_fraction_vs_zmax.png")
     plt.close(fig)
 
     def _at_ells(arr):
-        return {str(el): float(arr[el]) for el in [15, 30, 100, 300, 1000, min(2000, lmax)]}
+        return {str(el): float(arr[el]) for el in [10, 12, 15, 20, 30, 50, 100, 300, 1000, min(2000, lmax)]}
 
+    denom = np.maximum(cl_camb_full, 1e-30)
     return {
         "z_boundary_outer": z_boundary_outer,
         "z_last_peak": z_last_peak,
@@ -427,22 +541,35 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
         "tail_fraction_by_zmax": {
             f"zmax_{zm:g}": _at_ells(tail_fracs[zm]) for zm in zmax_values
         },
-        "shells_only_ratio_nc3": _at_ells(cl_shells_nc3 / np.maximum(cl_camb_full, 1e-30)),
-        "hard_split_nc3_ratio": _at_ells((cl_shells_nc3 + cl_tail_hard_split) / np.maximum(cl_camb_full, 1e-30)),
-        "hard_split_allpairs_ratio": _at_ells((cl_shells_full + cl_tail_hard_split) / np.maximum(cl_camb_full, 1e-30)),
-        "resid_kernel_allpairs_ratio": _at_ells((cl_shells_full + cl_tail_resid_kernel) / np.maximum(cl_camb_full, 1e-30)),
-        "resid_kernel_cb_ratio": _at_ells((cl_shells_full_cb + cl_tail_resid_kernel) / np.maximum(cl_camb_full, 1e-30)),
-        "hard_split_cb_ratio": _at_ells((cl_shells_full_cb + cl_tail_hard_split) / np.maximum(cl_camb_full, 1e-30)),
-        "cl_tail_matched_nc3": cl_tail_matched_nc3,
-        "cl_tail_hard_split": cl_tail_hard_split,
-        "cl_shells_nc3": cl_shells_nc3,
-        "cl_shells_full": cl_shells_full,
+        "shells_only_ratio_cdm_nc3": _at_ells(cl_shells_cdm_nc3 / denom),
+        "shells_only_ratio_tot_nc3": _at_ells(cl_shells_tot_nc3 / denom),
+        "shells_only_ratio_tot_hyb": _at_ells(cl_shells_tot_hyb / denom),
+        "shells_only_ratio_tot_allpairs": _at_ells(cl_shells_tot_full / denom),
+        "hard_split_cdm_nc3_ratio": _at_ells((cl_shells_cdm_nc3 + cl_tail_hard_split) / denom),
+        "hard_split_tot_hyb_ratio": _at_ells((cl_shells_tot_hyb + cl_tail_hard_split) / denom),
+        "resid_kernel_tot_hyb_ratio": _at_ells((cl_shells_tot_hyb + cl_tail_resid_kernel) / denom),
+        "matched_tot_nc3_ratio": _at_ells((cl_shells_tot_nc3 + cl_tail_matched_nc3) / denom),
+        "matched_tot_hyb_ratio": _at_ells((cl_shells_tot_hyb + cl_tail_matched_hyb) / denom),
+        "analytic_ks_vs_camb": {
+            setup["src_bins"][b][0]: _at_ells(
+                np.einsum("i,j,ijl->l", w_cmb, setup["w_src_eff"][b], setup["cls_hybrid"])
+                / np.maximum(setup["cl_k_src_camb"][b], 1e-30)
+            )
+            for b in range(len(setup["src_bins"]))
+        },
+        "analytic_ks_vs_camb_point": {
+            setup["src_bins"][b][0]: _at_ells(
+                np.einsum("i,j,ijl->l", setup["w_cmb_point"], setup["w_src_point"][b], setup["cls_hybrid"])
+                / np.maximum(setup["cl_k_src_camb"][b], 1e-30)
+            )
+            for b in range(len(setup["src_bins"]))
+        },
+        "cl_tail_matched_hyb": cl_tail_matched_hyb,
     }
 
 
 def run_ensemble_validation(
     setup: dict,
-    cl_tail: np.ndarray,
     nside: int,
     lmax: int,
     n_ens: int,
@@ -452,77 +579,126 @@ def run_ensemble_validation(
     n_shells = len(setup["shells"])
     n_bins = len(setup["src_bins"])
     ncorr = setup["ncorr"]
-    cls_banded = setup["cls_banded"][:, :, : lmax + 1]
+    l_switch = setup["ncorr_full_below_ell"]
+    cls_full = setup["cls_full"][:, :, : lmax + 1]
+    cls_hybrid = setup["cls_hybrid"][:, :, : lmax + 1]
     cl_kk_full = setup["cl_kk_camb_full"][: lmax + 1]
-    cl_tail_use = cl_tail[: lmax + 1]
     w_cmb = setup["w_cmb"]
     w_src_eff = setup["w_src_eff"]
 
-    # Deterministic check vs GLASS MultiPlaneConvergence.add_plane(zeros, 1090) at this nside
     t0 = time.perf_counter()
     gls_fwd = np.asarray(
         lognormal.solve_gaussian_spectra(
-            jnp.asarray(cls_banded), ncorr=ncorr, cltol=1e-10, nthreads=nthreads
+            jnp.asarray(cls_full),
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+            cltol=1e-10,
+            nthreads=nthreads,
         )
     )
     t_solve = time.perf_counter() - t0
-    min_eig_gls = float(
-        np.min([np.linalg.eigvalsh(gls_fwd[:, :, ell])[0] for ell in range(1, lmax + 1)])
+    min_eig_low = float(
+        np.min([np.linalg.eigvalsh(gls_fwd[:, :, ell])[0] for ell in range(1, min(l_switch, lmax + 1))])
     )
-    # Check iternorm conditional variance floor (s_sq)
-    iternorm_w = lognormal._iternorm_weights(jnp.asarray(gls_fwd), ncorr)
-    min_s_diag = float(min(np.min(np.asarray(w)[1:, -1]) for w in iternorm_w))
+    min_eig_hi = float(
+        np.min([np.linalg.eigvalsh(gls_fwd[:, :, ell])[0] for ell in range(l_switch, lmax + 1)])
+    )
+    iternorm_w = lognormal.iternorm_weights(jnp.asarray(gls_fwd[:, :, l_switch:]), ncorr)
+    min_s_diag = float(min(np.min(np.asarray(w)[:, -1]) for w in iternorm_w))
 
     # Realistic SPT/ACT-like CMB observation model: smooth R_ell, top-hat filter, and N_ell
     ell = np.arange(lmax + 1, dtype=np.float64)
     resp_ell = np.where(ell >= 2, 0.994 - 0.015 * (ell / lmax), 0.0)
     filt_lo, filt_hi = 30, int(0.85 * lmax)
     filt_ell = ((ell >= filt_lo) & (ell <= filt_hi)).astype(np.float64)
-    # Realistic N_L roughly crossing C_kk around ell ~ 300-400 (SPT-3G / ACT-DR6-like)
     noise_cl = np.where(ell >= 2, 1.8e-8 * (1.0 + (ell / 350.0) ** 2.2), 0.0)
 
-    # Selected shells for kappa_CMB x delta_i validation
     target_zs = [0.35, 1.0, 2.5, 5.0]
     probe_shells = [int(np.argmin(np.abs(setup["z_eff"] - tz))) for tz in target_zs]
 
-    # Exact discrete Born theory (banded ncorr=3) for comparison alongside continuous CAMB
-    cl_kk_born_shells = np.einsum("i,j,ijl->l", w_cmb, w_cmb, cls_banded)
+    # Exact discrete Born theory (delta_tot, hybrid ncorr) and power-matched tail
+    cl_tail_use = np.asarray(
+        cmb.tail_power_spectrum(
+            jnp.asarray(cl_kk_full),
+            jnp.asarray(cls_full),
+            jnp.asarray(w_cmb),
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+        )
+    )
+    cl_kk_born_shells = np.einsum("i,j,ijl->l", w_cmb, w_cmb, cls_hybrid)
     cl_kk_born_total = cl_kk_born_shells + cl_tail_use
     cl_kk_obs_theory = (filt_ell**2) * ((resp_ell**2) * cl_kk_born_total + noise_cl)
     cl_kd_born = np.stack(
-        [np.einsum("i,il->l", w_cmb, cls_banded[:, s, :]) for s in probe_shells], axis=0
+        [np.einsum("i,il->l", w_cmb, cls_hybrid[:, s, :]) for s in probe_shells], axis=0
     )
     cl_ks_born = np.stack(
-        [np.einsum("i,j,ijl->l", w_cmb, w_src_eff[b], cls_banded) for b in range(n_bins)], axis=0
+        [np.einsum("i,j,ijl->l", w_cmb, w_src_eff[b], cls_hybrid) for b in range(n_bins)], axis=0
     )
     cl_kd_obs_theory = (filt_ell * resp_ell)[None, :] * cl_kd_born
 
-    # Deterministic map-for-map check against GLASS add_plane(zeros, 1090) (streaming shells to keep RAM low)
     gls_j = jnp.asarray(gls_fwd)
-    variances = np.asarray(lognormal.cl2var(jnp.diagonal(gls_j, axis1=0, axis2=1).T))
-    cl_tail_j = jnp.asarray(cl_tail_use)
+    cls_full_j = jnp.asarray(cls_full)
+    cl_kk_full_j = jnp.asarray(cl_kk_full)
+    variances_j = lognormal.cl2var(jnp.diagonal(gls_j, axis1=0, axis2=1).T)
+    z_eff_j = jnp.asarray(setup["z_eff"])
+    w_lens_j = jnp.asarray(setup["w_lens"])
+    chi_j = jnp.asarray(setup["chi"])
+    h_over_h0_j = jnp.asarray(setup["h_over_h0"])
+    chi_src_grid_j = jnp.asarray(setup["chi_src_grid"])
+    nz_weights_j = jnp.asarray(setup["nz_weights"])
+    chi_cmb = setup["chi_cmb"]
+    omega_m0 = setup["omega_m0"]
     resp_j = jnp.asarray(resp_ell)
     filt_j = jnp.asarray(filt_ell)
     noise_j = jnp.asarray(noise_cl)
 
-    ell_idx_j = jnp.asarray(sht.alm_ell_m(lmax)[0])
-    npix = sht.nside2npix(nside)
-    probe_set = {s: idx for idx, s in enumerate(probe_shells)}
-
-    # Small per-shell JIT kernels (compile in <1s, O(1) maps in RAM instead of 56 maps)
-    @jax.jit
-    def synth_lognormal_shell(alm_i, var_i):
-        g = sht.alm2map(alm_i, nside, lmax=lmax, spin=0, nthreads=nthreads)
-        return jnp.expm1(g - 0.5 * var_i)
+    w_pix = sht.load_pixel_weights(nside) if sht.has_pixel_weights(nside) else None
+    niter_ana = 1 if w_pix is not None else 3
 
     @jax.jit
-    def analyze_map(m):
-        return sht.map2alm(m, lmax, spin=0, niter=3, nthreads=nthreads)
-
-    @jax.jit
-    def finish_cmb_and_spectra(kappa_shells_map, k_tail, k_noise, alms_d_stack, k_src_stack):
-        tail_map = cmb.gaussian_map(cl_tail_j, nside, key=k_tail, lmax=lmax, nthreads=nthreads)
+    def run_one_realization(k_matter, k_tail, k_noise):
+        latents = cmb.white_noise_latents(k_matter, lmax, shape=(n_shells,))
+        alms = lognormal.correlate_latents(
+            gls_j,
+            latents,
+            lmax=lmax,
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+        )
+        # Checkpointed streaming Born projection (shells-only CMB + 3 source bins)
+        res_shells = lensing.stream_born_lensing(
+            alms,
+            variances_j,
+            z_eff_j,
+            w_lens_j,
+            chi_j,
+            h_over_h0_j,
+            omega_m0,
+            nside=nside,
+            lmax=lmax,
+            grid="healpix",
+            chi_sources=chi_src_grid_j,
+            nz_weights=nz_weights_j,
+            chi_cmb=chi_cmb,
+            checkpoint=False,
+            nthreads=nthreads,
+        )
+        # Power-matched residual tail via born_cmb_convergence / stream_born_lensing convention
+        cl_tail_j = cmb.tail_power_spectrum(
+            cl_kk_full_j,
+            cls_full_j,
+            jnp.asarray(w_cmb),
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+        )
+        tail_map = cmb.gaussian_map(
+            cl_tail_j, nside, key=k_tail, lmax=lmax, dtype=jnp.float64, nthreads=nthreads
+        )
+        kappa_shells_map = res_shells.kappa_cmb
         kappa_cmb_full = kappa_shells_map + tail_map
+        k_src_stack = res_shells.kappa_sources
+
         kappa_obs = observe_cmb(
             kappa_cmb_full,
             lmax=lmax,
@@ -530,13 +706,31 @@ def run_ensemble_validation(
             filter_ell=filt_j,
             noise_cl=noise_j,
             key=k_noise,
-            niter=3,
+            niter=niter_ana,
+            weights=w_pix,
             nthreads=nthreads,
         )
-        alm_k_shells = sht.map2alm(kappa_shells_map, lmax, spin=0, niter=3, nthreads=nthreads)
-        alm_k_tail = sht.map2alm(tail_map, lmax, spin=0, niter=3, nthreads=nthreads)
+
+        # Synthesize only the 4 probe matter shells for kappa_CMB x delta_i
+        probe_alms = []
+        for s in probe_shells:
+            g_s = sht.alm2map(alms[s], nside, lmax=lmax, spin=0, nthreads=nthreads)
+            d_s = jnp.expm1(g_s - 0.5 * variances_j[s])
+            probe_alms.append(
+                sht.map2alm(d_s, lmax, spin=0, niter=niter_ana, weights=w_pix, nthreads=nthreads)
+            )
+        alms_d_stack = jnp.stack(probe_alms, axis=0)
+
+        alm_k_shells = sht.map2alm(
+            kappa_shells_map, lmax, spin=0, niter=niter_ana, weights=w_pix, nthreads=nthreads
+        )
+        alm_k_tail = sht.map2alm(
+            tail_map, lmax, spin=0, niter=niter_ana, weights=w_pix, nthreads=nthreads
+        )
         alm_k_full = alm_k_shells + alm_k_tail
-        alm_k_obs = sht.map2alm(kappa_obs, lmax, spin=0, niter=3, nthreads=nthreads)
+        alm_k_obs = sht.map2alm(
+            kappa_obs, lmax, spin=0, niter=niter_ana, weights=w_pix, nthreads=nthreads
+        )
 
         cl_kk_s = sht.alm2cl(alm_k_shells, lmax=lmax)
         cl_kk_f = sht.alm2cl(alm_k_full, lmax=lmax)
@@ -544,7 +738,12 @@ def run_ensemble_validation(
         cl_st = sht.alm2cl(alm_k_shells, alm_k_tail, lmax=lmax)
 
         alms_src = jnp.stack(
-            [sht.map2alm(k_src_stack[b], lmax, spin=0, niter=3, nthreads=nthreads) for b in range(n_bins)],
+            [
+                sht.map2alm(
+                    k_src_stack[b], lmax, spin=0, niter=niter_ana, weights=w_pix, nthreads=nthreads
+                )
+                for b in range(n_bins)
+            ],
             axis=0,
         )
         cl_kd = jnp.stack([sht.alm2cl(alm_k_full, alms_d_stack[i], lmax=lmax) for i in range(len(probe_shells))])
@@ -556,47 +755,81 @@ def run_ensemble_validation(
         cl_ss = jnp.stack([sht.alm2cl(alms_src[b], lmax=lmax) for b in range(n_bins)])
         return cl_kk_s, cl_kk_f, cl_kk_o, cl_st, cl_kd, cl_kd_obs, cl_td, cl_dd, cl_ks, cl_ts, cl_ss
 
-    def stream_one_realization(k_matter, check_glass: bool = False):
-        """Stream all 56 correlated shells with a rolling ncorr+1 latent buffer."""
-        keys_s = jax.random.split(k_matter, n_shells)
-        u_buf: list[jax.Array] = []
-        kappa_cmb_acc = np.zeros(npix, dtype=np.float64)
-        kappa_src_acc = np.zeros((n_bins, npix), dtype=np.float64)
-        probe_alms = [None] * len(probe_shells)
-        mpc = glass.MultiPlaneConvergence(setup["cosmo"]) if check_glass else None
+    # Single-realization deterministic check: stream_born_lensing (HEALPix + GL) with power-matched tail vs GLASS
+    k_det_m, k_det_t = jax.random.split(jax.random.PRNGKey(999 + nside), 2)
+    z_det = cmb.white_noise_latents(k_det_m, lmax, shape=(n_shells,))
+    alms_det = lognormal.correlate_latents(
+        gls_j, z_det, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_switch
+    )
+    res_hp_tail = lensing.stream_born_lensing(
+        alms_det,
+        variances_j,
+        z_eff_j,
+        w_lens_j,
+        chi_j,
+        h_over_h0_j,
+        omega_m0,
+        nside=nside,
+        lmax=lmax,
+        grid="healpix",
+        chi_cmb=chi_cmb,
+        cl_cmb_full=cl_kk_full_j,
+        shell_cls=cls_full_j,
+        ncorr=ncorr,
+        ncorr_full_below_ell=l_switch,
+        tail_key=k_det_t,
+        checkpoint=False,
+        nthreads=nthreads,
+    )
+    res_gl_tail = lensing.stream_born_lensing(
+        alms_det,
+        variances_j,
+        z_eff_j,
+        w_lens_j,
+        chi_j,
+        h_over_h0_j,
+        omega_m0,
+        lmax=lmax,
+        grid="GL",
+        gl_oversample=1.25,
+        chi_cmb=chi_cmb,
+        cl_cmb_full=cl_kk_full_j,
+        shell_cls=cls_full_j,
+        ncorr=ncorr,
+        ncorr_full_below_ell=l_switch,
+        tail_key=k_det_t,
+        checkpoint=False,
+        nthreads=nthreads,
+    )
+    cl_hp_det = np.asarray(
+        sht.alm2cl(
+            sht.map2alm(res_hp_tail.kappa_cmb, lmax, spin=0, niter=niter_ana, weights=w_pix, nthreads=nthreads),
+            lmax=lmax,
+        )
+    )
+    cl_gl_det = np.asarray(
+        sht.alm2cl(sht.map2alm_gl(res_gl_tail.kappa_cmb, lmax, spin=0, nthreads=nthreads), lmax=lmax)
+    )
+    gl_vs_hp_med_rel = float(
+        np.median(np.abs(cl_gl_det[10 : int(0.9 * lmax)] / cl_hp_det[10 : int(0.9 * lmax)] - 1.0))
+    )
 
-        for i in range(n_shells):
-            z_i = cmb.white_noise_latents(keys_s[i], lmax)
-            u_i = sht.real_to_complex_alm(z_i, lmax)
-            u_buf.append(u_i)
-            if len(u_buf) > ncorr + 1:
-                u_buf.pop(0)
-            w_i = iternorm_w[i]
-            n_used = w_i.shape[-1]
-            alm_i = jnp.zeros_like(u_i)
-            for r_lag in range(n_used):
-                alm_i = alm_i + u_buf[len(u_buf) - n_used + r_lag] * w_i[ell_idx_j, r_lag]
-            delta_i = synth_lognormal_shell(alm_i, float(variances[i]))
-            delta_np = np.asarray(delta_i)
-            kappa_cmb_acc += w_cmb[i] * delta_np
-            for b in range(n_bins):
-                if w_src_eff[b, i] != 0.0:
-                    kappa_src_acc[b] += w_src_eff[b, i] * delta_np
-            if i in probe_set:
-                probe_alms[probe_set[i]] = analyze_map(delta_i)
-            if mpc is not None:
-                mpc.add_window(delta_np.copy(), setup["shells"][i])
+    # GLASS MultiPlaneConvergence deterministic parity on shells-only map (point weights)
+    npix = sht.nside2npix(nside)
+    w_cmb_point = setup["w_cmb_point"]
+    mpc = glass.MultiPlaneConvergence(setup["cosmo"])
+    kappa_shells_manual = np.zeros(npix, dtype=np.float64)
+    for i in range(n_shells):
+        g_i = sht.alm2map(alms_det[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
+        d_i = np.asarray(jnp.expm1(g_i - 0.5 * variances_j[i]))
+        kappa_shells_manual += w_cmb_point[i] * d_i
+        mpc.add_window(d_i.copy(), setup["shells"][i])
+    mpc.add_plane(np.zeros(npix, dtype=np.float64), Z_CMB)
+    diff_glass = kappa_shells_manual - mpc.kappa
+    det_rel_rms = float(np.sqrt(np.mean(diff_glass**2)) / np.sqrt(np.mean(mpc.kappa**2)))
+    det_max_abs = float(np.max(np.abs(diff_glass)))
 
-        glass_det = None
-        if mpc is not None:
-            mpc.add_plane(np.zeros(npix, dtype=np.float64), Z_CMB)
-            diff = kappa_cmb_acc - mpc.kappa
-            glass_det = (
-                float(np.sqrt(np.mean(diff**2)) / np.sqrt(np.mean(mpc.kappa**2))),
-                float(np.max(np.abs(diff))),
-            )
-        return kappa_cmb_acc, kappa_src_acc, jnp.stack(probe_alms, axis=0), glass_det
-
+    # Ensemble loop
     store = {
         "kk_shells": np.zeros((n_ens, lmax + 1)),
         "kk_full": np.zeros((n_ens, lmax + 1)),
@@ -612,17 +845,10 @@ def run_ensemble_validation(
     }
 
     master = jax.random.PRNGKey(20260 + nside)
-    det_rel_rms = 0.0
-    det_max_abs = 0.0
     t_ens_start = time.perf_counter()
     for r in range(n_ens):
         master, km, kt, kn = jax.random.split(master, 4)
-        k_cmb_s, k_src_s, alms_d_s, glass_det = stream_one_realization(km, check_glass=(r == 0))
-        if glass_det is not None:
-            det_rel_rms, det_max_abs = glass_det
-        out = finish_cmb_and_spectra(
-            jnp.asarray(k_cmb_s), kt, kn, alms_d_s, jnp.asarray(k_src_s)
-        )
+        out = run_one_realization(km, kt, kn)
         (
             store["kk_shells"][r],
             store["kk_full"][r],
@@ -638,8 +864,8 @@ def run_ensemble_validation(
         ) = [np.asarray(x) for x in out]
     t_ens = time.perf_counter() - t_ens_start
 
-    # Multipole binning
-    edges = np.unique(np.round(np.geomspace(20, lmax + 1, 16)).astype(int))
+    # Multipole binning starting at ell = 10
+    edges = np.unique(np.round(np.geomspace(10, lmax + 1, 17)).astype(int))
     edges_obs = np.unique(np.round(np.geomspace(filt_lo, filt_hi + 1, 14)).astype(int))
 
     def _binned_ratio(ens_arr, theory_arr, edg):
@@ -650,7 +876,6 @@ def run_ensemble_validation(
         return ells_b, ma / tb, sa / np.abs(tb)
 
     def _binned_corr_null(ens_cross, cl_a_th, cl_b_th, edg):
-        # Normalized cross-correlation r_b = <C_ab> / sqrt(C_aa C_bb)
         bc = np.stack([bin_cl(x, edg)[1] for x in ens_cross])
         ells_b, ba = bin_cl(cl_a_th, edg)
         _, bb = bin_cl(cl_b_th, edg)
@@ -662,23 +887,22 @@ def run_ensemble_validation(
     # 4-panel figure
     fig, axes = plt.subplots(2, 2, figsize=(13.5, 9.2))
 
-    # (a) kappa_CMB auto: shells-only, full (shells+tail), and observed
     ax = axes[0, 0]
     e_b, r_s, er_s = _binned_ratio(store["kk_shells"], cl_kk_born_shells, edges)
     _, r_f_camb, er_f_camb = _binned_ratio(store["kk_full"], cl_kk_full, edges)
     e_o, r_o, er_o = _binned_ratio(store["kk_obs"], cl_kk_obs_theory, edges_obs)
-    ax.errorbar(e_b * 0.97, r_s, yerr=er_s, fmt="s-", ms=3.8, color="C2", label="Shells only / Born trunc. theory")
-    ax.errorbar(e_b, r_f_camb, yerr=er_f_camb, fmt="o-", ms=4.2, color="C0", label="Shells + tail / CAMB full theory")
+    ax.errorbar(e_b * 0.97, r_s, yerr=er_s, fmt="s-", ms=3.8, color="C2", label="Shells only / Born hybrid theory")
+    ax.errorbar(e_b, r_f_camb, yerr=er_f_camb, fmt="o-", ms=4.2, color="C0", label="Shells + tail / CAMB full PxP")
     ax.errorbar(e_o * 1.03, r_o, yerr=er_o, fmt="^-", ms=4.0, color="C1", label=r"Observed $\hat\kappa$ / $F_\ell^2(R_\ell^2 C_\ell + N_\ell)$")
-    ax.axhline(1.0, color="k", lw=0.8, ls=":")
-    ax.axhspan(0.99, 1.01, color="gray", alpha=0.15)
+    ax.axhline(1.0, color="k", ls=":")
+    ax.axhspan(0.998, 1.002, color="gray", alpha=0.22)
+    ax.axhspan(0.99, 1.01, color="gray", alpha=0.10)
     ax.set_xscale("log")
     ax.set_ylabel(r"$C_\ell^{\rm mock} / C_\ell^{\rm theory}$")
     ax.set_title(r"$\kappa_{\rm CMB} \times \kappa_{\rm CMB}$ auto-spectrum")
-    ax.set_ylim(0.94, 1.06)
-    ax.legend(fontsize=8.0)
+    ax.set_ylim(0.95, 1.05)
+    ax.legend()
 
-    # (b) kappa_CMB x shell-delta
     ax = axes[0, 1]
     for idx_p, (s_i, col) in enumerate(zip(probe_shells, ["C0", "C1", "C2", "C3"])):
         eb, r_camb, er_camb = _binned_ratio(
@@ -688,7 +912,7 @@ def run_ensemble_validation(
         lbl = f"Shell {s_i} ($z={setup['z_eff'][s_i]:.2f}$)"
         ax.errorbar(eb * (1 + 0.018 * (idx_p - 1.5)), r_camb, yerr=er_camb, fmt="o-", ms=3.6, color=col, label=lbl)
         ax.plot(eb, r_born, "--", alpha=0.65, color=col)
-    ax.axhline(1.0, color="k", lw=0.8, ls=":")
+    ax.axhline(1.0, color="k", ls=":")
     ax.axhspan(0.98, 1.02, color="gray", alpha=0.15)
     ax.set_xscale("log")
     ax.set_ylabel(r"$C_\ell^{\rm mock} / C_\ell^{\rm theory}$")
@@ -696,7 +920,6 @@ def run_ensemble_validation(
     ax.set_ylim(0.90, 1.10)
     ax.legend(ncol=2)
 
-    # (c) kappa_CMB x source-kappa (3 Euclid-like bins)
     ax = axes[1, 0]
     for b, col in zip(range(n_bins), ["C0", "C1", "C2"]):
         eb, r_camb, er_camb = _binned_ratio(
@@ -706,58 +929,59 @@ def run_ensemble_validation(
         lbl = setup["src_bins"][b][0]
         ax.errorbar(eb * (1 + 0.018 * (b - 1)), r_camb, yerr=er_camb, fmt="o-", ms=4.0, color=col, label=lbl)
         ax.plot(eb, r_born, "--", alpha=0.7, color=col)
-    ax.axhline(1.0, color="k", lw=0.8, ls=":")
-    ax.axhspan(0.98, 1.02, color="gray", alpha=0.15)
+    ax.axhline(1.0, color="k", ls=":")
+    ax.axhspan(0.998, 1.002, color="gray", alpha=0.22)
+    ax.axhspan(0.99, 1.01, color="gray", alpha=0.10)
     ax.set_xscale("log")
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{\rm mock} / C_\ell^{\rm theory}$")
-    ax.set_title(r"$\kappa_{\rm CMB} \times \kappa_{\rm src}$ (solid: vs CAMB, dashed: vs Born)")
-    ax.set_ylim(0.92, 1.08)
-    ax.legend(fontsize=8.2)
+    ax.set_title(r"$\kappa_{\rm CMB} \times \kappa_{\rm src}$ (solid: vs CAMB PxW, dashed: vs Born)")
+    ax.set_ylim(0.94, 1.06)
+    ax.legend()
 
-    # (d) Zero cross-correlation null check for the z > z_max Gaussian tail
     ax = axes[1, 1]
     eb, r_st, er_st = _binned_corr_null(store["shells_x_tail"], cl_kk_born_shells, cl_tail_use, edges)
     ax.errorbar(eb * 0.97, r_st, yerr=er_st, fmt="o-", ms=3.8, color="C0", label=r"$\kappa_{\rm tail} \times \kappa_{\rm shells}$")
-    eb, r_td1, er_td1 = _binned_corr_null(store["td"][:, 1], cl_tail_use, cls_banded[probe_shells[1], probe_shells[1]], edges)
+    eb, r_td1, er_td1 = _binned_corr_null(store["td"][:, 1], cl_tail_use, cls_hybrid[probe_shells[1], probe_shells[1]], edges)
     ax.errorbar(eb, r_td1, yerr=er_td1, fmt="s-", ms=3.5, color="C1", label=rf"$\kappa_{{\rm tail}} \times \delta(z={setup['z_eff'][probe_shells[1]]:.2f})$")
     eb, r_ts1, er_ts1 = _binned_corr_null(store["ts"][:, 1], cl_tail_use, setup["cl_src_auto_camb"][1, : lmax + 1], edges)
     ax.errorbar(eb * 1.03, r_ts1, yerr=er_ts1, fmt="^-", ms=3.8, color="C2", label=r"$\kappa_{\rm tail} \times \kappa_{\rm src}$ (Bin 1)")
-    ax.axhline(0.0, color="k", lw=0.9, ls=":")
+    ax.axhline(0.0, color="k", ls=":")
     ax.set_xscale("log")
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"Cross-correlation $r_\ell = C_\ell^{AB} / \sqrt{C_\ell^{AA} C_\ell^{BB}}$")
     ax.set_title(r"Tail independence null check ($z > z_{\max}$ tail $\times$ shells/sources)")
     ax.set_ylim(-0.04, 0.04)
-    ax.legend(fontsize=8.2)
+    ax.legend()
 
     fig.suptitle(
-        f"56-shell ($z_{{\\max}}=6$) CMB lensing ensemble validation: nside={nside}, lmax={lmax}, N={n_ens}",
+        f"56-shell ($z_{{\\max}}=6$, $\\delta_{{\\rm tot}}$, hybrid $\\ell<{l_switch}$) CMB lensing validation: nside={nside}, lmax={lmax}, N={n_ens}",
     )
     fig.tight_layout()
     fig.savefig(PLOTS_DIR / f"ensemble_cmb_spectra_nside{nside}.png")
     plt.close(fig)
 
-    # Quantitative summary stats for ell >= 100 (and ell >= 50)
-    def _summary(ens_arr, theory_arr, edg, lmin=100):
+    def _summary(ens_arr, theory_arr, edg, lmin=10, lmax_band=None):
+        lhi = lmax if lmax_band is None else int(lmax_band)
         eb, rat, err = _binned_ratio(ens_arr, theory_arr, edg)
         m = eb >= lmin
         z_scores = (rat[m] - 1.0) / err[m]
         return {
-            "mean_ratio": float(np.mean(rat[m])),
+            "bin_mean_ratio": float(np.mean(rat[m])),
             "max_abs_dev": float(np.max(np.abs(rat[m] - 1.0))),
             "z_rms": float(np.sqrt(np.mean(z_scores**2))),
             "max_abs_z": float(np.max(np.abs(z_scores))),
+            "weighted_10_lmax": _weighted_band_ratio(ens_arr, theory_arr, max(10, lmin), lhi),
+            "weighted_10_50": _weighted_band_ratio(ens_arr, theory_arr, 10, 50) if lmin <= 10 else None,
+            "weighted_50_lmax": _weighted_band_ratio(ens_arr, theory_arr, max(50, lmin), lhi),
         }
 
-    # Observed cross summary
-    kd_obs_summary = _summary(store["kd_obs"][:, 1], cl_kd_obs_theory[1], edges_obs, lmin=100)
+    kd_obs_summary = _summary(store["kd_obs"][:, 1], cl_kd_obs_theory[1], edges_obs, lmin=filt_lo, lmax_band=filt_hi)
 
-    # Null chi2/dof for tail crosses
     tail_null = {}
     for name, arr, ca, cb in [
         ("shells_x_tail", store["shells_x_tail"], cl_kk_born_shells, cl_tail_use),
-        ("tail_x_delta_z1", store["td"][:, 1], cl_tail_use, cls_banded[probe_shells[1], probe_shells[1]]),
+        ("tail_x_delta_z1", store["td"][:, 1], cl_tail_use, cls_hybrid[probe_shells[1], probe_shells[1]]),
         ("tail_x_src_bin1", store["ts"][:, 1], cl_tail_use, setup["cl_src_auto_camb"][1, : lmax + 1]),
     ]:
         _, mc, sc = _binned_corr_null(arr, ca, cb, edges)
@@ -773,38 +997,42 @@ def run_ensemble_validation(
         "lmax": lmax,
         "n_ens": n_ens,
         "n_shells": n_shells,
+        "ncorr": ncorr,
+        "ncorr_full_below_ell": l_switch,
         "solve_seconds": t_solve,
         "ensemble_seconds": t_ens,
         "seconds_per_realization": t_ens / n_ens,
-        "min_eig_gls": min_eig_gls,
+        "min_eig_gls_low": min_eig_low,
+        "min_eig_gls_hi": min_eig_hi,
         "min_iternorm_s_diag": min_s_diag,
         "det_vs_glass_rel_rms": det_rel_rms,
         "det_vs_glass_max_abs": det_max_abs,
-        "kk_shells_vs_born": _summary(store["kk_shells"], cl_kk_born_shells, edges, lmin=50),
-        "kk_full_vs_camb": _summary(store["kk_full"], cl_kk_full, edges, lmin=50),
-        "kk_obs_vs_theory": _summary(store["kk_obs"], cl_kk_obs_theory, edges_obs, lmin=50),
+        "gl_vs_hp_med_rel_cl_diff": gl_vs_hp_med_rel,
+        "kk_shells_vs_born": _summary(store["kk_shells"], cl_kk_born_shells, edges, lmin=10),
+        "kk_full_vs_camb": _summary(store["kk_full"], cl_kk_full, edges, lmin=10),
+        "kk_obs_vs_theory": _summary(store["kk_obs"], cl_kk_obs_theory, edges_obs, lmin=filt_lo, lmax_band=filt_hi),
         "kd_vs_camb": {
             f"shell_{s_i}_z{setup['z_eff'][s_i]:.2f}": _summary(
-                store["kd"][:, i], setup["cl_k_delta_camb"][s_i, : lmax + 1], edges, lmin=100
+                store["kd"][:, i], setup["cl_k_delta_camb"][s_i, : lmax + 1], edges, lmin=10
             )
             for i, s_i in enumerate(probe_shells)
         },
         "kd_vs_born": {
             f"shell_{s_i}_z{setup['z_eff'][s_i]:.2f}": _summary(
-                store["kd"][:, i], cl_kd_born[i], edges, lmin=50
+                store["kd"][:, i], cl_kd_born[i], edges, lmin=10
             )
             for i, s_i in enumerate(probe_shells)
         },
         "kd_obs_shell1_vs_born": kd_obs_summary,
         "ks_vs_camb": {
             setup["src_bins"][b][0]: _summary(
-                store["ks"][:, b], setup["cl_k_src_camb"][b, : lmax + 1], edges, lmin=100
+                store["ks"][:, b], setup["cl_k_src_camb"][b, : lmax + 1], edges, lmin=10
             )
             for b in range(n_bins)
         },
         "ks_vs_born": {
             setup["src_bins"][b][0]: _summary(
-                store["ks"][:, b], cl_ks_born[b], edges, lmin=50
+                store["ks"][:, b], cl_ks_born[b], edges, lmin=10
             )
             for b in range(n_bins)
         },
@@ -818,24 +1046,17 @@ def run_gradient_validation(nthreads: int) -> dict:
     lmax = 512
     n_shells = 6
     ncorr = 3
+    l_switch = 50
     npix = sht.nside2npix(nside)
 
-    # Compact 6-shell CAMB setup to z=2.0 so full lognormal solver + SHT + AD runs fast
     pars = build_camb_params(lmax)
     bg = camb.get_background(pars)
     cosmo = Cosmology(bg)
     zb = glass.distance_grid(cosmo, 0.0, 2.0, num=n_shells + 1)
     shells = glass.linear_windows(zb)
 
-    cls_raw = glass.ext.camb.matter_cls(pars, lmax, shells, limber=True)
-    cls_glass = glass.discretized_cls(cls_raw, lmax=lmax, ncorr=ncorr)
-    cls_mat = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
-    for i, j, cl in glass.enumerate_spectra(cls_glass):
-        if len(cl) > 0:
-            cls_mat[i, j, : len(cl)] = cl
-            cls_mat[j, i, : len(cl)] = cl
+    cls_mat = lensing.camb_matter_shell_cls(pars, lmax, shells, target="delta_tot", limber=True)
 
-    # Full CMB lensing C_ell from CAMB
     pars_cmb = pars.copy()
     pars_cmb.Want_CMB_lensing = True
     pars_cmb.set_for_lmax(lmax, lens_potential_accuracy=1)
@@ -850,20 +1071,13 @@ def run_gradient_validation(nthreads: int) -> dict:
     chi_cmb = float(cosmo.transverse_comoving_distance(Z_CMB) / cosmo.hubble_distance)
     omega_m0 = float(cosmo.Omega_m0)
 
-    w_cmb = lensing.born_cmb_weights(
-        jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0), chi_cmb, omega_m0
-    )
-    cl_tail0 = cmb.tail_power_spectrum(jnp.asarray(cl_kk_full), jnp.asarray(cls_mat), w_cmb)
     cl_noise = jnp.asarray(np.where(ell >= 2, 1.8e-8 * (1.0 + (ell / 350.0) ** 2.2), 0.0))
-
     resp_base = jnp.asarray(np.where(ell >= 2, 0.994 - 0.015 * (ell / lmax), 0.0))
     filt = jnp.asarray(((ell >= 30) & (ell <= 450)).astype(np.float64))
 
-    # Partially overlapping footprints for CMB kappa and galaxy surveys
     theta, phi = hp.pix2ang(nside, np.arange(npix))
     mask_k = jnp.asarray((theta < np.pi / 2.5).astype(np.float64))
     mask_g = jnp.asarray(((theta < np.pi / 2.2) & (phi < 1.5 * np.pi)).astype(np.float64))
-    # Galaxy lens distribution peaking around z ~ 0.8-1.2 with bias b(z)
     gal_w = np.exp(-0.5 * ((z_eff - 0.95) / 0.35) ** 2)
     gal_w = gal_w / np.sum(gal_w)
     gal_bias = 1.0 + 0.6 * z_eff
@@ -874,6 +1088,7 @@ def run_gradient_validation(nthreads: int) -> dict:
     band = band / jnp.sum(band)
 
     cls_j = jnp.asarray(cls_mat)
+    cl_kk_full_j = jnp.asarray(cl_kk_full)
     z_eff_j = jnp.asarray(z_eff)
     w_lens_j = jnp.asarray(w_lens)
     chi_j = jnp.asarray(chi)
@@ -881,7 +1096,14 @@ def run_gradient_validation(nthreads: int) -> dict:
 
     def kg_bandpower(amp, resp_amp, z_matter, z_tail, z_noise):
         deltas = lognormal.lognormal_shells(
-            amp * cls_j, z_matter, nside, lmax=lmax, ncorr=ncorr, cltol=1e-11, nthreads=nthreads
+            amp * cls_j,
+            z_matter,
+            nside,
+            lmax=lmax,
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+            cltol=1e-11,
+            nthreads=nthreads,
         )
         res = born_lensing(
             deltas,
@@ -891,7 +1113,10 @@ def run_gradient_validation(nthreads: int) -> dict:
             h_over_h0_j,
             omega_m0,
             chi_cmb=chi_cmb,
-            cl_tail=amp * cl_tail0,
+            cl_cmb_full=amp * cl_kk_full_j,
+            shell_cls=amp * cls_j,
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
             tail_latents=z_tail,
             lmax=lmax,
             nthreads=nthreads,
@@ -924,7 +1149,6 @@ def run_gradient_validation(nthreads: int) -> dict:
     amp0 = jnp.asarray(1.0)
     ramp0 = jnp.asarray(1.0)
 
-    # Warmup compile + timed evaluation
     val0, grads = vg_jit(amp0, ramp0, z_m0, z_t0, z_n0)
     grads[2].block_until_ready()
     t0 = time.perf_counter()
@@ -933,7 +1157,6 @@ def run_gradient_validation(nthreads: int) -> dict:
     t_vg = time.perf_counter() - t0
     g_amp, g_ramp, g_zm, g_zt, g_zn = grads
 
-    # Scalar FD checks
     scalar_checks = {}
     for eps in [1e-5, 1e-6]:
         fd_a = float((f_jit(amp0 + eps, ramp0, z_m0, z_t0, z_n0) - f_jit(amp0 - eps, ramp0, z_m0, z_t0, z_n0)) / (2 * eps))
@@ -949,7 +1172,6 @@ def run_gradient_validation(nthreads: int) -> dict:
             "rel_err": abs(float(g_ramp) - fd_r) / abs(fd_r),
         }
 
-    # Random unit-direction FD checks for matter, tail, and noise latents
     eps_z = 1e-4
     dir_checks = {}
     for name, arg_idx, g_arr, z_arr in [
@@ -977,7 +1199,6 @@ def run_gradient_validation(nthreads: int) -> dict:
             )
         dir_checks[name] = checks
 
-    # Plot gradient spectra & AD vs FD accuracy
     fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.8))
     ax = axes[0]
     val_abs = float(jnp.abs(val0))
@@ -996,7 +1217,7 @@ def run_gradient_validation(nthreads: int) -> dict:
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell(\partial \ln |P_{\kappa g}| / \partial z)$")
     ax.set_title(r"Gradient harmonic power of masked $\hat\kappa_{\rm CMB} \times \delta_g$ bandpower")
-    ax.legend(fontsize=8.2)
+    ax.legend()
 
     ax = axes[1]
     labels = [
@@ -1025,7 +1246,7 @@ def run_gradient_validation(nthreads: int) -> dict:
     ax.set_ylabel("Max relative error |AD - FD| / |FD|")
     ax.set_title(f"Autodiff vs central FD (nside={nside}, lmax={lmax}, {t_vg:.2f}s/eval)")
     ax.set_ylim(1e-13, 1e-4)
-    ax.axhline(1e-6, color="k", lw=0.8, ls="--", alpha=0.6)
+    ax.axhline(1e-6, color="k", ls="--", alpha=0.6)
     ax.grid(axis="y", alpha=0.25)
 
     fig.tight_layout()
@@ -1048,34 +1269,36 @@ def run_gradient_validation(nthreads: int) -> dict:
 
 
 def main():
-    nthreads = 4
-    print("Step 1: Computing 56-shell z_max=6.0 CAMB theory (lmax=2048)...", flush=True)
+    nthreads = int(os.environ.get("OMP_NUM_THREADS", "8"))
+    print(f"Step 1: Computing 56-shell z_max=6.0 CAMB delta_tot theory (lmax=2048, nthreads={nthreads})...", flush=True)
     t0 = time.perf_counter()
-    setup = compute_camb_shells_and_theory(lmax=2048, zmax=6.0, dx=150.0, ncorr=3)
+    setup = compute_camb_shells_and_theory(
+        lmax=2048, zmax=6.0, dx=150.0, ncorr=3, ncorr_full_below_ell=50
+    )
     print(f"  Done in {time.perf_counter() - t0:.1f}s ({len(setup['shells'])} shells, z_outer={setup['zb'][-1]:.3f})", flush=True)
 
-    print("Step 2: Tail fraction vs z_max and dr1_cmbx 56-shell closure audit...", flush=True)
+    print("Step 2: Tail fraction vs z_max and 56-shell closure audit...", flush=True)
     t0 = time.perf_counter()
     tail_audit = run_tail_fraction_and_dr1_audit(setup)
     print(f"  Done in {time.perf_counter() - t0:.1f}s", flush=True)
 
-    cl_tail_matched = tail_audit["cl_tail_matched_nc3"]
-
     print("Step 3: Ensemble validation at nside=512, lmax=1024 (N=24)...", flush=True)
     t0 = time.perf_counter()
-    ens_512 = run_ensemble_validation(setup, cl_tail_matched, nside=512, lmax=1024, n_ens=24, nthreads=nthreads)
+    ens_512 = run_ensemble_validation(setup, nside=512, lmax=1024, n_ens=24, nthreads=nthreads)
     print(
         f"  Done in {time.perf_counter() - t0:.1f}s | det vs GLASS rel RMS={ens_512['det_vs_glass_rel_rms']:.2e} "
-        f"| kk_full/CAMB mean={ens_512['kk_full_vs_camb']['mean_ratio']:.4f}",
+        f"| kk_full/CAMB [10,1024]={ens_512['kk_full_vs_camb']['weighted_10_lmax']['mean_ratio']:.5f} "
+        f"+/- {ens_512['kk_full_vs_camb']['weighted_10_lmax']['se_ratio']:.5f}",
         flush=True,
     )
 
-    print("Step 4: Ensemble validation at nside=1024, lmax=2048 (N=12)...", flush=True)
+    print("Step 4: Ensemble validation at nside=1024, lmax=2048 (N=16)...", flush=True)
     t0 = time.perf_counter()
-    ens_1024 = run_ensemble_validation(setup, cl_tail_matched, nside=1024, lmax=2048, n_ens=12, nthreads=nthreads)
+    ens_1024 = run_ensemble_validation(setup, nside=1024, lmax=2048, n_ens=16, nthreads=nthreads)
     print(
         f"  Done in {time.perf_counter() - t0:.1f}s | det vs GLASS rel RMS={ens_1024['det_vs_glass_rel_rms']:.2e} "
-        f"| kk_full/CAMB mean={ens_1024['kk_full_vs_camb']['mean_ratio']:.4f}",
+        f"| kk_full/CAMB [10,2048]={ens_1024['kk_full_vs_camb']['weighted_10_lmax']['mean_ratio']:.5f} "
+        f"+/- {ens_1024['kk_full_vs_camb']['weighted_10_lmax']['se_ratio']:.5f}",
         flush=True,
     )
 
@@ -1087,10 +1310,7 @@ def main():
         flush=True,
     )
 
-    # Save JSON metrics (strip numpy arrays from tail_audit)
-    tail_audit_json = {
-        k: v for k, v in tail_audit.items() if not isinstance(v, np.ndarray)
-    }
+    tail_audit_json = {k: v for k, v in tail_audit.items() if not isinstance(v, np.ndarray)}
     summary = {
         "tail_audit": tail_audit_json,
         "ensemble_512": ens_512,
