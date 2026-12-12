@@ -507,7 +507,7 @@ def validate_4_pseudo_cl_no_pixel_window(nthreads: int = 4) -> dict:
             ra, dec, g1_ngp, g2_ngp, weight, lmax, spin2="IAU", nthreads=nthreads
         )
         pw0, pw2 = hp.pixwin(
-            nside_ngp, lmax=lmax, pol=True, datapath=str(RESULTS_DIR / "healpy_data")
+            nside_ngp, lmax=lmax, pol=True, datapath=os.environ.get("HEALPY_DATAPATH")
         )
         ngp_results[nside_ngp] = {
             "cl_ee": cl_ee_ngp,

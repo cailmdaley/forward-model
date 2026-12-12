@@ -171,7 +171,12 @@ def build_psf(
     else:
         raise ValueError(f"Unknown PSF kind {psf.kind!r}.")
 
-    if psf.g1 != 0.0 or psf.g2 != 0.0:
+    if (
+        not isinstance(psf.g1, (int, float))
+        or not isinstance(psf.g2, (int, float))
+        or psf.g1 != 0.0
+        or psf.g2 != 0.0
+    ):
         obj = obj.shear(g1=psf.g1, g2=psf.g2)
     return obj
 
