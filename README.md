@@ -10,11 +10,11 @@ Each tool is a plain function with explicit inputs (including its random numbers
 
 | Tool | What it does | Differentiable | Checked against |
 |---|---|---|---|
-| [`theory`](docs/tools/theory.md) | Angular power spectra of matter shells, without the Limber approximation | yes | CAMB |
+| [`theory`](docs/tools/theory.md) | Angular power spectra of matter shells, exact at low $\ell$ where Limber fails | yes | CAMB |
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells with those spectra | yes | GLASS |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB | yes | GLASS, CAMB |
-| [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB |
-| [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior |
+| [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
+| [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
 | [`catalog`](docs/tools/catalog.md) | Shear evaluated at real galaxy positions, no pixel window | yes | healpy, `sp_validation` |
 | [`sampling`](docs/tools/sampling.md) | Paired truth catalogues to inject into a UNIONS tile | no | astropy, GalSim |
 | [`pixel`](docs/tools/pixel.md) | Galaxy and star images, injected into real exposures and coadded | with the JAX renderer | GalSim, real UNIONS exposures |
