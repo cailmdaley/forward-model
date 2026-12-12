@@ -1,11 +1,18 @@
 """Differentiable JAX spherical lightcone forward model.
 
 The `pixel` subpackage needs GalSim and is imported explicitly (`import fwdmodel.pixel`).
+Submodules are imported lazily on attribute access so pure-JAX modules like
+`fwdmodel.theory` work even in environments without optional SHT (`jaxbind`/`ducc0`)
+dependencies.
 """
 
-from . import catalog, cmb, condition, contracts, lensing, lognormal, sht, theory
-from .cmb import observe_cmb
-from .lensing import born_lensing, stream_born_lensing
+from __future__ import annotations
+
+import importlib
+
+_SUBMODULES = frozenset(
+    {"catalog", "cmb", "condition", "contracts", "lensing", "lognormal", "sht", "theory"}
+)
 
 __all__ = [
     "born_lensing",
@@ -20,3 +27,19 @@ __all__ = [
     "stream_born_lensing",
     "theory",
 ]
+
+
+def __getattr__(name: str):
+    if name in _SUBMODULES:
+        mod = importlib.import_module(f".{name}", __name__)
+        globals()[name] = mod
+        return mod
+    if name in ("born_lensing", "stream_born_lensing"):
+        val = getattr(importlib.import_module(".lensing", __name__), name)
+        globals()[name] = val
+        return val
+    if name == "observe_cmb":
+        val = importlib.import_module(".cmb", __name__).observe_cmb
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

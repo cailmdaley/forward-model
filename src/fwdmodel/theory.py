@@ -952,13 +952,77 @@ def _interp_z_lagrange4(table_zk: jax.Array, x_z: jax.Array) -> jax.Array:
     return val + hi + lo
 
 
-class CloelibPowerSpectrum:
-    """Differentiable `P(k, z)` source backed by `cailmdaley/cloelib@cmbx`.
+_CLOE_DEFAULT_K_MIN = 1e-4
+_CLOE_DEFAULT_K_MAX = 500.0
+_CLOE_DEFAULT_N_K = 500
+_MEAD2020_LOG_T_AGN = 7.8
+_LINEAR_SIGMA_LOG_T_AGN = 7.6
+_RESPONSE_K_MIN = 0.01
+_RESPONSE_N_K = 32
+_RESPONSE_N_MASS = 48
+_RESPONSE_K_LINEAR_MAX = 1e4
 
-    Wraps `cloelib.cosmology.cosmopower_jax_cosmology` (Euclid DR1 CosmoPower-JAX
-    emulators) and `cloelib.cosmology.hmcode2020_feedback_jax.FeedbackResponse` so
-    forward-model mocks and CLOE likelihoods share one theory backend while feeding
-    `shell_cls_from_pk`'s exact-Mellin FFTLog + Extended Limber projector.
+
+def _spline_matrix(x_nodes: np.ndarray, x_eval: np.ndarray) -> np.ndarray:
+    """Matrix of SciPy's not-a-knot cubic spline through `x_nodes`, evaluated at `x_eval`."""
+    spline = CubicSpline(np.asarray(x_nodes, dtype=np.float64), np.eye(len(x_nodes)), axis=0)
+    return np.asarray(spline(np.asarray(x_eval, dtype=np.float64)), dtype=np.float64)
+
+
+def _lagrange4(table: jax.Array, x: jax.Array) -> jax.Array:
+    """Four-point Lagrange interpolation along axis -1 of `table` at fractional index `x`."""
+    n = table.shape[-1]
+    i = jnp.clip(jnp.floor(x).astype(jnp.int32), 1, n - 3)
+    t = x - i
+    if table.ndim == 1:
+        take = lambda j: table[i + j]
+    else:
+        take = lambda j: jnp.take_along_axis(table, i + j, axis=-1)
+    return (
+        -t * (t - 1.0) * (t - 2.0) / 6.0 * take(-1)
+        + (t + 1.0) * (t - 1.0) * (t - 2.0) / 2.0 * take(0)
+        - (t + 1.0) * t * (t - 2.0) / 2.0 * take(1)
+        + (t + 1.0) * t * (t - 1.0) / 6.0 * take(2)
+    )
+
+
+def _extend_logk2_k(
+    k_emu: np.ndarray,
+    k_minus: np.ndarray,
+    k_plus: np.ndarray,
+    pk: jax.Array,
+    ns: jax.Array,
+) -> jax.Array:
+    """Extend `(nz, n_emu)` spectrum in `k` matching `cloelib`'s `extend_logk2_power_law`."""
+    parts = []
+    if len(k_minus):
+        slope_lo = (jnp.log(pk[:, 1]) - jnp.log(pk[:, 0])) / (
+            math.log(float(k_emu[1])) - math.log(float(k_emu[0]))
+        )
+        parts.append(pk[:, 0:1] * jnp.asarray(k_minus / k_emu[0], dtype=pk.dtype)[None, :] ** slope_lo[:, None])
+    parts.append(pk)
+    if len(k_plus):
+        a = 4.0 - ns
+        k3pk = (float(k_emu[-1]) ** a) * pk[:, -1]
+        deriv = (k3pk - (float(k_emu[-2]) ** a) * pk[:, -2]) / (
+            math.log(float(k_emu[-1])) - math.log(float(k_emu[-2]))
+        )
+        amp = 0.25 * (deriv * deriv) / k3pk
+        logkstar = math.log(float(k_emu[-1])) - 2.0 * k3pk / deriv
+        kp = jnp.asarray(k_plus, dtype=pk.dtype)[None, :]
+        ln_kp = jnp.asarray(np.log(k_plus), dtype=pk.dtype)[None, :]
+        parts.append((kp ** (-a)) * amp[:, None] * ((ln_kp - logkstar[:, None]) ** 2))
+    return jnp.concatenate(parts, axis=1)
+
+
+class CloelibPowerSpectrum:
+    """Differentiable `P(k, z)` source backed by `cloelib`'s Euclid DR1 CosmoPower-JAX emulators.
+
+    Loads the CosmoPower-JAX network weights once at construction via
+    `cloelib.cosmology.cosmopower_jax_cosmology` and evaluates them directly in JAX,
+    so the class works identically under both `cloelib 0.11.x` (e.g. `sp_validation`)
+    and `cailmdaley/cloelib@cmbx`, caches weights in memory across unjitted calls,
+    and feeds `shell_cls_from_pk`'s exact-Mellin FFTLog + Extended Limber projector.
 
     Parameters
     ----------
@@ -970,7 +1034,8 @@ class CloelibPowerSpectrum:
           matching `cloelib`'s `CosmoPowerJAX*Perturbations.NonLinear`.
         - `"mead2020"`: dark-matter-only HMcode-2020 obtained by dividing
           `NonLinear(log10TAGN=7.8)` by `cloelib`'s JAX `FeedbackResponse`
-          (optionally plus a fiducial CAMB `ln_correction` via `correction_reference`).
+          (requires `cloelib@cmbx`; optionally plus a fiducial CAMB `ln_correction`
+          via `correction_reference`).
         - `"halofit"`: Takahashi+2012 Halofit (`NonLinearHalofit`).
         - `"linear"`: linear matter power spectrum (`Linear`).
     matter_type
@@ -1024,27 +1089,17 @@ class CloelibPowerSpectrum:
             raise ValueError("n_z and n_k must be >= 4 for 4-point Lagrange interpolation.")
 
         try:
-            from cloelib.auxiliary.extrapolator import DEFAULT_K_MAX, DEFAULT_K_MIN, DEFAULT_N_K
             from cloelib.cosmology.cosmopower_jax_cosmology import (
                 CosmoPowerJAXLCDMPerturbations,
                 CosmoPowerJAXwCDMPerturbations,
                 _emulator_files,
                 emulator_data,
                 load_pk_emulator,
-            )
-            from cloelib.cosmology.cosmopower_jax_traced import (
-                MEAD2020_LOG_T_AGN,
-                RESPONSE_K_LINEAR_MAX,
-                RESPONSE_K_MIN,
-                RESPONSE_N_K,
-                RESPONSE_N_MASS,
-                lagrange4,
-                spline_matrix,
+                load_sigma_emulator,
             )
         except ImportError as exc:
             raise ImportError(
-                "CloelibPowerSpectrum requires cailmdaley/cloelib@cmbx together with "
-                "`cosmopower-jax` and `interpax`."
+                "CloelibPowerSpectrum requires `cloelib` together with `cosmopower-jax`."
             ) from exc
 
         self.z_max = float(z_max)
@@ -1057,8 +1112,8 @@ class CloelibPowerSpectrum:
         self.n_k = int(n_k)
         self.cast_float32 = bool(cast_float32)
 
-        self._lagrange4 = lagrange4
-        self._mead2020_log_t = float(MEAD2020_LOG_T_AGN)
+        self._lagrange4 = _lagrange4
+        self._mead2020_log_t = float(_MEAD2020_LOG_T_AGN)
         self._pert_family = (
             CosmoPowerJAXwCDMPerturbations if model == "wcdm" else CosmoPowerJAXLCDMPerturbations
         )
@@ -1077,51 +1132,104 @@ class CloelibPowerSpectrum:
         self._sigma_cls = (
             self._pert_family.NonLinearHalofit if sector == "halofit" else self._pert_family.Linear
         )
+        self._sigma_sector = "halofit" if sector == "halofit" else "linear"
 
         # Concrete uniform redshift grid and extended emulator k-grid
         self.z_grid = np.linspace(0.0, self.z_max, self.n_z, dtype=np.float64)
         self._dz = float(self.z_grid[1] - self.z_grid[0])
 
-        pk_name, _, _ = _emulator_files(self._pert_cls._spec, sector, self.n_mnu)
-        k_emu = np.asarray(load_pk_emulator(emulator_data(pk_name)).modes, dtype=np.float64)
+        pk_name, cb_name, _ = _emulator_files(self._pert_cls._spec, sector, self.n_mnu)
+        target_pk_name = pk_name if self.matter_type == "total" else cb_name
+        _, _, sigma_name = _emulator_files(self._sigma_cls._spec, self._sigma_sector, self.n_mnu)
+
+        self._pk_emu = load_pk_emulator(emulator_data(target_pk_name))
+        self._sigma_emu = load_sigma_emulator(emulator_data(sigma_name))
+        k_emu = np.asarray(self._pk_emu.modes, dtype=np.float64)
         self._k_emu = k_emu
-        k_base = np.geomspace(DEFAULT_K_MIN, DEFAULT_K_MAX, DEFAULT_N_K)
-        k_minus = k_base[k_base < k_emu[0]]
-        self._i0_emu = len(k_minus)
-        k_ext = np.concatenate((k_minus, k_emu, k_base[k_base > k_emu[-1]]))
+
+        k_base = np.geomspace(_CLOE_DEFAULT_K_MIN, _CLOE_DEFAULT_K_MAX, _CLOE_DEFAULT_N_K)
+        self._k_minus = k_base[k_base < k_emu[0]]
+        self._k_plus = k_base[k_base > k_emu[-1]]
+        self._i0_emu = len(self._k_minus)
+        k_ext = np.concatenate((self._k_minus, k_emu, self._k_plus))
         self._lnk_unif = np.linspace(np.log(k_ext[0]), np.log(k_ext[-1]), self.n_k, dtype=np.float64)
         self._dlnk = float(self._lnk_unif[1] - self._lnk_unif[0])
-        self._m_k = jnp.asarray(spline_matrix(np.log(k_ext), self._lnk_unif), dtype=jnp.float64)
+        self._m_k = jnp.asarray(_spline_matrix(np.log(k_ext), self._lnk_unif), dtype=jnp.float64)
 
         # HMcode-2020 feedback response maps for dark-matter-only mead2020
         self._response = None
         self._linear_map = None
         self._response_k = None
+        self._lin_tot_emu = None
+        self._lin_cb_emu = None
         if nonlinear_model == "mead2020":
-            from cloelib.cosmology.hmcode2020_feedback_jax import FeedbackResponse
+            try:
+                from cloelib.cosmology.hmcode2020_feedback_jax import FeedbackResponse
+            except ImportError as exc:
+                raise ImportError(
+                    "nonlinear_model='mead2020' requires `cloelib.cosmology.hmcode2020_feedback_jax` "
+                    "(available in `cailmdaley/cloelib@cmbx`); use 'mead2020_feedback', 'halofit', "
+                    "or 'linear' with standard `cloelib 0.11.x`."
+                ) from exc
+
+            lin_pk_name, lin_cb_name, _ = _emulator_files(self._linear_cls._spec, "linear", self.n_mnu)
+            self._lin_tot_emu = load_pk_emulator(emulator_data(lin_pk_name))
+            self._lin_cb_emu = load_pk_emulator(emulator_data(lin_cb_name))
 
             lnk_emu = np.log(k_emu)
-            lnk_linear = np.arange(np.log(1e-5), np.log(RESPONSE_K_LINEAR_MAX), 0.01)
+            lnk_linear = np.arange(np.log(1e-5), np.log(_RESPONSE_K_LINEAR_MAX), 0.01)
             inside = lnk_linear <= lnk_emu[-1]
             linear_map = np.zeros((len(lnk_linear), len(lnk_emu)), dtype=np.float64)
-            linear_map[inside] = spline_matrix(lnk_emu, lnk_linear[inside])
+            linear_map[inside] = _spline_matrix(lnk_emu, lnk_linear[inside])
             t = (lnk_linear[~inside] - lnk_emu[-1]) / (lnk_emu[-1] - lnk_emu[-2])
             linear_map[~inside, -1] = 1.0 + t
             linear_map[~inside, -2] = -t
             self._linear_map = jnp.asarray(linear_map, dtype=jnp.float64)
 
-            lnk_r = np.linspace(np.log(RESPONSE_K_MIN), lnk_emu[-1], RESPONSE_N_K)
+            lnk_r = np.linspace(np.log(_RESPONSE_K_MIN), lnk_emu[-1], _RESPONSE_N_K)
             self._response = FeedbackResponse(
-                self.z_grid, np.exp(lnk_r), lnk_linear, n_mass=RESPONSE_N_MASS
+                self.z_grid, np.exp(lnk_r), lnk_linear, n_mass=_RESPONSE_N_MASS
             )
             above = self._lnk_unif >= lnk_r[0]
-            resp_k = np.zeros((len(self._lnk_unif), RESPONSE_N_K), dtype=np.float64)
-            resp_k[above] = spline_matrix(lnk_r, np.minimum(self._lnk_unif[above], lnk_r[-1]))
+            resp_k = np.zeros((len(self._lnk_unif), _RESPONSE_N_K), dtype=np.float64)
+            resp_k[above] = _spline_matrix(lnk_r, np.minimum(self._lnk_unif[above], lnk_r[-1]))
             self._response_k = jnp.asarray(resp_k, dtype=jnp.float64)
 
         self._ln_correction: jax.Array | float = 0.0
         if correction_reference is not None:
             self._ln_correction = self._build_camb_correction(correction_reference)
+
+    def _eval_emu(
+        self,
+        emu,
+        bg: _CloelibBackgroundAdapter,
+        z_vec: jax.Array,
+        log_t: jax.Array,
+        dtype,
+    ) -> jax.Array:
+        """Evaluate a cached CosmoPower-JAX emulator directly as a pure JAX function."""
+        n_z = z_vec.shape[0]
+        h2 = bg.h * bg.h
+        p_map = {
+            "ombh2": bg.Omega_b0 * h2,
+            "omch2": bg.Omega_cdm0 * h2,
+            "H0": bg.H0,
+            "ns": bg.ns,
+            "lnAs": jnp.log(bg.As * jnp.asarray(1e10, dtype=dtype)),
+            "w": bg.w0,
+            "w0": bg.w0,
+            "wa": bg.wa,
+            "mnu": bg.mnu,
+            "logT_AGN": log_t,
+        }
+        cols = []
+        for pname in emu.parameters:
+            if pname == "z":
+                cols.append(jnp.asarray(z_vec, dtype=dtype))
+            else:
+                cols.append(jnp.broadcast_to(jnp.asarray(p_map[pname], dtype=dtype), (n_z,)))
+        x = jnp.stack(cols, axis=-1)
+        return jnp.atleast_2d(emu.predict(x))
 
     def _build_camb_correction(self, cosmo_ref: Cosmology) -> jax.Array:
         """Tabulate static `ln[P_CAMB / P_cloe]` on `(z_grid, exp(lnk_unif))` at `cosmo_ref`."""
@@ -1180,23 +1288,21 @@ class CloelibPowerSpectrum:
         return jnp.asarray(np.log(np.maximum(pk_camb, 1e-40)) - lnp_cloe, dtype=jnp.float64)
 
     def _resolve_As(self, cosmo: Cosmology, dtype) -> jax.Array:
-        """Return `A_s`, inverting `cosmo.sigma_8` via `cloelib`'s `sigma8_0()` emulator if set."""
+        """Return `A_s`, inverting `cosmo.sigma_8` via the cached `sigma8_0` emulator if set."""
         if cosmo.sigma_8 is None:
             if cosmo.A_s is None:
                 raise ValueError("Cosmology must specify either `A_s` or `sigma_8`.")
             return jnp.asarray(cosmo.A_s, dtype=dtype)
 
         target_s8 = jnp.asarray(cosmo.sigma_8, dtype=dtype)
-        z_two = np.array([0.0, 1.0], dtype=np.float32 if self.cast_float32 else np.float64)
         net_dtype = jnp.float32 if self.cast_float32 else dtype
+        z_zero = jnp.zeros((1,), dtype=net_dtype)
+        log_t_sig = jnp.asarray(_LINEAR_SIGMA_LOG_T_AGN, dtype=net_dtype)
 
         def _s8_of_As(a_s):
             bg = _CloelibBackgroundAdapter(cosmo, a_s, n_mnu=self.n_mnu, dtype=net_dtype)
-            if self._sigma_cls is self._pert_family.Linear:
-                pert = self._sigma_cls(bg, z_two)
-            else:
-                pert = self._sigma_cls(bg, None, z_two)
-            return jnp.asarray(pert.sigma8_0(), dtype=dtype)
+            out = self._eval_emu(self._sigma_emu, bg, z_zero, log_t_sig, net_dtype)
+            return jnp.asarray(out[0, 0], dtype=dtype)
 
         a_s = jnp.asarray(2.1e-9 if cosmo.A_s is None else cosmo.A_s, dtype=dtype)
         # Two multiplicative fixed-point steps (exact in 1 step for linear sigma_8 ~ sqrt(A_s))
@@ -1205,7 +1311,7 @@ class CloelibPowerSpectrum:
         return a_s
 
     def _lnp_table(self, cosmo: Cosmology) -> jax.Array:
-        """Evaluate `ln P(z_grid, exp(lnk_unif))` via `cloelib`, shape `(n_z, n_k)`."""
+        """Evaluate `ln P(z_grid, exp(lnk_unif))` via cached CosmoPower-JAX emulators, shape `(n_z, n_k)`."""
         if self.n_mnu == 0 and not isinstance(cosmo.m_nu, jax.core.Tracer):
             if float(cosmo.m_nu) != 0.0:
                 raise ValueError(
@@ -1215,33 +1321,29 @@ class CloelibPowerSpectrum:
 
         dtype = jnp.float64
         net_dtype = jnp.float32 if self.cast_float32 else jnp.float64
-        z_net = self.z_grid.astype(np.float32) if self.cast_float32 else self.z_grid
+        z_net = jnp.asarray(self.z_grid, dtype=net_dtype)
 
         A_s = self._resolve_As(cosmo, dtype)
         bg_net = _CloelibBackgroundAdapter(cosmo, A_s, n_mnu=self.n_mnu, dtype=net_dtype)
 
-        if self.nonlinear_model == "linear":
-            pert = self._pert_cls(bg_net, z_net)
-        elif self.nonlinear_model == "halofit":
-            pert = self._pert_cls(bg_net, None, z_net)
+        if self.nonlinear_model == "mead2020":
+            log_t = jnp.asarray(self._mead2020_log_t, dtype=net_dtype)
         else:
-            if self.nonlinear_model == "mead2020":
-                log_t = jnp.asarray(self._mead2020_log_t, dtype=net_dtype)
-            else:
-                raw_t = self.log10_T_AGN if cosmo.log10_T_AGN is None else cosmo.log10_T_AGN
-                log_t = jnp.asarray(raw_t, dtype=net_dtype)
-            pert = self._pert_cls(bg_net, None, z_net, log10TAGN=log_t)
+            raw_t = self.log10_T_AGN if cosmo.log10_T_AGN is None else cosmo.log10_T_AGN
+            log_t = jnp.asarray(raw_t, dtype=net_dtype)
 
-        pk_ext = pert.Pk if self.matter_type == "total" else pert.Pk_cb
+        pk_emu = self._eval_emu(self._pk_emu, bg_net, z_net, log_t, net_dtype)
+        pk_ext = _extend_logk2_k(
+            self._k_emu, self._k_minus, self._k_plus, pk_emu, bg_net.ns
+        )
         lnp_unif = jnp.log(jnp.asarray(pk_ext, dtype=dtype)) @ self._m_k.T
 
         if self.nonlinear_model == "mead2020":
-            z_two = np.array([0.0, 1.0], dtype=np.float32 if self.cast_float32 else np.float64)
-            lin = self._linear_cls(bg_net, z_two)
-            n_emu = len(self._k_emu)
-            i0 = self._i0_emu
-            tot0 = jnp.log(jnp.asarray(lin.Pk[0, i0 : i0 + n_emu], dtype=dtype)) @ self._linear_map.T
-            cb0 = jnp.log(jnp.asarray(lin.Pk_cb[0, i0 : i0 + n_emu], dtype=dtype)) @ self._linear_map.T
+            z_zero = jnp.zeros((1,), dtype=net_dtype)
+            lin_tot = self._eval_emu(self._lin_tot_emu, bg_net, z_zero, log_t, net_dtype)[0]
+            lin_cb = self._eval_emu(self._lin_cb_emu, bg_net, z_zero, log_t, net_dtype)[0]
+            tot0 = jnp.log(jnp.asarray(lin_tot, dtype=dtype)) @ self._linear_map.T
+            cb0 = jnp.log(jnp.asarray(lin_cb, dtype=dtype)) @ self._linear_map.T
             bg64 = _CloelibBackgroundAdapter(cosmo, A_s, n_mnu=self.n_mnu, dtype=dtype)
             ln_s = (
                 self._response.ln_response(

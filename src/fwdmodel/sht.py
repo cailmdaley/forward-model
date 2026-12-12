@@ -110,6 +110,18 @@ def _find_pixel_weights_file(nside: int, datapath: str | os.PathLike | None = No
             p = base / rel
             if p.is_file():
                 return p
+    # Fallback: astropy URL download cache populated by healpy >= 1.16 (~/.astropy/cache/download/url)
+    astropy_cache = Path.home() / ".astropy" / "cache" / "download" / "url"
+    if astropy_cache.is_dir():
+        for entry in astropy_cache.iterdir():
+            url_file = entry / "url"
+            contents = entry / "contents"
+            if url_file.is_file() and contents.is_file():
+                try:
+                    if url_file.read_text(encoding="utf-8", errors="ignore").strip().endswith(fname):
+                        return contents
+                except OSError:
+                    continue
     return None
 
 
