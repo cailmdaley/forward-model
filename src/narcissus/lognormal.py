@@ -12,6 +12,7 @@ differentiation (JVP and VJP) via `jax.lax.custom_linear_solve`.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, partial
 import math
 
@@ -359,19 +360,71 @@ def solve_gaussian_spectra(
     if pad is None:
         pad = 2 * n_ell
     max_lag = (n_shells - 1) if ncorr is None else min(int(ncorr), n_shells - 1)
+    pad_i = int(pad)
+    cltol_f = float(cltol)
+    maxiter_i = int(maxiter)
+    fix_mono_b = bool(fix_monopole)
+    nthreads_i = max(1, int(nthreads))
+
+    # Eager multi-threaded path: ducc0's 1D mmax=0 Legendre transform has high
+    # per-call barrier overhead across many threads, so solving independent
+    # shell pairs concurrently with nthreads=1 per pair is ~15-20x faster at
+    # high lmax (e.g. 21s vs 394s for 54 UNIONS shells at lmax=8192 on 24 cores).
+    is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(
+        shifts_arr, jax.core.Tracer
+    )
+    if not is_traced and nthreads_i > 1:
+        cls_np = np.asarray(shell_cls)
+        shifts_np = np.asarray(shifts_arr)
+        pairs = [
+            (i, j)
+            for i in range(n_shells)
+            for j in range(max(0, i - max_lag), i + 1)
+            if np.any(cls_np[i, j] != 0.0)
+        ]
+        gls_np = np.zeros_like(cls_np)
+        if pairs:
+            def _solve_pair(ij: tuple[int, int]) -> tuple[int, int, np.ndarray]:
+                i, j = ij
+                gl = _solve_single_cl_core(
+                    jnp.asarray(cls_np[i, j]),
+                    jnp.asarray(shifts_np[i] * shifts_np[j], dtype=shell_cls.dtype),
+                    pad_i,
+                    cltol_f,
+                    maxiter_i,
+                    fix_mono_b,
+                    1,
+                )
+                return i, j, np.asarray(gl)
+
+            # Warm up JAX lowering once on the main thread before fanning out
+            i0, j0, gl0 = _solve_pair(pairs[0])
+            gls_np[i0, j0] = gl0
+            if i0 != j0:
+                gls_np[j0, i0] = gl0
+            if len(pairs) > 1:
+                workers = min(nthreads_i, len(pairs) - 1)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for i, j, gl in pool.map(_solve_pair, pairs[1:]):
+                        gls_np[i, j] = gl
+                        if i != j:
+                            gls_np[j, i] = gl
+        return jnp.asarray(gls_np)
 
     gls = jnp.zeros_like(shell_cls)
     for i in range(n_shells):
         j_start = max(0, i - max_lag)
         for j in range(j_start, i + 1):
+            if not is_traced and not np.any(np.asarray(shell_cls[i, j]) != 0.0):
+                continue
             gl = _solve_single_cl_core(
                 shell_cls[i, j],
                 shifts_arr[i] * shifts_arr[j],
-                int(pad),
-                float(cltol),
-                int(maxiter),
-                bool(fix_monopole),
-                int(nthreads),
+                pad_i,
+                cltol_f,
+                maxiter_i,
+                fix_mono_b,
+                nthreads_i,
             )
             gls = gls.at[i, j].set(gl)
             if i != j:
