@@ -1,4 +1,4 @@
-"""Generate publication-quality plots for docs/render-backends.md."""
+"""Plot the rendering figures of docs/tools/pixel.md from results/render_audit_*.json (and the stamp arrays when present)."""
 
 from __future__ import annotations
 
@@ -11,20 +11,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
 def setup_style():
-    plt.rcParams.update({
-        "font.size": 10,
-        "axes.titlesize": 11,
-        "axes.labelsize": 10,
-        "legend.fontsize": 8.5,
-        "xtick.labelsize": 9,
-        "ytick.labelsize": 9,
-        "figure.dpi": 160,
-        "axes.grid": True,
-        "grid.alpha": 0.28,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-    })
+    plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 
 
 def plot_agreement(cpu_data: dict, out_path: Path):
@@ -37,44 +28,44 @@ def plot_agreement(cpu_data: dict, out_path: Path):
     # Panel A: Pixel max residual / peak vs HLR
     ax = axes[0]
     series = [
-        ("dynamic_f64", "Dynamic FFT (f64)", "o-", "#1b9e77"),
-        ("fft512_f64", "Fixed FFT 512 (f64)", "s--", "#386cb0"),
-        ("fft256_f64", "Fixed FFT 256 (f64)", "^-", "#7570b3"),
-        ("fft128_f64", "Fixed FFT 128 (f64)", "v-", "#e7298a"),
-        ("fft64_f64", "Fixed FFT 64 (f64)", "x:", "#d95f02"),
-        ("fft256_f32", "Fixed FFT 256 (f32)", "D--", "#66a61e"),
-        ("fft128_f32", "Fixed FFT 128 (f32)", "P:", "#a6761d"),
+        ("dynamic_f64", "Dynamic FFT (f64)", "o-", "C0"),
+        ("fft512_f64", "Fixed FFT 512 (f64)", "s--", "C2"),
+        ("fft256_f64", "Fixed FFT 256 (f64)", "^-", "C4"),
+        ("fft128_f64", "Fixed FFT 128 (f64)", "v-", "C1"),
+        ("fft64_f64", "Fixed FFT 64 (f64)", "x:", "C3"),
+        ("fft256_f32", "Fixed FFT 256 (f32)", "D--", "C4"),
+        ("fft128_f32", "Fixed FFT 128 (f32)", "P:", "C1"),
     ]
     for key, label, fmt, col in series:
         vals = np.array([max(r[key]["max_abs_over_peak"], 1e-16) for r in exp])
-        ax.semilogy(hlrs, vals, fmt, color=col, label=label, lw=1.6, ms=5)
+        ax.semilogy(hlrs, vals, fmt, color=col, label=label, ms=5)
     ax.axhline(1e-4, color="k", ls="--", lw=0.9, alpha=0.6)
-    ax.text(hlrs[0], 1.5e-4, "1e-4 ref", fontsize=8, color="k", alpha=0.7)
+    ax.text(hlrs[0], 1.5e-4, "1e-4 ref", color="k", alpha=0.7)
     ax.set_xlabel("Galaxy half-light radius [arcsec]")
     ax.set_ylabel("Max |ΔI| / peak(I)")
-    ax.set_title("Exponential + Interp PSF: Pixel Residual")
+    ax.set_title("Pixel difference, exponential galaxy")
     ax.set_ylim(1e-16, 1e-1)
-    ax.legend(loc="lower right", frameon=True, framealpha=0.88, ncol=1)
+    ax.legend(loc="lower right", ncol=1)
 
     # Panel B: HSM |de| and |dsigma/sigma| vs HLR
     ax = axes[1]
     for key, label, fmt, col in [
-        ("dynamic_f64", "Dynamic FFT (f64) |Δe|", "o-", "#1b9e77"),
-        ("fft256_f64", "FFT 256 (f64) |Δe|", "^-", "#7570b3"),
-        ("fft128_f64", "FFT 128 (f64) |Δe|", "v-", "#e7298a"),
-        ("fft64_f64", "FFT 64 (f64) |Δe|", "x:", "#d95f02"),
-        ("fft256_f32", "FFT 256 (f32) |Δe|", "D--", "#66a61e"),
+        ("dynamic_f64", "Dynamic FFT (f64) |Δe|", "o-", "C0"),
+        ("fft256_f64", "FFT 256 (f64) |Δe|", "^-", "C4"),
+        ("fft128_f64", "FFT 128 (f64) |Δe|", "v-", "C1"),
+        ("fft64_f64", "FFT 64 (f64) |Δe|", "x:", "C3"),
+        ("fft256_f32", "FFT 256 (f32) |Δe|", "D--", "C4"),
     ]:
         de = np.array([max(np.hypot(r[key]["de1"], r[key]["de2"]), 1e-16) for r in exp])
-        ax.semilogy(hlrs, de, fmt, color=col, label=label, lw=1.6, ms=5)
+        ax.semilogy(hlrs, de, fmt, color=col, label=label, ms=5)
     ax.axhline(1e-4, color="k", ls="--", lw=0.9, alpha=0.6)
-    ax.text(hlrs[0], 1.6e-4, "WL 1e-4 target", fontsize=8, color="k", alpha=0.7)
+    ax.text(hlrs[0], 1.6e-4, "WL 1e-4 target", color="k", alpha=0.7)
     ax.set_xlabel("Galaxy half-light radius [arcsec]")
     ax.set_ylabel("HSM adaptive moment |Δe|")
-    ax.set_title("HSM Shape Difference vs C++ GalSim")
+    ax.set_title("Adaptive-moment shape difference")
     ax.set_ylim(1e-16, 5e-2)
-    ax.text(hlrs[0], 3.5e-16, "Dynamic & FFT 128 (f64): |Δe| = 0 (floored)", fontsize=7.8, color="#333333")
-    ax.legend(loc="center right", frameon=True, framealpha=0.88)
+    ax.text(hlrs[0], 3.5e-16, "Dynamic & FFT 128 (f64): |Δe| = 0 (floored)", color="0.2")
+    ax.legend(loc="center right")
 
     # Panel C: Sersic(n) exact matches vs best-fit Spergel surrogate (hlr = 0.6")
     ax = axes[2]
@@ -84,24 +75,24 @@ def plot_agreement(cpu_data: dict, out_path: Path):
     surr_de = np.array([max(np.hypot(r["spergel_surrogate"]["de1"], r["spergel_surrogate"]["de2"]), 1e-16) for r in sers])
     surr_dsig = np.array([max(abs(r["spergel_surrogate"]["dsigma_rel"]), 1e-16) for r in sers])
 
-    ax.semilogy(ns, surr_pix, "o-", color="#d95f02", lw=1.8, ms=6, label="Best Spergel surrogate: max|ΔI|/pk")
-    ax.semilogy(ns, surr_de, "s--", color="#7570b3", lw=1.6, ms=6, label="Best Spergel surrogate: HSM |Δe|")
-    ax.semilogy(ns, surr_dsig, "^:", color="#e7298a", lw=1.6, ms=6, label="Best Spergel surrogate: |Δσ/σ|")
+    ax.semilogy(ns, surr_pix, "o-", color="C3", ms=6, label="Best Spergel surrogate: max|ΔI|/pk")
+    ax.semilogy(ns, surr_de, "s--", color="C4", ms=6, label="Best Spergel surrogate: HSM |Δe|")
+    ax.semilogy(ns, surr_dsig, "^:", color="C1", ms=6, label="Best Spergel surrogate: |Δσ/σ|")
 
     # Mark exact JAX matches at n=0.5 (Gaussian) and n=1.0 (Exponential)
     ex_ns = [r["sersic_n"] for r in sers if "exact_match" in r]
     ex_pix = [max(r["exact_match"]["max_abs_over_peak"], 1e-16) for r in sers if "exact_match" in r]
-    ax.semilogy(ex_ns, ex_pix, "*", color="#1b9e77", ms=12, label="Exact JAX match (Gauss n=0.5, Exp n=1)")
+    ax.semilogy(ex_ns, ex_pix, "*", color="C0", ms=12, label="Exact JAX match (Gauss n=0.5, Exp n=1)")
 
     ax.axhline(1e-4, color="k", ls="--", lw=0.9, alpha=0.6)
     ax.set_xlabel("Sérsic index n (hlr = 0.6\")")
     ax.set_ylabel("Residual vs C++ GalSim Sersic(n)")
-    ax.set_title("Sérsic(n): Exact Matches vs Spergel Surrogate")
+    ax.set_title("Sérsic profiles: exact cases and Spergel stand-in")
     ax.set_ylim(1e-16, 2e-1)
     ax.set_xticks(ns)
-    ax.legend(loc="lower right", frameon=True, framealpha=0.88)
+    ax.legend(loc="lower right")
 
-    fig.savefig(out_path, bbox_inches="tight")
+    fig.savefig(out_path)
     plt.close(fig)
 
 
@@ -134,7 +125,7 @@ def plot_stamp_residuals(arrays: dict, out_path: Path):
             if j == 0:
                 axes[i, j].set_ylabel("y [px]")
 
-    fig.savefig(out_path, bbox_inches="tight")
+    fig.savefig(out_path)
     plt.close(fig)
 
 
@@ -162,16 +153,16 @@ def plot_gradients_and_response(cpu_data: dict, arrays: dict, out_path: Path):
     names = [c["param"] for c in checks]
     x = np.arange(len(names))
     w = 0.27
-    ax.bar(x - w, [max(c["fwd_vs_rev_rel_l2"], 1e-16) for c in checks], w, label="jacfwd vs jacrev", color="#1b9e77")
-    ax.bar(x, [max(c["ad_vs_jgs_fd_rel_l2"], 1e-16) for c in checks], w, label="AD vs JAX-GalSim FD", color="#386cb0")
-    ax.bar(x + w, [max(c["ad_vs_galsim_fd_rel_l2"], 1e-16) for c in checks], w, label="AD vs C++ GalSim FD", color="#d95f02")
+    ax.bar(x - w, [max(c["fwd_vs_rev_rel_l2"], 1e-16) for c in checks], w, label="jacfwd vs jacrev", color="C0")
+    ax.bar(x, [max(c["ad_vs_jgs_fd_rel_l2"], 1e-16) for c in checks], w, label="AD vs JAX-GalSim FD", color="C2")
+    ax.bar(x + w, [max(c["ad_vs_galsim_fd_rel_l2"], 1e-16) for c in checks], w, label="AD vs C++ GalSim FD", color="C3")
     ax.set_yscale("log")
     ax.set_ylim(1e-16, 1e-3)
     ax.set_xticks(x)
     ax.set_xticklabels(names)
     ax.set_ylabel("Relative L2 Jacobian difference")
     ax.set_title("Pixel Derivative Verification (float64)")
-    ax.legend(loc="upper right", frameon=True, framealpha=0.88)
+    ax.legend(loc="upper right")
 
     # Panel C: Per-galaxy shear response R11 (AD vs FD Δg=0.01 and Mcal AD vs Mcal FD)
     ax = axes[2]
@@ -180,17 +171,17 @@ def plot_gradients_and_response(cpu_data: dict, arrays: dict, out_path: Path):
     r_mad = np.array(sr_clean["_R11_mcal_ad"])
     r_mfd = np.array(sr_clean["_R11_mcal_fd"])
 
-    ax.scatter(r_ad, (r_fd - r_ad) * 1e4, s=16, alpha=0.75, color="#386cb0",
+    ax.scatter(r_ad, (r_fd - r_ad) * 1e4, s=16, alpha=0.75, color="C2",
                label=f"Sim FD(0.01) - Sim AD (RMS={sr_clean['per_gal_rms_R_ad_vs_fd0p01']:.1e})")
-    ax.scatter(r_mad, (r_mfd - r_mad) * 1e4, s=16, alpha=0.65, marker="^", color="#d95f02",
+    ax.scatter(r_mad, (r_mfd - r_mad) * 1e4, s=16, alpha=0.65, marker="^", color="C3",
                label=f"Mcal FD(0.01) - Mcal AD (RMS={sr_clean['per_gal_rms_mcal_ad_vs_fd0p01']:.1e})")
     ax.axhline(0.0, color="k", lw=0.8, ls="--")
     ax.set_xlabel("Autodiff shear response R₁₁")
     ax.set_ylabel("(R₁₁_FD(Δg=0.01) − R₁₁_AD) × 10⁴")
     ax.set_title("Per-Galaxy Shear Response: FD Truncation vs Exact AD")
-    ax.legend(loc="best", frameon=True, framealpha=0.88)
+    ax.legend(loc="best")
 
-    fig.savefig(out_path, bbox_inches="tight")
+    fig.savefig(out_path)
     plt.close(fig)
 
 
@@ -215,20 +206,20 @@ def plot_throughput(cpu_data: dict, gpu_data: dict | None, out_path: Path):
         return best
 
     candidates = [
-        ("C++ GalSim\n1 CPU core", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=1), "#4c72b0"),
-        ("C++ GalSim\n4 CPU cores", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=4), "#4c72b0"),
-        ("C++ GalSim\n16 CPU cores", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=16), "#2c4b80"),
-        ("JAX vmap CPU\n16c f64 fft=128", pick(cpu_rows, backend="jax_galsim_vmap", profile="exp", dtype="float64", fft_size=128), "#dd8452"),
-        ("JAX vmap CPU\n16c f32 fft=128", pick(cpu_rows, backend="jax_galsim_vmap", profile="exp", dtype="float32", fft_size=128), "#dd8452"),
-        ("JAX vmap CPU\n16c f32 fft=64 (bs=512)", pick(cpu_rows, prefer_max_rate=True, backend="jax_galsim_vmap", profile="exp", dtype="float32", fft_size=64), "#c44e52"),
+        ("C++ GalSim\n1 CPU core", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=1), "C0"),
+        ("C++ GalSim\n4 CPU cores", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=4), "C0"),
+        ("C++ GalSim\n16 CPU cores", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=16), "C0"),
+        ("JAX vmap CPU\n16c f64 fft=128", pick(cpu_rows, backend="jax_galsim_vmap", profile="exp", dtype="float64", fft_size=128), "C1"),
+        ("JAX vmap CPU\n16c f32 fft=128", pick(cpu_rows, backend="jax_galsim_vmap", profile="exp", dtype="float32", fft_size=128), "C1"),
+        ("JAX vmap CPU\n16c f32 fft=64 (bs=512)", pick(cpu_rows, prefer_max_rate=True, backend="jax_galsim_vmap", profile="exp", dtype="float32", fft_size=64), "C1"),
     ]
     if gpu_rows:
         candidates += [
-            ("JAX vmap GPU (interp)\n1g.5gb f64 fft=128", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float64", fft_size=128), "#55a868"),
-            ("JAX vmap GPU (interp)\n1g.5gb f32 fft=128", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=128), "#2e7d32"),
-            ("JAX vmap GPU (interp)\n1g.5gb f64 fft=64", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float64", fft_size=64), "#388e3c"),
-            ("JAX vmap GPU (interp)\n1g.5gb f32 fft=64", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=64), "#1b5e20"),
-            ("JAX vmap GPU (Moffat)\n1g.5gb f32 fft=128", pick(gpu_rows, profile="exp", psf_kind="moffat", dtype="float32", fft_size=128), "#00897b"),
+            ("JAX vmap GPU (interp)\n1g.5gb f64 fft=128", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float64", fft_size=128), "C2"),
+            ("JAX vmap GPU (interp)\n1g.5gb f32 fft=128", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=128), "C2"),
+            ("JAX vmap GPU (interp)\n1g.5gb f64 fft=64", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float64", fft_size=64), "C2"),
+            ("JAX vmap GPU (interp)\n1g.5gb f32 fft=64", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=64), "C2"),
+            ("JAX vmap GPU (Moffat)\n1g.5gb f32 fft=128", pick(gpu_rows, profile="exp", psf_kind="moffat", dtype="float32", fft_size=128), "C5"),
         ]
     labels, rates, cols = [], [], []
     for lbl, rec, col in candidates:
@@ -244,56 +235,59 @@ def plot_throughput(cpu_data: dict, gpu_data: dict | None, out_path: Path):
     ax.set_yticklabels(labels)
     ax.invert_yaxis()
     ax.set_xlabel("Steady-state throughput [stamps / s]")
-    ax.set_title("48×48 Exponential + Interp PSF Throughput")
+    ax.set_title("Throughput, 48×48 stamps")
     for yi, r in zip(y, rates):
-        ax.text(r * 1.12, yi, f"{r:,.0f}/s", va="center", fontsize=8.5)
+        ax.text(r * 1.12, yi, f"{r:,.0f}/s", va="center")
     ax.set_xlim(right=max(rates) * 4.5)
 
     # Panel B: Wall time (compile + steady-state) vs N_gal from 1e2 to 1e6
     ax = axes[1]
     ngals = np.logspace(2, 6, 200)
     curves = [
-        ("C++ GalSim 1 core", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=1), "-", "#4c72b0"),
-        ("C++ GalSim 16 cores", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=16), "--", "#2c4b80"),
-        ("JAX CPU 16c f32 fft=128", pick(cpu_rows, backend="jax_galsim_vmap", profile="exp", dtype="float32", fft_size=128), "-.", "#dd8452"),
+        ("C++ GalSim 1 core", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=1), "-", "C0"),
+        ("C++ GalSim 16 cores", pick(cpu_rows, backend="galsim_cpp", profile="exp", n_cores=16), "--", "C0"),
+        ("JAX CPU 16c f32 fft=128", pick(cpu_rows, backend="jax_galsim_vmap", profile="exp", dtype="float32", fft_size=128), "-.", "C1"),
     ]
     if gpu_rows:
         curves += [
-            ("JAX GPU 1g.5gb (interp, f64, fft=128)", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float64", fft_size=128), "-", "#55a868"),
-            ("JAX GPU 1g.5gb (interp, f32, fft=128)", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=128), "-", "#2e7d32"),
-            ("JAX GPU 1g.5gb (interp, f32, fft=64)", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=64), ":", "#1b5e20"),
-            ("JAX GPU 1g.5gb (Moffat, f32, fft=128)", pick(gpu_rows, profile="exp", psf_kind="moffat", dtype="float32", fft_size=128), "-", "#00897b"),
+            ("JAX GPU 1g.5gb (interp, f64, fft=128)", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float64", fft_size=128), "-", "C2"),
+            ("JAX GPU 1g.5gb (interp, f32, fft=128)", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=128), "--", "C2"),
+            ("JAX GPU 1g.5gb (interp, f32, fft=64)", pick(gpu_rows, profile="exp", psf_kind="interp", dtype="float32", fft_size=64), ":", "C2"),
+            ("JAX GPU 1g.5gb (Moffat, f32, fft=128)", pick(gpu_rows, profile="exp", psf_kind="moffat", dtype="float32", fft_size=128), "-", "C5"),
         ]
     for lbl, rec, ls, col in curves:
         if rec is None:
             continue
         t_tot = rec["compile_s"] + ngals / rec["stamps_per_s"]
-        ax.loglog(ngals, t_tot, ls, color=col, lw=1.9, label=f"{lbl} (JIT={rec['compile_s']:.1f}s)")
+        ax.loglog(ngals, t_tot, ls, color=col, label=f"{lbl} (JIT={rec['compile_s']:.1f}s)")
     ax.set_xlabel("Number of galaxies N")
     ax.set_ylabel("Total wall time (JIT compile + render) [s]")
-    ax.set_title("Total Wall Time vs Batch Size (Amortizing JIT)")
-    ax.legend(loc="upper left", frameon=True, framealpha=0.9)
+    ax.set_title("Total wall time including compilation")
+    ax.legend(loc="upper left")
 
-    fig.savefig(out_path, bbox_inches="tight")
+    fig.savefig(out_path)
     plt.close(fig)
 
 
 def main():
     setup_style()
-    res_dir = Path("results")
-    plot_dir = Path("docs/figures")
+    res_dir = ROOT / "results"
+    plot_dir = ROOT / "docs" / "figures"
     plot_dir.mkdir(parents=True, exist_ok=True)
 
     cpu_data = json.loads((res_dir / "render_audit_cpu.json").read_text())
     gpu_path = res_dir / "render_audit_gpu.json"
     gpu_data = json.loads(gpu_path.read_text()) if gpu_path.exists() else None
-    arrays = dict(np.load(res_dir / "render_audit_arrays.npz"))
 
     plot_agreement(cpu_data, plot_dir / "render_agreement.png")
-    plot_stamp_residuals(arrays, plot_dir / "render_stamp_residuals.png")
-    plot_gradients_and_response(cpu_data, arrays, plot_dir / "render_gradients.png")
     plot_throughput(cpu_data, gpu_data, plot_dir / "render_throughput.png")
-    print("Generated all 4 plots in plots/")
+    # The stamp and gradient figures need the arrays validate_render.py writes.
+    arrays_path = res_dir / "render_audit_arrays.npz"
+    if arrays_path.exists():
+        arrays = dict(np.load(arrays_path))
+        plot_stamp_residuals(arrays, plot_dir / "render_stamp_residuals.png")
+        plot_gradients_and_response(cpu_data, arrays, plot_dir / "render_gradients.png")
+    print(f"Wrote figures to {plot_dir}")
 
 
 if __name__ == "__main__":
