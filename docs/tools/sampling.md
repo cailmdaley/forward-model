@@ -18,6 +18,9 @@ Each galaxy carries `inj_tier` and `inj_weight` (its inverse draw probability), 
 | `mag_p` | convergence $\Delta\kappa$ (default 0.01) added to galaxies; fluxes and sizes stay pre-lensing |
 | `dark` | every flux set to zero: the injection pipeline runs, nothing is drawn |
 
+Passing `z_slice=(z_lo, z_hi)` to `make_paired_arms` restricts the shear and position displacement in `1p` and `1m` to galaxies in `[z_lo, z_hi)` and records `shear_slice` (`0` inside, `-1` outside and for stars).
+For a full multi-slice blending calibration, `make_zslice_arms` builds `noshear`, constant-shear arms (`1p`, `1m`, `2p`, `2m`), and one slice arm per component and true-redshift slice (`1p_z0`, …) in DES Y3 `minus`-background (`+g` inside slice $\alpha$, `-g` outside), paired `zero`-background, or one-sided `noshear` mode, stamping each galaxy's slice index into `shear_slice`.
+
 Stars never move and are never sheared.
 Because the arms share their random numbers (common random numbers), the differences between them carry the response with most of the noise cancelled.
 
