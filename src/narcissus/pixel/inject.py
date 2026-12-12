@@ -6,7 +6,7 @@ Implements the `pixel.inject` stage of `narcissus` (`architecture.md` §1, §4, 
   using per-amplifier/empirical gain with exposure+CCD CRN seeds, add real CCD science
   image last, update variance/weight planes, and clip saturation on injected pixels.
 - `GSParams(folding_threshold=1e-4, maximum_fft_size=32768)`, `Lanczos(15)` PSF stamp
-  interpolation, `method="no_pixel"` when `psf.includes_pixel`, and `center=pos` directly.
+  interpolation, `method="no_pixel"` when `psf.includes_pixel`, and explicit stamp bounds with a sub-pixel offset.
 - Shear-branch deduplication across paired arms (`noshear`/`1p`/`1m`/`mag_p`) with fixed
   unsheared stamp sizes and zero silent skips (`InjectionFlag` bitmask).
 """
@@ -849,13 +849,19 @@ def inject_arms(
                                 )
                                 else galsim.Convolve([lensed, psf_here], gsparams=gs_params)
                             )
-                            stamp_im = conv.drawImage(
-                                nx=stamp_n,
-                                ny=stamp_n,
+                            # The stamp bounds and sub-pixel offset are set explicitly:
+                            # GalSim 2.6.1 `drawImage(nx=even, center=pos)` lands the object
+                            # one pixel high when the fractional position is below 0.5.
+                            x_lo = int(np.floor(pos.x + 0.5)) - stamp_n // 2
+                            y_lo = int(np.floor(pos.y + 0.5)) - stamp_n // 2
+                            stamp_im = galsim.ImageD(
+                                galsim.BoundsI(x_lo, x_lo + stamp_n - 1, y_lo, y_lo + stamp_n - 1),
                                 wcs=lw,
-                                center=pos,
+                            )
+                            conv.drawImage(
+                                image=stamp_im,
+                                offset=pos - stamp_im.true_center,
                                 method=draw_method,
-                                dtype=np.float64,
                             )
                     except _FFT_SIZE_EXCEPTIONS:
                         for name in group_arms:
