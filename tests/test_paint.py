@@ -225,6 +225,7 @@ def test_paint_sources_grad_and_jvp_vs_finite_differences(
             composition=composition,
             spin2=spin2,
             lmax=lmax,
+            epsilon=1e-12,
         )
         return 0.5 * jnp.sum(cat.weight * ((cat.e1 - target_e1) ** 2 + (cat.e2 - target_e2) ** 2))
 

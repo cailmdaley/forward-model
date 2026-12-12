@@ -121,16 +121,42 @@ def test_kappa_to_shear_matches_glass(discretized: bool):
         pw0, pw2 = hp.pixwin(nside, lmax=lmax, pol=True, datapath=os.environ.get("HEALPY_DATAPATH"))
         pw_ratio = jnp.asarray(pw2 / pw0)
 
-    # Exact match against GLASS when using the same single-pass HEALPix pixel weights
-    # (healpy ignores iter > 0 when use_pixel_weights=True, running a single pass).
-    dp = os.environ["HEALPY_DATAPATH"]
-    with fits.open(os.path.join(dp, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")) as hdul:
-        pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
-    w_pix = jnp.asarray(sht.expand_pixel_weights(nside, pw_comp))
+    # Exact match against GLASS when using the same pixel weights (or uniform
+    # iter=3 fallback if healpy pixel weights are unavailable offline).
+    dp = os.environ.get("HEALPY_DATAPATH")
+    pw_path = (
+        os.path.join(dp, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")
+        if dp
+        else None
+    )
+    if pw_path is None or not os.path.exists(pw_path):
+        from astropy.utils import data as astropy_data
+
+        try:
+            with (
+                astropy_data.conf.set_temp("dataurl", hp.sphtfunc.DATAURL),
+                astropy_data.conf.set_temp("dataurl_mirror", hp.sphtfunc.DATAURL_MIRROR),
+                astropy_data.conf.set_temp("remote_timeout", 30),
+            ):
+                pw_path = astropy_data.get_pkg_data_filename(
+                    f"full_weights/healpix_full_weights_nside_{nside:04d}.fits",
+                    package="healpy",
+                )
+        except Exception:
+            pw_path = None
+
+    if pw_path is not None and os.path.exists(pw_path):
+        with fits.open(pw_path) as hdul:
+            pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
+        w_pix = jnp.asarray(sht.expand_pixel_weights(nside, pw_comp))
+        niter_match = 0
+    else:
+        w_pix = None
+        niter_match = 3
     gamma_matched = np.asarray(
         jax.jit(
             lambda k: lensing.kappa_to_shear(
-                k, lmax=lmax, niter=0, weights=w_pix, pixwin_ratio=pw_ratio
+                k, lmax=lmax, niter=niter_match, weights=w_pix, pixwin_ratio=pw_ratio
             )
         )(jnp.asarray(kappa))
     )

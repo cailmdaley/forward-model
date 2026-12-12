@@ -65,7 +65,7 @@ def _transverse_distance_between(
     return x2 * jnp.sqrt(1.0 + omega_k0 * x1 * x1) - x1 * jnp.sqrt(1.0 + omega_k0 * x2 * x2)
 
 
-def _born_recurrence_coeffs(
+def born_recurrence_coeffs(
     z_eff: jax.Array,
     w_lens: jax.Array,
     chi: jax.Array,
@@ -119,6 +119,9 @@ def _born_recurrence_coeffs(
     return jnp.stack(t_list), jnp.stack(f_list)
 
 
+_born_recurrence_coeffs = born_recurrence_coeffs
+
+
 def born_convergence(
     delta_shells: jax.Array,
     z_eff: jax.Array,
@@ -158,7 +161,7 @@ def born_convergence(
         Born convergence field at each shell's source plane, same shape as `delta_shells`.
     """
     delta_shells = jnp.asarray(delta_shells)
-    t_arr, f_arr = _born_recurrence_coeffs(
+    t_arr, f_arr = born_recurrence_coeffs(
         z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
     )
     n_shells = delta_shells.shape[0]

@@ -313,6 +313,30 @@ def solve_gaussian_spectrum(
     )
 
 
+def gaussian_to_lognormal_spectrum(
+    gl: jax.Array,
+    shift1: float | jax.Array = 1.0,
+    shift2: float | jax.Array | None = None,
+    *,
+    pad: int | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Evaluate the lognormal angular spectrum realized by Gaussian spectrum `gl`.
+
+    Computes `P_n L^{-1}(shift1 * shift2 * expm1(L(pad(gl))))` using the same
+    padded Gauss-Legendre Legendre transform as `solve_gaussian_spectrum`.
+    """
+    gl = jnp.asarray(gl)
+    n = gl.shape[0]
+    if pad is None:
+        pad = 2 * n
+    if shift2 is None:
+        shift2 = shift1
+    shift_prod = jnp.asarray(shift1, dtype=gl.dtype) * jnp.asarray(shift2, dtype=gl.dtype)
+    gt = cl2corr(jnp.pad(gl, (0, int(pad))), nthreads=int(nthreads))
+    return corr2cl(shift_prod * jnp.expm1(gt), nthreads=int(nthreads))[:n]
+
+
 def solve_gaussian_spectra(
     shell_cls: jax.Array,
     shifts: float | jax.Array = 1.0,
@@ -369,7 +393,7 @@ def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
     return jnp.where(active[:, :, None], chol_safe, 0.0)
 
 
-def _iternorm_weights(gls: jax.Array, ncorr: int) -> list[jax.Array]:
+def iternorm_weights(gls: jax.Array, ncorr: int) -> list[jax.Array]:
     """Compute banded conditional-Gaussian weights matching `glass.fields.iternorm`.
 
     Returns a list of length `S`; entry `i` has shape `(lmax + 1, min(i, ncorr) + 1)`
@@ -416,6 +440,9 @@ def _iternorm_weights(gls: jax.Array, ncorr: int) -> list[jax.Array]:
     return weights
 
 
+_iternorm_weights = iternorm_weights
+
+
 def correlate_latents(
     gls: jax.Array,
     latents: jax.Array,
@@ -448,7 +475,7 @@ def correlate_latents(
             alms.append(acc)
         return jnp.stack(alms, axis=0)
 
-    weights = _iternorm_weights(gls_use, int(ncorr))
+    weights = iternorm_weights(gls_use, int(ncorr))
     alms = []
     for i in range(n_shells):
         w_i = weights[i]  # (lmax+1, n_used)

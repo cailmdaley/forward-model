@@ -174,3 +174,16 @@ def test_end_to_end_lognormal_shells_grad_vs_fd(ncorr: int | None):
     eps_z = 1e-6
     fd_z = (loss_jit(1.0, z0 + eps_z * v) - loss_jit(1.0, z0 - eps_z * v)) / (2.0 * eps_z)
     np.testing.assert_allclose(float(jnp.sum(g_z * v)), float(fd_z), rtol=1e-6, atol=1e-9)
+
+
+def test_gaussian_to_lognormal_spectrum_roundtrip_and_public_iternorm():
+    """Verify forward gaussian_to_lognormal_spectrum inverts solve_gaussian_spectrum."""
+    ell = np.arange(65, dtype=np.float64)
+    cl = np.where(ell >= 2, 1e-4 / (ell + 10.0) ** 2, 0.0)
+    gl = lognormal.solve_gaussian_spectrum(jnp.asarray(cl), shift1=1.0, shift2=1.0, fix_monopole=True)
+    rl = lognormal.gaussian_to_lognormal_spectrum(gl, shift1=1.0, shift2=1.0)
+    np.testing.assert_allclose(np.asarray(rl)[1:], cl[1:], rtol=1e-9, atol=1e-15)
+    # Public iternorm_weights matches private alias
+    gls = jnp.stack([jnp.stack([gl, 0.3 * gl], axis=0), jnp.stack([0.3 * gl, gl], axis=0)], axis=0)
+    ws = lognormal.iternorm_weights(gls, ncorr=1)
+    assert len(ws) == 2 and ws[1].shape == (65, 2)
