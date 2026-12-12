@@ -33,6 +33,7 @@ from narcissus import theory
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -462,8 +463,8 @@ def main():
     ax = axes[0, 0]
     for s, col in zip(rep_shells, colors):
         lbl = f"s={s} ($z={shells_150[s].zeff:.2f}$)"
-        ax.plot(ell, cl_cloe_mead_fid[s, s, 1:] / cl_camb_fid[s, s, 1:], color=col, lw=1.8, label=f"cloelib {lbl}")
-        ax.plot(ell, cl_hyb_fid[s, s, 1:] / cl_camb_fid[s, s, 1:], "--", color=col, lw=1.1, alpha=0.65)
+        ax.plot(ell, cl_cloe_mead_fid[s, s, 1:] / cl_camb_fid[s, s, 1:], color=col, label=f"cloelib {lbl}")
+        ax.plot(ell, cl_hyb_fid[s, s, 1:] / cl_camb_fid[s, s, 1:], "--", color=col, alpha=0.65)
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18)
     ax.axvline(400, color="0.4", ls="-.", lw=0.8, alpha=0.7)
@@ -472,15 +473,14 @@ def main():
     ax.set_ylim(0.95, 1.05)
     ax.set_ylabel(r"$C_\ell^{ii} / C_\ell^{ii,\mathrm{CAMB}}$")
     ax.set_title(r"Fiducial autos: `cloelib@cmbx` (solid, no calib) vs Hybrid (dash)")
-    ax.legend(fontsize=7.5, ncol=2, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="lower left")
 
     # Panel (b): Perturbed cosmology (Delta Om=+0.02, Delta s8=+0.03, Delta w0=+0.15)
     ax = axes[0, 1]
     for s, col in zip(rep_shells, colors):
         lbl = f"s={s} ($z={shells_150[s].zeff:.2f}$)"
-        ax.plot(ell, cl_cloe_mead_pert[s, s, 1:] / cl_camb_pert_ppf[s, s, 1:], color=col, lw=1.8, label=f"cloelib {lbl}")
-        ax.plot(ell, cl_hyb_pert[s, s, 1:] / cl_camb_pert_ppf[s, s, 1:], "--", color=col, lw=1.2, alpha=0.7)
+        ax.plot(ell, cl_cloe_mead_pert[s, s, 1:] / cl_camb_pert_ppf[s, s, 1:], color=col, label=f"cloelib {lbl}")
+        ax.plot(ell, cl_hyb_pert[s, s, 1:] / cl_camb_pert_ppf[s, s, 1:], "--", color=col, alpha=0.7)
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18)
     ax.axvline(400, color="0.4", ls="-.", lw=0.8, alpha=0.7)
@@ -489,21 +489,19 @@ def main():
     ax.set_ylim(0.92, 1.06)
     ax.set_ylabel(r"$C_\ell^{ii}(\theta_{\rm pert}) / C_\ell^{ii,\mathrm{CAMB}}(\theta_{\rm pert})$")
     ax.set_title(r"Perturbed cosmo ($\Delta\Omega_m=+0.02,\Delta\sigma_8=+0.03,\Delta w_0=+0.15$)")
-    ax.legend(fontsize=7.5, ncol=2, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="lower left")
 
     # Panel (c): Fiducial mead2020_feedback (log10 T_AGN = 7.8) autos + adjacent cross
     ax = axes[1, 0]
     for s, col in zip(rep_shells, colors):
         lbl = f"s={s} ($z={shells_150[s].zeff:.2f}$)"
-        ax.plot(ell, cl_cloe_fb_fid[s, s, 1:] / cl_camb_fb_fid[s, s, 1:], color=col, lw=1.8, label=f"auto {lbl}")
+        ax.plot(ell, cl_cloe_fb_fid[s, s, 1:] / cl_camb_fb_fid[s, s, 1:], color=col, label=f"auto {lbl}")
         sc = np.sqrt(cl_camb_fb_fid[s, s, 1:] * cl_camb_fb_fid[s + 1, s + 1, 1:])
         ax.plot(
             ell,
             1.0 + (cl_cloe_fb_fid[s, s + 1, 1:] - cl_camb_fb_fid[s, s + 1, 1:]) / sc,
             ":",
             color=col,
-            lw=1.4,
             alpha=0.8,
         )
     ax.axhline(1.0, color="k", lw=0.8)
@@ -515,8 +513,7 @@ def main():
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"Ratio (auto) or $1+\Delta C_{\rm adj}/\sqrt{C_{ii}C_{jj}}$ (dot)")
     ax.set_title(r"`cloelib@cmbx` `mead2020_feedback` ($\log_{10} T_{\rm AGN}=7.8$) vs CAMB")
-    ax.legend(fontsize=7.5, ncol=2, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="lower left")
 
     # Panel (d): Parameter log-derivatives NRMSE bar comparison (cloelib AD vs prior hybrid AD against CAMB mead2020 FD)
     ax = axes[1, 1]
@@ -533,15 +530,15 @@ def main():
             ax.bar(xi + w / 2, hv, width=w, color="C1", alpha=0.75, label="Hybrid (Takahashi) AD vs CAMB FD" if xi == 0 else None)
     ax.axhline(1.0, color="0.3", ls="--", lw=0.9)
     ax.set_xticks(x_pos)
-    ax.set_xticklabels([r"$\Omega_m$", r"$\sigma_8$", r"$h$", r"$n_s$", r"$w_0$", r"$A_s$", r"$m_\nu$", r"$\log T_{\rm AGN}$"], fontsize=9)
+    ax.set_xticklabels([r"$\Omega_m$", r"$\sigma_8$", r"$h$", r"$n_s$", r"$w_0$", r"$A_s$", r"$m_\nu$", r"$\log T_{\rm AGN}$"])
     ax.set_ylabel("Derivative NRMSE vs CAMB `mead2020` FD (%)")
     ax.set_title(r"Cosmology & baryon gradients ($\ell \in [10, 600]$, $z_{\rm eff}=0.33$)")
-    ax.legend(fontsize=8, loc="upper left")
+    ax.legend(loc="upper left")
     ax.grid(axis="y", alpha=0.25)
 
-    fig.suptitle(r"`cloelib@cmbx` + `shell_cls_from_pk` vs Hybrid & CAMB ($\Delta\chi=150\,\mathrm{Mpc}$, 43 shells)", fontsize=13)
+    fig.suptitle(r"`cloelib@cmbx` + `shell_cls_from_pk` vs Hybrid & CAMB ($\Delta\chi=150\,\mathrm{Mpc}$, 43 shells)")
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "cloelib_vs_hybrid.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "cloelib_vs_hybrid.png")
     plt.close(fig)
 
     summary = {
