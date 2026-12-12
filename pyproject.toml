@@ -26,6 +26,11 @@ dev = [
     "pytest",
     "scipy",
 ]
+cloe = [
+    "cloelib @ git+https://github.com/cailmdaley/cloelib.git@cmbx",
+    "cosmopower-jax",
+    "interpax>=0.3.15",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
