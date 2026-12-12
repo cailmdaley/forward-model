@@ -31,6 +31,7 @@ from narcissus import lensing, lognormal, sht, theory
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -191,11 +192,11 @@ def main():
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), sharex=True)
     cols = ["C0", "C1", "C2", "C3"]
     for iz, (zv, col) in enumerate(zip(z_plot, cols)):
-        axes[0].plot(k_plot, p_lin_j[iz] / p_lin_c[iz], color=col, lw=1.6, label=f"$z={zv:.1f}$")
-        axes[1].plot(k_plot, p_nl_j[iz] / p_tak_c[iz], color=col, lw=1.6, label=f"$z={zv:.1f}$")
-        axes[2].plot(k_plot, p_nl_j[iz] / p_mead_c[iz], color=col, lw=1.6, label=f"JAX Tak / mead2020 ($z={zv:.1f}$)")
+        axes[0].plot(k_plot, p_lin_j[iz] / p_lin_c[iz], color=col, label=f"$z={zv:.1f}$")
+        axes[1].plot(k_plot, p_nl_j[iz] / p_tak_c[iz], color=col, label=f"$z={zv:.1f}$")
+        axes[2].plot(k_plot, p_nl_j[iz] / p_mead_c[iz], color=col, label=f"JAX Tak / mead2020 ($z={zv:.1f}$)")
         if iz in (0, 2):
-            axes[2].plot(k_plot, p_fb_c[iz] / p_mead_c[iz], "--", color=col, lw=1.2, alpha=0.8, label=f"mead2020_fb / mead2020 ($z={zv:.1f}$)")
+            axes[2].plot(k_plot, p_fb_c[iz] / p_mead_c[iz], "--", color=col, alpha=0.8, label=f"mead2020_fb / mead2020 ($z={zv:.1f}$)")
     for ax, title in zip(
         axes,
         [
@@ -210,17 +211,16 @@ def main():
         ax.set_xscale("log")
         ax.set_xlabel(r"$k\;[\mathrm{Mpc}^{-1}]$")
         ax.set_title(title)
-        ax.grid(alpha=0.25)
     axes[0].set_ylabel(r"Power spectrum ratio")
     axes[0].set_ylim(0.92, 1.08)
     axes[1].set_ylim(0.90, 1.10)
     axes[2].set_ylim(0.84, 1.16)
     axes[0].legend(fontsize=8)
     axes[1].legend(fontsize=8)
-    axes[2].legend(fontsize=7.2, loc="lower left")
-    fig.suptitle(r"3D Matter Power Spectrum Error Budget: Pure-JAX vs CAMB ($m_\nu=0.06\,\mathrm{eV}$)", fontsize=12.5)
+    axes[2].legend(loc="lower left")
+    fig.suptitle(r"3D Matter Power Spectrum Error Budget: Pure-JAX vs CAMB ($m_\nu=0.06\,\mathrm{eV}$)")
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "pk_comparison.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "pk_comparison.png")
     plt.close(fig)
 
     m_k1 = (k_plot >= 1e-3) & (k_plot <= 1.0)
@@ -390,17 +390,16 @@ def main():
     ax = axes[0, 0]
     for s, col in zip(rep_shells, colors):
         lbl = f"s={s} ($z={shells_150[s].zeff:.2f}$)"
-        ax.plot(ell, cl_jax_hyb[s, s, 1:] / cl_camb_150[s, s, 1:], color=col, lw=1.8, label=f"Hybrid {lbl}")
-        ax.plot(ell, cl_jax_std[s, s, 1:] / cl_camb_150[s, s, 1:], "--", color=col, lw=1.1, alpha=0.8)
-        ax.plot(ell, cl_jax_lim[s, s, 1:] / cl_camb_150[s, s, 1:], ":", color=col, lw=1.2, alpha=0.75)
+        ax.plot(ell, cl_jax_hyb[s, s, 1:] / cl_camb_150[s, s, 1:], color=col, label=f"Hybrid {lbl}")
+        ax.plot(ell, cl_jax_std[s, s, 1:] / cl_camb_150[s, s, 1:], "--", color=col, alpha=0.8)
+        ax.plot(ell, cl_jax_lim[s, s, 1:] / cl_camb_150[s, s, 1:], ":", color=col, alpha=0.75)
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18, label=r"$\pm 1\%$")
     ax.axvline(400, color="0.4", ls="-.", lw=0.8, alpha=0.7)
     ax.set_ylim(0.88, 1.15)
     ax.set_ylabel(r"$C_\ell^{ii} / C_\ell^{ii,\mathrm{CAMB}}$")
     ax.set_title(r"Matter autos $C_\ell^{ii}$ (solid: hybrid, dash: pure-JAX, dot: Limber)")
-    ax.legend(fontsize=7.5, ncol=2, loc="upper right")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="upper right")
 
     # Panel (b): Adjacent cross spectra ratios (|i - j| = 1)
     ax = axes[0, 1]
@@ -412,30 +411,28 @@ def main():
         r_lim = cl_jax_lim[s, s + 1, 1:] / cl_camb_150[s, s + 1, 1:]
         # Mask near zero crossings where |C_ij| < 0.02 * sqrt(C_ii C_jj)
         valid = np.abs(cl_camb_150[s, s + 1, 1:]) > 0.02 * sc
-        ax.plot(ell[valid], r_hyb[valid], color=col, lw=1.8, label=f"Hybrid {lbl}")
-        ax.plot(ell[valid], r_std[valid], "--", color=col, lw=1.1, alpha=0.8)
-        ax.plot(ell[valid], r_lim[valid], ":", color=col, lw=1.2, alpha=0.75)
+        ax.plot(ell[valid], r_hyb[valid], color=col, label=f"Hybrid {lbl}")
+        ax.plot(ell[valid], r_std[valid], "--", color=col, alpha=0.8)
+        ax.plot(ell[valid], r_lim[valid], ":", color=col, alpha=0.75)
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18)
     ax.axvline(400, color="0.4", ls="-.", lw=0.8, alpha=0.7)
     ax.set_ylim(0.65, 1.35)
     ax.set_ylabel(r"$C_\ell^{i,i+1} / C_\ell^{i,i+1,\mathrm{CAMB}}$")
     ax.set_title(r"Adjacent cross $C_\ell^{i,i+1}$ (Limber fails worst at low $\ell$)")
-    ax.legend(fontsize=7.5, ncol=2, loc="lower right")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="lower right")
 
     # Panel (c): Next-to-adjacent cross spectra (|i - j| = 2), CS-normalized residual
     ax = axes[1, 0]
     ell_c = np.arange(1, 301)
     for s, col in zip(rep_shells, colors):
         sc = np.sqrt(cl_camb_150[s, s, 1:301] * cl_camb_150[s + 2, s + 2, 1:301])
-        ax.plot(ell_c, cl_camb_150[s, s + 2, 1:301] / sc, "-", color=col, lw=1.5, alpha=0.4, label=f"CAMB ({s},{s+2})")
+        ax.plot(ell_c, cl_camb_150[s, s + 2, 1:301] / sc, "-", color=col, alpha=0.4, label=f"CAMB ({s},{s+2})")
         ax.plot(
             ell_c,
             (cl_jax_hyb[s, s + 2, 1:301] - cl_camb_150[s, s + 2, 1:301]) / sc,
             "--",
             color=col,
-            lw=1.6,
             label=f"Resid ({s},{s+2})",
         )
     ax.axhline(0.0, color="k", lw=0.8)
@@ -447,15 +444,14 @@ def main():
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{i,i+2} / \sqrt{C_\ell^{ii} C_\ell^{jj}}$")
     ax.set_title(r"Next-to-adjacent $C_\ell^{i,i+2}$ (faint: CAMB signal, dash: Hybrid$-$CAMB; Limber$=0$)")
-    ax.legend(fontsize=7, ncol=2, loc="upper right")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="upper right")
 
     # Panel (d): Hybrid transferability at perturbed cosmology (Delta Om=+0.02, Delta s8=+0.03, Delta w0=+0.15)
     ax = axes[1, 1]
     for s, col in zip(rep_shells, colors):
         lbl = f"s={s} ($z={shells_150[s].zeff:.2f}$)"
-        ax.plot(ell, cl_jax_hyb_pert[s, s, 1:] / cl_camb_150_pert[s, s, 1:], color=col, lw=1.8, label=f"Hybrid {lbl}")
-        ax.plot(ell, cl_jax_std_pert[s, s, 1:] / cl_camb_150_pert[s, s, 1:], "--", color=col, lw=1.1, alpha=0.7)
+        ax.plot(ell, cl_jax_hyb_pert[s, s, 1:] / cl_camb_150_pert[s, s, 1:], color=col, label=f"Hybrid {lbl}")
+        ax.plot(ell, cl_jax_std_pert[s, s, 1:] / cl_camb_150_pert[s, s, 1:], "--", color=col, alpha=0.7)
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18)
     ax.axvline(400, color="0.4", ls="-.", lw=0.8, alpha=0.7)
@@ -465,12 +461,11 @@ def main():
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{ii}(\theta_{\rm pert}) / C_\ell^{ii,\mathrm{CAMB}}(\theta_{\rm pert})$")
     ax.set_title(r"Perturbed cosmo ($\Delta\Omega_m=+0.02, \Delta\sigma_8=+0.03, \Delta w_0=+0.15$, NO recalib.)")
-    ax.legend(fontsize=7.5, ncol=2, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(ncol=2, loc="lower left")
 
-    fig.suptitle(r"Thin-Shell Matter Angular Power Spectra vs CAMB `mead2020` ($\Delta\chi=150\,\mathrm{Mpc}$, 43 shells to $z=3$)", fontsize=13)
+    fig.suptitle(r"Thin-Shell Matter Angular Power Spectra vs CAMB `mead2020` ($\Delta\chi=150\,\mathrm{Mpc}$, 43 shells to $z=3$)")
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "shell_cl_ratios_dx150.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "shell_cl_ratios_dx150.png")
     plt.close(fig)
 
     # ------------------------------------------------------------------
@@ -633,26 +628,24 @@ def main():
             flush=True,
         )
 
-        ax.plot(ell_der[9:], scale_p * dln_camb_auto[9:], "k-", lw=2.0, label="CAMB mead2020 FD")
-        ax.plot(ell_der[9:], scale_p * dln_ctak_auto[9:], "C3-.", lw=1.5, alpha=0.85, label="CAMB takahashi FD")
-        ax.plot(ell_der[9:], scale_p * dln_hyb_auto[9:], "C0--", lw=1.7, label="JAX Hybrid AD (auto)")
-        ax.plot(ell_der[9:], scale_p * dln_std_auto[9:], "C1:", lw=1.4, label="JAX Standalone AD")
-        ax.plot(ell_der[29:], scale_p * dln_camb_adj[29:], color="0.55", lw=1.2, ls="-", alpha=0.7, label="CAMB mead FD (adj)")
-        ax.plot(ell_der[29:], scale_p * dln_hyb_adj[29:], "C2--", lw=1.1, alpha=0.85, label="JAX Hybrid AD (adj)")
+        ax.plot(ell_der[9:], scale_p * dln_camb_auto[9:], "k-", label="CAMB mead2020 FD")
+        ax.plot(ell_der[9:], scale_p * dln_ctak_auto[9:], "C3-.", alpha=0.85, label="CAMB takahashi FD")
+        ax.plot(ell_der[9:], scale_p * dln_hyb_auto[9:], "C0--", label="JAX Hybrid AD (auto)")
+        ax.plot(ell_der[9:], scale_p * dln_std_auto[9:], "C1:", label="JAX Standalone AD")
+        ax.plot(ell_der[29:], scale_p * dln_camb_adj[29:], color="0.55", ls="-", alpha=0.7, label="CAMB mead FD (adj)")
+        ax.plot(ell_der[29:], scale_p * dln_hyb_adj[29:], "C2--", alpha=0.85, label="JAX Hybrid AD (adj)")
         ax.set_xscale("log")
         ax.set_title(f"{plabel} (NRMSE vs mead: {100*nrmse_mead:.1f}%, vs tak: {100*nrmse_tak:.1f}%)")
-        ax.grid(alpha=0.25)
         if ax in axes[1]:
             ax.set_xlabel(r"Multipole $\ell$")
         if ax in axes[:, 0]:
             ax.set_ylabel(r"$|\theta_0|\,\partial \ln C_\ell / \partial \theta$")
-    axes_flat[0].legend(fontsize=7.2, loc="best")
+    axes_flat[0].legend(loc="best")
     fig.suptitle(
         rf"Log-Derivatives $|\theta_0|\,\partial \ln C_\ell / \partial \theta$ vs CAMB Finite Differences (shell $z_{{\rm eff}}={sh_der[s_a].zeff:.2f}$)",
-        fontsize=12.5,
     )
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "parameter_derivatives.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "parameter_derivatives.png")
     plt.close(fig)
     metrics["derivatives"] = deriv_metrics
 
@@ -796,9 +789,9 @@ def main():
 
     # Left: Exact Born-projected theory ratio C_ell^{kk} / C_ell^{kk, CAMB}
     ax = axes[0]
-    ax.plot(ell_s, cl_kk_hyb_th[2:] / cl_kk_camb_th[2:], "C0-", lw=2.0, label="Hybrid (CAMB-cal + JAX FFTLog/Limber)")
-    ax.plot(ell_s, cl_kk_std_th[2:] / cl_kk_camb_th[2:], "C1--", lw=1.8, label="Standalone pure-JAX (EH98 + Takahashi)")
-    ax.plot(ell_s, cl_kk_lim_th[2:] / cl_kk_camb_th[2:], "C2:", lw=2.0, label="Pure Limber (exact CAMB $P_{\\rm nl}$)")
+    ax.plot(ell_s, cl_kk_hyb_th[2:] / cl_kk_camb_th[2:], "C0-", label="Hybrid (CAMB-cal + JAX FFTLog/Limber)")
+    ax.plot(ell_s, cl_kk_std_th[2:] / cl_kk_camb_th[2:], "C1--", label="Standalone pure-JAX (EH98 + Takahashi)")
+    ax.plot(ell_s, cl_kk_lim_th[2:] / cl_kk_camb_th[2:], "C2:", label="Pure Limber (exact CAMB $P_{\\rm nl}$)")
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18, label=r"$\pm 1\%$")
     ax.set_xscale("log")
@@ -806,8 +799,7 @@ def main():
     ax.set_ylabel(r"$C_\ell^{\kappa\kappa} / C_\ell^{\kappa\kappa,\mathrm{CAMB}}$")
     ax.set_title(r"Projected Born convergence theory ($n(z)$ Smail, $z_{\rm med}\approx 0.8$)")
     ax.set_ylim(0.88, 1.12)
-    ax.legend(fontsize=8, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(loc="lower left")
 
     # Right: Paired real lognormal realization convergence spectrum ratios (cosmic variance cancelled!)
     ax = axes[1]
@@ -817,7 +809,7 @@ def main():
         ("limber", "C2", "^:", "Pure Limber (paired)"),
     ]:
         eb, rm, re = _paired_binned_ratio(ens_cl[name], ens_cl["camb"])
-        ax.errorbar(eb, rm, yerr=re, fmt=fmt, color=col, ms=4, lw=1.6, capsize=2.5, label=lbl)
+        ax.errorbar(eb, rm, yerr=re, fmt=fmt, color=col, ms=4, capsize=2.5, label=lbl)
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.18)
     ax.set_xscale("log")
@@ -825,12 +817,11 @@ def main():
     ax.set_ylabel(r"Realized $\hat{C}_\ell^{\kappa\kappa} / \hat{C}_\ell^{\kappa\kappa,\mathrm{CAMB}}$")
     ax.set_title(f"Paired lognormal realizations (nside={nside}, lmax={lmax_sim}, N={n_ens})")
     ax.set_ylim(0.88, 1.12)
-    ax.legend(fontsize=8, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(loc="lower left")
 
-    fig.suptitle(r"Impact of Shell-$C_\ell$ Residuals on Born Convergence Power Spectrum (32 shells, $\Delta\chi=200\,\mathrm{Mpc}$)", fontsize=12.5)
+    fig.suptitle(r"Impact of Shell-$C_\ell$ Residuals on Born Convergence Power Spectrum (32 shells, $\Delta\chi=200\,\mathrm{Mpc}$)")
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "convergence_realization_impact.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "convergence_realization_impact.png")
     plt.close(fig)
 
     m_k10 = np.arange(lmax_sim + 1) >= 10

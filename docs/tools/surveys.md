@@ -1,0 +1,55 @@
+# `surveys`: UNIONS tiles, exposures and PSF models
+
+## What it does
+
+`narcissus.surveys` reads a real survey's observing conditions into the [`contracts`](contracts.md) formats, so the injection and measurement tools never parse survey files themselves.
+It implements UNIONS: the $r$-band CFIS MegaCam data, organised in 0.5 deg tiles (10,000 × 10,000 pixel coadds), each built from a handful of single exposures of 40 CCDs.
+
+It has two parts.
+
+- **Tile geometry and parent populations** (`surveys.unions_tiles`): the tile's TAN WCS, sky bounds and contributing exposures (`TileGeometry`); a coverage check that picks a clean interior tile with all its exposures and PSF models present (`TileCoverage`); and the two populations [`sampling`](sampling.md) draws from, SKiLLS galaxies and TRILEGAL stars.
+- **Exposure conditions and PSF** (`surveys.unions_conditions`): for one tile, an [`ExposureTable`](contracts.md) row for every CCD that overlaps it, read from the raw MegaCam headers with the overscan trimmed (TPV WCS, zeropoint, per-amplifier gains, saturation at 32,600 ADU, sky level and 3σ-clipped noise variance measured from the pixels, image paths), and a `PsfExField` that evaluates the survey's PSFEx model of each CCD at any position. The result is a `UnionsTileConditions`, which satisfies the `SurveyConditions` protocol that [`pixel.inject`](pixel.md) consumes.
+
+The PSFEx models are the ones the UNIONS shape pipeline (ShapePipe) fitted per exposure and CCD. `PsfExField` shifts their polynomial origin by the 32-pixel overscan trim, resamples the basis to native pixels with a Lanczos-3 kernel, and returns unit-sum stamps that already include the pixel response (`includes_pixel=True`), so [`pixel`](pixel.md) draws with `method="no_pixel"`.
+
+## Use it
+
+```python
+from narcissus.surveys import load_tile_conditions
+from narcissus.surveys.unions_tiles import select_clean_interior_tile, load_tile_geometry
+
+cov = select_clean_interior_tile(preferred_tile="253.246")   # TileCoverage
+cond = load_tile_conditions(cov.tile_id)                     # UnionsTileConditions (a SurveyConditions)
+
+cond.exposures                       # ExposureTable, one row per (exp_id, ccd_id, band)
+hits = cond.query_exposures(ra, dec) # the CCDs covering these positions
+psf = cond.psf_true.eval(ra0, dec0, exp_id=e, ccd_id=c, band="cfis_megacam_r")   # PsfStamp, unit sum
+stamps = cond.psf_true.eval_at_pixels(x, y, exp_id=e, ccd_id=c)                    # at trimmed CCD pixels
+```
+
+`load_tile_conditions(..., compute_sky_stats=False)` fills the sky level and noise from header values without reading pixels, which is much faster.
+`ccd_filter="all"` keeps every CCD of every contributing exposure instead of only those overlapping the tile.
+
+## Checked against
+
+The real-tile numbers were measured on UNIONS tile 253.246 on the Nibi cluster and are reported by the implementing worker; the tests are in `tests/test_slice1_inject.py` and `tests/test_slice1_sampler.py` (the real-data ones skip where the data are not staged).
+
+| What | Reference | Agreement |
+|---|---|---|
+| `PsfExField` stamp on a real CCD | ShapePipe's `PSFExInterpolator.interpsfex` on the same PSFEx file | within $10^{-6}$ relative, $10^{-7}$ absolute per pixel |
+| Overscan trim of the PSFEx origin | the raw `POLZERO1` minus 32 | within $10^{-6}$ px |
+| Exposure conditions of tile 253.246 | the coadd's own history | 8 exposures, 58 overlapping CCDs, TPV keywords present, trim offset −32 px and saturation 32,600 ADU on every CCD |
+| `ExposureTable` Parquet round trip | the loaded table | same rows |
+| Tile TAN WCS | astropy `WCS` | within $10^{-12}$ deg |
+| Tile selection | the coadd weight map | tile 253.246 is interior, with 8 of 8 exposures and PSF models staged and 99.991% non-zero weight inside a 250 px buffer |
+
+The end-to-end check of these conditions is the injection they drive: injecting nothing into the 8 exposures returns them bit-identical, and injected bright sources come back with 0.0122 px centroid rms (see [`pixel`](pixel.md)).
+No figure yet.
+
+## Limits
+
+- UNIONS $r$ band only (`cfis_megacam_r`); other bands and other surveys need their own loader.
+- Default data paths (`DEFAULT_IMAGE_SIMS_ROOT`, `DEFAULT_MASK_ROOT`, the tile-id file) point at the Alliance clusters where the UNIONS image-simulation campaign `g2-253-246` is staged; pass `root=` elsewhere.
+- `psf_true` and `psf_model` are the same PSFEx field: injection draws with the PSF the survey measured, so it tests measurement given the PSF model, not PSF-model error.
+- No sky-level conditions (`SkyConditions`, such as depth or extinction maps) or CMB-lensing conditions are attached; `query_sky` raises.
+- Not differentiable: these are file readers.

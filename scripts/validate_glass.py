@@ -36,6 +36,7 @@ from narcissus import lensing, lognormal, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(exist_ok=True)
@@ -344,10 +345,9 @@ def run_deterministic(setup: dict, nside: int, lmax: int, nthreads: int) -> dict
         )
     fig.suptitle(
         f"Deterministic stage-by-stage map residuals (nside={nside}, lmax={lmax}, 5 shells)",
-        fontsize=13,
         y=0.99,
     )
-    fig.savefig(PLOTS_DIR / f"residual_maps_nside{nside}.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / f"residual_maps_nside{nside}.png")
     plt.close(fig)
 
     return metrics, gls_glass, gls_fwd
@@ -515,26 +515,26 @@ def run_statistical(
     ax = axes[0, 0]
     for s_idx, col in [(0, "C0"), (2, "C1"), (4, "C2")]:
         ells, r_fg, e_fg = _binned_ratio(st_fwd["auto"][:, s_idx], st_glass["auto"][:, s_idx], True)
-        ax.errorbar(ells * (1 + 0.015 * (s_idx - 2)), r_fg, yerr=e_fg, fmt="o-", ms=3.5, lw=1.2, color=col, label=f"Shell {s_idx} (fwd/GLASS)")
+        ax.errorbar(ells * (1 + 0.015 * (s_idx - 2)), r_fg, yerr=e_fg, fmt="o-", ms=3.5, color=col, label=f"Shell {s_idx} (fwd/GLASS)")
         _, r_ft, _ = _binned_ratio(st_fwd["auto"][:, s_idx], cls_mat[s_idx, s_idx], False)
-        ax.plot(ells, r_ft, "--", lw=1.0, alpha=0.65, color=col)
+        ax.plot(ells, r_ft, "--", alpha=0.65, color=col)
     ax.axhline(1.0, color="k", lw=0.8, ls=":")
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.15)
     ax.set_ylabel(r"$C_\ell$ ratio")
     ax.set_title(r"Matter auto $C_\ell^{ii}$ (solid: fwd/GLASS, dashed: fwd/theory)")
     ax.set_ylim(0.94, 1.06)
-    ax.legend(fontsize=8, ncol=1)
+    ax.legend(ncol=1)
 
     # Panel 2: Adjacent matter cross-spectra
     ax = axes[0, 1]
     for s_idx, col in [(0, "C0"), (1, "C1"), (2, "C2"), (3, "C3")]:
         ells, r_fg, e_fg = _binned_ratio(st_fwd["cross"][:, s_idx], st_glass["cross"][:, s_idx], True)
-        ax.errorbar(ells * (1 + 0.012 * (s_idx - 1.5)), r_fg, yerr=e_fg, fmt="o-", ms=3.5, lw=1.2, color=col, label=f"Cross ({s_idx},{s_idx+1})")
+        ax.errorbar(ells * (1 + 0.012 * (s_idx - 1.5)), r_fg, yerr=e_fg, fmt="o-", ms=3.5, color=col, label=f"Cross ({s_idx},{s_idx+1})")
     ax.axhline(1.0, color="k", lw=0.8, ls=":")
     ax.axhspan(0.98, 1.02, color="gray", alpha=0.15)
     ax.set_title(r"Adjacent shell cross $C_\ell^{i,i+1}$ (fwd / GLASS)")
     ax.set_ylim(0.90, 1.10)
-    ax.legend(fontsize=8, ncol=2)
+    ax.legend(ncol=2)
 
     # Panel 3: Born convergence kappa-kappa
     ax = axes[1, 0]
@@ -575,10 +575,9 @@ def run_statistical(
 
     fig.suptitle(
         f"Ensemble power spectrum ratios (nside={nside}, lmax={lmax}, N={n_ens} realizations per code)",
-        fontsize=13,
     )
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / f"cl_ratios_nside{nside}.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / f"cl_ratios_nside{nside}.png")
     plt.close(fig)
 
     # Summarize chi^2 / z-scores of fwd vs GLASS across bins and skewness
@@ -648,7 +647,7 @@ def plot_skewness(stat_256: dict, stat_1024: dict):
         fs = [s["fwd_sem"] for s in st["skew_shells"]]
         gm = [s["glass_mean"] for s in st["skew_shells"]]
         gs = [s["glass_sem"] for s in st["skew_shells"]]
-        ax.plot(zs, an, "k--", lw=1.3, label=r"Analytic $(e^{\sigma_g^2}+2)\sqrt{e^{\sigma_g^2}-1}$")
+        ax.plot(zs, an, "k--", label=r"Analytic $(e^{\sigma_g^2}+2)\sqrt{e^{\sigma_g^2}-1}$")
         ax.errorbar(np.array(zs) - 0.015, fm, yerr=fs, fmt="o", color="C0", ms=5, capsize=3, label="narcissus")
         ax.errorbar(np.array(zs) + 0.015, gm, yerr=gs, fmt="s", color="C1", ms=5, capsize=3, label="GLASS")
         # Inset text for Born kappa skewness
@@ -663,17 +662,15 @@ def plot_skewness(stat_256: dict, stat_1024: dict):
                 f"  $\\Delta / \\sigma$ = {sk['z_diff']:+.2f}"
             ),
             transform=ax.transAxes,
-            fontsize=8.5,
             bbox=dict(boxstyle="round", fc="white", ec="0.75", alpha=0.9),
         )
         ax.set_xlabel(r"Shell effective redshift $z_{\rm eff}$")
         ax.set_ylabel(r"One-point skewness $\mu_3 / \sigma^3$")
         ax.set_title(f"nside={st['nside']}, lmax={st['lmax']} (N={st['n_ens']})")
-        ax.legend(fontsize=8.5, loc="upper right")
-        ax.grid(alpha=0.25)
-    fig.suptitle("One-point skewness of lognormal matter shells and Born convergence", fontsize=12.5)
+        ax.legend(loc="upper right")
+    fig.suptitle("One-point skewness of lognormal matter shells and Born convergence")
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "skewness_comparison.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "skewness_comparison.png")
     plt.close(fig)
 
 
@@ -798,8 +795,8 @@ def run_gradients_demo(setup_256: dict, nthreads: int) -> dict:
     ax = axes[0]
     for i in range(n_shells - 1):
         label = f"Shell {i} ($z_{{\\rm eff}}={setup_256['z_eff'][i]:.2f}$)"
-        ax.semilogy(ell_arr[2:], np.maximum(g_cls[i][2:], 1e-20), lw=1.2, label=label)
-    ax.axvspan(band_lo, band_hi, color="gold", alpha=0.22, label=f"Target band $\\ell \\in [{band_lo},{band_hi}]$")
+        ax.semilogy(ell_arr[2:], np.maximum(g_cls[i][2:], 1e-20), label=label)
+    ax.axvspan(band_lo, band_hi, color="C3", alpha=0.22, label=f"Target band $\\ell \\in [{band_lo},{band_hi}]$")
     ax.set_xlabel(r"Latent multipole $\ell$")
     ax.set_ylabel(r"Power spectrum of $\nabla_z \ln P_E^{\rm masked}$")
     ax.set_title(
@@ -808,7 +805,6 @@ def run_gradients_demo(setup_256: dict, nthreads: int) -> dict:
     ymax = max(float(np.max(gc[2:])) for gc in g_cls[:-1])
     ax.set_ylim(ymax * 1e-7, ymax * 3.0)
     ax.legend(fontsize=8)
-    ax.grid(alpha=0.25)
 
     ax = axes[1]
     labels = [f"dir {d['dir']}" for d in dir_checks] + [
@@ -823,7 +819,7 @@ def run_gradients_demo(setup_256: dict, nthreads: int) -> dict:
     ax.bar(x_pos, rel_errs, color=["C0"] * 5 + ["C2"] * 3 + ["C3"])
     ax.set_yscale("log")
     ax.set_xticks(x_pos)
-    ax.set_xticklabels(labels, rotation=30, ha="right", fontsize=8.5)
+    ax.set_xticklabels(labels, rotation=30, ha="right")
     ax.set_ylabel("Relative error |autodiff - FD| / |FD|")
     ax.set_title("Reverse-mode autodiff vs central finite differences")
     ax.axhline(1e-6, color="k", ls="--", lw=0.8, label="$10^{-6}$")
@@ -831,10 +827,9 @@ def run_gradients_demo(setup_256: dict, nthreads: int) -> dict:
 
     fig.suptitle(
         f"End-to-end gradient through lognormal solve + Born lensing + mask + spin-2 SHT ({t_vg:.2f} s/eval)",
-        fontsize=12,
     )
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "gradient_diagnostic.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "gradient_diagnostic.png")
     plt.close(fig)
 
     return {

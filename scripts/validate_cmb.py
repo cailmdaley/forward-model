@@ -40,6 +40,7 @@ from narcissus import born_lensing, cmb, lensing, lognormal, observe_cmb, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -381,8 +382,7 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
     ax.set_ylabel(r"Tail power fraction $C_\ell^{\rm tail} / C_\ell^{\kappa\kappa,\rm full}$ [%]")
     ax.set_title(r"Fraction of $\kappa_{\rm CMB}$ power from $z > z_{\max}$ (CAMB, $z_* = 1090$)")
     ax.set_ylim(0, 82)
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=8.5, ncol=2, loc="upper right")
+    ax.legend(ncol=2, loc="upper right")
 
     ax = axes[1]
     m_p = ells >= 10
@@ -394,12 +394,12 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
     r_hard_cb = (cl_shells_full_cb[m_p] + cl_tail_hard_split[m_p]) / cl_camb_full[m_p]
     r_matched = (cl_shells_nc3[m_p] + cl_tail_matched_nc3[m_p]) / cl_camb_full[m_p]
 
-    ax.plot(ep, r_hard_nc3, lw=2.0, color="C3", label=r"$\Omega_m$ shells ($n_{\rm corr}=3$) + hard split $z_{\max}$ (dr1_cmbx)")
-    ax.plot(ep, r_hard_all, lw=1.4, ls="--", color="C1", label=r"$\Omega_m$ shells (all pairs) + hard split $z_{\max}$")
-    ax.plot(ep, r_resid_all, lw=1.7, color="C2", label=r"$\Omega_m$ shells + residual-kernel tail ($z > z_N$)")
-    ax.plot(ep, r_resid_cb, lw=2.0, color="C4", label=r"$\Omega_{cb}$ shells + residual-kernel tail (no $\nu$ mismatch)")
-    ax.plot(ep, r_hard_cb, lw=1.5, ls="-.", color="C5", label=r"$\Omega_{cb}$ shells + hard split $z_{\max}$ (exposes half-shell gap)")
-    ax.plot(ep, r_matched, lw=2.0, ls=":", color="C0", label=r"$\Omega_m$ shells ($n_{\rm corr}=3$) + `tail_power_spectrum`")
+    ax.plot(ep, r_hard_nc3, color="C3", label=r"$\Omega_m$ shells ($n_{\rm corr}=3$) + hard split $z_{\max}$ (dr1_cmbx)")
+    ax.plot(ep, r_hard_all, ls="--", color="C1", label=r"$\Omega_m$ shells (all pairs) + hard split $z_{\max}$")
+    ax.plot(ep, r_resid_all, color="C2", label=r"$\Omega_m$ shells + residual-kernel tail ($z > z_N$)")
+    ax.plot(ep, r_resid_cb, color="C4", label=r"$\Omega_{cb}$ shells + residual-kernel tail (no $\nu$ mismatch)")
+    ax.plot(ep, r_hard_cb, ls="-.", color="C5", label=r"$\Omega_{cb}$ shells + hard split $z_{\max}$ (exposes half-shell gap)")
+    ax.plot(ep, r_matched, ls=":", color="C0", label=r"$\Omega_m$ shells ($n_{\rm corr}=3$) + `tail_power_spectrum`")
     ax.axhline(1.0, color="k", lw=0.8)
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.15)
     ax.set_xscale("log")
@@ -407,11 +407,10 @@ def run_tail_fraction_and_dr1_audit(setup: dict) -> dict:
     ax.set_ylabel(r"$C_\ell^{\kappa\kappa,\rm model} / C_\ell^{\kappa\kappa,\rm CAMB}$")
     ax.set_title(f"56-shell ($\\Delta\\chi=150$ Mpc, $z_{{\\max}}={z_boundary_outer:.2f}$) closure audit")
     ax.set_ylim(0.97, 1.03)
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=7.6, loc="lower right")
+    ax.legend(loc="lower right")
 
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "tail_fraction_vs_zmax.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "tail_fraction_vs_zmax.png")
     plt.close(fig)
 
     def _at_ells(arr):
@@ -668,16 +667,15 @@ def run_ensemble_validation(
     e_b, r_s, er_s = _binned_ratio(store["kk_shells"], cl_kk_born_shells, edges)
     _, r_f_camb, er_f_camb = _binned_ratio(store["kk_full"], cl_kk_full, edges)
     e_o, r_o, er_o = _binned_ratio(store["kk_obs"], cl_kk_obs_theory, edges_obs)
-    ax.errorbar(e_b * 0.97, r_s, yerr=er_s, fmt="s-", ms=3.8, lw=1.2, color="C2", label="Shells only / Born trunc. theory")
-    ax.errorbar(e_b, r_f_camb, yerr=er_f_camb, fmt="o-", ms=4.2, lw=1.4, color="C0", label="Shells + tail / CAMB full theory")
-    ax.errorbar(e_o * 1.03, r_o, yerr=er_o, fmt="^-", ms=4.0, lw=1.3, color="C1", label=r"Observed $\hat\kappa$ / $F_\ell^2(R_\ell^2 C_\ell + N_\ell)$")
+    ax.errorbar(e_b * 0.97, r_s, yerr=er_s, fmt="s-", ms=3.8, color="C2", label="Shells only / Born trunc. theory")
+    ax.errorbar(e_b, r_f_camb, yerr=er_f_camb, fmt="o-", ms=4.2, color="C0", label="Shells + tail / CAMB full theory")
+    ax.errorbar(e_o * 1.03, r_o, yerr=er_o, fmt="^-", ms=4.0, color="C1", label=r"Observed $\hat\kappa$ / $F_\ell^2(R_\ell^2 C_\ell + N_\ell)$")
     ax.axhline(1.0, color="k", lw=0.8, ls=":")
     ax.axhspan(0.99, 1.01, color="gray", alpha=0.15)
     ax.set_xscale("log")
     ax.set_ylabel(r"$C_\ell^{\rm mock} / C_\ell^{\rm theory}$")
     ax.set_title(r"$\kappa_{\rm CMB} \times \kappa_{\rm CMB}$ auto-spectrum")
     ax.set_ylim(0.94, 1.06)
-    ax.grid(alpha=0.25)
     ax.legend(fontsize=8.0)
 
     # (b) kappa_CMB x shell-delta
@@ -688,16 +686,15 @@ def run_ensemble_validation(
         )
         _, r_born, _ = _binned_ratio(store["kd"][:, idx_p], cl_kd_born[idx_p], edges)
         lbl = f"Shell {s_i} ($z={setup['z_eff'][s_i]:.2f}$)"
-        ax.errorbar(eb * (1 + 0.018 * (idx_p - 1.5)), r_camb, yerr=er_camb, fmt="o-", ms=3.6, lw=1.2, color=col, label=lbl)
-        ax.plot(eb, r_born, "--", lw=1.0, alpha=0.65, color=col)
+        ax.errorbar(eb * (1 + 0.018 * (idx_p - 1.5)), r_camb, yerr=er_camb, fmt="o-", ms=3.6, color=col, label=lbl)
+        ax.plot(eb, r_born, "--", alpha=0.65, color=col)
     ax.axhline(1.0, color="k", lw=0.8, ls=":")
     ax.axhspan(0.98, 1.02, color="gray", alpha=0.15)
     ax.set_xscale("log")
     ax.set_ylabel(r"$C_\ell^{\rm mock} / C_\ell^{\rm theory}$")
     ax.set_title(r"$\kappa_{\rm CMB} \times \delta_i$ (solid: vs CAMB, dashed: vs Born)")
     ax.set_ylim(0.90, 1.10)
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=8.0, ncol=2)
+    ax.legend(ncol=2)
 
     # (c) kappa_CMB x source-kappa (3 Euclid-like bins)
     ax = axes[1, 0]
@@ -707,8 +704,8 @@ def run_ensemble_validation(
         )
         _, r_born, _ = _binned_ratio(store["ks"][:, b], cl_ks_born[b], edges)
         lbl = setup["src_bins"][b][0]
-        ax.errorbar(eb * (1 + 0.018 * (b - 1)), r_camb, yerr=er_camb, fmt="o-", ms=4.0, lw=1.3, color=col, label=lbl)
-        ax.plot(eb, r_born, "--", lw=1.1, alpha=0.7, color=col)
+        ax.errorbar(eb * (1 + 0.018 * (b - 1)), r_camb, yerr=er_camb, fmt="o-", ms=4.0, color=col, label=lbl)
+        ax.plot(eb, r_born, "--", alpha=0.7, color=col)
     ax.axhline(1.0, color="k", lw=0.8, ls=":")
     ax.axhspan(0.98, 1.02, color="gray", alpha=0.15)
     ax.set_xscale("log")
@@ -716,32 +713,29 @@ def run_ensemble_validation(
     ax.set_ylabel(r"$C_\ell^{\rm mock} / C_\ell^{\rm theory}$")
     ax.set_title(r"$\kappa_{\rm CMB} \times \kappa_{\rm src}$ (solid: vs CAMB, dashed: vs Born)")
     ax.set_ylim(0.92, 1.08)
-    ax.grid(alpha=0.25)
     ax.legend(fontsize=8.2)
 
     # (d) Zero cross-correlation null check for the z > z_max Gaussian tail
     ax = axes[1, 1]
     eb, r_st, er_st = _binned_corr_null(store["shells_x_tail"], cl_kk_born_shells, cl_tail_use, edges)
-    ax.errorbar(eb * 0.97, r_st, yerr=er_st, fmt="o-", ms=3.8, lw=1.2, color="C0", label=r"$\kappa_{\rm tail} \times \kappa_{\rm shells}$")
+    ax.errorbar(eb * 0.97, r_st, yerr=er_st, fmt="o-", ms=3.8, color="C0", label=r"$\kappa_{\rm tail} \times \kappa_{\rm shells}$")
     eb, r_td1, er_td1 = _binned_corr_null(store["td"][:, 1], cl_tail_use, cls_banded[probe_shells[1], probe_shells[1]], edges)
-    ax.errorbar(eb, r_td1, yerr=er_td1, fmt="s-", ms=3.5, lw=1.1, color="C1", label=rf"$\kappa_{{\rm tail}} \times \delta(z={setup['z_eff'][probe_shells[1]]:.2f})$")
+    ax.errorbar(eb, r_td1, yerr=er_td1, fmt="s-", ms=3.5, color="C1", label=rf"$\kappa_{{\rm tail}} \times \delta(z={setup['z_eff'][probe_shells[1]]:.2f})$")
     eb, r_ts1, er_ts1 = _binned_corr_null(store["ts"][:, 1], cl_tail_use, setup["cl_src_auto_camb"][1, : lmax + 1], edges)
-    ax.errorbar(eb * 1.03, r_ts1, yerr=er_ts1, fmt="^-", ms=3.8, lw=1.1, color="C2", label=r"$\kappa_{\rm tail} \times \kappa_{\rm src}$ (Bin 1)")
+    ax.errorbar(eb * 1.03, r_ts1, yerr=er_ts1, fmt="^-", ms=3.8, color="C2", label=r"$\kappa_{\rm tail} \times \kappa_{\rm src}$ (Bin 1)")
     ax.axhline(0.0, color="k", lw=0.9, ls=":")
     ax.set_xscale("log")
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"Cross-correlation $r_\ell = C_\ell^{AB} / \sqrt{C_\ell^{AA} C_\ell^{BB}}$")
     ax.set_title(r"Tail independence null check ($z > z_{\max}$ tail $\times$ shells/sources)")
     ax.set_ylim(-0.04, 0.04)
-    ax.grid(alpha=0.25)
     ax.legend(fontsize=8.2)
 
     fig.suptitle(
         f"56-shell ($z_{{\\max}}=6$) CMB lensing ensemble validation: nside={nside}, lmax={lmax}, N={n_ens}",
-        fontsize=13,
     )
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / f"ensemble_cmb_spectra_nside{nside}.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / f"ensemble_cmb_spectra_nside{nside}.png")
     plt.close(fig)
 
     # Quantitative summary stats for ell >= 100 (and ell >= 50)
@@ -990,19 +984,18 @@ def run_gradient_validation(nthreads: int) -> dict:
     for i in [0, 2, 4]:
         ga = sht.real_to_complex_alm(g_zm[i] / val_abs, lmax)
         gcl = np.asarray(sht.alm2cl(ga, lmax=lmax))
-        ax.semilogy(ell[2:], np.maximum(gcl[2:], 1e-30), lw=1.3, label=f"Matter shell {i} ($z={z_eff[i]:.2f}$)")
+        ax.semilogy(ell[2:], np.maximum(gcl[2:], 1e-30), label=f"Matter shell {i} ($z={z_eff[i]:.2f}$)")
     for lbl, g_vec, col, ls in [
         (r"CMB tail ($z > z_{\max}$)", g_zt, "C4", "--"),
         (r"CMB recon noise ($N_\ell$)", g_zn, "C5", ":"),
     ]:
         ga = sht.real_to_complex_alm(g_vec / val_abs, lmax)
         gcl = np.asarray(sht.alm2cl(ga, lmax=lmax))
-        ax.semilogy(ell[2:], np.maximum(gcl[2:], 1e-30), lw=1.6, ls=ls, color=col, label=lbl)
+        ax.semilogy(ell[2:], np.maximum(gcl[2:], 1e-30), ls=ls, color=col, label=lbl)
     ax.axvspan(band_lo, band_hi, color="gray", alpha=0.15, label=f"Band [{band_lo}, {band_hi}]")
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell(\partial \ln |P_{\kappa g}| / \partial z)$")
     ax.set_title(r"Gradient harmonic power of masked $\hat\kappa_{\rm CMB} \times \delta_g$ bandpower")
-    ax.grid(alpha=0.25)
     ax.legend(fontsize=8.2)
 
     ax = axes[1]
@@ -1028,7 +1021,7 @@ def run_gradient_validation(nthreads: int) -> dict:
     ax.bar(xpos, errs, color=["C0", "C0", "C1", "C1", "C2", "C4", "C5"], alpha=0.85)
     ax.set_yscale("log")
     ax.set_xticks(xpos)
-    ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8.5)
+    ax.set_xticklabels(labels, rotation=25, ha="right")
     ax.set_ylabel("Max relative error |AD - FD| / |FD|")
     ax.set_title(f"Autodiff vs central FD (nside={nside}, lmax={lmax}, {t_vg:.2f}s/eval)")
     ax.set_ylim(1e-13, 1e-4)
@@ -1036,7 +1029,7 @@ def run_gradient_validation(nthreads: int) -> dict:
     ax.grid(axis="y", alpha=0.25)
 
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "cmb_x_gal_gradients.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "cmb_x_gal_gradients.png")
     plt.close(fig)
 
     return {

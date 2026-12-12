@@ -16,20 +16,57 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior |
 | [`catalog`](docs/tools/catalog.md) | Shear evaluated at real galaxy positions, no pixel window | yes | healpy, `sp_validation` |
-| [`pixel`](docs/tools/pixel.md) | Galaxy and star images under a PSF | with the JAX backend | GalSim |
+| [`sampling`](docs/tools/sampling.md) | Paired truth catalogues to inject into a UNIONS tile | no | astropy, GalSim |
+| [`pixel`](docs/tools/pixel.md) | Galaxy and star images, injected into real exposures and coadded | with the JAX renderer | GalSim, real UNIONS exposures |
+| [`measure`](docs/tools/measure.md) | SExtractor and ShapePipe on the images, matched back to the truth | no | repeat runs on a real UNIONS tile |
+| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions and PSF models | no | ShapePipe's PSFEx interpolation |
 | [`sht`](docs/tools/sht.md) | The spherical harmonic transforms underneath, with exact adjoints | yes | healpy |
 | [`contracts`](docs/tools/contracts.md) | The table formats tools exchange: truth, survey conditions, measurements | n/a | round-trip tests |
 
-Source injection into real exposures, the measurement adapters and the transfer-function emulator are being built; [the design](docs/design.md) says where they fit.
+The transfer-function emulator, which maps truth to measured catalogues without pixels, is designed but not built; [the design](docs/design.md) says where it fits.
+
+## Quickstart
+
+From a cosmology to shear at galaxy positions, at `nside = 128` ([`examples/quickstart.py`](examples/quickstart.py), 35.5 s on 4 CPU cores). `key` and `key2` are JAX random keys; `ra` and `dec` are galaxy positions in degrees.
+
+```python
+import jax, jax.numpy as jnp
+from narcissus import catalog, lensing, lognormal, sht, theory
+jax.config.update("jax_enable_x64", True)
+
+cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
+shells = theory.linear_windows(theory.distance_grid(cosmo, 0.0, 2.0, num=12))
+cls = theory.shell_cls(cosmo, shells, lmax=255)                  # shell spectra, (S, S, lmax + 1)
+
+latents = jax.random.normal(key, (len(shells), 2 * sht.nalm(255) - 256))
+deltas = lognormal.lognormal_shells(cls, latents, 128, lmax=255, ncorr=3)   # matter shells
+
+z_eff = jnp.array([s.zeff for s in shells])
+w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
+chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+nz = jnp.exp(-0.5 * ((z_eff - 0.8) / 0.3) ** 2)                 # one source bin
+kappa = lensing.born_lensing(deltas, z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff),
+                             cosmo.omega_m, nz_weights=nz, return_shells=False).kappa_sources
+
+kappa_alm = lensing.kappa_to_alm(kappa, lmax=255)
+shear_alm = lensing.kappa_alm_to_shear_alm(kappa_alm, lmax=255)
+gals = catalog.paint_sources(ra, dec, jnp.zeros(len(ra)), kappa_alm=kappa_alm,
+                             shear_alm=shear_alm, key=key2)    # gals.g1_true, gals.g2_true, gals.kappa_true
+```
+
+It prints a convergence rms of 0.00381 and, at 5,000 random positions, shear rms of 0.00270 and 0.00264 in the two components: $1/\sqrt{2}$ of the convergence rms, as it should be for a pure E-mode field.
 
 ## Install
 
 ```bash
 pip install -e .                 # lightcone, lensing, conditioning, painting, contracts
 pip install -e ".[theory]"       # power spectra from cloelib
-pip install -e ".[pixel]"        # image rendering with GalSim
+pip install -e ".[pixel]"        # rendering, injection and coaddition with GalSim
+pip install -e ".[measure]"      # the SExtractor and ShapePipe adapters
 pip install -e ".[dev]"          # the reference codes (GLASS, CAMB, healpy) and pytest
 ```
+
+On clusters with offline compute nodes, and for running tests and scripts through Slurm, see [development](docs/development.md).
 
 ## Where to read next
 

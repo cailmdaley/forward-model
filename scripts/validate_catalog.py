@@ -33,6 +33,7 @@ from narcissus import catalog, lensing, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 SP_PAINTED_PATH = Path(
@@ -392,24 +393,21 @@ def validate_3_adjoint_and_gradients(nthreads: int = 4) -> dict:
 
     # Plot gradient FD scan
     fig, ax = plt.subplots(figsize=(6.5, 4.2))
-    ax.loglog(eps_grid, fd_rel_errs, "o-", lw=2, label="max |grad - FD| / |grad| (8 random dirs)")
+    ax.loglog(eps_grid, fd_rel_errs, "o-", label="max |grad - FD| / |grad| (8 random dirs)")
     ax.axhline(
         out["fd_scan"]["max_jvp_vs_vjp_rel"],
         color="C2",
         ls="--",
-        lw=1.5,
         label=f"max |JVP - VJP| / |VJP| = {out['fd_scan']['max_jvp_vs_vjp_rel']:.1e}",
     )
     ax.set_xlabel(r"Central finite-difference step $\varepsilon_{\mathrm{FD}}$")
     ax.set_ylabel("Max relative error")
     ax.set_title(
         f"Autodiff vs FD: 2-bin Seitz-Schneider loss ($\\ell_{{\\max}}={lmax_g}$, $N={n_g}$)",
-        fontsize=10.5,
     )
-    ax.grid(True, which="both", alpha=0.3)
     ax.legend(frameon=False)
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "paint_grad_check.png", dpi=160)
+    fig.savefig(PLOTS_DIR / "paint_grad_check.png")
     plt.close(fig)
 
     return out
@@ -549,34 +547,32 @@ def validate_4_pseudo_cl_no_pixel_window(nthreads: int = 4) -> dict:
         2, 1, figsize=(7.5, 6.8), sharex=True, gridspec_kw={"height_ratios": [1.3, 1.0]}
     )
     fac = ell_mid * (ell_mid + 1.0) / (2.0 * np.pi)
-    ax1.loglog(ell[10:], ell[10:] * (ell[10:] + 1) / (2 * np.pi) * cl_ee_th[10:], "k--", lw=1.3, label="CAMB theory $C_\\ell^{EE}$")
-    ax1.loglog(ell_mid, fac * b_real, "k-", lw=1.8, alpha=0.8, label="Input alm realization $C_\\ell^{EE}$")
+    ax1.loglog(ell[10:], ell[10:] * (ell[10:] + 1) / (2 * np.pi) * cl_ee_th[10:], "k--", label="CAMB theory $C_\\ell^{EE}$")
+    ax1.loglog(ell_mid, fac * b_real, "k-", alpha=0.8, label="Input alm realization $C_\\ell^{EE}$")
     ax1.loglog(ell_mid, fac * b_off_true, "o", ms=5, color="C0", label="Off-grid paint_sources ($g_{\\mathrm{true}}$, 4M pts)")
     ax1.loglog(ell_mid, fac * b_off_red, "s", ms=4.5, mfc="none", color="C2", label="Off-grid paint_sources (reduced + S-S, $\\sigma_e=0.02$)")
-    ax1.loglog(ell_mid, fac * b_ngp_1024, "^-", ms=5, lw=1.2, color="C3", label="Nearest-pixel lookup (nside=1024)")
-    ax1.loglog(ell_mid, fac * b_ngp_2048, "v-", ms=5, lw=1.2, color="C1", label="Nearest-pixel lookup (nside=2048)")
+    ax1.loglog(ell_mid, fac * b_ngp_1024, "^-", ms=5, color="C3", label="Nearest-pixel lookup (nside=1024)")
+    ax1.loglog(ell_mid, fac * b_ngp_2048, "v-", ms=5, color="C1", label="Nearest-pixel lookup (nside=2048)")
     ax1.set_ylabel(r"$\ell(\ell+1) C_\ell^{EE} / 2\pi$")
     ax1.set_title(f"Catalog pseudo-$C_\\ell$ ({n_pts // 1_000_000}M galaxies, $\\ell_{{\\max}}={lmax}$): off-grid vs nearest-pixel")
-    ax1.grid(True, which="both", alpha=0.3)
-    ax1.legend(frameon=False, fontsize=8.5, loc="lower left")
+    ax1.legend(frameon=False, loc="lower left")
 
-    ax2.axhline(1.0, color="k", lw=1.0, ls="--")
-    ax2.plot(ell_mid, b_off_true / b_real, "o-", ms=5, lw=1.5, color="C0", label="Off-grid paint_sources ($g_{\\mathrm{true}}$)")
-    ax2.plot(ell_mid, b_off_red / b_real, "s--", ms=4.5, mfc="none", lw=1.2, color="C2", label="Off-grid paint_sources (reduced + S-S)")
-    ax2.plot(ell_mid, b_ngp_1024 / b_real, "^-", ms=5, lw=1.5, color="C3", label="NGP nside=1024")
-    ax2.plot(ell[10:], ngp_results[1024]["pw0_sq"][10:], ":", lw=1.4, color="C3", label=r"HEALPix $w_0(\ell)^2$ (nside=1024)")
-    ax2.plot(ell_mid, b_ngp_2048 / b_real, "v-", ms=5, lw=1.5, color="C1", label="NGP nside=2048")
-    ax2.plot(ell[10:], ngp_results[2048]["pw0_sq"][10:], ":", lw=1.4, color="C1", label=r"HEALPix $w_0(\ell)^2$ (nside=2048)")
+    ax2.axhline(1.0, color="k", ls="--")
+    ax2.plot(ell_mid, b_off_true / b_real, "o-", ms=5, color="C0", label="Off-grid paint_sources ($g_{\\mathrm{true}}$)")
+    ax2.plot(ell_mid, b_off_red / b_real, "s--", ms=4.5, mfc="none", color="C2", label="Off-grid paint_sources (reduced + S-S)")
+    ax2.plot(ell_mid, b_ngp_1024 / b_real, "^-", ms=5, color="C3", label="NGP nside=1024")
+    ax2.plot(ell[10:], ngp_results[1024]["pw0_sq"][10:], ":", color="C3", label=r"HEALPix $w_0(\ell)^2$ (nside=1024)")
+    ax2.plot(ell_mid, b_ngp_2048 / b_real, "v-", ms=5, color="C1", label="NGP nside=2048")
+    ax2.plot(ell[10:], ngp_results[2048]["pw0_sq"][10:], ":", color="C1", label=r"HEALPix $w_0(\ell)^2$ (nside=2048)")
     ax2.set_xscale("log")
     ax2.set_xlim(10, lmax)
     ax2.set_ylim(0.55, 1.08)
     ax2.set_xlabel(r"Multipole $\ell$")
     ax2.set_ylabel(r"$\hat{C}_\ell^{EE} / C_\ell^{EE,\mathrm{real}}$")
-    ax2.grid(True, which="both", alpha=0.3)
-    ax2.legend(frameon=False, fontsize=8, ncol=2, loc="lower left")
+    ax2.legend(frameon=False, ncol=2, loc="lower left")
 
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "paint_pseudo_cl_pixel_window.png", dpi=160)
+    fig.savefig(PLOTS_DIR / "paint_pseudo_cl_pixel_window.png")
     plt.close(fig)
 
     elapsed = time.perf_counter() - t0

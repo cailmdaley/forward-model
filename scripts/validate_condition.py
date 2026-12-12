@@ -54,6 +54,7 @@ from narcissus import condition, lensing, lognormal, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 DOCS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 DOCS_DIR.mkdir(exist_ok=True)
@@ -324,29 +325,27 @@ def run_hr_validation(setup: dict) -> dict:
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
     ells = np.arange(2, lmax + 1)
     ax = axes[0]
-    ax.plot(ells, var_k_ana[2:] / var_k_prior[2:], "k-", lw=2.0, label=r"Analytic $C_{\rm cond}^{\kappa\kappa}/C_{\rm prior}^{\kappa\kappa}$")
+    ax.plot(ells, var_k_ana[2:] / var_k_prior[2:], "k-", label=r"Analytic $C_{\rm cond}^{\kappa\kappa}/C_{\rm prior}^{\kappa\kappa}$")
     ax.plot(ells, var_k_emp[2:] / var_k_prior[2:], "C0.", ms=3.5, alpha=0.8, label=f"Empirical HR ($N={n_ens}$)")
-    ax.axvline(lmax_cond, color="C3", ls="--", lw=1.2, label=rf"$\ell_{{\rm cond}}={lmax_cond}$")
+    ax.axvline(lmax_cond, color="C3", ls="--", label=rf"$\ell_{{\rm cond}}={lmax_cond}$")
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"Conditional / prior variance")
     ax.set_title(r"Projected $\kappa$ conditional variance")
     ax.legend(fontsize=8.5)
-    ax.grid(alpha=0.25)
 
     ax = axes[1]
     ratio = var_k_emp[2:] / var_k_ana[2:]
     se_ratio = np.sqrt(2.0 / ((n_ens - 1) * (2 * ells + 1)))
     ax.fill_between(ells, 1.0 - se_ratio, 1.0 + se_ratio, color="gray", alpha=0.25, label=r"$\pm 1\sigma_{\rm MC}$")
     ax.fill_between(ells, 1.0 - 2 * se_ratio, 1.0 + 2 * se_ratio, color="gray", alpha=0.12, label=r"$\pm 2\sigma_{\rm MC}$")
-    ax.plot(ells, ratio, "C0-", lw=1.1, label="Emp / Analytic")
+    ax.plot(ells, ratio, "C0-", label="Emp / Analytic")
     ax.axhline(1.0, color="k", ls=":", lw=0.9)
-    ax.axvline(lmax_cond, color="C3", ls="--", lw=1.0)
+    ax.axvline(lmax_cond, color="C3", ls="--")
     ax.set_ylim(0.95, 1.05)
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"Ratio $\hat{C}_{\rm cond} / C_{\rm cond}^{\rm analytic}$")
     ax.set_title("Conditional variance recovery per $\\ell$")
     ax.legend(fontsize=8)
-    ax.grid(alpha=0.25)
 
     ax = axes[2]
     xs = np.linspace(-4, 4, 200)
@@ -358,16 +357,15 @@ def run_hr_validation(setup: dict) -> dict:
         color="C0",
         label=f"All $(i,j,\\ell)$ cov pulls\nmean={np.mean(cov_z_flat):+.3f}, std={np.std(cov_z_flat):.3f}",
     )
-    ax.plot(xs, np.exp(-0.5 * xs**2) / np.sqrt(2 * np.pi), "k--", lw=1.5, label=r"$\mathcal{N}(0, 1)$")
+    ax.plot(xs, np.exp(-0.5 * xs**2) / np.sqrt(2 * np.pi), "k--", label=r"$\mathcal{N}(0, 1)$")
     ax.set_xlabel(r"Normalized pull $z$")
     ax.set_ylabel("Density")
     ax.set_title(f"Covariance pulls ({len(cov_z_flat)} entries)")
     ax.legend(fontsize=8.5)
-    ax.grid(alpha=0.25)
 
-    fig.suptitle(f"Hoffman-Ribak validation (5 CAMB shells, lmax={lmax}, lmax_cond={lmax_cond}, N={n_ens})", fontsize=12)
+    fig.suptitle(f"Hoffman-Ribak validation (5 CAMB shells, lmax={lmax}, lmax_cond={lmax_cond}, N={n_ens})")
     fig.tight_layout()
-    fig.savefig(DOCS_DIR / "condition_hr_validation.png", dpi=150, bbox_inches="tight")
+    fig.savefig(DOCS_DIR / "condition_hr_validation.png")
     plt.close(fig)
 
     return {
@@ -919,8 +917,8 @@ def run_masked_experiment(
             margins=(0.02, 0.04, 0.02, 0.05),
             cbar=True,
         )
-    fig.suptitle(f"Masked lognormal convergence conditioning maps (nside={nside}, lmax={lmax})", fontsize=13, y=0.99)
-    fig.savefig(DOCS_DIR / f"condition_maps_nside{nside}.png", dpi=150, bbox_inches="tight")
+    fig.suptitle(f"Masked lognormal convergence conditioning maps (nside={nside}, lmax={lmax})", y=0.99)
+    fig.savefig(DOCS_DIR / f"condition_maps_nside{nside}.png")
     plt.close(fig)
 
     # --- Plot B: Apples-to-apples Mode r(ell), Single-Draw r(ell), Power Spectrum (in & out) ---
@@ -949,15 +947,14 @@ def run_masked_experiment(
     ]
     for mkey, col, ls, mk, label in mode_curves:
         y = np.array(modes_dict[mkey]["r_ell_in"])
-        ax.plot(ells_b, y, color=col, ls=ls, marker=mk, ms=3.8, lw=1.5, label=label)
-    ax.plot(ells_b, np.sqrt(w_ana), "k--", lw=1.0, alpha=0.55, label=r"Full-sky $\sqrt{W_\ell}$")
+        ax.plot(ells_b, y, color=col, ls=ls, marker=mk, ms=3.8, label=label)
+    ax.plot(ells_b, np.sqrt(w_ana), "k--", alpha=0.55, label=r"Full-sky $\sqrt{W_\ell}$")
     ax.axvline(ell_eq, color="gray", ls=":", lw=0.9)
     ax.set_xscale("log")
     ax.set_ylim(-0.05, 1.05)
     ax.set_ylabel(r"Cross-correlation $r(\ell)$ with truth")
     ax.set_title("Deterministic posterior modes $r(\\ell)$ inside mask")
-    ax.legend(fontsize=8, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(loc="lower left")
 
     # Panel 2: Single constrained sample r(ell) inside mask
     ax = axes[0, 1]
@@ -965,15 +962,14 @@ def run_masked_experiment(
         col, ls, mk = palette[name]
         y = np.array(summary["methods"][name]["r_draw_in_mean"])
         ye = np.array(summary["methods"][name]["r_draw_in_sem"])
-        ax.errorbar(ells_b, y, yerr=ye, color=col, ls=ls, marker=mk, ms=3.5, lw=1.3, label=name)
-    ax.plot(ells_b, w_ana, "k--", lw=1.0, alpha=0.55, label=r"Full-sky $W_\ell$")
+        ax.errorbar(ells_b, y, yerr=ye, color=col, ls=ls, marker=mk, ms=3.5, label=name)
+    ax.plot(ells_b, w_ana, "k--", alpha=0.55, label=r"Full-sky $W_\ell$")
     ax.axvline(ell_eq, color="gray", ls=":", lw=0.9)
     ax.set_xscale("log")
     ax.set_ylim(-0.05, 1.05)
     ax.set_ylabel(r"Single-draw $r(\ell)$ with truth")
     ax.set_title("Individual constrained sample $r(\\ell)$ inside mask")
-    ax.legend(fontsize=8, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(loc="lower left")
 
     # Panel 3: Inside-mask power spectrum ratio
     ax = axes[1, 0]
@@ -981,11 +977,11 @@ def run_masked_experiment(
         col, ls, mk = palette[name]
         if name == "LN-MAP":
             y = np.array(modes_dict["LN-MAP"]["cl_in_ratio"])
-            ax.plot(ells_b, y, color=col, ls=ls, marker=mk, ms=3.8, lw=1.5, label="LN-MAP (small scales collapse)")
+            ax.plot(ells_b, y, color=col, ls=ls, marker=mk, ms=3.8, label="LN-MAP (small scales collapse)")
         else:
             y = np.array(summary["methods"][name]["cl_in_ratio_mean"])
             ye = np.array(summary["methods"][name]["cl_in_ratio_sem"])
-            ax.errorbar(ells_b, y, yerr=ye, color=col, ls=ls, marker=mk, ms=3.5, lw=1.3, label=name)
+            ax.errorbar(ells_b, y, yerr=ye, color=col, ls=ls, marker=mk, ms=3.5, label=name)
     ax.axhline(1.0, color="k", ls=":", lw=0.9)
     ax.axhspan(0.95, 1.05, color="gray", alpha=0.12)
     ax.axvline(ell_eq, color="gray", ls=":", lw=0.9)
@@ -994,8 +990,7 @@ def run_masked_experiment(
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$\langle \hat{C}_\ell^{\rm in} \rangle / C_\ell^{\rm theory}$")
     ax.set_title("Inside-mask power spectrum (small scales $\\ell > 150$)")
-    ax.legend(fontsize=7.8, loc="lower left")
-    ax.grid(alpha=0.25)
+    ax.legend(loc="lower left")
 
     # Panel 4: Outside-mask power spectrum ratio
     ax = axes[1, 1]
@@ -1003,11 +998,11 @@ def run_masked_experiment(
         col, ls, mk = palette[name]
         if name == "LN-MAP":
             y = np.array(modes_dict["LN-MAP"]["cl_out_ratio"])
-            ax.plot(ells_b, y, color=col, ls=ls, marker=mk, ms=3.8, lw=1.5, label="LN-MAP (collapses outside)")
+            ax.plot(ells_b, y, color=col, ls=ls, marker=mk, ms=3.8, label="LN-MAP (collapses outside)")
         else:
             y = np.array(summary["methods"][name]["cl_out_ratio_mean"])
             ye = np.array(summary["methods"][name]["cl_out_ratio_sem"])
-            ax.errorbar(ells_b, y, yerr=ye, color=col, ls=ls, marker=mk, ms=3.5, lw=1.3, label=name)
+            ax.errorbar(ells_b, y, yerr=ye, color=col, ls=ls, marker=mk, ms=3.5, label=name)
     ax.axhline(1.0, color="k", ls=":", lw=0.9)
     ax.axhspan(0.95, 1.05, color="gray", alpha=0.12)
     ax.axvline(ell_eq, color="gray", ls=":", lw=0.9)
@@ -1016,15 +1011,13 @@ def run_masked_experiment(
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$\langle \hat{C}_\ell^{\rm out} \rangle / C_\ell^{\rm theory}$")
     ax.set_title("Outside-mask power spectrum (zero-pull check)")
-    ax.legend(fontsize=7.8, loc="lower right")
-    ax.grid(alpha=0.25)
+    ax.legend(loc="lower right")
 
     fig.suptitle(
         f"Masked lognormal conditioning diagnostics (nside={nside}, lmax={lmax}, N={n_ens}, f_sky={f_sky:.2f}, SNR=1 @ l={ell_eq})",
-        fontsize=12,
     )
     fig.tight_layout()
-    fig.savefig(DOCS_DIR / f"condition_diagnostics_nside{nside}.png", dpi=150, bbox_inches="tight")
+    fig.savefig(DOCS_DIR / f"condition_diagnostics_nside{nside}.png")
     plt.close(fig)
 
     return summary
@@ -1065,23 +1058,21 @@ def plot_skewness_zoomed(res256: dict, res512: dict):
             f"off-scale\n({raw_out:.2f})",
             ha="center",
             va="top",
-            fontsize=7.8,
-            fontweight="bold",
             color="C3",
             bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="C3", alpha=0.9),
         )
         ref_skew = res["methods"]["Unconstrained"]["skew_full_mean"]
-        ax.axhline(ref_skew, color="k", ls="--", lw=1.1, label=f"Unconstrained ({ref_skew:.3f})")
+        ax.axhline(ref_skew, color="k", ls="--", label=f"Unconstrained ({ref_skew:.3f})")
         ax.set_ylim(0.0, ymax)
         ax.set_xticks(x)
-        ax.set_xticklabels(order, rotation=20, ha="right", fontsize=8.5)
+        ax.set_xticklabels(order, rotation=20, ha="right")
         ax.set_ylabel(r"One-point skewness $\mu_3 / \sigma^3$")
         ax.set_title(title)
-        ax.legend(fontsize=8, loc="lower left")
+        ax.legend(loc="lower left")
         ax.grid(axis="y", alpha=0.25)
 
     fig.tight_layout()
-    fig.savefig(DOCS_DIR / "condition_skewness.png", dpi=150, bbox_inches="tight")
+    fig.savefig(DOCS_DIR / "condition_skewness.png")
     plt.close(fig)
 
 

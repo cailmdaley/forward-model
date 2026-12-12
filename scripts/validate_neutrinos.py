@@ -44,6 +44,7 @@ from narcissus import cmb, lensing, lognormal, sht
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -577,7 +578,7 @@ def run_part_a() -> dict:
 
     # Plot 1: Part 2(a) 3-panel diagnostic figure (now showing delta_tot, delta_nonu, delta_cdm, and fixed delta_tot!)
     fig, axes = plt.subplots(1, 3, figsize=(16.0, 4.8))
-    colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd"]
+    colors = ["C0", "C3", "C5", "C1", "C4"]
 
     # Panel 1: counts / P_tot (solid), counts / P_cb (dashed), counts / P_cdm (dotted) across z
     ax = axes[0]
@@ -589,21 +590,18 @@ def run_part_a() -> dict:
             ep,
             100.0 * (plot_curves["mnu006_mead2020_fb"][k_z]["r_counts_tot"][m_p] - 1.0),
             color=col,
-            lw=2.0,
             label=f"$z={zeff:.2f}$",
         )
         ax.plot(
             ep,
             100.0 * (plot_curves["mnu006_mead2020_fb"][k_z]["r_counts_cb"][m_p] - 1.0),
             color=col,
-            lw=1.3,
             ls="--",
         )
         ax.plot(
             ep,
             100.0 * (plot_curves["mnu006_mead2020_fb"][k_z]["r_counts_cdm"][m_p] - 1.0),
             color=col,
-            lw=1.2,
             ls=":",
         )
     # Fixed delta_tot curve at z=0.49 and z=5.0
@@ -613,11 +611,10 @@ def run_part_a() -> dict:
             ep,
             100.0 * (plot_curves["mnu006_mead2020_fb"][k_z]["r_fixed_tot"][m_p] - 1.0),
             color="k",
-            lw=1.5,
             ls=ls_f,
             label=f"fixed `delta_tot` ($z={zeff_f:.2f}$)" if zeff_f < 1 else None,
         )
-    ax.axhline(100.0 * pred_excess, color="0.35", ls="-.", lw=1.0, label=rf"$(1-f_\nu)^{{-2}}-1 = +{100*pred_excess:.2f}\%$")
+    ax.axhline(100.0 * pred_excess, color="0.35", ls="-.", label=rf"$(1-f_\nu)^{{-2}}-1 = +{100*pred_excess:.2f}\%$")
     ax.axhline(0.0, color="0.5", lw=0.8)
     ax.set_xscale("log")
     ax.set_xlim(400, 2048)
@@ -625,17 +622,16 @@ def run_part_a() -> dict:
     ax.set_xlabel(r"Multipole $\ell$ (Limber regime)")
     ax.set_ylabel(r"$(C_\ell^{\rm CAMB} / C_\ell^{\rm Limber} - 1)$ [%]")
     ax.set_title(r"counts / $P_{\rm tot}$ (solid), $P_{cb}$ (dash), $P_{\rm cdm}$ (dot)")
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=7.6, ncol=2, loc="upper left")
+    ax.legend(ncol=2, loc="upper left")
 
     # Panel 2: Dependence on nonlinear model at z ~ 0.49
     ax = axes[1]
     k05 = f"z{chosen_zeffs[1]:.2f}"
     nl_styles = [
-        ("mnu006_linear", "Linear", "#1f77b4", "-"),
-        ("mnu006_mead2020_fb", "HMCode2020 feedback", "#d62728", "-"),
-        ("mnu006_mead2020", "HMCode2020 (DM)", "#2ca02c", "--"),
-        ("mnu006_takahashi", "Takahashi halofit", "#9467bd", "-."),
+        ("mnu006_linear", "Linear", "C0", "-"),
+        ("mnu006_mead2020_fb", "HMCode2020 feedback", "C1", "-"),
+        ("mnu006_mead2020", "HMCode2020 (DM)", "C5", "--"),
+        ("mnu006_takahashi", "Takahashi halofit", "C4", "-."),
         ("mnu000_mead2020_fb", r"$m_\nu=0$ (HMCode2020 fb)", "k", ":"),
     ]
     for cfg_name, lbl, col, ls in nl_styles:
@@ -644,17 +640,15 @@ def run_part_a() -> dict:
             100.0 * (plot_curves[cfg_name][k05]["r_counts_tot"][m_p] - 1.0),
             color=col,
             ls=ls,
-            lw=1.9,
             label=lbl,
         )
     ax.plot(
         ep,
         100.0 * (plot_curves["mnu006_mead2020_fb"][k05]["r_fixed_tot"][m_p] - 1.0),
-        color="#17becf",
-        lw=2.0,
+        color="C2",
         label=r"`camb_matter_shell_cls` ($m_\nu=0.06$)",
     )
-    ax.axhline(100.0 * pred_excess, color="0.35", ls="-.", lw=1.0)
+    ax.axhline(100.0 * pred_excess, color="0.35", ls="-.")
     ax.axhline(0.0, color="0.5", lw=0.8)
     ax.set_xscale("log")
     ax.set_xlim(400, 2048)
@@ -662,8 +656,7 @@ def run_part_a() -> dict:
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$(C_\ell^{\rm CAMB} / C_\ell^{{\rm Limber}, P_{\rm tot}} - 1)$ [%]")
     ax.set_title(rf"Model sensitivity at $z={chosen_zeffs[1]:.2f}$")
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=7.8, loc="center right")
+    ax.legend(loc="center right")
 
     # Panel 3: 3D P_cb/P_tot (dashed) and P_cdm/P_tot (solid) showing free-streaming + baryon lag
     ax = axes[2]
@@ -673,17 +666,15 @@ def run_part_a() -> dict:
             k_grid,
             100.0 * (plot_curves["mnu006_mead2020_fb"][k_z]["r_3d_cdm"] - 1.0),
             color=col,
-            lw=2.0,
             label=f"$z={zeff:.2f}$",
         )
         ax.plot(
             k_grid,
             100.0 * (plot_curves["mnu006_mead2020_fb"][k_z]["r_3d_cb"] - 1.0),
             color=col,
-            lw=1.2,
             ls="--",
         )
-    ax.axhline(100.0 * pred_excess, color="0.35", ls="-.", lw=1.0, label=rf"$(1-f_\nu)^{{-2}}-1 = +{100*pred_excess:.2f}\%$")
+    ax.axhline(100.0 * pred_excess, color="0.35", ls="-.", label=rf"$(1-f_\nu)^{{-2}}-1 = +{100*pred_excess:.2f}\%$")
     ax.axhline(0.0, color="0.5", lw=0.8)
     ax.set_xscale("log")
     ax.set_xlim(3e-4, 10.0)
@@ -691,11 +682,10 @@ def run_part_a() -> dict:
     ax.set_xlabel(r"Wavenumber $k\ [\mathrm{Mpc}^{-1}]$")
     ax.set_ylabel(r"$(P_X(k, z) / P_{\rm tot}(k, z) - 1)$ [%]")
     ax.set_title(r"3D $P_{\rm cdm}/P_{\rm tot}$ (solid) vs $P_{cb}/P_{\rm tot}$ (dashed)")
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=7.8, loc="upper left")
+    ax.legend(loc="upper left")
 
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "neutrino_camb_counts_vs_pk.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "neutrino_camb_counts_vs_pk.png")
     plt.close(fig)
 
     return {
@@ -895,22 +885,21 @@ def run_shell_thickness_scan(z_src: np.ndarray, nz_src: np.ndarray) -> dict:
     y_fix_06 = [100.0 * (scan_out["mnu006"]["dx_scan"][str(int(d))]["fixed_tot_om_nc3_over_camb_300_1600"] - 1.0) for d in dx_list]
     y_fix_00 = [100.0 * (scan_out["mnu000"]["dx_scan"][str(int(d))]["fixed_tot_om_nc3_over_camb_300_1600"] - 1.0) for d in dx_list]
 
-    ax.plot(dxs, y_om_06, "o-", color="#d62728", lw=2.2, ms=7, label=r"raw `counts` ($m_\nu=0.06$), $\Omega_m$ weights")
-    ax.plot(dxs, y_cb_06, "s-", color="#1f77b4", lw=2.2, ms=7, label=r"raw `counts` ($m_\nu=0.06$), $\Omega_{cb}$ weights")
-    ax.plot(dxs, y_om_00, "^--", color="#2ca02c", lw=2.0, ms=7, label=r"raw `counts` ($m_\nu=0$), $\Omega_m$ weights")
-    ax.plot(dxs, y_fix_06, "D-", color="#17becf", lw=2.2, ms=6.5, label=r"`camb_matter_shell_cls(delta_tot)` ($m_\nu=0.06$), $\Omega_m$")
-    ax.plot(dxs, y_fix_00, "x:", color="k", lw=1.6, ms=6.5, label=r"`camb_matter_shell_cls(delta_tot)` ($m_\nu=0$), $\Omega_m$")
+    ax.plot(dxs, y_om_06, "o-", color="C1", ms=7, label=r"raw `counts` ($m_\nu=0.06$), $\Omega_m$ weights")
+    ax.plot(dxs, y_cb_06, "s-", color="C0", ms=7, label=r"raw `counts` ($m_\nu=0.06$), $\Omega_{cb}$ weights")
+    ax.plot(dxs, y_om_00, "^--", color="C5", ms=7, label=r"raw `counts` ($m_\nu=0$), $\Omega_m$ weights")
+    ax.plot(dxs, y_fix_06, "D-", color="C2", ms=6.5, label=r"`camb_matter_shell_cls(delta_tot)` ($m_\nu=0.06$), $\Omega_m$")
+    ax.plot(dxs, y_fix_00, "x:", color="k", ms=6.5, label=r"`camb_matter_shell_cls(delta_tot)` ($m_\nu=0$), $\Omega_m$")
     ax.axhline(0.0, color="k", lw=0.9)
-    ax.axhline(0.916, color="0.4", ls="-.", lw=1.0, label=r"$(1 - f_\nu)^{-2} - 1 = +0.92\%$")
-    ax.axhline(1.12, color="#d62728", ls=":", lw=1.0, alpha=0.75, label=r"$\nu$ + CDM/baryon lag $\approx +1.12\%$")
+    ax.axhline(0.916, color="0.4", ls="-.", label=r"$(1 - f_\nu)^{-2} - 1 = +0.92\%$")
+    ax.axhline(1.12, color="C1", ls=":", alpha=0.75, label=r"$\nu$ + CDM/baryon lag $\approx +1.12\%$")
     ax.invert_xaxis()
     ax.set_xlabel(r"Shell thickness $\Delta\chi$ [Mpc] (thinner $\rightarrow$)")
     ax.set_ylabel(r"$(C_\ell^{EE,{\rm Born}} / C_\ell^{EE,{\rm CAMB\ lensing}} - 1)$ [%] ($\ell \in [300, 1600]$)")
     ax.set_title("Discrete Born convergence as shells thin: discretization vs neutrino + CDM bias")
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=7.9, loc="lower right")
+    ax.legend(loc="lower right")
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "neutrino_shell_thickness_convergence.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "neutrino_shell_thickness_convergence.png")
     plt.close(fig)
 
     return scan_out
@@ -1157,9 +1146,9 @@ def run_part_c(
     fig, axes = plt.subplots(1, 2, figsize=(13.6, 4.8), sharey=True)
 
     arms = [
-        ("mnu006_om", r"$m_\nu=0.06$ eV, $\Omega_m$ weights", "#d62728", "o"),
-        ("mnu006_cb", r"$m_\nu=0.06$ eV, $\Omega_{cb}$ weights", "#1f77b4", "s"),
-        ("mnu000_om", r"$m_\nu=0$ eV, $\Omega_m$ weights", "#2ca02c", "^"),
+        ("mnu006_om", r"$m_\nu=0.06$ eV, $\Omega_m$ weights", "C1", "o"),
+        ("mnu006_cb", r"$m_\nu=0.06$ eV, $\Omega_{cb}$ weights", "C0", "s"),
+        ("mnu000_om", r"$m_\nu=0$ eV, $\Omega_m$ weights", "C5", "^"),
     ]
 
     for ax, (ref_key, ref_title) in zip(
@@ -1184,33 +1173,30 @@ def run_part_c(
                 fmt=marker,
                 color=col,
                 ms=5,
-                lw=1.3,
                 capsize=2,
                 label=label,
             )
             # Also plot exact discrete Born theory curve
             _, b_born = _bin_cl(d["cl_born"], edges)
             _, b_ref = _bin_cl(cl_ref, edges)
-            ax.plot(ell_c, 100.0 * (b_born / b_ref - 1.0), color=col, lw=1.4, alpha=0.75)
+            ax.plot(ell_c, 100.0 * (b_born / b_ref - 1.0), color=col, alpha=0.75)
 
         ax.axvspan(300, 1600, color="0.93", zorder=0)
         ax.axhline(0.0, color="k", lw=0.9)
-        ax.axhline(0.91, color="0.4", ls="-.", lw=1.0, label=r"$(1-f_\nu)^{-2}-1 = +0.91\%$")
+        ax.axhline(0.91, color="0.4", ls="-.", label=r"$(1-f_\nu)^{-2}-1 = +0.91\%$")
         ax.set_xscale("log")
         ax.set_xlim(25, lmax)
         ax.set_ylim(-1.0, 1.8)
         ax.set_xlabel(r"Multipole $\ell$")
         ax.set_title(ref_title)
-        ax.grid(alpha=0.25)
 
     axes[0].set_ylabel(r"$(C_\ell^{EE,\rm mock} / C_\ell^{EE,\rm theory} - 1)$ [%]")
-    axes[0].legend(fontsize=8.2, loc="upper left")
+    axes[0].legend(loc="upper left")
     fig.suptitle(
         rf"UNIONS-like shear ensemble (`narcissus`, `nside={nside}`, `dx={int(dx)}` Mpc, $z_{{\max}}=3$, $N={n_ens}$); lines = discrete Born theory",
-        fontsize=11,
     )
     fig.tight_layout()
-    fig.savefig(PLOTS_DIR / "neutrino_ensemble_shear_check.png", dpi=150, bbox_inches="tight")
+    fig.savefig(PLOTS_DIR / "neutrino_ensemble_shear_check.png")
     plt.close(fig)
 
     return {
