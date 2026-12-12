@@ -225,6 +225,7 @@ def test_paint_sources_grad_and_jvp_vs_finite_differences(
             composition=composition,
             spin2=spin2,
             lmax=lmax,
+            epsilon=1e-12,
         )
         return 0.5 * jnp.sum(cat.weight * ((cat.e1 - target_e1) ** 2 + (cat.e2 - target_e2) ** 2))
 
@@ -351,3 +352,92 @@ def test_paint_sources_chunking_and_validation_errors():
     )
     assert only_shear.kappa_true is None
     assert only_shear.e1.shape == (n_pts,)
+
+
+@pytest.mark.parametrize("seed", [7, 42])
+def test_inject_systematics_per_bin_invariants_and_autodiff(seed: int):
+    """Verify exact zero, per-bin (alpha, beta, eta, c) linearity, and float64 JVP/VJP/FD."""
+    rng = np.random.default_rng(seed)
+    n_pts, nbins = 600, 4
+    e1 = jnp.asarray(rng.normal(0.0, 0.25, n_pts))
+    e2 = jnp.asarray(rng.normal(0.0, 0.25, n_pts))
+    p1 = jnp.asarray(rng.normal(0.0, 0.04, n_pts))
+    p2 = jnp.asarray(rng.normal(0.0, 0.04, n_pts))
+    de1 = jnp.asarray(rng.normal(0.0, 0.008, n_pts))
+    de2 = jnp.asarray(rng.normal(0.0, 0.008, n_pts))
+    q1 = jnp.asarray(rng.normal(0.0, 0.003, n_pts))
+    q2 = jnp.asarray(rng.normal(0.0, 0.003, n_pts))
+    tomo_bin = jnp.asarray(rng.integers(0, nbins, size=n_pts, dtype=np.int32))
+
+    # 1. Exact zero invariant without supplying PSF arrays
+    o1, o2, i1, i2 = catalog.inject_systematics(e1, e2, tomo_bin=tomo_bin)
+    np.testing.assert_array_equal(np.asarray(i1), 0.0)
+    np.testing.assert_array_equal(np.asarray(i2), 0.0)
+    np.testing.assert_array_equal(np.asarray(o1), np.asarray(e1))
+    np.testing.assert_array_equal(np.asarray(o2), np.asarray(e2))
+
+    # 2. Guard: non-zero coeff without template raises ValueError
+    with pytest.raises(ValueError, match="psf_residual"):
+        catalog.inject_systematics(e1, e2, beta=jnp.ones(nbins), tomo_bin=tomo_bin)
+
+    # 3. Exact per-bin linearity + JVP/VJP/FD gate (< 1e-10)
+    alpha = jnp.asarray(rng.uniform(-0.06, 0.06, nbins))
+    beta = jnp.asarray(rng.uniform(-1.5, 1.5, nbins))
+    eta = jnp.asarray(rng.uniform(-2.0, 2.0, nbins))
+    c1 = jnp.asarray(rng.uniform(-1e-3, 1e-3, nbins))
+    c2 = jnp.asarray(rng.uniform(-1e-3, 1e-3, nbins))
+
+    e1_obs, e2_obs, inj1, inj2 = jax.jit(
+        lambda a, b, et, add1, add2: catalog.inject_systematics(
+            e1,
+            e2,
+            psf=(p1, p2),
+            alpha=a,
+            psf_residual=(de1, de2),
+            beta=b,
+            psf_size_residual=(q1, q2),
+            eta=et,
+            additive=(add1, add2),
+            tomo_bin=tomo_bin,
+        )
+    )(alpha, beta, eta, c1, c2)
+
+    tb_np = np.asarray(tomo_bin)
+    exp1 = np.asarray(c1)[tb_np] + np.asarray(alpha)[tb_np] * np.asarray(p1) + np.asarray(beta)[tb_np] * np.asarray(de1) + np.asarray(eta)[tb_np] * np.asarray(q1)
+    exp2 = np.asarray(c2)[tb_np] + np.asarray(alpha)[tb_np] * np.asarray(p2) + np.asarray(beta)[tb_np] * np.asarray(de2) + np.asarray(eta)[tb_np] * np.asarray(q2)
+    np.testing.assert_allclose(np.asarray(inj1), exp1, rtol=1e-14, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(inj2), exp2, rtol=1e-14, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(e1_obs) - np.asarray(e1), exp1, rtol=1e-14, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(e2_obs) - np.asarray(e2), exp2, rtol=1e-14, atol=1e-15)
+
+    w1 = jnp.asarray(rng.standard_normal(n_pts))
+    w2 = jnp.asarray(rng.standard_normal(n_pts))
+
+    def loss(params):
+        a, b, et, add1, add2 = params
+        o1_, o2_, _, _ = catalog.inject_systematics(
+            e1,
+            e2,
+            psf=(p1, p2),
+            alpha=a,
+            psf_residual=(de1, de2),
+            beta=b,
+            psf_size_residual=(q1, q2),
+            eta=et,
+            additive=(add1, add2),
+            tomo_bin=tomo_bin,
+        )
+        return jnp.sum(w1 * o1_**2 + w2 * o2_**2)
+
+    p0 = (alpha, beta, eta, c1, c2)
+    loss_jit = jax.jit(loss)
+    grads = jax.jit(jax.grad(loss))(p0)
+    tangents = tuple(jnp.asarray(rng.standard_normal(nbins)) for _ in p0)
+    _, jvp_val = jax.jvp(loss_jit, (p0,), (tangents,))
+    vjp_val = sum(jnp.sum(g * t) for g, t in zip(grads, tangents, strict=True))
+    eps = 1e-6
+    p_plus = tuple(x + eps * t for x, t in zip(p0, tangents, strict=True))
+    p_minus = tuple(x - eps * t for x, t in zip(p0, tangents, strict=True))
+    fd_val = (loss_jit(p_plus) - loss_jit(p_minus)) / (2.0 * eps)
+    np.testing.assert_allclose(float(jvp_val), float(vjp_val), rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(float(vjp_val), float(fd_val), rtol=1e-9, atol=1e-11)

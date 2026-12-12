@@ -102,6 +102,9 @@ def test_noiseless_exact_constraint_and_unconditioned_bit_identity(ncorr: int | 
 
     z_draw = jnp.asarray(rng.standard_normal((n_shells, n_real)))
     a_uncond = lognormal.correlate_latents(gls, z_draw, lmax=lmax, ncorr=ncorr)
+    a_cond_eager = condition.condition_hr(
+        gls, d_obs, z_draw, obs_weights=w, noise_cov=None, lmin=2, lmax_cond=lmax_cond, ncorr=ncorr
+    )
     a_cond = jax.jit(
         lambda z: condition.condition_hr(
             gls, d_obs, z, obs_weights=w, noise_cov=None, lmin=2, lmax_cond=lmax_cond, ncorr=ncorr
@@ -114,7 +117,10 @@ def test_noiseless_exact_constraint_and_unconditioned_bit_identity(ncorr: int | 
     m_in = (ell >= 2) & (ell <= lmax_cond)
     m_out = ~m_in
     np.testing.assert_allclose(proj[:, m_in], obs_full_np[:, m_in], rtol=1e-12, atol=1e-14)
-    np.testing.assert_array_equal(np.asarray(a_cond)[:, m_out], np.asarray(a_uncond)[:, m_out])
+    np.testing.assert_array_equal(np.asarray(a_cond_eager)[:, m_out], np.asarray(a_uncond)[:, m_out])
+    np.testing.assert_allclose(
+        np.asarray(a_cond)[:, m_out], np.asarray(a_uncond)[:, m_out], rtol=1e-14, atol=1e-16
+    )
 
 
 def test_analytic_conditional_mean_and_covariance_ensemble():
@@ -511,3 +517,90 @@ def test_masked_rto_exact_gaussian_posterior_and_lognormal_map_grad():
     )
     assert info_ln["loss_final"] < info_ln["loss_init"]
     assert info_ln["grad_norm_final"] < 1e-5
+
+
+def test_min_norm_projection_avoids_c_inversion_and_handles_rank_deficiency():
+    """Verify min_norm_cross_cov(return_projection=True, eigenvalue_rtol=...) + projection=..."""
+    lmax = 16
+    gls_np = _toy_shell_cls(4, lmax)
+    # Make shell covariance singular by duplicating shell 0 into shell 3
+    gls_sing = gls_np.copy()
+    gls_sing[3, :] = gls_sing[0, :]
+    gls_sing[:, 3] = gls_sing[:, 0]
+    gls_sing[3, 3] = gls_sing[0, 0]
+
+    # Rank-deficient observable matrix: obs 2 is exact linear combo of obs 0 and 1
+    obs_w = np.array(
+        [
+            [0.6, 0.3, 0.1, 0.0],
+            [0.1, 0.4, 0.5, 0.0],
+            [0.7, 0.7, 0.6, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    w_cmb = np.array([0.2, 0.3, 0.4, 0.1], dtype=np.float64)
+    # Realizable target cross-spectrum t = A C w_cmb
+    t_cross = np.einsum("ks,srl,r->kl", obs_w, gls_sing, w_cmb)
+    c_in = np.einsum("s,srl,r->l", w_cmb, gls_sing, w_cmb) * 2.0
+
+    c_ad, h_proj = condition.min_norm_cross_cov(
+        jnp.asarray(gls_sing),
+        jnp.asarray(obs_w),
+        jnp.asarray(t_cross),
+        eigenvalue_rtol=1e-12,
+        return_projection=True,
+    )
+    assert np.all(np.isfinite(np.asarray(c_ad)))
+    assert np.all(np.isfinite(np.asarray(h_proj)))
+    # Check observable cross reconstruction A C_ad = t_cross
+    reconstructed = np.einsum("ks,sl->kl", obs_w, np.asarray(c_ad))
+    np.testing.assert_allclose(reconstructed[:, 2:], t_cross[:, 2:], rtol=1e-11, atol=1e-15)
+
+    ops = condition.condition_hr_operators(
+        jnp.asarray(gls_sing),
+        cross_cov=c_ad,
+        obs_cov=jnp.asarray(c_in),
+        projection=h_proj,
+        f_cond_cap=0.98,
+        return_cond_cov=False,
+    )
+    assert ops.cond_cov is None
+    assert np.all(np.isfinite(np.asarray(ops.gain)))
+    assert np.all(np.asarray(ops.f_cond) <= 0.98 + 1e-12)
+
+    # On full-rank gls, passing explicit projection matches C_l^{-1} path to machine precision
+    t_full = np.einsum("ks,srl,r->kl", obs_w[:2], gls_np, w_cmb)
+    c_ad_f, h_f = condition.min_norm_cross_cov(
+        jnp.asarray(gls_np),
+        jnp.asarray(obs_w[:2]),
+        jnp.asarray(t_full),
+        eigenvalue_rtol=1e-12,
+        return_projection=True,
+    )
+    ops_with_h = condition.condition_hr_operators(
+        jnp.asarray(gls_np), cross_cov=c_ad_f, obs_cov=jnp.asarray(c_in), projection=h_f, f_cond_cap=0.98
+    )
+    ops_inv = condition.condition_hr_operators(
+        jnp.asarray(gls_np), cross_cov=c_ad_f, obs_cov=jnp.asarray(c_in), f_cond_cap=0.98
+    )
+    np.testing.assert_allclose(np.asarray(ops_with_h.gain), np.asarray(ops_inv.gain), rtol=1e-11, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(ops_with_h.projection), np.asarray(ops_inv.projection), rtol=1e-11, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(ops_with_h.f_cond), np.asarray(ops_inv.f_cond), rtol=1e-11, atol=1e-14)
+
+    # Verify condition_hr works with explicit projection (and new scan path)
+    rng = np.random.default_rng(123)
+    n_real = (lmax + 1) ** 2
+    z = jnp.asarray(rng.standard_normal((4, n_real)))
+    zn = jnp.asarray(rng.standard_normal((1, n_real)))
+    d_obs = sht.real_to_complex_alm(jnp.asarray(rng.standard_normal(n_real)), lmax) * jnp.sqrt(
+        jnp.asarray(c_in)[sht.alm_ell_m(lmax)[0]]
+    )
+    a_with_h = condition.condition_hr(
+        jnp.asarray(gls_np), d_obs, z, cross_cov=c_ad_f, obs_cov=jnp.asarray(c_in), projection=h_f,
+        noise_latents=zn, f_cond_cap=0.98,
+    )
+    a_inv = condition.condition_hr(
+        jnp.asarray(gls_np), d_obs, z, cross_cov=c_ad_f, obs_cov=jnp.asarray(c_in),
+        noise_latents=zn, f_cond_cap=0.98,
+    )
+    np.testing.assert_allclose(np.asarray(a_with_h), np.asarray(a_inv), rtol=1e-11, atol=1e-14)

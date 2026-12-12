@@ -36,13 +36,13 @@ from . import lognormal, sht
 class ConditionOperators(NamedTuple):
     """Per-ell Hoffman-Ribak conditioning operators and realizability diagnostics."""
 
-    gain: jax.Array          # (S, M, nl) Wiener gain K_l = C_ad S_obs^{-1}
-    cond_cov: jax.Array      # (S, S, nl) conditional covariance C - K C_ad^T
-    projection: jax.Array    # (S, M, nl) projection H_l = C^{-1} C_ad (= W^T for linear model)
-    residual_cov: jax.Array  # (M, M, nl) residual covariance R_l = S_obs - H^T C_ad (= N for linear)
-    scale: jax.Array         # (nl,) per-ell cross-covariance shrink factor s_l in (0, 1]
-    f_pre: jax.Array         # (nl,) pre-cap realizability fraction lambda_max(S^{-1/2} F S^{-1/2})
-    f_cond: jax.Array        # (nl,) post-cap realizability fraction s_l^2 * f_pre
+    gain: jax.Array            # (S, M, nl) Wiener gain K_l = C_ad S_obs^{-1}
+    cond_cov: jax.Array | None # (S, S, nl) conditional covariance C - K C_ad^T (None if skipped)
+    projection: jax.Array      # (S, M, nl) projection H_l = C^{-1} C_ad (= W^T for linear model)
+    residual_cov: jax.Array    # (M, M, nl) residual covariance R_l = S_obs - H^T C_ad (= N for linear)
+    scale: jax.Array           # (nl,) per-ell cross-covariance shrink factor s_l in (0, 1]
+    f_pre: jax.Array           # (nl,) pre-cap realizability fraction lambda_max(S^{-1/2} F S^{-1/2})
+    f_cond: jax.Array          # (nl,) post-cap realizability fraction s_l^2 * f_pre
 
 
 @lru_cache(maxsize=64)
@@ -86,6 +86,18 @@ def _safe_solve_spd(a: jax.Array, b: jax.Array) -> jax.Array:
     b_safe = jnp.where(active[:, :, None], b, 0.0)
     x = jnp.linalg.solve(a_safe, b_safe)
     return jnp.where(active[:, :, None], x, 0.0)
+
+
+def _safe_pinv_spd(a: jax.Array, b: jax.Array, rtol: float = 1e-12) -> jax.Array:
+    """Pseudoinverse solve `a^+ b` for batched symmetric PSD matrices `(nl, n, n)`."""
+    a_sym = 0.5 * (a + jnp.swapaxes(a, -1, -2))
+    eigvals, eigvecs = jnp.linalg.eigh(a_sym)  # ascending eigenvalues
+    max_eig = jnp.maximum(eigvals[:, -1:], 0.0)
+    tol = max_eig * jnp.asarray(rtol, dtype=a.dtype)
+    keep = eigvals > tol
+    inv_eig = jnp.where(keep, 1.0 / jnp.where(keep, eigvals, 1.0), 0.0)
+    vt_b = jnp.einsum("lji,ljk->lik", eigvecs, b)
+    return jnp.einsum("lij,lj,ljk->lik", eigvecs, inv_eig, vt_b)
 
 
 def _safe_cholesky_batch(a: jax.Array) -> jax.Array:
@@ -153,13 +165,25 @@ def min_norm_cross_cov(
     target_cross: jax.Array,
     *,
     ncorr: int | None = None,
-) -> jax.Array:
+    eigenvalue_rtol: float | None = None,
+    return_projection: bool = False,
+) -> jax.Array | tuple[jax.Array, jax.Array]:
     """Compute minimum-norm field cross-covariance reproducing observable cross-spectra.
 
     Given Gaussian shell covariance `C_l` (`gls`), observable projection matrix
     `A` (`obs_weights`, shape `(K, S)` or `(K, S, nl)`), and desired observable
     cross-spectra `t_l` (`target_cross`, shape `(K, nl)` or `(K, M, nl)`), returns
-    `C_ad = C_l A^T (A C_l A^T)^{-1} t_l` with shape `(S, M, nl)`.
+    `C_ad = C_l A^T (A C_l A^T)^{-1} t_l` with shape `(S, M, nl)` (or `(S, nl)`
+    when `target_cross` is 2D).
+
+    When `eigenvalue_rtol` is set (e.g. `1e-12`), solves `(A C_l A^T)^+ t_l`
+    via symmetric eigendecomposition discarding modes with `eig <= rtol * eig_max`,
+    supporting rank-deficient observable projections cleanly.
+
+    When `return_projection=True`, returns `(cross_cov, projection)` where
+    `projection = A^T (A C_l A^T)^+ t_l = C_l^{-1} C_ad` has the same shape as
+    `cross_cov`. Passing `projection` into `condition_hr_operators` / `condition_hr`
+    avoids inverting the `(S, S)` shell covariance `C_l`.
 
     Used for Stein's-lemma conditioning of lognormal shells on external Gaussian
     fields (such as CMB lensing kappa_in) without inflating degenerate field modes.
@@ -178,10 +202,19 @@ def min_norm_cross_cov(
 
     ca_t = jnp.einsum("lsr,lkr->lsk", c_l, a_l)  # (nl, S, K)
     m_mat = jnp.einsum("lks,lsj->lkj", a_l, ca_t)  # (nl, K, K)
-    alpha = _safe_solve_spd(m_mat, t_l)  # (nl, K, M)
+    if eigenvalue_rtol is None:
+        alpha = _safe_solve_spd(m_mat, t_l)  # (nl, K, M)
+    else:
+        alpha = _safe_pinv_spd(m_mat, t_l, rtol=float(eigenvalue_rtol))
     c_ad_l = jnp.einsum("lsk,lkm->lsm", ca_t, alpha)  # (nl, S, M)
     c_ad = jnp.moveaxis(c_ad_l, 0, -1)  # (S, M, nl)
-    return c_ad[:, 0, :] if squeeze_m else c_ad
+    c_ad_out = c_ad[:, 0, :] if squeeze_m else c_ad
+    if not return_projection:
+        return c_ad_out
+    h_l = jnp.einsum("lks,lkm->lsm", a_l, alpha)  # (nl, S, M)
+    h = jnp.moveaxis(h_l, 0, -1)  # (S, M, nl)
+    h_out = h[:, 0, :] if squeeze_m else h
+    return c_ad_out, h_out
 
 
 def condition_hr_operators(
@@ -191,17 +224,21 @@ def condition_hr_operators(
     noise_cov: jax.Array | None = None,
     cross_cov: jax.Array | None = None,
     obs_cov: jax.Array | None = None,
+    projection: jax.Array | None = None,
     f_cond_cap: float | None = None,
     lmin: int = 0,
     lmax_cond: int | None = None,
     ncorr: int | None = None,
+    return_cond_cov: bool = True,
 ) -> ConditionOperators:
     """Compute per-ell Hoffman-Ribak gain, conditional covariance, and realizability audit.
 
     Specify either:
     - Linear observation model `d = W a + n`: pass `obs_weights` (and optional `noise_cov`).
     - External cross-covariance model: pass `cross_cov` (`C_ad`) and `obs_cov` (`S_obs`),
-      with optional `f_cond_cap` (e.g. `0.98`) to enforce positive-semidefinite residual
+      optionally with analytic `projection` (`H_l = C^{-1} C_ad`, e.g. from
+      `min_norm_cross_cov(..., return_projection=True)`) to avoid inverting `C_l`,
+      and optional `f_cond_cap` (e.g. `0.98`) to enforce positive-semidefinite residual
       covariance `S_obs - C_ad^T C^{-1} C_ad`.
     """
     gls = jnp.asarray(gls)
@@ -213,12 +250,15 @@ def condition_hr_operators(
     ell_idx = jnp.arange(nl)
     ell_active = (ell_idx >= int(lmin)) & (ell_idx <= int(lmax_cond))
 
-    c_l = jnp.moveaxis(_mask_gls_ncorr(gls, ncorr), -1, 0)  # (nl, S, S)
-
     linear_mode = obs_weights is not None
     external_mode = cross_cov is not None or obs_cov is not None
     if linear_mode == external_mode:
         raise ValueError("Specify either `obs_weights` (+ optional `noise_cov`) or both `cross_cov` and `obs_cov`.")
+    if linear_mode and projection is not None:
+        raise ValueError("`projection` is only valid in external (`cross_cov`, `obs_cov`) mode.")
+
+    need_c_l = linear_mode or (projection is None) or return_cond_cov
+    c_l = jnp.moveaxis(_mask_gls_ncorr(gls, ncorr), -1, 0) if need_c_l else None  # (nl, S, S)
 
     if linear_mode:
         w_l = _canonicalize_weights(obs_weights, n_shells, nl, dtype)  # (nl, M, S)
@@ -240,7 +280,17 @@ def condition_hr_operators(
         n_obs = cc.shape[1]
         c_ad_l = jnp.moveaxis(cc[:, :, :nl], -1, 0)  # (nl, S, M)
         s_obs_l = _canonicalize_obs_cov(obs_cov, n_obs, nl, dtype)  # (nl, M, M)
-        h_l = _safe_solve_spd(c_l, c_ad_l)  # (nl, S, M) = C^{-1} C_ad
+        if projection is not None:
+            pr = jnp.asarray(projection, dtype=dtype)
+            if pr.ndim == 2:
+                pr = pr[:, None, :]
+            if pr.shape[0] != n_shells or pr.shape[1] != n_obs or pr.shape[2] < nl:
+                raise ValueError(
+                    f"Expected projection shape ({n_shells}, {n_obs}, >={nl}), got {pr.shape}"
+                )
+            h_l = jnp.moveaxis(pr[:, :, :nl], -1, 0)  # (nl, S, M)
+        else:
+            h_l = _safe_solve_spd(c_l, c_ad_l)  # (nl, S, M) = C^{-1} C_ad
         f_mat = jnp.einsum("lsm,lsn->lmn", h_l, c_ad_l)  # (nl, M, M) = C_ad^T C^{-1} C_ad
 
     # Zero out inactive multipoles (outside [lmin, lmax_cond])
@@ -293,13 +343,17 @@ def condition_hr_operators(
     gain_l = jnp.swapaxes(s_inv_cad_t, -1, -2)  # (nl, S, M)
     gain_l = jnp.where(ell_active[:, None, None], gain_l, 0.0)
 
-    # Conditional covariance C_cond = C - K C_ad^T
-    cond_cov_l = c_l - jnp.einsum("lsm,lrm->lsr", gain_l, c_ad_l)
-    cond_cov_l = 0.5 * (cond_cov_l + jnp.swapaxes(cond_cov_l, -1, -2))
+    # Conditional covariance C_cond = C - K C_ad^T (optional; skipped inside condition_hr to save RAM)
+    if return_cond_cov:
+        cond_cov_l = c_l - jnp.einsum("lsm,lrm->lsr", gain_l, c_ad_l)
+        cond_cov_l = 0.5 * (cond_cov_l + jnp.swapaxes(cond_cov_l, -1, -2))
+        cond_cov_out = jnp.moveaxis(cond_cov_l, 0, -1)
+    else:
+        cond_cov_out = None
 
     return ConditionOperators(
         gain=jnp.moveaxis(gain_l, 0, -1),
-        cond_cov=jnp.moveaxis(cond_cov_l, 0, -1),
+        cond_cov=cond_cov_out,
         projection=jnp.moveaxis(h_l, 0, -1),
         residual_cov=jnp.moveaxis(r_l, 0, -1),
         scale=scale,
@@ -317,6 +371,7 @@ def condition_hr(
     noise_cov: jax.Array | None = None,
     cross_cov: jax.Array | None = None,
     obs_cov: jax.Array | None = None,
+    projection: jax.Array | None = None,
     noise_latents: jax.Array | None = None,
     f_cond_cap: float | None = None,
     lmin: int = 0,
@@ -397,10 +452,12 @@ def condition_hr(
         noise_cov=noise_cov,
         cross_cov=cross_cov,
         obs_cov=obs_cov,
+        projection=projection,
         f_cond_cap=f_cond_cap,
         lmin=lmin,
         lmax_cond=lmax_cond,
         ncorr=ncorr,
+        return_cond_cov=False,
     )
 
     a_sim = lognormal.correlate_latents(gls_use, latents, lmax=lmax, ncorr=ncorr)  # (S, nalm)
@@ -410,9 +467,16 @@ def condition_hr(
     # Embed observed alms on [lmin, lmax_cond] into target lmax packing
     d_obs = _embed_alm(obs, lmax_obs, lmax, int(lmin), int(lmax_cond)).astype(a_sim.dtype)
 
-    # Simulated noiseless projection H_l^T a_sim
-    h_l = jnp.moveaxis(ops.projection, -1, 0)  # (nl, S, M)
-    d_sim = jnp.einsum("psm,sp->mp", h_l[ell_j], a_sim)  # (M, nalm)
+    # Simulated noiseless projection H_l^T a_sim without materializing (nalm, S, M)
+    def _proj_step(d_acc, inputs):
+        a_s, h_s = inputs  # a_s: (nalm,), h_s: (M, nl)
+        return d_acc + a_s[None, :] * h_s[:, ell_j], None
+
+    d_sim, _ = jax.lax.scan(
+        _proj_step,
+        jnp.zeros((n_obs, a_sim.shape[-1]), dtype=a_sim.dtype),
+        (a_sim, ops.projection),
+    )
 
     # Add simulated residual L_R u_noise if residual covariance is present
     has_residual = (obs_weights is None) or (noise_cov is not None) or (f_cond_cap is not None)
@@ -441,9 +505,13 @@ def condition_hr(
             d_sim = d_sim + jnp.einsum("pmk,kp->mp", chol_r[ell_j], u_noise)
 
     delta_d = d_obs - d_sim  # (M, nalm)
-    gain_l = jnp.moveaxis(ops.gain, -1, 0)  # (nl, S, M)
-    correction = jnp.einsum("psm,mp->sp", gain_l[ell_j], delta_d)  # (S, nalm)
-    return a_sim + correction
+
+    def _corr_step(_, inputs):
+        a_s, k_s = inputs  # a_s: (nalm,), k_s: (M, nl)
+        return None, a_s + jnp.sum(delta_d * k_s[:, ell_j], axis=0)
+
+    _, a_cond = jax.lax.scan(_corr_step, None, (a_sim, ops.gain))
+    return a_cond
 
 
 def forward_convergence_map(

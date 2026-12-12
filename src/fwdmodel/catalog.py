@@ -507,3 +507,105 @@ def paint_sources(
         composition=composition,
         reduced_shear=reduced_shear,
     )
+
+
+def _expand_sys_coeff(
+    coeff: float | jax.Array,
+    n_pts: int,
+    tomo_bin: jax.Array | np.ndarray | None,
+    dtype,
+    name: str,
+) -> jax.Array:
+    """Resolve scalar, per-bin `(nbins,)`, or per-galaxy `(N,)` systematics coefficient."""
+    arr = jnp.asarray(coeff, dtype=dtype)
+    if arr.ndim == 0:
+        return arr
+    if arr.ndim != 1:
+        raise ValueError(f"{name} must be scalar or 1D, got shape {arr.shape}")
+    if arr.shape[0] == n_pts and tomo_bin is None:
+        return arr
+    if tomo_bin is not None:
+        bins = jnp.asarray(tomo_bin, dtype=jnp.int32)
+        if arr.shape[0] == n_pts and int(bins.shape[0]) == n_pts:
+            # Ambiguous only if nbins == n_pts; prefer per-bin if indices fit.
+            if not isinstance(bins, jax.core.Tracer) and int(np.max(bins)) < arr.shape[0]:
+                return arr[bins]
+            return arr
+        return arr[bins]
+    raise ValueError(
+        f"{name} length {arr.shape[0]} does not match n_pts={n_pts} (supply `tomo_bin` for per-bin coefficients)"
+    )
+
+
+def _is_concrete_nonzero(val: float | jax.Array) -> bool:
+    if isinstance(val, jax.core.Tracer):
+        return False
+    return bool(np.any(np.asarray(val) != 0.0))
+
+
+def inject_systematics(
+    e1: jax.Array,
+    e2: jax.Array,
+    *,
+    psf: tuple[jax.Array, jax.Array] | None = None,
+    alpha: float | jax.Array = 0.0,
+    psf_residual: tuple[jax.Array, jax.Array] | None = None,
+    beta: float | jax.Array = 0.0,
+    psf_size_residual: tuple[jax.Array, jax.Array] | None = None,
+    eta: float | jax.Array = 0.0,
+    additive: tuple[float | jax.Array, float | jax.Array] = (0.0, 0.0),
+    tomo_bin: jax.Array | np.ndarray | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Inject additive PSF leakage and constant/per-bin bias into catalogue shapes.
+
+    Computes:
+        e_inj = c + alpha * e_PSF + beta * de_PSF + eta * q_PSF
+        e_obs = e + e_inj
+
+    Pure JAX function, differentiable with respect to `(e1, e2)`, template
+    arrays `(psf, psf_residual, psf_size_residual)`, and scalar, per-bin
+    (`(nbins,)` with 0-indexed `tomo_bin`), or per-galaxy `(N,)` parameters
+    `(alpha, beta, eta, additive)`.
+
+    When a leakage coefficient is zero and its corresponding PSF template pair
+    is omitted (`None`), that term contributes exact zero.
+
+    Returns
+    -------
+    e1_obs, e2_obs, e1_injected, e2_injected
+        Observed and injected ellipticity components of shape `(N,)`.
+    """
+    e1_j = jnp.asarray(e1)
+    e2_j = jnp.asarray(e2)
+    dtype = jnp.result_type(e1_j, e2_j)
+    e1_j = e1_j.astype(dtype)
+    e2_j = e2_j.astype(dtype)
+    n_pts = int(e1_j.shape[0])
+    if e1_j.ndim != 1 or e2_j.shape != (n_pts,):
+        raise ValueError(f"e1 and e2 must be matching 1D arrays, got {e1_j.shape}, {e2_j.shape}")
+
+    c1 = _expand_sys_coeff(additive[0], n_pts, tomo_bin, dtype, "additive[0]")
+    c2 = _expand_sys_coeff(additive[1], n_pts, tomo_bin, dtype, "additive[1]")
+    inj1 = jnp.broadcast_to(c1, (n_pts,)).astype(dtype)
+    inj2 = jnp.broadcast_to(c2, (n_pts,)).astype(dtype)
+
+    for coeff, template, name, tmpl_name in (
+        (alpha, psf, "alpha", "psf"),
+        (beta, psf_residual, "beta", "psf_residual"),
+        (eta, psf_size_residual, "eta", "psf_size_residual"),
+    ):
+        if template is None:
+            if _is_concrete_nonzero(coeff):
+                raise ValueError(f"Non-zero {name} requires `{tmpl_name}`=(t1, t2)")
+            continue
+        t1 = jnp.asarray(template[0], dtype=dtype)
+        t2 = jnp.asarray(template[1], dtype=dtype)
+        if t1.shape != (n_pts,) or t2.shape != (n_pts,):
+            raise ValueError(
+                f"{tmpl_name} arrays must have shape {(n_pts,)}, got {t1.shape}, {t2.shape}"
+            )
+        c_vec = _expand_sys_coeff(coeff, n_pts, tomo_bin, dtype, name)
+        inj1 = inj1 + c_vec * t1
+        inj2 = inj2 + c_vec * t2
+
+    return e1_j + inj1, e2_j + inj2, inj1, inj2
