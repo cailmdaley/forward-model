@@ -1,4 +1,4 @@
-"""Plot painting wall time, memory and chunking from results/bench_catalog*.jsonl."""
+"""Plot painting wall time, memory and chunking from results/bench_catalog.jsonl."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 
 def load_rows() -> list[dict]:
     rows = []
-    for name in ("bench_catalog.jsonl", "bench_catalog_extra.jsonl"):
+    for name in ("bench_catalog.jsonl",):
         p = RESULTS_DIR / name
         if p.exists():
             for line in p.read_text().splitlines():
@@ -89,26 +89,46 @@ def main():
     ax.set_title("Peak memory, one bin")
     ax.legend(frameon=False)
 
-    # Panel 3: Chunk-size Pareto frontier at lmax=8192, N=1e8, float32
+    # Panel 3: Chunk-size trade-off at lmax=8192, N=1e8 (f32 and f64)
     ax = axes[2]
     bs_list = [8_000_000, 16_000_000, 32_000_000, None]
-    labels = ["8M\n(13 calls)", "16M\n(7 calls)", "32M\n(4 calls)", "None\n(1 call)"]
-    wall_vals, mem_vals, lbl_vals = [], [], []
-    for bs, lb in zip(bs_list, labels, strict=True):
-        r = find(8192, 100_000_000, "float32", block_size=bs, nbins=1, reduced_shear=True)
-        if r is not None:
-            wall_vals.append(r["wall_s"])
-            mem_vals.append(r["peak_rss_gb"])
-            lbl_vals.append(lb)
-    ax.plot(mem_vals, wall_vals, "o-", ms=7)
-    offsets = [(8, -14), (8, -6), (8, 4), (-34, -30)]
-    for m, t, lb, off in zip(mem_vals, wall_vals, lbl_vals, offsets, strict=True):
-        ax.annotate(lb, (m, t), textcoords="offset points", xytext=off)
-    ax.set_xlim(min(mem_vals) - 0.25, max(mem_vals) + 0.35)
-    ax.set_ylim(0, max(wall_vals) * 1.12)
+    short_labels = ["8M", "16M", "32M", "None"]
+    all_m, all_t = [], []
+    for dtype, style, color, leg_label, offsets in [
+        (
+            "float32",
+            "o-",
+            "C3",
+            r"f32 ($\epsilon=10^{-5}$)",
+            [(6, 5), (-22, -13), (6, -10), (-32, -13)],
+        ),
+        (
+            "float64",
+            "s--",
+            "C1",
+            r"f64 ($\epsilon=10^{-10}$)",
+            [(-22, 6), (6, -11), (6, 4), (-32, -13)],
+        ),
+    ]:
+        wall_vals, mem_vals, lbl_vals, off_vals = [], [], [], []
+        for bs, lb, off in zip(bs_list, short_labels, offsets, strict=True):
+            r = find(8192, 100_000_000, dtype, block_size=bs, nbins=1, reduced_shear=True)
+            if r is not None:
+                wall_vals.append(r["wall_s"])
+                mem_vals.append(r["peak_rss_gb"])
+                lbl_vals.append(lb)
+                off_vals.append(off)
+        ax.plot(mem_vals, wall_vals, style, ms=6, color=color, label=leg_label)
+        for m, t, lb, off in zip(mem_vals, wall_vals, lbl_vals, off_vals, strict=True):
+            ax.annotate(lb, (m, t), textcoords="offset points", xytext=off, color=color)
+        all_m.extend(mem_vals)
+        all_t.extend(wall_vals)
+    ax.set_xlim(min(all_m) - 1.0, max(all_m) + 1.5)
+    ax.set_ylim(0, max(all_t) * 1.18)
     ax.set_xlabel("Peak RSS VmHWM (GB)")
     ax.set_ylabel("Wall time (s, 16 threads)")
-    ax.set_title(r"Chunking, $\ell_{\max}=8192$, $N=10^8$, f32")
+    ax.set_title(r"Chunking, $\ell_{\max}=8192$, $N=10^8$")
+    ax.legend(frameon=False, loc="lower right")
 
     fig.tight_layout()
     fig.savefig(PLOTS_DIR / "paint_scaling.png")

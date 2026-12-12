@@ -354,6 +354,161 @@ def test_paint_sources_chunking_and_validation_errors():
     assert only_shear.e1.shape == (n_pts,)
 
 
+@pytest.mark.parametrize("spin", [0, 2])
+@pytest.mark.parametrize("dtype,eps,tol", [(np.complex128, 1e-12, 1e-12), (np.complex64, 1e-5, 1e-5)])
+def test_prepared_points_matches_synthesis_points(spin: int, dtype, eps: float, tol: float):
+    """Decoupled prepare_synthesis_points + eval_prepared_points matches synthesis_points across sky and poles."""
+    lmax = 48
+    rng = np.random.default_rng(6100 + spin * 10 + (0 if dtype == np.complex128 else 1))
+    alm64 = _random_alm(rng, lmax, spin=spin) * 0.05
+    alm = alm64.astype(dtype)
+    ra_r, dec_r = _random_sky_positions(rng, 400)
+    ra = np.concatenate([[0.0, 360.0, -45.0, 180.0], ra_r])
+    dec = np.concatenate([[90.0, -90.0, 0.0, 89.999999], dec_r])
+
+    ref = np.asarray(
+        sht.synthesis_points(jnp.asarray(alm), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=spin, epsilon=eps)
+    )
+    prep = sht.prepare_synthesis_points(alm, lmax=lmax, spin=spin, epsilon=eps, npoints_estimate=len(ra))
+    got = sht.eval_prepared_points(prep, ra, dec)
+    assert got.dtype == (np.float64 if dtype == np.complex128 else np.float32)
+    scale = float(np.max(np.abs(ref)))
+    np.testing.assert_allclose(got, ref, rtol=tol, atol=tol * scale)
+
+    # Also check pure-E and pure-B spin-2 fields
+    if spin == 2:
+        for comp in (0, 1):
+            alm_sub = np.zeros_like(alm)
+            alm_sub[comp] = alm[comp]
+            ref_sub = np.asarray(
+                sht.synthesis_points(
+                    jnp.asarray(alm_sub), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=2, epsilon=eps
+                )
+            )
+            prep_sub = sht.prepare_synthesis_points(
+                alm_sub, lmax=lmax, spin=2, epsilon=eps, npoints_estimate=len(ra)
+            )
+            got_sub = sht.eval_prepared_points(prep_sub, ra, dec)
+            s_sub = float(np.max(np.abs(ref_sub)))
+            np.testing.assert_allclose(got_sub, ref_sub, rtol=tol, atol=tol * s_sub)
+
+    empty = np.zeros((0,), dtype=np.float64)
+    got_empty = sht.eval_prepared_points(prep, empty, empty)
+    assert got_empty.shape == ((0,) if spin == 0 else (2, 0))
+
+
+@pytest.mark.parametrize("dtype,eps,tol", [(np.complex128, 1e-12, 1e-12), (np.complex64, 1e-5, 1e-5)])
+@pytest.mark.parametrize("reduced_shear,composition,spin2", [
+    (True, "seitz_schneider", "IAU"),
+    (False, "linear", "HEALPix"),
+])
+def test_paint_sources_chunked_parity_and_single_legendre_per_bin(
+    monkeypatch,
+    dtype,
+    eps: float,
+    tol: float,
+    reduced_shear: bool,
+    composition: str,
+    spin2: str,
+):
+    """Chunked painting matches unchunked to 1e-12 (f64) / 1e-5 (f32) and runs getPlane once per bin."""
+    lmax = 32
+    nbins = 3
+    n_pts = 500
+    rdtype = np.float64 if dtype == np.complex128 else np.float32
+    rng = np.random.default_rng(6200 + (0 if dtype == np.complex128 else 10) + int(reduced_shear))
+
+    kappa_alm = jnp.asarray(
+        np.stack([_random_alm(rng, lmax, spin=0) * 0.05 for _ in range(nbins)]).astype(dtype)
+    )
+    shear_alm = jnp.stack(
+        [lensing.kappa_alm_to_shear_alm(kappa_alm[b], lmax=lmax) for b in range(nbins)], axis=0
+    )
+    ra, dec = _random_sky_positions(rng, n_pts)
+    e_mod = rng.uniform(0.05, 0.45, size=n_pts).astype(rdtype)
+    weight = rng.uniform(0.5, 2.0, size=n_pts).astype(rdtype)
+    # Leave bin 1 empty to verify empty bins skip Legendre work cleanly
+    tomo_bin = rng.choice([0, 2], size=n_pts)
+    angles = rng.uniform(0.0, 2.0 * np.pi, size=n_pts).astype(rdtype)
+
+    kw = dict(
+        kappa_alm=kappa_alm if reduced_shear else None,
+        shear_alm=shear_alm,
+        tomo_bin=tomo_bin,
+        rotation_angle=angles,
+        reduced_shear=reduced_shear,
+        composition=composition,
+        spin2=spin2,
+        lmax=lmax,
+        epsilon=eps,
+    )
+    full = catalog.paint_sources(
+        jnp.asarray(ra), jnp.asarray(dec), jnp.asarray(e_mod), jnp.asarray(weight), **kw
+    )
+
+    getplane_calls = []
+    orig_plan_cls = ducc0.totalconvolve.ConvolverPlan
+
+    class CountingConvolverPlan:
+        def __init__(self, *args, **kwargs):
+            self._inner = orig_plan_cls(*args, **kwargs)
+
+        def getPlane(self, *args, **kwargs):
+            getplane_calls.append(args[2] if len(args) > 2 else kwargs.get("mbeam"))
+            return self._inner.getPlane(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(ducc0.totalconvolve, "ConvolverPlan", CountingConvolverPlan)
+
+    chunked = catalog.paint_sources(ra, dec, e_mod, weight, block_size=37, **kw)
+
+    # 2 populated bins (bin 0 and bin 2), ~7 row blocks per bin -> getPlane runs ONCE per field per bin
+    expected_calls = 4 if reduced_shear else 2
+    assert len(getplane_calls) == expected_calls
+
+    assert np.asarray(chunked.e1).dtype == rdtype
+    np.testing.assert_allclose(np.asarray(chunked.e1), np.asarray(full.e1), rtol=tol, atol=tol)
+    np.testing.assert_allclose(np.asarray(chunked.e2), np.asarray(full.e2), rtol=tol, atol=tol)
+    np.testing.assert_allclose(np.asarray(chunked.g1_true), np.asarray(full.g1_true), rtol=tol, atol=tol)
+    np.testing.assert_allclose(np.asarray(chunked.g2_true), np.asarray(full.g2_true), rtol=tol, atol=tol)
+    if reduced_shear:
+        np.testing.assert_allclose(
+            np.asarray(chunked.kappa_true), np.asarray(full.kappa_true), rtol=tol, atol=tol
+        )
+    else:
+        assert chunked.kappa_true is None
+
+    # Also verify single-bin (tomo_bin=None) chunking parity with default epsilon in float64
+    if dtype == np.complex128 and reduced_shear:
+        full_1 = catalog.paint_sources(
+            jnp.asarray(ra),
+            jnp.asarray(dec),
+            jnp.asarray(e_mod),
+            kappa_alm=kappa_alm[0],
+            rotation_angle=jnp.asarray(angles),
+            lmax=lmax,
+        )
+        getplane_calls.clear()
+        chunk_1 = catalog.paint_sources(
+            ra,
+            dec,
+            e_mod,
+            kappa_alm=kappa_alm[0],
+            rotation_angle=angles,
+            lmax=lmax,
+            block_size=37,
+        )
+        assert len(getplane_calls) == 2
+        # Default float64 epsilon is 1e-10; chunked and unchunked agree within O(epsilon)
+        np.testing.assert_allclose(np.asarray(chunk_1.e1), np.asarray(full_1.e1), rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(np.asarray(chunk_1.e2), np.asarray(full_1.e2), rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(
+            np.asarray(chunk_1.kappa_true), np.asarray(full_1.kappa_true), rtol=1e-10, atol=1e-10
+        )
+
+
 @pytest.mark.parametrize("seed", [7, 42])
 def test_inject_systematics_per_bin_invariants_and_autodiff(seed: int):
     """Verify exact zero, per-bin (alpha, beta, eta, c) linearity, and float64 JVP/VJP/FD."""

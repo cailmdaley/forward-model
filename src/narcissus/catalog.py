@@ -11,6 +11,7 @@ linear addition.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import math
 from typing import Literal
 
@@ -313,6 +314,31 @@ def _paint_block(
     )
 
 
+@functools.partial(jax.jit, static_argnames=("reduced_shear", "composition", "sign"))
+def _compose_chunk(
+    g1_hp: jax.Array,
+    g2_hp: jax.Array,
+    kappa: jax.Array | None,
+    e_mod: jax.Array,
+    key: jax.Array | None,
+    rotation_angle: jax.Array | None,
+    *,
+    reduced_shear: bool,
+    composition: Composition,
+    sign: float,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    g1 = g1_hp
+    g2 = sign * g2_hp
+    if reduced_shear:
+        assert kappa is not None
+        inv_one_minus_k = 1.0 / (1.0 - kappa)
+        g1 = g1 * inv_one_minus_k
+        g2 = g2 * inv_one_minus_k
+    e1_n, e2_n = rotate_ellipticity(e_mod, key=key, rotation_angle=rotation_angle)
+    e1_o, e2_o = compose_ellipticity(e1_n, e2_n, g1, g2, composition=composition)
+    return e1_o, e2_o, e1_n, e2_n, g1, g2
+
+
 def paint_sources(
     ra: jax.Array,
     dec: jax.Array,
@@ -375,10 +401,14 @@ def paint_sources(
     nthreads
         Number of threads passed to `ducc0`.
     block_size
-        Optional row-chunk size for bounded-memory painting of large catalogues
-        (`10^7`–`1.4e8` galaxies). When active, `key` is folded with the block
-        index via `jax.random.fold_in` and outputs are accumulated in
-        pre-allocated NumPy arrays.
+        Row-chunk size for bounded-memory painting of large catalogues.
+        Defaults to `None` (one `sht.synthesis_points` call per tomographic
+        bin, differentiable end-to-end and fastest on production nodes). When
+        a finite `block_size < N` is set, the Legendre transform and azimuthal
+        FFT onto the oversampled sphere planes run once per tomographic bin
+        via `sht.prepare_synthesis_points` and only the local NUFFT
+        interpolation streams across row blocks into pre-allocated NumPy
+        arrays, folding `key` with the block index via `jax.random.fold_in`.
     """
     sign = _spin2_sign(spin2)
     _check_composition(composition)
@@ -394,6 +424,10 @@ def paint_sources(
         raise ValueError("ra, dec, and e_mod must be 1D arrays of equal length")
     if weight is not None and np.shape(weight) != (n_pts,):
         raise ValueError(f"weight shape {np.shape(weight)} does not match length {n_pts}")
+    if rotation_angle is not None and np.shape(rotation_angle) != (n_pts,):
+        raise ValueError(
+            f"rotation_angle shape {np.shape(rotation_angle)} does not match length {n_pts}"
+        )
 
     if block_size is not None and block_size <= 0:
         raise ValueError(f"block_size must be positive, got {block_size}")
@@ -425,9 +459,10 @@ def paint_sources(
             nthreads,
         )
 
-    # Chunked streaming path for large catalogues (10^7 - 1.4e8 rows).
-    # For multi-bin catalogues, group indices by tomo_bin first so each bin pays
-    # ceil(N_b / block_size) SHT setups instead of nbins * ceil(N / block_size).
+    # Chunked streaming path: build the oversampled sphere plane(s) once per
+    # tomographic bin (single Legendre + FFT stage) and stream only NUFFT
+    # interpolation across row blocks. Evaluate kappa and gamma sequentially
+    # per bin so only one field's plane(s) are live at a time.
     np_rdtype = np.dtype(rdtype)
     e1_out = np.empty(n_pts, dtype=np_rdtype)
     e2_out = np.empty(n_pts, dtype=np_rdtype)
@@ -438,10 +473,13 @@ def paint_sources(
     kap_out = np.empty(n_pts, dtype=np_rdtype) if kap_2d is not None else None
     w_arr = np.ones(n_pts, dtype=np_rdtype) if weight is None else np.asarray(weight, dtype=np_rdtype)
 
-    pos_dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
     if tomo_bin is None:
-        bin_slices: list[tuple[int, slice | np.ndarray]] = [
-            (0, slice(lo, min(lo + block_size, n_pts))) for lo in range(0, n_pts, block_size)
+        bin_blocks: list[tuple[int, int, list[slice | np.ndarray]]] = [
+            (
+                0,
+                n_pts,
+                [slice(lo, min(lo + block_size, n_pts)) for lo in range(0, n_pts, block_size)],
+            )
         ]
     else:
         if isinstance(tomo_bin, jax.core.Tracer):
@@ -451,45 +489,88 @@ def paint_sources(
             raise ValueError(f"Expected tomo_bin shape {(n_pts,)}, got {bin_np.shape}")
         if n_pts > 0 and (int(bin_np.min()) < 0 or int(bin_np.max()) >= nbins):
             raise ValueError(f"tomo_bin entries must lie in [0, {nbins - 1}]")
-        bin_slices = []
+        bin_blocks = []
         for b in range(nbins):
             idx_b = np.flatnonzero(bin_np == b)
-            for lo in range(0, idx_b.size, block_size):
-                bin_slices.append((b, idx_b[lo : lo + block_size]))
+            if idx_b.size == 0:
+                continue
+            blocks_b: list[slice | np.ndarray] = [
+                idx_b[lo : lo + block_size] for lo in range(0, idx_b.size, block_size)
+            ]
+            bin_blocks.append((b, int(idx_b.size), blocks_b))
 
-    for block_idx, (b, sel) in enumerate(bin_slices):
-        key_blk = None if key is None else jax.random.fold_in(key, block_idx)
-        ang_blk = None if rotation_angle is None else rotation_angle[sel]
-        kap_b = None if kap_2d is None else kap_2d[b : b + 1]
-        sh_b = sh_3d[b : b + 1]
-        blk = _paint_block(
-            jnp.asarray(ra[sel], dtype=pos_dtype),
-            jnp.asarray(dec[sel], dtype=pos_dtype),
-            jnp.asarray(e_mod[sel], dtype=rdtype),
-            jnp.asarray(w_arr[sel], dtype=rdtype),
-            kap_b,
-            sh_b,
-            None,
-            1,
-            lmax_val,
-            key_blk,
-            ang_blk,
-            reduced_shear,
-            composition,
-            spin2,
-            sign,
-            epsilon,
-            nthreads,
+    th_buf = np.empty(block_size, dtype=np.float64)
+    ph_buf = np.empty(block_size, dtype=np.float64)
+    psi_buf = np.zeros(block_size, dtype=np.float64)
+    g1_buf = np.empty(block_size, dtype=np.float64)
+    g2_buf = np.empty(block_size, dtype=np.float64)
+    block_idx = 0
+
+    for b, n_b, blocks_b in bin_blocks:
+        if kap_2d is not None and kap_out is not None:
+            prep_kap = sht.prepare_synthesis_points(
+                kap_2d[b],
+                lmax=lmax_val,
+                spin=0,
+                epsilon=epsilon,
+                nthreads=nthreads,
+                npoints_estimate=n_b,
+            )
+            for sel in blocks_b:
+                n = (sel.stop - sel.start) if isinstance(sel, slice) else int(sel.size)
+                th_v, ph_v = sht._ra_dec_to_theta_phi_np(
+                    ra[sel], dec[sel], th_out=th_buf[:n], ph_out=ph_buf[:n]
+                )
+                sht._eval_prepared_theta_phi(prep_kap, th_v, ph_v, psi_buf[:n], (g1_buf,))
+                kap_out[sel] = g1_buf[:n]
+            del prep_kap
+
+        prep_gam = sht.prepare_synthesis_points(
+            sh_3d[b],
+            lmax=lmax_val,
+            spin=2,
+            epsilon=epsilon,
+            nthreads=nthreads,
+            npoints_estimate=n_b,
         )
-        e1_out[sel] = np.asarray(blk.e1)
-        e2_out[sel] = np.asarray(blk.e2)
-        e1_noise_out[sel] = np.asarray(blk.e1_noise)
-        e2_noise_out[sel] = np.asarray(blk.e2_noise)
-        g1_out[sel] = np.asarray(blk.g1_true)
-        g2_out[sel] = np.asarray(blk.g2_true)
-        if kap_out is not None and blk.kappa_true is not None:
-            kap_out[sel] = np.asarray(blk.kappa_true)
-        del blk
+        for sel in blocks_b:
+            n = (sel.stop - sel.start) if isinstance(sel, slice) else int(sel.size)
+            th_v, ph_v = sht._ra_dec_to_theta_phi_np(
+                ra[sel], dec[sel], th_out=th_buf[:n], ph_out=ph_buf[:n]
+            )
+            sht._eval_prepared_theta_phi(prep_gam, th_v, ph_v, psi_buf[:n], (g1_buf, g2_buf))
+
+            key_blk = None if key is None else jax.random.fold_in(key, block_idx)
+            ang_blk = (
+                None
+                if rotation_angle is None
+                else jnp.asarray(rotation_angle[sel], dtype=rdtype)
+            )
+            block_idx += 1
+
+            kap_blk = (
+                jnp.asarray(kap_out[sel], dtype=rdtype)
+                if (reduced_shear and kap_out is not None)
+                else None
+            )
+            e1_b, e2_b, e1_n, e2_n, g1_b, g2_b = _compose_chunk(
+                jnp.asarray(g1_buf[:n], dtype=rdtype),
+                jnp.asarray(g2_buf[:n], dtype=rdtype),
+                kap_blk,
+                jnp.asarray(e_mod[sel], dtype=rdtype),
+                key_blk,
+                ang_blk,
+                reduced_shear=reduced_shear,
+                composition=composition,
+                sign=sign,
+            )
+            g1_out[sel] = np.asarray(g1_b)
+            g2_out[sel] = np.asarray(g2_b)
+            e1_noise_out[sel] = np.asarray(e1_n)
+            e2_noise_out[sel] = np.asarray(e2_n)
+            e1_out[sel] = np.asarray(e1_b)
+            e2_out[sel] = np.asarray(e2_b)
+        del prep_gam
 
     return PaintedCatalog(
         ra=ra,
