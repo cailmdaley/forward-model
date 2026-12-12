@@ -117,12 +117,16 @@ def test_sample_galaxies_clustering_and_magnification():
     ra_fg, dec_fg = galaxies.sample_positions_from_delta(
         deltas[0], ngal, jax.random.key(11), bias=b_fg, bias_model="loglinear"
     )
+    # Background sample in shell 3 with strong positive magnification:
+    # Subtract the overlapping-shell intrinsic clustering b_bg * deltas[3] so only
+    # the magnification response 2*(alpha_bg - 1) * kappa[3] remains.
+    b_bg = 1.2
     ra_bg, dec_bg = galaxies.sample_positions_from_delta(
         deltas[3],
         ngal,
         jax.random.key(12),
-        bias=1.2,
-        bias_model="loglinear",
+        bias=b_bg,
+        bias_model="linear",
         kappa=kappa[3],
         mag_alpha=alpha_bg,
     )
@@ -137,15 +141,12 @@ def test_sample_galaxies_clustering_and_magnification():
     d_bg = m_bg / np.mean(m_bg) - 1.0
 
     # Cross-correlate galaxy maps with underlying delta[0] and kappa[3]
-    # Note: <d_fg * delta[0]> / <delta[0]^2> ~ b_fg
     b_meas = float(np.mean(d_fg * deltas[0]) / np.mean(deltas[0] ** 2))
     assert abs(b_meas - b_fg) < 0.15
 
-    # Foreground galaxies x background kappa-magnified galaxies:
-    # <d_bg * kappa[3]> should be positive and match 2*(alpha_bg - 1)*<kappa[3]^2>
-    c_mag_meas = float(np.mean(d_bg * kappa[3]) / np.mean(kappa[3] ** 2))
+    c_mag_meas = float(np.mean((d_bg - b_bg * deltas[3]) * kappa[3]) / np.mean(kappa[3] ** 2))
     c_mag_true = 2.0 * (alpha_bg - 1.0)
-    assert abs(c_mag_meas - c_mag_true) < 0.6
+    assert abs(c_mag_meas - c_mag_true) < 0.4
 
 
 def test_sample_uniform_randoms():

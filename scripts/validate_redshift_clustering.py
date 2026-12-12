@@ -75,12 +75,19 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     lmax = 512
     z_edges = np.linspace(0.2, 1.2, 11)  # 10 slices of dz=0.10
     shells = make_tophat_shells(z_edges)
-    cls = np.asarray(theory.shell_cls(cosmo, shells, lmax=lmax, matter_type="cb"), dtype=np.float64)
-    gls, shifts, vars_g = lognormal.solve_gaussian_spectra(cls, ncorr=3)
+    cls = np.asarray(
+        theory.shell_cls(cosmo, shells, lmax=lmax, matter_type="cb", method="limber"),
+        dtype=np.float64,
+    )
+    gls = lognormal.solve_gaussian_spectra(cls, ncorr=1, nthreads=num_threads)
+    variances = jnp.array([lognormal.cl2var(gls[s, s]) for s in range(len(shells))])
     n_lat = 2 * sht.nalm(lmax) - (lmax + 1)
     lat = jax.random.normal(jax.random.key(2026), (len(shells), n_lat))
+    alms = lognormal.correlate_latents(gls, lat, lmax=lmax, ncorr=1)
     deltas = np.asarray(
-        lognormal.lognormal_shells_from_gaussian(gls, shifts, vars_g, lat, nside, lmax=lmax, ncorr=3),
+        lognormal.gaussian_alms_to_lognormal_shells(
+            alms, variances, nside, lmax=lmax, nthreads=num_threads
+        ),
         dtype=np.float64,
     )
 
@@ -125,7 +132,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
         cat_unk.ra, cat_unk.dec, cat_ref.ra, cat_ref.dec, cat_ref.z,
         ra_rr, dec_rr, z_edges, cosmo=cosmo, z_rand_ref=z_rr,
         ra_rand_unk=ra_ru, dec_rand_unk=dec_ru,
-        scale_range=scale_range, scale_unit="cMpc", n_rad_bins=n_rad_bins,
+        scale_range=scale_range, scale_unit="cMpc/h", n_rad_bins=n_rad_bins,
         estimator="LS", weight_mode="pair", r_power=-1.0,
         patch_unk=p_u, patch_ref=p_r, patch_rand_ref=p_rr, patch_rand_unk=p_ru,
         bin_slop=0.0, num_threads=num_threads,
@@ -136,7 +143,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
         cat_unk.ra, cat_unk.dec, cat_ref.ra, cat_ref.dec, cat_ref.z,
         ra_rr, dec_rr, z_edges, cosmo=cosmo, z_rand_ref=z_rr,
         ra_rand_unk=ra_ru, dec_rand_unk=dec_ru,
-        scale_range=scale_range, scale_unit="cMpc", n_rad_bins=n_rad_bins,
+        scale_range=scale_range, scale_unit="cMpc/h", n_rad_bins=n_rad_bins,
         estimator="LS", weight_mode="pair", r_power=-1.0,
         patch_unk=p_u, patch_ref=p_r, patch_rand_ref=p_rr, patch_rand_unk=p_ru,
         bin_slop=0.01, num_threads=num_threads,
@@ -145,7 +152,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     meas_dp = wz.measure_clustering_redshifts(
         cat_unk.ra, cat_unk.dec, cat_ref.ra, cat_ref.dec, cat_ref.z,
         ra_rr, dec_rr, z_edges, cosmo=cosmo, z_rand_ref=z_rr,
-        scale_range=scale_range, scale_unit="cMpc", n_rad_bins=n_rad_bins,
+        scale_range=scale_range, scale_unit="cMpc/h", n_rad_bins=n_rad_bins,
         estimator="DP", weight_mode="pair", r_power=-1.0,
         patch_unk=p_u, patch_ref=p_r, patch_rand_ref=p_rr,
         bin_slop=0.0, num_threads=num_threads,
@@ -154,7 +161,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_p = Path(tmp)
         cfg = yaw.Configuration.create(
-            rmin=scale_range[0], rmax=scale_range[1], unit="cMpc",
+            rmin=scale_range[0], rmax=scale_range[1], unit="Mpc/h",
             rweight=-1.0, resolution=n_rad_bins, edges=z_edges, closed="left",
             cosmology=astropy_cosmo, max_workers=num_threads,
         )
@@ -212,7 +219,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
             "n_unk": int(cat_unk.size),
             "n_rand_ref": int(len(ra_rr)),
             "n_patch": n_patch,
-            "scale_range_cMpc": list(scale_range),
+            "scale_range_cMpc_h": list(scale_range),
             "n_rad_bins": n_rad_bins,
         },
         "z_mid": meas_ls.z_mid.tolist(),
@@ -261,7 +268,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     ax.errorbar(zm + dx, y_cross_ls.data, yerr=y_cross_ls.error, fmt="s", ms=4, mfc="none", color="C1", label="yet_another_wizz")
     ax.axhline(0.0, color="0.5", ls=":")
     ax.set_xlabel("Redshift $z$")
-    ax.set_ylabel(r"$w_{ur}(z)$ (LS, 2.5–10 cMpc)")
+    ax.set_ylabel(r"$w_{ur}(z)$ (LS, 2.5–10 cMpc/$h$)")
     ax.set_title("Cross-correlation")
     ax.legend(frameon=False)
 
@@ -344,11 +351,13 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
     z_ref_edges = np.round(np.linspace(0.10, 1.30, 25), 4)
     z_grid = np.linspace(0.0, 1.50, 601)
 
-    print("Computing theory shell_cls and Gaussian spectra...")
+    print("Computing theory shell_cls and Gaussian spectra...", flush=True)
     cls_matter = np.asarray(
-        theory.shell_cls(cosmo, shells, lmax=lmax, matter_type="cb"), dtype=np.float64
+        theory.shell_cls(cosmo, shells, lmax=lmax, matter_type="cb", method="limber"),
+        dtype=np.float64,
     )
-    gls, shifts, vars_g = lognormal.solve_gaussian_spectra(cls_matter, ncorr=3)
+    gls = lognormal.solve_gaussian_spectra(cls_matter, ncorr=1, nthreads=num_threads)
+    variances = jnp.array([lognormal.cl2var(gls[s, s]) for s in range(n_shells)])
     z_eff = jnp.array([s.zeff for s in shells])
     w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
     chi_dimless = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
@@ -371,7 +380,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
     #   - exact mock-matched (nonlinear Halofit + lmax=2048 + nside_pixwin=1024)
     #   - continuous Halofit (no lmax/pixwin)
     #   - linear P(k) (to quantify nonlinear w_mm(z) mismatch!)
-    print("Precomputing WZ forward operators...")
+    print("Precomputing WZ forward operators...", flush=True)
     ops_des = wz.build_wz_operators(
         cosmo, z_ref_edges, z_grid, scale_range=scale_des, scale_unit="cMpc",
         n_rad_bins=10, weight_mode="bin", r_power=-1.0,
@@ -505,9 +514,10 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
         k_lat, k_ref, k_ref_elg = jax.random.split(k_sky, 3)
 
         latents = jax.random.normal(k_lat, (n_shells, n_lat))
+        alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=1)
         deltas = np.asarray(
-            lognormal.lognormal_shells_from_gaussian(
-                gls, shifts, vars_g, latents, nside, lmax=lmax, ncorr=3
+            lognormal.gaussian_alms_to_lognormal_shells(
+                alms, variances, nside, lmax=lmax, nthreads=num_threads
             ),
             dtype=np.float64,
         )

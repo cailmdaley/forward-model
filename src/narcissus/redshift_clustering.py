@@ -24,7 +24,7 @@ from scipy.special import j1
 
 from . import theory
 
-ScaleUnit = Literal["cMpc", "pMpc", "arcmin", "deg"]
+ScaleUnit = Literal["cMpc", "cMpc/h", "pMpc", "arcmin", "deg"]
 EstimatorType = Literal["LS", "DP"]
 WeightMode = Literal["bin", "pair"]
 BiasModelType = Literal["powerlaw", "poly", "exp_poly"]
@@ -134,6 +134,8 @@ def physical_to_angular_rad(
         chi = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z_arr)), dtype=np.float64)
         if scale_unit == "cMpc":
             dist = chi
+        elif scale_unit == "cMpc/h":
+            dist = chi * float(cosmo.h)
         elif scale_unit == "pMpc":
             dist = chi / (1.0 + z_arr)
         else:
@@ -1015,13 +1017,60 @@ def _linear_gaussian_marginal_loglik(
     )
 
 
-def _gh_nodes_logweights(n_quad: int) -> tuple[jax.Array, jax.Array]:
-    """Gauss-Hermite nodes and log-weights for `E_{x ~ N(0, 1)}[f(x)]`."""
-    x, w = np.polynomial.hermite.hermgauss(n_quad)
-    # integral exp(-t^2) dt / sqrt(pi) with x = sqrt(2) * t
-    nodes = jnp.asarray(np.sqrt(2.0) * x, dtype=jnp.float64)
-    logw = jnp.asarray(np.log(w) - 0.5 * math.log(math.pi), dtype=jnp.float64)
-    return nodes, logw
+def _adaptive_1d_log_marginal(
+    log_lik_fn,
+    prior_mean: float,
+    prior_std: float,
+    n_quad: int = 21,
+) -> jax.Array:
+    """Integrate `exp(log_lik(x)) * N(x | prior_mean, prior_std^2)` over 1D `x`.
+
+    Finds the posterior mode and curvature via coarse scan + Newton steps, then
+    evaluates `n_quad`-point mode-centered Gauss-Hermite quadrature (exact even
+    when the likelihood is much sharper than the prior).
+    """
+    mu = jnp.asarray(prior_mean, dtype=jnp.float64)
+    sig = jnp.asarray(prior_std, dtype=jnp.float64)
+    log_norm_p = -0.5 * math.log(2.0 * math.pi) - jnp.log(sig)
+
+    def log_joint(x):
+        return log_lik_fn(x) + log_norm_p - 0.5 * ((x - mu) / sig) ** 2
+
+    # 1. Coarse scan over [mu - 4*sig, mu + 4*sig] for global starting point
+    coarse = mu + sig * jnp.linspace(-4.0, 4.0, 21)
+    vals = jax.vmap(log_joint)(coarse)
+    x0 = coarse[jnp.argmax(vals)]
+
+    # 2. Damped Newton steps to locate mode and local curvature
+    g_fn = jax.grad(log_joint)
+    h_fn = jax.grad(g_fn)
+
+    def newton_step(x, _):
+        g = g_fn(x)
+        h = h_fn(x)
+        # Ensure concave step direction
+        neg_h = jnp.maximum(-h, 1.0 / (sig * sig))
+        step = jnp.clip(g / neg_h, -sig, sig)
+        return x + step, None
+
+    x_hat, _ = jax.lax.scan(newton_step, x0, None, length=5)
+    neg_h_hat = jnp.maximum(-h_fn(x_hat), 0.25 / (sig * sig))
+    sig_post = jnp.clip(1.0 / jnp.sqrt(neg_h_hat), 1e-3 * sig, 2.0 * sig)
+
+    # Importance center & scale do not affect the exact integral value
+    x_c = jax.lax.stop_gradient(x_hat)
+    s_c = jax.lax.stop_gradient(sig_post)
+
+    # 3. Mode-centered Gauss-Hermite quadrature:
+    # int exp(g(x)) dx = sqrt(2) * s_c * sum_q w_q * exp(g(x_c + sqrt(2)*s_c*t_q) + t_q^2)
+    t_np, w_np = np.polynomial.hermite.hermgauss(n_quad)
+    t_j = jnp.asarray(t_np, dtype=jnp.float64)
+    log_w_j = jnp.asarray(np.log(w_np), dtype=jnp.float64)
+    x_nodes = x_c + math.sqrt(2.0) * s_c * t_j
+    g_nodes = jax.vmap(log_joint)(x_nodes)
+    return jnp.log(math.sqrt(2.0) * s_c) + jax.scipy.special.logsumexp(
+        log_w_j + t_j * t_j + g_nodes
+    )
 
 
 def wz_log_likelihood_nz(
@@ -1098,7 +1147,9 @@ def wz_log_likelihood_nz(
     z_lo = ops.z_edges[0]
     z_hi = ops.z_edges[-1]
     x_g = 2.0 * (z_g - 0.5 * (z_lo + z_hi)) / jnp.maximum(z_hi - z_lo, 1e-6)
-    z_piv = float(0.5 * (z_lo + z_hi)) if z_pivot is None else float(z_pivot)
+    z_piv = (
+        0.5 * (z_lo + z_hi) if z_pivot is None else jnp.asarray(z_pivot, dtype=jnp.float64)
+    )
 
     # Magnification column for C_mag_u: (b_r * M_r_to_u @ n_u + c_mr * M_kk @ n_u) * obs_scale
     mag_u_col = (b_r_arr * (ops.M_r_to_u @ n_u) + c_mr * (ops.M_kk @ n_u)) * obs_scale
@@ -1159,10 +1210,12 @@ def wz_log_likelihood_nz(
         log_ratio = jnp.log((1.0 + z_g) / (1.0 + z_piv))
         if alpha_sig <= 0.0:
             return _marg_b0_and_mag(jnp.exp(alpha_mu * log_ratio))
-        gh_x, gh_logw = _gh_nodes_logweights(n_quad)
-        alphas = alpha_mu + alpha_sig * gh_x
-        logls = jax.vmap(lambda a: _marg_b0_and_mag(jnp.exp(a * log_ratio)))(alphas)
-        return jax.scipy.special.logsumexp(gh_logw + logls)
+        return _adaptive_1d_log_marginal(
+            lambda a: _marg_b0_and_mag(jnp.exp(a * log_ratio)),
+            alpha_mu,
+            alpha_sig,
+            n_quad=n_quad,
+        )
 
     if bias_model == "exp_poly":
         L = _legendre_basis(x_g, poly_order)[1:]  # P_1 .. P_order, shape (M, Ng)
@@ -1172,18 +1225,13 @@ def wz_log_likelihood_nz(
         else:
             s_stds = jnp.asarray(poly_prior_stds, dtype=jnp.float64)
         if m_ord == 1:
-            gh_x, gh_logw = _gh_nodes_logweights(n_quad)
-            s_vals = s_stds[0] * gh_x
-            logls = jax.vmap(lambda s: _marg_b0_and_mag(jnp.exp(s * L[0])))(s_vals)
-            return jax.scipy.special.logsumexp(gh_logw + logls)
-        if m_ord == 2:
-            gh_x, gh_logw = _gh_nodes_logweights(min(n_quad, 11))
-            s1, s2 = jnp.meshgrid(s_stds[0] * gh_x, s_stds[1] * gh_x, indexing="ij")
-            lw = (gh_logw[:, None] + gh_logw[None, :]).ravel()
-            s_pts = jnp.stack([s1.ravel(), s2.ravel()], axis=-1)
-            logls = jax.vmap(lambda s: _marg_b0_and_mag(jnp.exp(s @ L)))(s_pts)
-            return jax.scipy.special.logsumexp(lw + logls)
-        # Higher order: Laplace approximation around MAP s* via damped Newton
+            return _adaptive_1d_log_marginal(
+                lambda s: _marg_b0_and_mag(jnp.exp(s * L[0])),
+                0.0,
+                float(s_stds[0]),
+                n_quad=n_quad,
+            )
+        # Multi-D (order >= 2): Laplace approximation around MAP s* via damped Newton
         s_prec = jnp.diag(1.0 / (s_stds * s_stds))
 
         def neg_log_post(s):

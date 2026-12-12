@@ -62,6 +62,9 @@ emulators = [
     "optax",
     "flowjax",
 ]
+clustering = [
+    "treecorr",
+]
 dev = [
     "camb",
     "cosmology-api",

@@ -78,8 +78,8 @@ def main() -> None:
     zb = theory.distance_grid(cosmo, 0.0, 1.5, num=n_shells + 1)
     shells = theory.linear_windows(zb)
     cls_matter = np.asarray(theory.shell_cls(cosmo, shells, lmax=lmax), dtype=np.float64)
-    gls, shifts, vars_g = lognormal.solve_gaussian_spectra(cls_matter, ncorr=3)
-    gls_np = np.asarray(gls)
+    gls = lognormal.solve_gaussian_spectra(cls_matter, ncorr=3, nthreads=8)
+    variances = jnp.array([lognormal.cl2var(gls[s, s]) for s in range(n_shells)])
 
     # Evolving galaxy bias b(z) = 1.0 + 0.8 * z
     z_grid = np.linspace(0.0, 1.6, 800)
@@ -124,9 +124,10 @@ def main() -> None:
         k_sky = jax.random.key(1000 + i_sky)
         k_lat, k_narc, k_mag = jax.random.split(k_sky, 3)
         latents = jax.random.normal(k_lat, (n_shells, n_lat))
+        alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=3)
         deltas = np.asarray(
-            lognormal.lognormal_shells_from_gaussian(
-                gls, shifts, vars_g, latents, nside, lmax=lmax, ncorr=3
+            lognormal.gaussian_alms_to_lognormal_shells(
+                alms, variances, nside, lmax=lmax, nthreads=8
             ),
             dtype=np.float64,
         )

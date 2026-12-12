@@ -317,7 +317,7 @@ def test_measure_clustering_matches_yet_another_wizz(tmp_path):
         ra_rand_unk=ra_ru,
         dec_rand_unk=dec_ru,
         scale_range=(5.0, 20.0),
-        scale_unit="cMpc",
+        scale_unit="cMpc/h",
         n_rad_bins=25,
         estimator="LS",
         weight_mode="pair",
@@ -334,7 +334,7 @@ def test_measure_clustering_matches_yet_another_wizz(tmp_path):
     cfg = yaw.Configuration.create(
         rmin=5.0,
         rmax=20.0,
-        unit="cMpc",
+        unit="Mpc/h",
         rweight=-1.0,
         resolution=25,
         edges=z_edges,
