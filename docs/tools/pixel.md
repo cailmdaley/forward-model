@@ -32,6 +32,15 @@ On the JAX backend, `fft_size` must be a fixed power of two for `jit`, `vmap` an
 ## Checked against
 
 Rendering was compared with C++ GalSim on MegaCam-like stamps (0.187 arcsec pixels; a sheared, magnified, sub-pixel-offset galaxy convolved with an oversampled `InterpolatedImage` PSF), with GalSim 2.6.1, JAX-GalSim commit `ed86608`, and `jax` 0.11.1 on CPU or 0.10.2 on GPU (`scripts/validate_render.py`, `scripts/validate_render_traps.py`, `scripts/bench_render_gpu.py`; `results/render_audit_*.json`, `results/render_traps.json`).
+Reproduce the rendering numbers with
+
+```bash
+sbatch --account=<account> --cpus-per-task=16 --mem=32G --time=00:30:00 slurm/run.sh python scripts/validate_render.py
+sbatch --account=<account> --cpus-per-task=4 --mem=16G --time=00:15:00 slurm/run.sh python scripts/validate_render_traps.py
+sbatch --account=<gpu account> --cpus-per-task=4 --mem=16G --time=00:25:00 --gpus=a100_1g.5gb:1 \
+       --export=ALL,MODULES="python/3.12.4 cuda/12.6",VENV=<gpu venv> slurm/run.sh python scripts/bench_render_gpu.py
+```
+
 The injection numbers were measured on real UNIONS tile 253.246 (8 exposures, 58 CCDs) on the Nibi cluster and are reported by the implementing worker; the synthetic versions of the same checks are in `tests/test_slice1_inject.py`.
 
 | What | Reference | Agreement |
