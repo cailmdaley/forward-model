@@ -624,12 +624,23 @@ def correlate_latents(
     return alms.at[:, low_idx].set(alms_low)
 
 
+def _oversampled_gl_shape(lmax: int, gen_lmax: int, gl_oversample: float) -> tuple[int, int]:
+    """Return `(ntheta, nphi)` for anti-aliased GL synthesis at `gen_lmax` filtered to `lmax`.
+
+    Enforces `2 * ntheta - 1 >= 2 * gen_lmax + lmax` so quadratic mode-mixing products
+    of a `gen_lmax`-bandlimited Gaussian field have zero quadrature aliasing onto `ell <= lmax`.
+    """
+    l_eff = max(math.ceil(gl_oversample * gen_lmax), gen_lmax + (lmax + 1) // 2)
+    return sht.gl_shape(l_eff, oversample=1.0)
+
+
 def gaussian_alms_to_lognormal_shells(
     alms: jax.Array,
     variances: jax.Array,
     nside: int | None = None,
     *,
     lmax: int | None = None,
+    gen_lmax: int | None = None,
     shifts: float | jax.Array = 1.0,
     grid: str = "healpix",
     gl_oversample: float = 1.0,
@@ -641,8 +652,20 @@ def gaussian_alms_to_lognormal_shells(
         g_i = alm2map(alms[i], ...)
         delta_i = shifts[i] * (exp(g_i - variances[i] / 2) - 1)
 
+    When `gen_lmax > lmax`, synthesizes `g_i` at `gen_lmax` on an anti-aliased
+    Gauss-Legendre grid (`2 * ntheta - 1 >= 2 * gen_lmax + lmax`), applies the
+    lognormal transform there, extracts unaliased harmonics up to `lmax` via exact
+    single-pass `sht.map2alm_gl`, and synthesizes the bandlimited map onto the
+    requested output `grid`.
+
     Parameters
     ----------
+    lmax
+        Output maximum multipole (defaults to `alm_size_to_lmax(alms.shape[-1])`).
+    gen_lmax
+        Synthesis maximum multipole matching `alms` (defaults to `alm_size_to_lmax(alms.shape[-1])`).
+        Setting `gen_lmax > lmax` (e.g. `3 * nside - 1` with `lmax = 2 * nside`)
+        suppresses high-`ell` mode-mixing aliasing from `exp(g)`.
     grid
         `"healpix"` (default, requires `nside`, returns `(S, 12 * nside**2)`) or
         `"GL"` (Gauss-Legendre 2D grid, returns `(S, ntheta, nphi)`).
@@ -651,8 +674,13 @@ def gaussian_alms_to_lognormal_shells(
     """
     alms = jnp.asarray(alms)
     n_shells = alms.shape[0]
-    if lmax is None:
-        lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    alm_lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    lmax_eff = alm_lmax if lmax is None else int(lmax)
+    gen_lmax_eff = alm_lmax if gen_lmax is None else int(gen_lmax)
+    if gen_lmax_eff != alm_lmax:
+        raise ValueError(f"gen_lmax={gen_lmax_eff} does not match alms lmax={alm_lmax}")
+    if gen_lmax_eff < lmax_eff:
+        raise ValueError(f"gen_lmax ({gen_lmax_eff}) must be >= lmax ({lmax_eff})")
     rdtype = sht._real_dtype(alms.dtype)
     variances_arr = jnp.asarray(variances, dtype=rdtype)
     shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
@@ -665,17 +693,42 @@ def gaussian_alms_to_lognormal_shells(
     elif grid_key != "gl":
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
+    use_oversample = gen_lmax_eff > lmax_eff
+    gen_gl_dims = (
+        _oversampled_gl_shape(lmax_eff, gen_lmax_eff, gl_oversample) if use_oversample else None
+    )
+
     alms_list = [x[0] for x in jnp.split(alms, n_shells, axis=0)]
     shells = []
     for i in range(n_shells):
-        if grid_key == "gl":
+        if use_oversample:
+            assert gen_gl_dims is not None
             g_map = sht.alm2map_gl(
-                alms_list[i], lmax=lmax, spin=0, oversample=gl_oversample, nthreads=nthreads
+                alms_list[i],
+                lmax=gen_lmax_eff,
+                spin=0,
+                ntheta=gen_gl_dims[0],
+                nphi=gen_gl_dims[1],
+                nthreads=nthreads,
             )
+            delta_hi = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
+            alm_lo = sht.map2alm_gl(delta_hi, lmax_eff, spin=0, nthreads=nthreads)
+            if grid_key == "gl":
+                delta = sht.alm2map_gl(
+                    alm_lo, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads
+                )
+            else:
+                assert nside is not None
+                delta = sht.alm2map(alm_lo, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+        elif grid_key == "gl":
+            g_map = sht.alm2map_gl(
+                alms_list[i], lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads
+            )
+            delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         else:
             assert nside is not None
-            g_map = sht.alm2map(alms_list[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
-        delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
+            g_map = sht.alm2map(alms_list[i], nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+            delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         shells.append(delta)
     return jnp.stack(shells, axis=0)
 
@@ -687,6 +740,7 @@ def lognormal_shells(
     *,
     shifts: float | jax.Array = 1.0,
     lmax: int | None = None,
+    gen_lmax: int | None = None,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
     pad: int | None = None,
@@ -709,13 +763,18 @@ def lognormal_shells(
         Symmetric target angular power spectra of shape `(n_shells, n_shells, nl)`.
     latents
         Independent standard-normal real harmonic latents of shape `(n_shells, n_real)`,
-        where `n_real = 2 * sht.nalm(lmax) - lmax - 1`.
+        where `n_real = 2 * sht.nalm(gen_lmax) - gen_lmax - 1` (`gen_lmax` defaults to `lmax`).
     nside
         HEALPix resolution parameter (required when `grid="healpix"`, ignored for `grid="GL"`).
     shifts
         Scalar or length-`n_shells` lognormal shift parameter `lambda`.
     lmax
-        Maximum multipole (defaults to `shell_cls.shape[-1] - 1`).
+        Output maximum multipole (defaults to `shell_cls.shape[-1] - 1`).
+    gen_lmax
+        Optional oversampled synthesis multipole (`>= lmax`, e.g. `3 * nside - 1`
+        with `lmax = 2 * nside`). Solves and correlates Gaussian shells up to
+        `gen_lmax`, evaluates `exp(g)` on an anti-aliased GL grid, and low-pass
+        filters to `lmax` on the output grid to suppress mode-mixing aliasing.
     ncorr
         Maximum shell lag to correlate (`None` correlates all shells via Cholesky).
     ncorr_full_below_ell
@@ -745,8 +804,16 @@ def lognormal_shells(
     latents = jnp.asarray(latents)
     if lmax is None:
         lmax = shell_cls.shape[-1] - 1
+    lmax_eff = int(lmax)
+    gen_lmax_eff = lmax_eff if gen_lmax is None else int(gen_lmax)
+    if gen_lmax_eff < lmax_eff:
+        raise ValueError(f"gen_lmax ({gen_lmax_eff}) must be >= lmax ({lmax_eff})")
+    if shell_cls.shape[-1] <= gen_lmax_eff:
+        raise ValueError(
+            f"shell_cls has nl={shell_cls.shape[-1]}, need at least gen_lmax + 1 = {gen_lmax_eff + 1}"
+        )
     solve_dtype = jnp.float64 if jax.config.jax_enable_x64 else shell_cls.dtype
-    cls_use = shell_cls[:, :, : lmax + 1].astype(solve_dtype)
+    cls_use = shell_cls[:, :, : gen_lmax_eff + 1].astype(solve_dtype)
     gls = solve_gaussian_spectra(
         cls_use,
         shifts=shifts,
@@ -763,17 +830,18 @@ def lognormal_shells(
     alms = correlate_latents(
         gls,
         latents_use,
-        lmax=lmax,
+        lmax=gen_lmax_eff,
         ncorr=ncorr,
         ncorr_full_below_ell=ncorr_full_below_ell,
     )
-    diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T  # (S, lmax + 1)
+    diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T  # (S, gen_lmax + 1)
     variances = cl2var(diag_gls).astype(target_dtype)
     return gaussian_alms_to_lognormal_shells(
         alms,
         variances,
         nside,
-        lmax=lmax,
+        lmax=lmax_eff,
+        gen_lmax=gen_lmax_eff,
         shifts=shifts,
         grid=grid,
         gl_oversample=gl_oversample,
