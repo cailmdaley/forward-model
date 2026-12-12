@@ -53,6 +53,7 @@ def gaussian_alm(
     latents: jax.Array | None = None,
     key: jax.Array | None = None,
     lmax: int | None = None,
+    dtype=None,
 ) -> jax.Array:
     """Synthesize isotropic complex HEALPix `alm` with power spectrum `cl`.
 
@@ -63,12 +64,18 @@ def gaussian_alm(
     cl = jnp.asarray(cl)
     if lmax is None:
         lmax = _infer_lmax_from_real_latents(latents) if latents is not None else (cl.shape[0] - 1)
-    z = _resolve_latents(latents, key, lmax, cl.dtype)
-    cl_use = cl[: lmax + 1]
+    if dtype is not None:
+        rdtype = sht._real_dtype(dtype)
+    elif latents is not None:
+        rdtype = sht._real_dtype(jnp.asarray(latents).dtype)
+    else:
+        rdtype = cl.dtype
+    z = _resolve_latents(latents, key, lmax, rdtype)
+    cl_use = cl[: lmax + 1].astype(rdtype)
     if cl_use.shape[0] <= lmax:
         cl_use = jnp.pad(cl_use, (0, lmax + 1 - cl_use.shape[0]))
     pos = cl_use > 0.0
-    sqrt_cl = jnp.where(pos, jnp.sqrt(jnp.where(pos, cl_use, 1.0)), 0.0)
+    sqrt_cl = jnp.where(pos, jnp.sqrt(jnp.where(pos, cl_use, jnp.asarray(1.0, dtype=rdtype))), 0.0)
     u = sht.real_to_complex_alm(z, lmax)
     return sht.almxfl(u, sqrt_cl, lmax=lmax)
 
@@ -80,13 +87,14 @@ def gaussian_map(
     latents: jax.Array | None = None,
     key: jax.Array | None = None,
     lmax: int | None = None,
+    dtype=None,
     nthreads: int = 1,
 ) -> jax.Array:
     """Synthesize a real HEALPix RING map `(npix,)` from isotropic spectrum `cl`."""
     cl = jnp.asarray(cl)
     if lmax is None:
         lmax = _infer_lmax_from_real_latents(latents) if latents is not None else (cl.shape[0] - 1)
-    alm = gaussian_alm(cl, latents=latents, key=key, lmax=lmax)
+    alm = gaussian_alm(cl, latents=latents, key=key, lmax=lmax, dtype=dtype)
     return sht.alm2map(alm, nside, lmax=lmax, spin=0, nthreads=nthreads)
 
 

@@ -2,7 +2,7 @@
 
 ## Summary
 
-`fwdmodel` implements a standalone, end-to-end differentiable spherical lightcone engine in JAX backed by `ducc0` (`0.41.0`) via `jaxbind` (`1.3.1`), with no runtime dependency on GLASS or `healpy`.
+`fwdmodel` implements a standalone, end-to-end differentiable spherical lightcone engine in JAX backed by `ducc0` (`>= 0.42.0`) via `jaxbind` (`1.3.1`), with no runtime dependency on GLASS or `healpy`.
 Head-to-head tests against GLASS (`v2026.5`) at `nside = 256` (`lmax = 512`) and `nside = 1024` (`lmax = 2048`) on a 5-shell Planck-like flat $\Lambda$CDM lightcone establish four results:
 
 1. **Deterministic agreement to float64 precision across every matched stage.**
@@ -13,10 +13,10 @@ Head-to-head tests against GLASS (`v2026.5`) at `nside = 256` (`lmax = 512`) and
 3. **Statistical agreement across two-point and three-point statistics.**
    Over ensembles of $N = 40$ (`nside = 256`) and $N = 16$ (`nside = 1024`) skies, auto and adjacent-cross matter $C_\ell$, Born $C_\ell^{\kappa\kappa}$, and shear $C_\ell^{EE}$ agree with GLASS and theory within sample variance (mean $C_\ell^{EE}$ ratio $1.0006$ with band RMS $z$-score $0.99$ at `nside = 256` and $1.05$ at `nside = 1024`; B-mode leakage $C_\ell^{BB}/C_\ell^{EE} < 10^{-13}$).
    One-point skewness matches GLASS within $|\Delta/\sigma| < 1$ on all five shells and on Born $\kappa$, and tracks the analytic lognormal prediction $(e^{\sigma_g^2} + 2)\sqrt{e^{\sigma_g^2} - 1}$.
-4. **Competitive CPU speed plus exact end-to-end reverse-mode gradients.**
-   On 4 CPU cores in fresh processes, steady-state per-realization wall time is faster than GLASS ($0.17\,\mathrm{s}$ vs $0.22\,\mathrm{s}$ at `nside = 256`; $3.38\,\mathrm{s}$ vs $3.83\,\mathrm{s}$ at `nside = 1024`), and the `nside = 1024` Gaussian-spectrum solve is $2.7\times$ faster ($6.59\,\mathrm{s}$ vs $17.88\,\mathrm{s}$) with zero divide-by-zero warnings on zero cross-spectra.
-   Forward peak memory is $630\,\mathrm{MB}$ vs $301\,\mathrm{MB}$ at `nside = 256` and $3.27\,\mathrm{GB}$ vs $2.46\,\mathrm{GB}$ at `nside = 1024` (higher because JAX/XLA holds stacked shell arrays and runtime buffers rather than streaming shell-by-shell).
-   Reverse-mode autodiff computes exact gradients of masked shear E-mode bandpower ($\ell \in [100, 300]$, $f_{\rm sky} = 0.25$) with respect to both the $1.32 \times 10^6$ latent modes and an overall $C_\ell$ amplitude in $1.39\,\mathrm{s}$, matching central finite differences to $8.9 \times 10^{-12}$ on the amplitude and $1.7 \times 10^{-8}\text{–}3.1 \times 10^{-7}$ on latent directions.
+4. **3–10× faster CPU throughput than GLASS plus exact end-to-end reverse-mode gradients.**
+   On 4 CPU cores in fresh processes (`ducc0 0.42.0` native), the Gauss–Legendre (`GL`) internal grid cuts steady-state per-realization wall time to `0.051 s` (`0.067 s` incl. JAX RNG) vs `0.193 s` for GLASS at `nside = 256` and `1.12 s` (`1.31 s` incl. RNG) vs `3.73 s` for GLASS at `nside = 1024` (`0.68 s` / `0.82 s` incl. RNG when stopping at `shear_alm` for off-grid painting; `0.97 s` / `1.12 s` incl. RNG in `float32`), while the `nside = 1024` Gaussian-spectrum solve is `3.2×` faster (`5.47 s` vs `17.42 s`).
+   On 32 cores across `nside = 1024–4096` (see [docs/speed.md](docs/speed.md)), `fwdmodel` reaches `4.4–5.0×` (`f64`, HEALPix shear output) up to `6.9–8.3×` (`f32`, `shear_alm` output) over GLASS including RNG, with forward peak RSS below GLASS in `float32` or `alm`-only mode.
+   Reverse-mode autodiff computes exact gradients of masked shear E-mode bandpower ($\ell \in [100, 300]$, $f_{\rm sky} = 0.25$) with respect to both the $1.32 \times 10^6$ latent modes and an overall $C_\ell$ amplitude, matching central finite differences to $4.1 \times 10^{-11}$ (`GL`) and $8.9 \times 10^{-12}$ (`HEALPix`) on the amplitude and $1.6 \times 10^{-8}\text{–}3.1 \times 10^{-7}$ on latent directions.
 
 ---
 
@@ -143,23 +143,30 @@ All matter auto-spectra, adjacent cross-spectra, Born convergence spectra, and s
 
 ## Timing and peak memory
 
-Each configuration ran as a fresh top-level Python process on the same 4-core Narval CPU allocation (`OMP_NUM_THREADS=4`, `nthreads=4`), measuring steady-state wall time over 5 realizations (after 1 JIT warmup for `fwdmodel`) and kernel `VmHWM` peak RSS from `/proc/self/status` via [bench_single.py](benchmarks/bench_single.py) and [run_bench_and_grad.sh](slurm/run_bench_and_grad.sh).
+Each configuration ran as a fresh top-level Python process on the same 4-core Narval AMD EPYC 7532 allocation (`OMP_NUM_THREADS=4`, `nthreads=4`, `ducc0 0.42.0` native, `jax 0.11.1`, `glass 2026.5`, `healpy 1.19.0`), measuring steady-state wall time over 5 realizations (after 1 JIT warmup for `fwdmodel`) and kernel `VmHWM` peak RSS from `/proc/self/status` via [bench_speed.py](benchmarks/bench_speed.py).
 Measuring `VmHWM` in fresh top-level processes avoids the Linux `fork()` pitfall where child processes inherit the parent's high-water mark.
+For 8- and 32-thread scaling across `nside = 1024, 2048, 4096` and per-stage profiling, see [docs/speed.md](docs/speed.md).
 
-| Resolution | Code | Solve $G_{ij}(\ell)$ (s) | JIT compile (s) | Per-realization wall time (s) | Forward peak RSS (MB) | `value_and_grad` time (s) | Grad peak RSS (MB) |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `nside = 256` (`lmax = 512`) | `GLASS` | `1.36` | `0.00` | `0.224 ± 0.099` | `301` | — | — |
-| `nside = 256` (`lmax = 512`) | `fwdmodel` | `4.33` | `1.04` | `0.166 ± 0.016` | `630` | `0.525` | `840` |
-| `nside = 1024` (`lmax = 2048`) | `GLASS` | `17.88` | `0.00` | `3.830 ± 0.169` | `2,459` | — | — |
-| `nside = 1024` (`lmax = 2048`) | `fwdmodel` | `6.59` | `8.18` | `3.382 ± 0.018` | `3,270` | `12.555` | `5,369` |
+| Resolution | Code / mode (4 cores) | Solve $G_{ij}(\ell)$ (s) | JIT compile (s) | Per-realization Fwd (s) | Fwd + RNG (s) | Fwd peak RSS (MB) | Engine `value_and_grad` (s) | Masked `value_and_grad` (s) | Grad peak RSS (MB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `nside = 256` (`lmax = 512`) | `GLASS` (`pixel niter=0`, `f64`) | `1.14` | `0.00` | `0.193 ± 0.003` | `0.193` | `225` | — | — | — |
+| `nside = 256` (`lmax = 512`) | `fwdmodel` HPX `pixel niter=1` (`f64`) | `3.74` | `0.72` | `0.097 ± 0.004` | `0.112` | `1,034` | `0.229` | `0.338` | `1,526` |
+| `nside = 256` (`lmax = 512`) | `fwdmodel` GL $\to$ HPX (`f64`) | `3.74` | `0.64` | `0.051 ± 0.002` | `0.067` | `788` | `0.120` | `0.221` | `1,290` |
+| `nside = 256` (`lmax = 512`) | `fwdmodel` GL $\to$ `alm` (`f64`) | `3.74` | `0.61` | `0.036 ± 0.001` | `0.049` | `686` | `0.087` | — | `860` |
+| `nside = 256` (`lmax = 512`) | `fwdmodel` GL $\to$ HPX (`f32`) | `3.74` | `0.61` | `0.038 ± 0.002` | `0.048` | `666` | `0.089` | `0.185` | `881` |
+| `nside = 1024` (`lmax = 2048`) | `GLASS` (`pixel niter=0`, `f64`) | `17.42` | `0.00` | `3.732 ± 0.011` | `3.732` | `1,341` | — | — | — |
+| `nside = 1024` (`lmax = 2048`) | `fwdmodel` HPX `pixel niter=1` (`f64`) | `5.47` | `5.81` | `2.084 ± 0.037` | `2.178` | `2,365` | `4.638` | `7.618` | `5,489` |
+| `nside = 1024` (`lmax = 2048`) | `fwdmodel` GL $\to$ HPX (`f64`) | `5.47` | `4.38` | `1.116 ± 0.018` | `1.313` | `1,884` | `2.435` | `5.137` | `4,321` |
+| `nside = 1024` (`lmax = 2048`) | `fwdmodel` GL $\to$ `alm` (`f64`) | `5.47` | `4.09` | `0.683 ± 0.022` | `0.817` | `1,628` | `1.617` | — | `3,092` |
+| `nside = 1024` (`lmax = 2048`) | `fwdmodel` GL $\to$ HPX (`f32`) | `5.47` | `4.28` | `0.968 ± 0.005` | `1.118` | `1,772` | `2.122` | `4.823` | `3,072` |
 
-Key observations from the benchmark table:
+Key observations from the 4-core benchmark table (with full 8- and 32-core `nside = 1024–4096` tables in [docs/speed.md](docs/speed.md)):
 
-- **Steady-state forward throughput:** `fwdmodel` runs $1.35\times$ faster than GLASS at `nside = 256` and $1.13\times$ faster at `nside = 1024`, even though `fwdmodel` runs `niter = 3` (7 SHT passes) on `kappa -> shear` whereas GLASS runs a single pass (`iter = 0`) with pixel weights.
-  Runtime jitter is also an order of magnitude smaller in `fwdmodel` once XLA compilation completes.
-- **Spectrum solve scaling:** at `nside = 256`, `fwdmodel`'s `4.33 s` solve is dominated by one-time XLA compilation of the `while_loop` solver; at `nside = 1024`, `ducc0`'s Gauss-Legendre Legendre transforms overtake `transformcl`/`flt` by $2.71\times$ (`6.59 s` vs `17.88 s`) while converging to `cltol = 1e-10` instead of `1e-5` and emitting zero warnings on the five identically zero Limber cross-spectra (`|i - j| >= 2`).
-- **Peak memory:** `fwdmodel` uses `+329 MB` more RAM at `nside = 256` (mainly JAX/XLA's ~300 MB baseline) and `+811 MB` (+33%) more at `nside = 1024` because it materializes the full `(5, npix)` shell stack instead of streaming shells one at a time.
-  Reverse-mode differentiation adds `+210 MB` at `nside = 256` and `+2.10 GB` at `nside = 1024` to retain forward activations across the 5 shells and `niter = 3` SHTs, and runs in $3.1\text{–}3.7\times$ the forward realization time.
+- **Steady-state forward throughput:** On 4 cores with the GL internal grid (`f64`), `fwdmodel` runs `3.8×` (`2.9×` incl. RNG) faster than GLASS at `nside = 256` and `3.3×` (`2.8×` incl. RNG) faster at `nside = 1024` while producing HEALPix shear maps with `2.1e-13` quadrature error instead of GLASS's `2.3e-5` polar residual; stopping at `shear_alm` for off-grid painting reaches `5.5×` (`4.6×` incl. RNG) at `nside = 1024`.
+  Even on the legacy HEALPix internal grid, switching `kappa_to_shear` to pixel weights (`niter = 1`) cuts realization time from `2.97 s` (`unif niter=3`) to `2.08 s` (`1.71×` faster than GLASS incl. RNG) while remaining `24×` more accurate than GLASS.
+- **Spectrum solve scaling:** At `nside = 256`, `fwdmodel`'s `3.74 s` solve is dominated by one-time XLA compilation of the `while_loop` solver; at `nside = 1024`, `ducc0`'s Gauss-Legendre Legendre transforms overtake `transformcl`/`flt` by `3.18×` (`5.47 s` vs `17.42 s`) while converging to `cltol = 1e-10` instead of `1e-5` and emitting zero warnings on zero cross-spectra.
+- **Reverse-mode cost and peak memory:** Using the GL internal grid cuts engine `value_and_grad` at `nside = 1024` (4 cores) from `6.40 s` (`HPX unif niter=3`) to `2.44 s` (`GL -> HPX`, `f64`), `1.62 s` (`GL -> alm`, `f64`), or `2.12 s` (`GL -> HPX`, `f32`), and lowers `nside = 1024` forward peak RSS from `2.37 GB` (`HPX pixel`) to `1.88 GB` (`GL -> HPX`, `f64`) and `1.63 GB` (`GL -> alm`, `f64`).
+  Masked `value_and_grad` reports the full northern-cap E-mode bandpower gradient using pixel-weighted `niter = 1` spin-2 analysis (`5.14 s` for `GL -> HPX` vs `13.07 s` under the original `HPX unif niter=3` + masked `niter=3` setup).
 
 ---
 
@@ -205,7 +212,7 @@ Three physical features appear in the gradient diagnostic plot below:
 
 | Runtime package | Installed version | Licence | Notes for package licensing |
 |---|---|---|---|
-| `ducc0` | `0.41.0` | **GPL-2.0-or-later** | Copyleft; determines effective combined distribution licence unless the SHT backend is made optional/pluggable (for example, MIT `s2fft` default with optional `ducc0` plugin). |
+| `ducc0` | `0.42.0` | **GPL-2.0-or-later** | Copyleft; determines effective combined distribution licence unless the SHT backend is made optional/pluggable (for example, MIT `s2fft` default with optional `ducc0` plugin). |
 | `jaxbind` | `1.3.1` | **BSD-2-Clause** | Permissive (Max-Planck-Society); wraps `ducc0` as linear JAX FFI primitives. |
 | `jax` / `jaxlib` | `0.11.1` | **Apache-2.0** | Permissive (with Apache-2.0 `ml_dtypes` and MIT `opt_einsum`). |
 | `numpy` | `2.5.3` | **BSD-3-Clause** | Permissive. |

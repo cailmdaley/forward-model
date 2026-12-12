@@ -427,36 +427,40 @@ def correlate_latents(
 
     Each entry of `latents` is an independent standard normal variate `N(0, 1)`,
     packed in the isometric real harmonic ordering of `sht.real_to_complex_alm`.
+    Preserves `latents.dtype` (`float32 -> complex64`, `float64 -> complex128`)
+    while computing the small 1D spectral factorization in `gls.dtype`.
     """
     gls = jnp.asarray(gls)
     latents = jnp.asarray(latents)
+    rdtype = sht._real_dtype(latents.dtype)
     n_shells, _, nl = gls.shape
     if lmax is None:
         lmax = nl - 1
     gls_use = gls[:, :, : lmax + 1]
     u = sht.real_to_complex_alm(latents, lmax)  # (S, nalm)
+    u_list = [x[0] for x in jnp.split(u, n_shells, axis=0)]
     ell, _ = sht.alm_ell_m(lmax)
     ell_j = jnp.asarray(ell)
 
     if ncorr is None or ncorr >= n_shells - 1:
-        chol = _safe_cholesky_per_ell(gls_use)  # (lmax+1, S, S)
+        chol = _safe_cholesky_per_ell(gls_use).astype(rdtype)  # (lmax+1, S, S)
         alms = []
         for i in range(n_shells):
-            acc = jnp.zeros(u.shape[1], dtype=u.dtype)
-            for j in range(i + 1):
-                acc = acc + u[j] * chol[ell_j, i, j]
+            acc = u_list[0] * chol[ell_j, i, 0]
+            for j in range(1, i + 1):
+                acc = acc + u_list[j] * chol[ell_j, i, j]
             alms.append(acc)
         return jnp.stack(alms, axis=0)
 
     weights = _iternorm_weights(gls_use, int(ncorr))
     alms = []
     for i in range(n_shells):
-        w_i = weights[i]  # (lmax+1, n_used)
+        w_i = weights[i].astype(rdtype)  # (lmax+1, n_used)
         n_used = w_i.shape[-1]
         j0 = i - n_used + 1
-        acc = jnp.zeros(u.shape[1], dtype=u.dtype)
-        for r in range(n_used):
-            acc = acc + u[j0 + r] * w_i[ell_j, r]
+        acc = u_list[j0] * w_i[ell_j, 0]
+        for r in range(1, n_used):
+            acc = acc + u_list[j0 + r] * w_i[ell_j, r]
         alms.append(acc)
     return jnp.stack(alms, axis=0)
 
@@ -464,30 +468,54 @@ def correlate_latents(
 def gaussian_alms_to_lognormal_shells(
     alms: jax.Array,
     variances: jax.Array,
-    nside: int,
+    nside: int | None = None,
     *,
     lmax: int | None = None,
     shifts: float | jax.Array = 1.0,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
     nthreads: int = 1,
 ) -> jax.Array:
     """Synthesize Gaussian `alms` `(S, nalm)` to maps and apply the lognormal transform.
 
     For each shell `i`:
-        g_i = alm2map(alms[i], nside)
+        g_i = alm2map(alms[i], ...)
         delta_i = shifts[i] * (exp(g_i - variances[i] / 2) - 1)
+
+    Parameters
+    ----------
+    grid
+        `"healpix"` (default, requires `nside`, returns `(S, 12 * nside**2)`) or
+        `"GL"` (Gauss-Legendre 2D grid, returns `(S, ntheta, nphi)`).
+    gl_oversample
+        Oversampling factor for `grid="GL"` (`ntheta = ceil(gl_oversample * lmax) + 1`).
     """
     alms = jnp.asarray(alms)
-    variances = jnp.asarray(variances)
     n_shells = alms.shape[0]
     if lmax is None:
         lmax = sht.alm_size_to_lmax(alms.shape[-1])
-    rdtype = variances.dtype
+    rdtype = sht._real_dtype(alms.dtype)
+    variances_arr = jnp.asarray(variances, dtype=rdtype)
     shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
+    half = jnp.asarray(0.5, dtype=rdtype)
+
+    grid_key = grid.lower()
+    if grid_key == "healpix":
+        if nside is None:
+            raise ValueError("nside is required when grid='healpix'")
+    elif grid_key != "gl":
+        raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
     shells = []
     for i in range(n_shells):
-        g_map = sht.alm2map(alms[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
-        delta = shifts_arr[i] * jnp.expm1(g_map - 0.5 * variances[i])
+        if grid_key == "gl":
+            g_map = sht.alm2map_gl(
+                alms[i], lmax=lmax, spin=0, oversample=gl_oversample, nthreads=nthreads
+            )
+        else:
+            assert nside is not None
+            g_map = sht.alm2map(alms[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
+        delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         shells.append(delta)
     return jnp.stack(shells, axis=0)
 
@@ -495,7 +523,7 @@ def gaussian_alms_to_lognormal_shells(
 def lognormal_shells(
     shell_cls: jax.Array,
     latents: jax.Array,
-    nside: int,
+    nside: int | None = None,
     *,
     shifts: float | jax.Array = 1.0,
     lmax: int | None = None,
@@ -504,9 +532,12 @@ def lognormal_shells(
     cltol: float = 1e-10,
     maxiter: int = 30,
     fix_monopole: bool = True,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
+    dtype=None,
     nthreads: int = 1,
 ) -> jax.Array:
-    """Generate correlated lognormal HEALPix matter shells from target `shell_cls` and `latents`.
+    """Generate correlated lognormal matter shells from target `shell_cls` and `latents`.
 
     Pure function with no internal RNG, differentiable with respect to both
     `shell_cls` and `latents`.
@@ -519,7 +550,7 @@ def lognormal_shells(
         Independent standard-normal real harmonic latents of shape `(n_shells, n_real)`,
         where `n_real = 2 * sht.nalm(lmax) - lmax - 1`.
     nside
-        HEALPix resolution parameter.
+        HEALPix resolution parameter (required when `grid="healpix"`, ignored for `grid="GL"`).
     shifts
         Scalar or length-`n_shells` lognormal shift parameter `lambda`.
     lmax
@@ -527,19 +558,29 @@ def lognormal_shells(
     ncorr
         Maximum shell lag to correlate (`None` correlates all shells via Cholesky).
     pad, cltol, maxiter, fix_monopole
-        Parameters for the Gauss-Newton Gaussian-spectrum solver.
+        Parameters for the Gauss-Newton Gaussian-spectrum solver (always solved in
+        `float64` when `jax_enable_x64=True`).
+    grid
+        Internal spherical grid: `"healpix"` (default) or `"GL"` (Gauss-Legendre 2D grid).
+    gl_oversample
+        Oversampling factor for `grid="GL"` (`>= 1.0`).
+    dtype
+        Optional real output dtype (`jnp.float32` or `jnp.float64`); defaults to `latents.dtype`.
     nthreads
         Number of threads passed to `ducc0`.
 
     Returns
     -------
     delta_shells
-        Correlated lognormal overdensity maps of shape `(n_shells, 12 * nside**2)`.
+        Correlated lognormal overdensity maps of shape `(n_shells, 12 * nside**2)` for
+        `grid="healpix"`, or `(n_shells, ntheta, nphi)` for `grid="GL"`.
     """
     shell_cls = jnp.asarray(shell_cls)
+    latents = jnp.asarray(latents)
     if lmax is None:
         lmax = shell_cls.shape[-1] - 1
-    cls_use = shell_cls[:, :, : lmax + 1]
+    solve_dtype = jnp.float64 if jax.config.jax_enable_x64 else shell_cls.dtype
+    cls_use = shell_cls[:, :, : lmax + 1].astype(solve_dtype)
     gls = solve_gaussian_spectra(
         cls_use,
         shifts=shifts,
@@ -550,9 +591,18 @@ def lognormal_shells(
         fix_monopole=fix_monopole,
         nthreads=nthreads,
     )
-    alms = correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr)
+    target_dtype = sht._real_dtype(latents.dtype) if dtype is None else jnp.dtype(dtype)
+    latents_use = latents.astype(target_dtype)
+    alms = correlate_latents(gls, latents_use, lmax=lmax, ncorr=ncorr)
     diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T  # (S, lmax + 1)
-    variances = cl2var(diag_gls)
+    variances = cl2var(diag_gls).astype(target_dtype)
     return gaussian_alms_to_lognormal_shells(
-        alms, variances, nside, lmax=lmax, shifts=shifts, nthreads=nthreads
+        alms,
+        variances,
+        nside,
+        lmax=lmax,
+        shifts=shifts,
+        grid=grid,
+        gl_oversample=gl_oversample,
+        nthreads=nthreads,
     )

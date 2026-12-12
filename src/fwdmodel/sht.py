@@ -1,40 +1,49 @@
-"""Differentiable HEALPix and off-grid spherical harmonic transforms backed by ducc0 via jaxbind.
+"""Differentiable HEALPix, Gauss-Legendre, and off-grid spherical harmonic transforms backed by ducc0 via jaxbind.
 
-Provides spin-0 and spin-2 `alm2map`, `adjoint_alm2map`, `map2alm`,
-`adjoint_map2alm`, `synthesis_points`, and `adjoint_synthesis_points` as JAX
-functions with exact JVP and VJP, usable under `jax.jit`, `jax.grad`, and
-`jax.vmap`.
+Provides spin-0 and spin-2 transforms as pure JAX functions with exact JVP and VJP,
+usable under `jax.jit`, `jax.grad`, and `jax.vmap` in both `float64`/`complex128`
+and `float32`/`complex64`:
+
+- Full-sky HEALPix RING: `alm2map`, `adjoint_alm2map`, `map2alm`, `adjoint_map2alm`
+- Arbitrary iso-latitude ring subsets: `alm2map_rings`, `adjoint_alm2map_rings`, `healpix_ring_subset`
+- Gauss-Legendre 2D grids (exact 1-pass quadrature): `alm2map_gl`, `adjoint_alm2map_gl`,
+  `map2alm_gl`, `adjoint_map2alm_gl`, `gl_shape`, `gl_weights`
+- Off-grid arbitrary `(ra, dec)` positions: `synthesis_points`, `adjoint_synthesis_points`
 
 All `alm` arrays use HEALPix m-major triangular packing (`m = 0..lmax`,
-`l = m..lmax`) with `m = 0` modes real. Maps use HEALPix RING ordering.
+`l = m..lmax`) with `m = 0` modes real. HEALPix maps use RING ordering.
 
 HEALPix quadrature note
 -----------------------
 HEALPix pixel centers do not form an exact quadrature grid on the sphere, so
 `Y^T W Y != I`, where `Y` is `alm2map`, `Y^T` is `adjoint_alm2map`, and `W` is
-the diagonal quadrature weight matrix (uniform pixel area `4*pi / npix` by
-default, or user-supplied ring/pixel weights). `map2alm` evaluates `niter`
-steps of Richardson iteration:
+the diagonal quadrature weight matrix (uniform pixel area `4*pi / npix`, or
+expanded ring/pixel weights via `load_pixel_weights` / `expand_pixel_weights`).
+`map2alm` evaluates `niter` steps of Richardson iteration:
 
     a_0 = Y^T (W m)
     a_k = a_{k-1} + Y^T (W (m - Y a_{k-1}))
 
-Because `map2alm` is composed purely of linear `Y`, `Y^T`, and fixed diagonal
-weights `W`, JAX computes the exact algebraic derivative (and adjoint) of the
-evaluated discrete operator `M_k = sum_{j=0}^{niter} (I - Y^T W Y)^j Y^T W`,
+Because `map2alm` composes exact linear transpose primitives `(Y, Y^T)` with
+fixed diagonal weights `W`, JAX computes the exact algebraic derivative (and
+adjoint) of the evaluated discrete operator `M_k = sum_{j=0}^{niter} (I - Y^T W Y)^j Y^T W`,
 at a reverse-pass cost of `niter + 1` syntheses and `niter` adjoint syntheses.
+By contrast, `map2alm_gl` on a Gauss-Legendre grid (`ntheta >= lmax + 1`,
+`nphi >= 2 * lmax + 1`) is an exact single-pass transform with exact single-pass
+VJP via `ducc0.sht.adjoint_analysis_2d`.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
 import math
+import os
+from pathlib import Path
 
 import ducc0
 import jax
 import jax.numpy as jnp
 from jaxbind import get_linear_call, load_kwargs
-from jaxbind.contrib.jaxducc0 import get_healpix_sht
 import numpy as np
 
 
@@ -45,7 +54,7 @@ def expand_ring_weights(nside: int, ring_weights: np.ndarray) -> np.ndarray:
         raise ValueError(f"Expected {2 * nside} ring weights, got {ring_weights.shape[0]}")
     npix = nside2npix(nside)
     om = 4.0 * math.pi / npix
-    hpx = ducc0.healpix.Healpix_Base(nside, "RING").sht_info()
+    hpx = _hpx_sht_info(nside)
     nrings = len(hpx["ringstart"])
     out = np.empty(npix, dtype=np.float64)
     for r in range(nrings):
@@ -60,7 +69,7 @@ def expand_pixel_weights(nside: int, compressed_weights: np.ndarray) -> np.ndarr
     pw_comp = np.asarray(compressed_weights, dtype=np.float64).ravel()
     npix = nside2npix(nside)
     om = 4.0 * math.pi / npix
-    hpx = ducc0.healpix.Healpix_Base(nside, "RING").sht_info()
+    hpx = _hpx_sht_info(nside)
     nrings = len(hpx["ringstart"])
     out = np.empty(npix, dtype=np.float64)
     pos = 0
@@ -83,6 +92,99 @@ def expand_pixel_weights(nside: int, compressed_weights: np.ndarray) -> np.ndarr
     if pos != pw_comp.shape[0]:
         raise ValueError(f"Compressed weight length {pw_comp.shape[0]} != expected {pos}")
     return out
+
+
+def _find_pixel_weights_file(nside: int, datapath: str | os.PathLike | None = None) -> Path | None:
+    """Locate `healpix_full_weights_nside_{nside:04d}.fits` without importing astropy/healpy."""
+    fname = f"healpix_full_weights_nside_{nside:04d}.fits"
+    candidates: list[Path] = []
+    if datapath is not None:
+        candidates.append(Path(datapath))
+    env_dp = os.environ.get("HEALPY_DATAPATH")
+    if env_dp:
+        candidates.append(Path(env_dp))
+    candidates.append(Path(__file__).resolve().parents[2] / ".healpy_data")
+    candidates.append(Path.home() / ".healpy")
+    for base in candidates:
+        for rel in (Path("full_weights") / fname, Path(fname)):
+            p = base / rel
+            if p.is_file():
+                return p
+    return None
+
+
+def _read_fits_1d_f64_bintable(path: Path) -> np.ndarray:
+    """Read a 1-column float64 FITS BINTABLE extension with pure NumPy (no astropy)."""
+    with open(path, "rb") as fh:
+        # Advance past primary HDU header (NAXIS=0)
+        while True:
+            blk = fh.read(2880)
+            if len(blk) < 2880:
+                raise ValueError(f"Truncated primary FITS header in {path}")
+            if any(blk[i : i + 8] == b"END     " for i in range(0, 2880, 80)):
+                break
+
+        # Parse extension HDU header for NAXIS1, NAXIS2, TFORM1
+        naxis1 = None
+        naxis2 = None
+        tform1 = None
+        while True:
+            blk = fh.read(2880)
+            if len(blk) < 2880:
+                raise ValueError(f"Truncated extension FITS header in {path}")
+            found_end = False
+            for i in range(0, 2880, 80):
+                card = blk[i : i + 80].decode("ascii", errors="replace")
+                key = card[:8].strip()
+                if key == "END":
+                    found_end = True
+                    break
+                if key == "NAXIS1":
+                    naxis1 = int(card.split("=", 1)[1].split("/", 1)[0].strip())
+                elif key == "NAXIS2":
+                    naxis2 = int(card.split("=", 1)[1].split("/", 1)[0].strip())
+                elif key == "TFORM1":
+                    tform1 = card.split("=", 1)[1].split("/", 1)[0].strip().strip("'").strip()
+            if found_end:
+                break
+
+        if naxis1 != 8 or naxis2 is None or tform1 not in ("1D", "D"):
+            raise ValueError(
+                f"Unsupported FITS pixel-weights layout in {path}: "
+                f"NAXIS1={naxis1}, NAXIS2={naxis2}, TFORM1={tform1!r}"
+            )
+        raw = fh.read(8 * naxis2)
+        if len(raw) != 8 * naxis2:
+            raise ValueError(f"Truncated FITS data in {path}")
+    return np.frombuffer(raw, dtype=">f8", count=naxis2).astype(np.float64, copy=True)
+
+
+def has_pixel_weights(nside: int, datapath: str | os.PathLike | None = None) -> bool:
+    """Return True if a HEALPix full pixel-weights FITS file is available locally for `nside`."""
+    return _find_pixel_weights_file(nside, datapath=datapath) is not None
+
+
+@lru_cache(maxsize=2)
+def _load_pixel_weights_cached(nside: int, path_str: str) -> np.ndarray:
+    pw_comp = _read_fits_1d_f64_bintable(Path(path_str))
+    out = expand_pixel_weights(nside, pw_comp)
+    out.setflags(write=False)
+    return out
+
+
+def load_pixel_weights(nside: int, datapath: str | os.PathLike | None = None) -> np.ndarray:
+    """Load and expand HEALPix full pixel weights for `nside` into a `(npix,)` float64 array.
+
+    Searches `datapath`, `HEALPY_DATAPATH`, `<repo>/.healpy_data`, and `~/.healpy`
+    without requiring `healpy` or `astropy` at runtime.
+    """
+    path = _find_pixel_weights_file(nside, datapath=datapath)
+    if path is None:
+        raise FileNotFoundError(
+            f"HEALPix pixel weights for nside={nside} not found "
+            f"(checked datapath={datapath!r}, HEALPY_DATAPATH={os.environ.get('HEALPY_DATAPATH')!r})"
+        )
+    return _load_pixel_weights_cached(int(nside), str(path))
 
 
 def nalm(lmax: int, mmax: int | None = None) -> int:
@@ -108,7 +210,6 @@ def nside2npix(nside: int) -> int:
 
 def alm_size_to_lmax(size: int) -> int:
     """Infer triangular lmax (mmax == lmax) from complex alm length."""
-    # size = (lmax + 1) * (lmax + 2) // 2
     disc = 1 + 8 * size
     root = math.isqrt(disc)
     if root * root != disc or (root - 3) % 2 != 0:
@@ -128,9 +229,9 @@ def alm_ell_m(lmax: int) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(ells), np.concatenate(ms)
 
 
-@lru_cache(maxsize=64)
-def _cached_sht(nside: int, lmax: int, spin: int, nthreads: int):
-    return get_healpix_sht(nside, lmax, lmax, spin=spin, nthreads=nthreads)
+@lru_cache(maxsize=32)
+def _hpx_sht_info(nside: int) -> dict[str, np.ndarray]:
+    return ducc0.healpix.Healpix_Base(nside, "RING").sht_info()
 
 
 def _real_dtype(dtype) -> jnp.dtype:
@@ -186,15 +287,17 @@ def alm_inner_product(a: jax.Array, b: jax.Array, lmax: int | None = None) -> ja
         lmax = alm_size_to_lmax(a.shape[-1])
     m0 = jnp.sum(jnp.real(jnp.conj(a[..., : lmax + 1]) * b[..., : lmax + 1]))
     mp = jnp.sum(jnp.real(jnp.conj(a[..., lmax + 1 :]) * b[..., lmax + 1 :]))
-    return m0 + 2.0 * mp
+    return m0 + jnp.asarray(2.0, dtype=m0.dtype) * mp
 
 
 def almxfl(alm: jax.Array, fl: jax.Array, lmax: int | None = None) -> jax.Array:
-    """Multiply HEALPix `alm` by an `ell`-dependent filter `fl`."""
+    """Multiply HEALPix `alm` by an `ell`-dependent filter `fl`, preserving `alm.dtype`."""
+    alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
     ell, _ = alm_ell_m(lmax)
-    fl = jnp.asarray(fl)
+    rdtype = _real_dtype(alm.dtype)
+    fl = jnp.asarray(fl, dtype=rdtype)
     if fl.shape[0] <= lmax:
         fl = jnp.pad(fl, (0, lmax + 1 - fl.shape[0]))
     return alm * fl[ell]
@@ -206,18 +309,27 @@ def alm2cl(
     lmax: int | None = None,
 ) -> jax.Array:
     """Compute angular power spectrum `C_ell` from HEALPix `alm` array(s)."""
+    alm1 = jnp.asarray(alm1)
     if alm2 is None:
         alm2 = alm1
+    else:
+        alm2 = jnp.asarray(alm2)
     if lmax is None:
         lmax = alm_size_to_lmax(alm1.shape[-1])
     ell, m = alm_ell_m(lmax)
-    weights = jnp.where(jnp.asarray(m) == 0, 1.0, 2.0)
-    prod = jnp.real(jnp.conj(alm1) * alm2) * weights
+    rdtype = _real_dtype(jnp.result_type(alm1.dtype, alm2.dtype))
+    weights = jnp.where(
+        jnp.asarray(m) == 0,
+        jnp.asarray(1.0, dtype=rdtype),
+        jnp.asarray(2.0, dtype=rdtype),
+    )
+    prod = jnp.real(jnp.conj(alm1) * alm2).astype(rdtype) * weights
     ell_idx = jnp.asarray(ell)
-    denom = 2.0 * jnp.arange(lmax + 1, dtype=prod.dtype) + 1.0
+    denom = jnp.asarray(2.0, dtype=rdtype) * jnp.arange(lmax + 1, dtype=rdtype) + jnp.asarray(
+        1.0, dtype=rdtype
+    )
     if prod.ndim == 1:
         return jax.ops.segment_sum(prod, ell_idx, num_segments=lmax + 1) / denom
-    # Vectorize over leading axes
     flat = prod.reshape((-1, prod.shape[-1]))
     sums = jax.vmap(lambda x: jax.ops.segment_sum(x, ell_idx, num_segments=lmax + 1))(flat)
     return sums.reshape(prod.shape[:-1] + (lmax + 1,)) / denom
@@ -227,6 +339,90 @@ def _check_spin(spin: int) -> int:
     if spin not in (0, 2):
         raise ValueError(f"Only spin 0 and spin 2 are supported, got spin={spin}")
     return 1 if spin == 0 else 2
+
+
+def _realalm_to_complex_np(realalm: np.ndarray, lmax: int) -> np.ndarray:
+    """Unpack isometric real harmonic vector `(ncomp, n_real)` to complex `(ncomp, nalm)`."""
+    cdtype = np.complex128 if realalm.dtype == np.float64 else np.complex64
+    ncomp, n_real = realalm.shape
+    out = np.empty((ncomp, (n_real + lmax + 1) // 2), dtype=cdtype)
+    out[:, : lmax + 1] = realalm[:, : lmax + 1]
+    mp = np.ascontiguousarray(realalm[:, lmax + 1 :]).view(cdtype)
+    out[:, lmax + 1 :] = mp
+    out[:, lmax + 1 :] *= np.asarray(math.sqrt(0.5), dtype=realalm.dtype)
+    return out
+
+
+def _complex_to_realalm_np(
+    alm: np.ndarray, lmax: int, rdtype: np.dtype, out: np.ndarray
+) -> None:
+    """Pack complex `(ncomp, nalm)` into preallocated isometric real `(ncomp, n_real)`."""
+    out[:, : lmax + 1] = alm[:, : lmax + 1].real
+    mp = np.ascontiguousarray(alm[:, lmax + 1 :]).view(rdtype)
+    out[:, lmax + 1 :] = mp
+    out[:, lmax + 1 :] *= np.asarray(math.sqrt(2.0), dtype=rdtype)
+
+
+# ---------------------------------------------------------------------------
+# Full-sky HEALPix RING SHT primitives (works in both x64=True and x64=False)
+# ---------------------------------------------------------------------------
+
+
+def _hpx_syn_impl(out, args, kwargs_dump):
+    (realalm,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    hpx = _hpx_sht_info(kw["nside"])
+    alm_c = _realalm_to_complex_np(realalm, lmax)
+    ducc0.sht.synthesis(
+        alm=alm_c,
+        map=out[0],
+        theta=hpx["theta"],
+        phi0=hpx["phi0"],
+        nphi=hpx["nphi"],
+        ringstart=hpx["ringstart"],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
+
+
+def _hpx_adj_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    hpx = _hpx_sht_info(kw["nside"])
+    alm_c = ducc0.sht.adjoint_synthesis(
+        map=maps,
+        theta=hpx["theta"],
+        phi0=hpx["phi0"],
+        nphi=hpx["nphi"],
+        ringstart=hpx["ringstart"],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
+    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
+
+
+def _hpx_syn_abstract(*args, **kwargs):
+    (realalm,) = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    return (((ncomp, nside2npix(kwargs["nside"])), realalm.dtype),)
+
+
+def _hpx_adj_abstract(*args, **kwargs):
+    (maps,) = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    lmax = kwargs["lmax"]
+    n_real = 2 * nalm(lmax) - lmax - 1
+    return (((ncomp, n_real), maps.dtype),)
+
+
+_hpx_syn_prim = get_linear_call(_hpx_syn_impl, _hpx_adj_impl, _hpx_syn_abstract, _hpx_adj_abstract)
+_hpx_adj_prim = get_linear_call(_hpx_adj_impl, _hpx_syn_impl, _hpx_adj_abstract, _hpx_syn_abstract)
 
 
 def alm2map(
@@ -244,6 +440,7 @@ def alm2map(
     `(2, npix)` (`[Q, U]` / `[gamma1, gamma2]` in HEALPix convention).
     """
     ncomp = _check_spin(spin)
+    alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
     squeeze = spin == 0 and alm.ndim == 1
@@ -252,8 +449,9 @@ def alm2map(
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
     realalm = complex_alm_to_real(alm_2d, lmax)
-    sht = _cached_sht(nside, lmax, spin, nthreads)
-    (maps,) = sht(realalm)
+    (maps,) = _hpx_syn_prim(
+        realalm, nside=int(nside), lmax=int(lmax), spin=int(spin), nthreads=int(nthreads)
+    )
     return maps[0] if squeeze else maps
 
 
@@ -271,6 +469,7 @@ def adjoint_alm2map(
     For `spin=2`, `maps` has shape `(2, npix)` and output has shape `(2, nalm)`.
     """
     ncomp = _check_spin(spin)
+    maps = jnp.asarray(maps)
     squeeze = spin == 0 and maps.ndim == 1
     maps_2d = maps[None, :] if squeeze else maps
     nside = npix2nside(maps_2d.shape[-1])
@@ -279,13 +478,9 @@ def adjoint_alm2map(
             f"Expected map shape {(ncomp, nside2npix(nside))}, got {maps_2d.shape}"
         )
 
-    n_real = 2 * nalm(lmax) - lmax - 1
-    sht = _cached_sht(nside, lmax, spin, nthreads)
-    sht_T = jax.linear_transpose(
-        lambda r: sht(r)[0],
-        jax.ShapeDtypeStruct((ncomp, n_real), maps_2d.dtype),
+    (realalm,) = _hpx_adj_prim(
+        maps_2d, nside=int(nside), lmax=int(lmax), spin=int(spin), nthreads=int(nthreads)
     )
-    (realalm,) = sht_T(maps_2d)
     alm = real_to_complex_alm(realalm, lmax)
     return alm[0] if squeeze else alm
 
@@ -312,6 +507,7 @@ def map2alm(
     for identical weights and iteration count.
     """
     _check_spin(spin)
+    maps = jnp.asarray(maps)
     npix = maps.shape[-1]
     nside = npix2nside(npix)
     w = _resolve_weights(npix, maps.dtype, weights)
@@ -338,6 +534,7 @@ def adjoint_map2alm(
     Satisfies `<map2alm(m), a>_alm == <m, adjoint_map2alm(a)>_pix` to machine precision.
     """
     _check_spin(spin)
+    alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
     npix = nside2npix(nside)
@@ -355,24 +552,481 @@ def adjoint_map2alm(
     return alm2map(acc, nside, lmax=lmax, spin=spin, nthreads=nthreads) * w
 
 
-def _realalm_to_complex_np(realalm: np.ndarray, lmax: int) -> np.ndarray:
-    """Unpack isometric real harmonic vector `(ncomp, n_real)` to complex `(ncomp, nalm)`."""
-    cdtype = np.complex128 if realalm.dtype == np.float64 else np.complex64
-    ncomp, n_real = realalm.shape
-    out = np.empty((ncomp, (n_real + lmax + 1) // 2), dtype=cdtype)
-    out[:, : lmax + 1] = realalm[:, : lmax + 1]
-    mp = np.ascontiguousarray(realalm[:, lmax + 1 :]).view(cdtype)
-    out[:, lmax + 1 :] = mp * np.asarray(math.sqrt(0.5), dtype=realalm.dtype)
-    return out
+# ---------------------------------------------------------------------------
+# Arbitrary iso-latitude ring-subset SHTs (e.g. UNIONS / Euclid footprints)
+# ---------------------------------------------------------------------------
 
 
-def _complex_to_realalm_np(
-    alm: np.ndarray, lmax: int, rdtype: np.dtype, out: np.ndarray
-) -> None:
-    """Pack complex `(ncomp, nalm)` into preallocated isometric real `(ncomp, n_real)`."""
-    out[:, : lmax + 1] = alm[:, : lmax + 1].real
-    mp = np.ascontiguousarray(alm[:, lmax + 1 :]).view(rdtype)
-    out[:, lmax + 1 :] = mp * np.asarray(math.sqrt(2.0), dtype=rdtype)
+def _rings_syn_impl(out, args, kwargs_dump):
+    theta, phi0, nphi, ringstart, realalm = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = _realalm_to_complex_np(realalm, lmax)
+    ducc0.sht.synthesis(
+        alm=alm_c,
+        map=out[0],
+        theta=np.ascontiguousarray(theta, dtype=np.float64),
+        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
+        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
+        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
+
+
+def _rings_adj_impl(out, args, kwargs_dump):
+    theta, phi0, nphi, ringstart, maps = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = ducc0.sht.adjoint_synthesis(
+        map=maps,
+        theta=np.ascontiguousarray(theta, dtype=np.float64),
+        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
+        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
+        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        nthreads=kw["nthreads"],
+    )
+    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
+
+
+def _rings_syn_abstract(*args, **kwargs):
+    _, _, _, _, realalm = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    return (((ncomp, kwargs["npix"]), realalm.dtype),)
+
+
+def _rings_adj_abstract(*args, **kwargs):
+    _, _, _, _, maps = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    lmax = kwargs["lmax"]
+    n_real = 2 * nalm(lmax) - lmax - 1
+    return (((ncomp, n_real), maps.dtype),)
+
+
+_rings_syn_prim = get_linear_call(
+    _rings_syn_impl,
+    _rings_adj_impl,
+    _rings_syn_abstract,
+    _rings_adj_abstract,
+    first_n_args_fixed=4,
+)
+_rings_adj_prim = get_linear_call(
+    _rings_adj_impl,
+    _rings_syn_impl,
+    _rings_adj_abstract,
+    _rings_syn_abstract,
+    first_n_args_fixed=4,
+)
+
+
+def healpix_ring_subset(
+    nside: int,
+    *,
+    theta_min: float = 0.0,
+    theta_max: float = math.pi,
+    ring_mask: np.ndarray | None = None,
+) -> dict[str, np.ndarray | int]:
+    """Select a subset of HEALPix RING iso-latitude rings and build compact buffer indexing.
+
+    Returns a dict with keys `theta`, `nphi`, `phi0`, `ringstart`, `npix`, and
+    `pix_indices` (mapping compact buffer indices back to full-sky RING pixel indices).
+    """
+    hpx = _hpx_sht_info(nside)
+    theta_all = hpx["theta"]
+    if ring_mask is None:
+        mask = (theta_all >= theta_min) & (theta_all <= theta_max)
+    else:
+        mask = np.asarray(ring_mask, dtype=bool)
+        if mask.shape != theta_all.shape:
+            raise ValueError(f"ring_mask shape {mask.shape} != nrings {theta_all.shape}")
+
+    theta = np.ascontiguousarray(theta_all[mask], dtype=np.float64)
+    nphi = np.ascontiguousarray(hpx["nphi"][mask], dtype=np.uint64)
+    phi0 = np.ascontiguousarray(hpx["phi0"][mask], dtype=np.float64)
+    ringstart = np.zeros_like(nphi)
+    if nphi.size > 1:
+        ringstart[1:] = np.cumsum(nphi[:-1], dtype=np.uint64)
+    npix_sub = int(np.sum(nphi))
+
+    orig_starts = hpx["ringstart"][mask]
+    pix_indices = np.empty(npix_sub, dtype=np.int64)
+    pos = 0
+    for s_orig, n_p in zip(orig_starts, nphi, strict=True):
+        s_i, n_i = int(s_orig), int(n_p)
+        pix_indices[pos : pos + n_i] = np.arange(s_i, s_i + n_i, dtype=np.int64)
+        pos += n_i
+
+    return {
+        "theta": theta,
+        "nphi": nphi,
+        "phi0": phi0,
+        "ringstart": ringstart,
+        "npix": npix_sub,
+        "pix_indices": pix_indices,
+    }
+
+
+def _pack_ring_geom(
+    theta: np.ndarray | jax.Array,
+    nphi: np.ndarray | jax.Array,
+    phi0: np.ndarray | jax.Array,
+    ringstart: np.ndarray | jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, int]:
+    """Validate ring geometry and return JAX arrays plus concrete buffer size `npix`."""
+    fdt = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+    idt = jnp.uint64 if jax.config.jax_enable_x64 else jnp.uint32
+    nphi_np = np.asarray(nphi, dtype=np.uint64)
+    rs_np = np.asarray(ringstart, dtype=np.uint64)
+    npix = int(np.max(rs_np + nphi_np)) if nphi_np.size > 0 else 0
+    return (
+        jnp.asarray(theta, dtype=fdt),
+        jnp.asarray(phi0, dtype=fdt),
+        jnp.asarray(nphi_np, dtype=idt),
+        jnp.asarray(rs_np, dtype=idt),
+        npix,
+    )
+
+
+def alm2map_rings(
+    alm: jax.Array,
+    theta: np.ndarray | jax.Array,
+    nphi: np.ndarray | jax.Array,
+    phi0: np.ndarray | jax.Array,
+    ringstart: np.ndarray | jax.Array,
+    lmax: int | None = None,
+    *,
+    spin: int = 0,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Synthesize complex `alm` onto an arbitrary subset of iso-latitude rings with exact JVP/VJP."""
+    ncomp = _check_spin(spin)
+    alm = jnp.asarray(alm)
+    if lmax is None:
+        lmax = alm_size_to_lmax(alm.shape[-1])
+    squeeze = spin == 0 and alm.ndim == 1
+    alm_2d = alm[None, :] if squeeze else alm
+    if alm_2d.shape != (ncomp, nalm(lmax)):
+        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
+
+    th_j, ph_j, nphi_j, rs_j, npix = _pack_ring_geom(theta, nphi, phi0, ringstart)
+    realalm = complex_alm_to_real(alm_2d, lmax)
+    (maps,) = _rings_syn_prim(
+        th_j,
+        ph_j,
+        nphi_j,
+        rs_j,
+        realalm,
+        lmax=int(lmax),
+        spin=int(spin),
+        npix=npix,
+        nthreads=int(nthreads),
+    )
+    return maps[0] if squeeze else maps
+
+
+def adjoint_alm2map_rings(
+    maps: jax.Array,
+    theta: np.ndarray | jax.Array,
+    nphi: np.ndarray | jax.Array,
+    phi0: np.ndarray | jax.Array,
+    ringstart: np.ndarray | jax.Array,
+    lmax: int,
+    *,
+    spin: int = 0,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Exact spherical-harmonic adjoint of `alm2map_rings`."""
+    ncomp = _check_spin(spin)
+    maps = jnp.asarray(maps)
+    squeeze = spin == 0 and maps.ndim == 1
+    maps_2d = maps[None, :] if squeeze else maps
+    th_j, ph_j, nphi_j, rs_j, npix = _pack_ring_geom(theta, nphi, phi0, ringstart)
+    if maps_2d.shape != (ncomp, npix):
+        raise ValueError(f"Expected map shape {(ncomp, npix)}, got {maps_2d.shape}")
+    (realalm,) = _rings_adj_prim(
+        th_j,
+        ph_j,
+        nphi_j,
+        rs_j,
+        maps_2d,
+        lmax=int(lmax),
+        spin=int(spin),
+        npix=npix,
+        nthreads=int(nthreads),
+    )
+    alm = real_to_complex_alm(realalm, lmax)
+    return alm[0] if squeeze else alm
+
+
+# ---------------------------------------------------------------------------
+# Gauss-Legendre 2D grid SHTs (exact 1-pass analysis and exact JVP/VJP)
+# ---------------------------------------------------------------------------
+
+
+def gl_shape(lmax: int, oversample: float = 1.0) -> tuple[int, int]:
+    """Return `(ntheta, nphi)` for a Gauss-Legendre grid supporting bandlimit `lmax`.
+
+    Uses `ntheta = max(lmax + 1, ceil(oversample * lmax) + 1)` and rounds `nphi`
+    up from `max(2 * lmax + 1, 2 * ntheta - 1)` to a pocketfft-friendly smooth
+    size (`ducc0.fft.good_size(..., real=True)`), preserving exact quadrature
+    while avoiding prime-length FFT slowdowns.
+    """
+    if oversample < 1.0:
+        raise ValueError(f"oversample must be >= 1.0, got {oversample}")
+    ntheta = max(int(lmax) + 1, math.ceil(oversample * lmax) + 1)
+    nphi_min = max(2 * int(lmax) + 1, 2 * ntheta - 1)
+    nphi = int(ducc0.fft.good_size(nphi_min, True))
+    return int(ntheta), int(nphi)
+
+
+@lru_cache(maxsize=64)
+def gl_weights(ntheta: int, nphi: int) -> np.ndarray:
+    """Return per-ring pixel solid angles `(ntheta,)` on a `(ntheta, nphi)` GL grid.
+
+    Summing `gl_weights(ntheta, nphi)[:, None]` over all `(ntheta, nphi)` pixels
+    equals `4 * pi`.
+    """
+    w = np.asarray(ducc0.sht.get_gridweights("GL", int(ntheta)), dtype=np.float64) / float(nphi)
+    w.setflags(write=False)
+    return w
+
+
+def _gl_syn_2d_impl(out, args, kwargs_dump):
+    (realalm,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = _realalm_to_complex_np(realalm, lmax)
+    ducc0.sht.synthesis_2d(
+        alm=alm_c,
+        map=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        ntheta=kw["ntheta"],
+        nphi=kw["nphi"],
+        nthreads=kw["nthreads"],
+    )
+
+
+def _gl_adj_syn_2d_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = ducc0.sht.adjoint_synthesis_2d(
+        map=maps,
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        nthreads=kw["nthreads"],
+    )
+    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
+
+
+def _gl_ana_2d_impl(out, args, kwargs_dump):
+    (maps,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = ducc0.sht.analysis_2d(
+        map=maps,
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        nthreads=kw["nthreads"],
+    )
+    _complex_to_realalm_np(alm_c, lmax, maps.dtype, out=out[0])
+
+
+def _gl_adj_ana_2d_impl(out, args, kwargs_dump):
+    (realalm,) = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = _realalm_to_complex_np(realalm, lmax)
+    ducc0.sht.adjoint_analysis_2d(
+        alm=alm_c,
+        map=out[0],
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        geometry="GL",
+        ntheta=kw["ntheta"],
+        nphi=kw["nphi"],
+        nthreads=kw["nthreads"],
+    )
+
+
+def _gl_2d_map_abstract(*args, **kwargs):
+    (realalm,) = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    return (((ncomp, kwargs["ntheta"], kwargs["nphi"]), realalm.dtype),)
+
+
+def _gl_2d_alm_abstract(*args, **kwargs):
+    (maps,) = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    lmax = kwargs["lmax"]
+    n_real = 2 * nalm(lmax) - lmax - 1
+    return (((ncomp, n_real), maps.dtype),)
+
+
+_gl_syn_2d_prim = get_linear_call(
+    _gl_syn_2d_impl, _gl_adj_syn_2d_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
+)
+_gl_adj_syn_2d_prim = get_linear_call(
+    _gl_adj_syn_2d_impl, _gl_syn_2d_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
+)
+_gl_ana_2d_prim = get_linear_call(
+    _gl_ana_2d_impl, _gl_adj_ana_2d_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
+)
+_gl_adj_ana_2d_prim = get_linear_call(
+    _gl_adj_ana_2d_impl, _gl_ana_2d_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
+)
+
+
+def alm2map_gl(
+    alm: jax.Array,
+    lmax: int | None = None,
+    *,
+    spin: int = 0,
+    ntheta: int | None = None,
+    nphi: int | None = None,
+    oversample: float = 1.0,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Synthesize complex `alm` onto a 2D Gauss-Legendre grid `(ntheta, nphi)` (or `(2, ntheta, nphi)`)."""
+    ncomp = _check_spin(spin)
+    alm = jnp.asarray(alm)
+    if lmax is None:
+        lmax = alm_size_to_lmax(alm.shape[-1])
+    squeeze = spin == 0 and alm.ndim == 1
+    alm_2d = alm[None, :] if squeeze else alm
+    if alm_2d.shape != (ncomp, nalm(lmax)):
+        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
+
+    if ntheta is None or nphi is None:
+        nt_def, np_def = gl_shape(lmax, oversample=oversample)
+        ntheta = nt_def if ntheta is None else int(ntheta)
+        nphi = np_def if nphi is None else int(nphi)
+
+    realalm = complex_alm_to_real(alm_2d, lmax)
+    (maps,) = _gl_syn_2d_prim(
+        realalm,
+        lmax=int(lmax),
+        spin=int(spin),
+        ntheta=int(ntheta),
+        nphi=int(nphi),
+        nthreads=int(nthreads),
+    )
+    return maps[0] if squeeze else maps
+
+
+def adjoint_alm2map_gl(
+    maps: jax.Array,
+    lmax: int,
+    *,
+    spin: int = 0,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Exact spherical-harmonic adjoint of `alm2map_gl` (`ducc0.sht.adjoint_synthesis_2d`)."""
+    ncomp = _check_spin(spin)
+    maps = jnp.asarray(maps)
+    squeeze = spin == 0 and maps.ndim == 2
+    maps_3d = maps[None, :, :] if squeeze else maps
+    if maps_3d.ndim != 3 or maps_3d.shape[0] != ncomp:
+        raise ValueError(f"Expected GL map shape {(ncomp, 'ntheta', 'nphi')}, got {maps_3d.shape}")
+    ntheta, nphi = int(maps_3d.shape[1]), int(maps_3d.shape[2])
+    (realalm,) = _gl_adj_syn_2d_prim(
+        maps_3d,
+        lmax=int(lmax),
+        spin=int(spin),
+        ntheta=ntheta,
+        nphi=nphi,
+        nthreads=int(nthreads),
+    )
+    alm = real_to_complex_alm(realalm, lmax)
+    return alm[0] if squeeze else alm
+
+
+def map2alm_gl(
+    maps: jax.Array,
+    lmax: int,
+    *,
+    spin: int = 0,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Exact single-pass Gauss-Legendre spherical harmonic analysis (`ducc0.sht.analysis_2d`).
+
+    Inverts `alm2map_gl` to machine precision in one pass (requires `ntheta >= lmax + 1`
+    and `nphi >= 2 * lmax + 1`), with exact single-pass VJP via `ducc0.sht.adjoint_analysis_2d`.
+    """
+    ncomp = _check_spin(spin)
+    maps = jnp.asarray(maps)
+    squeeze = spin == 0 and maps.ndim == 2
+    maps_3d = maps[None, :, :] if squeeze else maps
+    if maps_3d.ndim != 3 or maps_3d.shape[0] != ncomp:
+        raise ValueError(f"Expected GL map shape {(ncomp, 'ntheta', 'nphi')}, got {maps_3d.shape}")
+    ntheta, nphi = int(maps_3d.shape[1]), int(maps_3d.shape[2])
+    if ntheta < lmax + 1 or nphi < 2 * lmax + 1:
+        raise ValueError(
+            f"GL grid {(ntheta, nphi)} too small for exact analysis at lmax={lmax} "
+            f"(need ntheta >= {lmax + 1}, nphi >= {2 * lmax + 1})"
+        )
+    (realalm,) = _gl_ana_2d_prim(
+        maps_3d,
+        lmax=int(lmax),
+        spin=int(spin),
+        ntheta=ntheta,
+        nphi=nphi,
+        nthreads=int(nthreads),
+    )
+    alm = real_to_complex_alm(realalm, lmax)
+    return alm[0] if squeeze else alm
+
+
+def adjoint_map2alm_gl(
+    alm: jax.Array,
+    ntheta: int,
+    nphi: int,
+    lmax: int | None = None,
+    *,
+    spin: int = 0,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Exact adjoint of `map2alm_gl` (`ducc0.sht.adjoint_analysis_2d`).
+
+    Satisfies `<map2alm_gl(m), a>_alm == <m, adjoint_map2alm_gl(a)>_pix` to machine precision.
+    """
+    ncomp = _check_spin(spin)
+    alm = jnp.asarray(alm)
+    if lmax is None:
+        lmax = alm_size_to_lmax(alm.shape[-1])
+    squeeze = spin == 0 and alm.ndim == 1
+    alm_2d = alm[None, :] if squeeze else alm
+    if alm_2d.shape != (ncomp, nalm(lmax)):
+        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
+
+    realalm = complex_alm_to_real(alm_2d, lmax)
+    (maps,) = _gl_adj_ana_2d_prim(
+        realalm,
+        lmax=int(lmax),
+        spin=int(spin),
+        ntheta=int(ntheta),
+        nphi=int(nphi),
+        nthreads=int(nthreads),
+    )
+    return maps[0] if squeeze else maps
+
+
+# ---------------------------------------------------------------------------
+# Off-grid general SHT primitives (`ducc0.sht.synthesis_general`)
+# ---------------------------------------------------------------------------
 
 
 def _general_sht_impl(out, args, kwargs_dump):
