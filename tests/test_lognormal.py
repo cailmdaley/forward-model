@@ -263,3 +263,220 @@ def test_solve_gaussian_spectra_parallel_matches_serial_and_autodiff():
     grad_4 = jax.jit(jax.grad(loss_fn))(jnp.asarray(cls))
     grad_1 = jax.jit(jax.grad(lambda c: jnp.sum(lognormal.solve_gaussian_spectra(c, shifts=shifts, ncorr=1, nthreads=1) ** 2)))(jnp.asarray(cls))
     np.testing.assert_allclose(np.asarray(grad_4), np.asarray(grad_1), rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+def test_ncorr_full_below_ell_hybrid_parity_and_grads(grid: str):
+    """Verify ncorr_full_below_ell matches full Cholesky below cut, banded iternorm above, and differentiates."""
+    n_shells, nside, lmax = 6, 16, 32
+    ncorr = 1
+    l_switch = 12
+    cls = _toy_shell_cls(n_shells, lmax)
+    # Inject a small negative distant-shell cross-correlation at ell < l_switch (mimicking low-ell Bessel tails)
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(n_shells):
+            if abs(i - j) > ncorr:
+                neg = np.where((ell >= 2) & (ell < l_switch), -0.02 * np.exp(-0.2 * abs(i - j)), 0.0)
+                cls[i, j] = neg * np.sqrt(cls[i, i] * cls[j, j])
+    cls_j = jnp.asarray(cls)
+
+    gls_full = lognormal.solve_gaussian_spectra(cls_j, ncorr=None, cltol=1e-12)
+    gls_band = lognormal.solve_gaussian_spectra(cls_j, ncorr=ncorr, cltol=1e-12)
+    gls_hyb = lognormal.solve_gaussian_spectra(
+        cls_j, ncorr=ncorr, ncorr_full_below_ell=l_switch, cltol=1e-12
+    )
+
+    # Banded entries match identically; distant entries are zero for ell >= l_switch and
+    # accurately invert the lognormal relation on ell < l_switch.
+    for i in range(n_shells):
+        for j in range(n_shells):
+            if abs(i - j) <= ncorr:
+                np.testing.assert_allclose(
+                    np.asarray(gls_hyb[i, j]), np.asarray(gls_band[i, j]), rtol=1e-13, atol=1e-16
+                )
+            else:
+                np.testing.assert_array_equal(np.asarray(gls_hyb[i, j, l_switch:]), 0.0)
+                rl_back = np.asarray(lognormal.gaussian_to_lognormal_spectrum(gls_hyb[i, j]))
+                np.testing.assert_allclose(rl_back[1:l_switch], cls[i, j, 1:l_switch], rtol=1e-8, atol=1e-14)
+
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    rng = np.random.default_rng(909)
+    z0 = jnp.asarray(rng.standard_normal((n_shells, n_real)))
+
+    alm_full = np.asarray(lognormal.correlate_latents(gls_hyb, z0, lmax=lmax, ncorr=None))
+    alm_band = np.asarray(lognormal.correlate_latents(gls_hyb, z0, lmax=lmax, ncorr=ncorr))
+    alm_hyb = np.asarray(
+        lognormal.correlate_latents(
+            gls_hyb, z0, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_switch
+        )
+    )
+    alm_ell, _ = sht.alm_ell_m(lmax)
+    low = alm_ell < l_switch
+    high = ~low
+    np.testing.assert_allclose(alm_hyb[:, low], alm_full[:, low], rtol=1e-13, atol=1e-14)
+    np.testing.assert_allclose(alm_hyb[:, high], alm_band[:, high], rtol=1e-13, atol=1e-14)
+
+    # Also check float32 dtype preservation in hybrid correlate_latents
+    alm_hyb_f32 = lognormal.correlate_latents(
+        gls_hyb, z0.astype(jnp.float32), lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_switch
+    )
+    assert alm_hyb_f32.dtype == jnp.complex64
+
+    # End-to-end lognormal_shells gradients (JVP == VJP == central FD) on both HEALPix and GL
+    def loss(amp, z):
+        deltas = lognormal.lognormal_shells(
+            amp * cls_j,
+            z,
+            nside,
+            lmax=lmax,
+            ncorr=ncorr,
+            ncorr_full_below_ell=l_switch,
+            cltol=1e-12,
+            grid=grid,
+        )
+        return jnp.mean(deltas**2)
+
+    loss_jit = jax.jit(loss)
+    g_amp, g_z = jax.jit(jax.grad(loss, argnums=(0, 1)))(jnp.asarray(1.0), z0)
+    eps = 1e-6
+    fd_amp = (loss_jit(1.0 + eps, z0) - loss_jit(1.0 - eps, z0)) / (2.0 * eps)
+    np.testing.assert_allclose(float(g_amp), float(fd_amp), rtol=1e-6, atol=1e-10)
+
+    v = jnp.asarray(rng.standard_normal(z0.shape))
+    v = v / jnp.linalg.norm(v)
+    _, jvp_z = jax.jvp(lambda z: loss_jit(1.0, z), (z0,), (v,))
+    vjp_z = float(jnp.sum(g_z * v))
+    fd_z = (loss_jit(1.0, z0 + eps * v) - loss_jit(1.0, z0 - eps * v)) / (2.0 * eps)
+    np.testing.assert_allclose(float(jvp_z), vjp_z, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(vjp_z, float(fd_z), rtol=1e-6, atol=1e-10)
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+def test_lognormal_shells_gen_lmax_oversampling_spectra_streaming_and_grads(grid: str):
+    """Verify gen_lmax oversampling recovers target C_ell without aliasing, matches streaming, and differentiates."""
+    from narcissus import lensing
+
+    nside = 16
+    lmax = 2 * nside  # 32
+    gen_lmax = 3 * nside - 1  # 47
+    n_shells = 3
+    ell = np.arange(gen_lmax + 1, dtype=np.float64)
+    # Moderately nonlinear spectrum (point variance ~ 0.35) so exp(g) mode mixing is substantial
+    base = np.zeros(gen_lmax + 1, dtype=np.float64)
+    base[2:] = 3.5e-2 / (ell[2:] + 12.0) ** 1.4
+    cls = np.zeros((n_shells, n_shells, gen_lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(n_shells):
+            cls[i, j] = np.exp(-0.5 * abs(i - j)) * base
+    cls_j = jnp.asarray(cls)
+
+    n_real_gen = 2 * sht.nalm(gen_lmax) - gen_lmax - 1
+    rng = np.random.default_rng(2026)
+    z0 = jnp.asarray(rng.standard_normal((n_shells, n_real_gen)))
+
+    # Output map shape matches standard lmax grid
+    deltas_os = jax.jit(
+        lambda z: lognormal.lognormal_shells(
+            cls_j, z, nside, lmax=lmax, gen_lmax=gen_lmax, ncorr=2, cltol=1e-12, grid=grid
+        )
+    )(z0)
+    expected_shape = (n_shells, sht.nside2npix(nside)) if grid == "healpix" else (n_shells,) + sht.gl_shape(lmax)
+    assert deltas_os.shape == expected_shape
+
+    # Stacked lognormal_shells(gen_lmax) -> born_lensing matches stream_born_lensing(gen_lmax) in float64 and float32
+    gls_gen = lognormal.solve_gaussian_spectra(cls_j, ncorr=2, cltol=1e-12)
+    variances_gen = lognormal.cl2var(jnp.diagonal(gls_gen, axis1=0, axis2=1).T)
+    z_eff = jnp.asarray([0.25, 0.65, 1.15])
+    w_lens = jnp.asarray([0.3, 0.35, 0.4])
+    om0 = jnp.asarray(0.31)
+    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    nz_w = jnp.asarray([[0.1, 0.5, 0.4], [0.0, 0.3, 0.7]])
+
+    for dtype, rtol, atol in [(jnp.float64, 1e-12, 1e-13), (jnp.float32, 1e-5, 1e-6)]:
+        z_dt = z0.astype(dtype)
+        alms_dt = lognormal.correlate_latents(gls_gen, z_dt, lmax=gen_lmax, ncorr=2)
+        vars_dt = variances_gen.astype(dtype)
+        deltas_dt = lognormal.gaussian_alms_to_lognormal_shells(
+            alms_dt, vars_dt, nside, lmax=lmax, grid=grid
+        )
+        r_stk = lensing.born_lensing(
+            deltas_dt, z_eff, w_lens, chi, h_over_h0, om0, nz_weights=nz_w, chi_cmb=chi_cmb, return_shells=False
+        )
+        r_str = lensing.stream_born_lensing(
+            alms_dt,
+            vars_dt,
+            z_eff,
+            w_lens,
+            chi,
+            h_over_h0,
+            om0,
+            nside=nside,
+            lmax=lmax,
+            grid=grid,
+            nz_weights=nz_w,
+            chi_cmb=chi_cmb,
+            checkpoint=True,
+        )
+        assert r_str.kappa_sources.dtype == dtype
+        assert r_str.kappa_cmb.dtype == dtype
+        np.testing.assert_allclose(np.asarray(r_str.kappa_sources), np.asarray(r_stk.kappa_sources), rtol=rtol, atol=atol)
+        np.testing.assert_allclose(np.asarray(r_str.kappa_cmb), np.asarray(r_stk.kappa_cmb), rtol=rtol, atol=atol)
+
+    # Power spectrum recovery across ensemble (auto and cross, including near-bandlimit ell in [20, 32])
+    n_ens = 64
+
+    @jax.jit
+    def sample_cl(z):
+        alms = lognormal.correlate_latents(gls_gen, z, lmax=gen_lmax, ncorr=2)
+        d = lognormal.gaussian_alms_to_lognormal_shells(
+            alms, variances_gen, nside, lmax=lmax, grid=grid
+        )
+        if grid == "GL":
+            a0 = sht.map2alm_gl(d[0], lmax, spin=0)
+            a1 = sht.map2alm_gl(d[1], lmax, spin=0)
+        else:
+            a0 = sht.map2alm(d[0], lmax, spin=0, niter=3)
+            a1 = sht.map2alm(d[1], lmax, spin=0, niter=3)
+        return sht.alm2cl(a0, lmax=lmax), sht.alm2cl(a0, a1, lmax=lmax)
+
+    cl00_ens = np.zeros((n_ens, lmax + 1))
+    cl01_ens = np.zeros((n_ens, lmax + 1))
+    for r in range(n_ens):
+        zr = jnp.asarray(rng.standard_normal((n_shells, n_real_gen)))
+        c00, c01 = sample_cl(zr)
+        cl00_ens[r] = np.asarray(c00)
+        cl01_ens[r] = np.asarray(c01)
+
+    ell_lo = np.arange(lmax + 1)
+    m_hi = (ell_lo >= 20) & (ell_lo <= lmax)
+    w_hi = 2 * ell_lo[m_hi] + 1
+    r00 = np.sum(w_hi * cl00_ens[:, m_hi], axis=-1) / np.sum(w_hi * cls[0, 0, : lmax + 1][m_hi])
+    r01 = np.sum(w_hi * cl01_ens[:, m_hi], axis=-1) / np.sum(w_hi * cls[0, 1, : lmax + 1][m_hi])
+    assert abs(np.mean(r00) - 1.0) < 3.5 * np.std(r00, ddof=1) / np.sqrt(n_ens)
+    assert abs(np.mean(r01) - 1.0) < 3.5 * np.std(r01, ddof=1) / np.sqrt(n_ens)
+    assert abs(np.mean(r00) - 1.0) < 0.025
+
+    # End-to-end gradients (JVP == VJP == central FD) w.r.t. shell_cls amplitude and latents
+    def loss(amp, z):
+        d = lognormal.lognormal_shells(
+            amp * cls_j, z, nside, lmax=lmax, gen_lmax=gen_lmax, ncorr=2, cltol=1e-12, grid=grid
+        )
+        return jnp.mean(d**2)
+
+    loss_jit = jax.jit(loss)
+    g_amp, g_z = jax.jit(jax.grad(loss, argnums=(0, 1)))(jnp.asarray(1.0), z0)
+    eps = 1e-6
+    _, jvp_amp = jax.jvp(lambda a: loss_jit(a, z0), (jnp.asarray(1.0),), (jnp.asarray(1.0),))
+    fd_amp = (loss_jit(1.0 + eps, z0) - loss_jit(1.0 - eps, z0)) / (2.0 * eps)
+    np.testing.assert_allclose(float(jvp_amp), float(g_amp), rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(float(g_amp), float(fd_amp), rtol=1e-6, atol=1e-10)
+
+    v = jnp.asarray(rng.standard_normal(z0.shape))
+    v = v / jnp.linalg.norm(v)
+    _, jvp_z = jax.jvp(lambda z: loss_jit(1.0, z), (z0,), (v,))
+    vjp_z = float(jnp.sum(g_z * v))
+    fd_z = (loss_jit(1.0, z0 + eps * v) - loss_jit(1.0, z0 - eps * v)) / (2.0 * eps)
+    np.testing.assert_allclose(float(jvp_z), vjp_z, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(vjp_z, float(fd_z), rtol=1e-6, atol=1e-10)

@@ -343,6 +343,7 @@ def solve_gaussian_spectra(
     shifts: float | jax.Array = 1.0,
     *,
     ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     pad: int | None = None,
     cltol: float = 1e-10,
     maxiter: int = 30,
@@ -352,82 +353,72 @@ def solve_gaussian_spectra(
     """Solve for the symmetric `(S, S, lmax + 1)` matrix of Gaussian shell spectra.
 
     Solves the lower triangle `(i, j)` with `i - j <= ncorr` (or all `j <= i`
-    when `ncorr is None`) and zeroes pairs beyond `ncorr`.
+    when `ncorr is None`) across all multipoles, and zeroes pairs beyond `ncorr`
+    at `ell >= ncorr_full_below_ell`. When `ncorr_full_below_ell > 0` and
+    `ncorr` truncates distant pairs, solves distant pairs (`i - j > ncorr`) on
+    `ell < ncorr_full_below_ell` so low-ell full-Cholesky correlation retains
+    negative distant-shell cross-correlations.
     """
     shell_cls = jnp.asarray(shell_cls)
     n_shells, _, n_ell = shell_cls.shape
     shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=shell_cls.dtype), (n_shells,))
     if pad is None:
         pad = 2 * n_ell
-    max_lag = (n_shells - 1) if ncorr is None else min(int(ncorr), n_shells - 1)
-    pad_i = int(pad)
-    cltol_f = float(cltol)
-    maxiter_i = int(maxiter)
-    fix_mono_b = bool(fix_monopole)
-    nthreads_i = max(1, int(nthreads))
+    l_cut = max(0, min(int(ncorr_full_below_ell), n_ell))
+    max_lag = n_shells - 1 if ncorr is None or l_cut >= n_ell else min(int(ncorr), n_shells - 1)
+    # Each task solves pair (i, j) over its first n multipoles: the band to lmax,
+    # distant pairs only below l_cut.
+    tasks = [
+        (i, j, n_ell if i - j <= max_lag else l_cut)
+        for i in range(n_shells)
+        for j in range(i + 1)
+        if i - j <= max_lag or l_cut > 0
+    ]
 
-    # Eager multi-threaded path: ducc0's 1D mmax=0 Legendre transform has high
-    # per-call barrier overhead across many threads, so solving independent
-    # shell pairs concurrently with nthreads=1 per pair is much faster at high lmax.
-    is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(
-        shifts_arr, jax.core.Tracer
-    )
-    if not is_traced and nthreads_i > 1:
+    def _solve(cl, shift_prod, n, threads):
+        return _solve_single_cl_core(
+            cl, shift_prod, int(pad) if n == n_ell else 2 * n,
+            float(cltol), int(maxiter), bool(fix_monopole), threads,
+        )
+
+    is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(shifts_arr, jax.core.Tracer)
+    if not is_traced:
+        # Eager: skip all-zero pairs. With nthreads > 1, solve pairs concurrently with one
+        # thread each; ducc0's 1D Legendre transform has high per-call barrier overhead.
         cls_np = np.asarray(shell_cls)
         shifts_np = np.asarray(shifts_arr)
-        pairs = [
-            (i, j)
-            for i in range(n_shells)
-            for j in range(max(0, i - max_lag), i + 1)
-            if np.any(cls_np[i, j] != 0.0)
-        ]
-        gls_np = np.zeros_like(cls_np)
-        if pairs:
-            def _solve_pair(ij: tuple[int, int]) -> tuple[int, int, np.ndarray]:
-                i, j = ij
-                gl = _solve_single_cl_core(
-                    jnp.asarray(cls_np[i, j]),
-                    jnp.asarray(shifts_np[i] * shifts_np[j], dtype=shell_cls.dtype),
-                    pad_i,
-                    cltol_f,
-                    maxiter_i,
-                    fix_mono_b,
-                    1,
-                )
-                return i, j, np.asarray(gl)
+        tasks = [t for t in tasks if np.any(cls_np[t[0], t[1], : t[2]] != 0.0)]
+        nthreads_i = max(1, int(nthreads))
 
-            # Warm up JAX lowering once on the main thread before fanning out
-            i0, j0, gl0 = _solve_pair(pairs[0])
-            gls_np[i0, j0] = gl0
-            if i0 != j0:
-                gls_np[j0, i0] = gl0
-            if len(pairs) > 1:
-                workers = min(nthreads_i, len(pairs) - 1)
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    for i, j, gl in pool.map(_solve_pair, pairs[1:]):
-                        gls_np[i, j] = gl
-                        if i != j:
-                            gls_np[j, i] = gl
+        def _solve_task(t):
+            i, j, n = t
+            cl = jnp.asarray(cls_np[i, j, :n])
+            sp = jnp.asarray(shifts_np[i] * shifts_np[j], dtype=shell_cls.dtype)
+            return t, np.asarray(_solve(cl, sp, n, 1 if nthreads_i > 1 else nthreads_i))
+
+        gls_np = np.zeros_like(cls_np)
+        if tasks:
+            results = [_solve_task(tasks[0])]  # compile once before fanning out
+            if nthreads_i > 1 and len(tasks) > 1:
+                with ThreadPoolExecutor(max_workers=min(nthreads_i, len(tasks) - 1)) as pool:
+                    results += list(pool.map(_solve_task, tasks[1:]))
+            else:
+                results += [_solve_task(t) for t in tasks[1:]]
+            for (i, j, n), gl in results:
+                gls_np[i, j, :n] = gl
+                gls_np[j, i, :n] = gl
         return jnp.asarray(gls_np)
 
+    # Traced: one jax.lax.map per group of equal length, so the solver compiles once per group.
     gls = jnp.zeros_like(shell_cls)
-    for i in range(n_shells):
-        j_start = max(0, i - max_lag)
-        for j in range(j_start, i + 1):
-            if not is_traced and not np.any(np.asarray(shell_cls[i, j]) != 0.0):
-                continue
-            gl = _solve_single_cl_core(
-                shell_cls[i, j],
-                shifts_arr[i] * shifts_arr[j],
-                pad_i,
-                cltol_f,
-                maxiter_i,
-                fix_mono_b,
-                nthreads_i,
-            )
-            gls = gls.at[i, j].set(gl)
-            if i != j:
-                gls = gls.at[j, i].set(gl)
+    for n in sorted({t[2] for t in tasks}):
+        ii = np.asarray([t[0] for t in tasks if t[2] == n], dtype=np.int32)
+        jj = np.asarray([t[1] for t in tasks if t[2] == n], dtype=np.int32)
+        gl = jax.lax.map(
+            lambda pair: _solve(pair[0], pair[1], n, int(nthreads)),
+            (shell_cls[ii, jj, :n], shifts_arr[ii] * shifts_arr[jj]),
+        )
+        gls = gls.at[ii, jj, :n].set(gl).at[jj, ii, :n].set(gl)
     return gls
 
 
@@ -553,6 +544,7 @@ def correlate_latents(
     lmax: int | None = None,
     *,
     ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
 ) -> jax.Array:
     """Correlate real white-noise `latents` of shape `(S, n_real)` into complex `alms` `(S, nalm)`.
 
@@ -560,6 +552,10 @@ def correlate_latents(
     packed in the isometric real harmonic ordering of `sht.real_to_complex_alm`.
     Preserves `latents.dtype` (`float32 -> complex64`, `float64 -> complex128`)
     while computing the small 1D spectral factorization in `gls.dtype`.
+
+    When `ncorr` is set and `ncorr_full_below_ell > 0`, multipoles
+    `ell < ncorr_full_below_ell` use the full `(S, S)` Cholesky factor while
+    `ell >= ncorr_full_below_ell` use banded `iternorm` of lag `ncorr`.
     """
     gls = jnp.asarray(gls)
     latents = jnp.asarray(latents)
@@ -572,8 +568,9 @@ def correlate_latents(
     u_list = [x[0] for x in jnp.split(u, n_shells, axis=0)]
     ell, _ = sht.alm_ell_m(lmax)
     ell_j = jnp.asarray(ell)
+    l_cut = max(0, min(int(ncorr_full_below_ell), lmax + 1))
 
-    if ncorr is None or ncorr >= n_shells - 1:
+    if ncorr is None or ncorr >= n_shells - 1 or l_cut >= lmax + 1:
         chol = _safe_cholesky_per_ell(gls_use).astype(rdtype)  # (lmax+1, S, S)
         alms = []
         for i in range(n_shells):
@@ -583,17 +580,51 @@ def correlate_latents(
             alms.append(acc)
         return jnp.stack(alms, axis=0)
 
-    weights = iternorm_weights(gls_use, int(ncorr))
-    alms = []
+    if l_cut == 0:
+        weights = iternorm_weights(gls_use, int(ncorr))
+        alms = []
+        for i in range(n_shells):
+            w_i = weights[i].astype(rdtype)  # (lmax+1, n_used)
+            n_used = w_i.shape[-1]
+            j0 = i - n_used + 1
+            acc = u_list[j0] * w_i[ell_j, 0]
+            for r in range(1, n_used):
+                acc = acc + u_list[j0 + r] * w_i[ell_j, r]
+            alms.append(acc)
+        return jnp.stack(alms, axis=0)
+
+    # Hybrid: full (S, S) Cholesky for ell < l_cut, banded iternorm for ell >= l_cut.
+    weights_hi = iternorm_weights(gls_use[:, :, l_cut:], int(ncorr))
+    alms_list = []
     for i in range(n_shells):
-        w_i = weights[i].astype(rdtype)  # (lmax+1, n_used)
-        n_used = w_i.shape[-1]
+        w_hi = weights_hi[i].astype(rdtype)
+        n_used = w_hi.shape[-1]
+        w_i = jnp.concatenate([jnp.zeros((l_cut, n_used), dtype=rdtype), w_hi], axis=0)
         j0 = i - n_used + 1
         acc = u_list[j0] * w_i[ell_j, 0]
         for r in range(1, n_used):
             acc = acc + u_list[j0 + r] * w_i[ell_j, r]
-        alms.append(acc)
-    return jnp.stack(alms, axis=0)
+        alms_list.append(acc)
+    alms = jnp.stack(alms_list, axis=0)
+
+    low_idx = np.flatnonzero(ell < l_cut)
+    ell_low = jnp.asarray(ell[low_idx])
+    chol_low = _safe_cholesky_per_ell(gls_use[:, :, :l_cut]).astype(rdtype)  # (l_cut, S, S)
+    u_low = u[:, low_idx]  # (S, n_low)
+    alms_low = jax.vmap(lambda ek, uk: chol_low[ek] @ uk, in_axes=(0, 1), out_axes=1)(
+        ell_low, u_low
+    )
+    return alms.at[:, low_idx].set(alms_low)
+
+
+def _oversampled_gl_shape(lmax: int, gen_lmax: int, gl_oversample: float) -> tuple[int, int]:
+    """Return `(ntheta, nphi)` for anti-aliased GL synthesis at `gen_lmax` filtered to `lmax`.
+
+    Enforces `2 * ntheta - 1 >= 2 * gen_lmax + lmax` so quadratic mode-mixing products
+    of a `gen_lmax`-bandlimited Gaussian field have zero quadrature aliasing onto `ell <= lmax`.
+    """
+    l_eff = max(math.ceil(gl_oversample * gen_lmax), gen_lmax + (lmax + 1) // 2)
+    return sht.gl_shape(l_eff, oversample=1.0)
 
 
 def gaussian_alms_to_lognormal_shells(
@@ -613,8 +644,16 @@ def gaussian_alms_to_lognormal_shells(
         g_i = alm2map(alms[i], ...)
         delta_i = shifts[i] * (exp(g_i - variances[i] / 2) - 1)
 
+    When the `alms` reach a band limit `gen_lmax` above `lmax`, synthesizes `g_i` at
+    `gen_lmax` on a Gauss-Legendre grid with `2 * ntheta - 1 >= 2 * gen_lmax + lmax`, so
+    the quadratic products in `exp(g)` do not alias onto `ell <= lmax`, applies the
+    lognormal transform there, keeps the harmonics up to `lmax` (exact `sht.map2alm_gl`),
+    and synthesizes them onto the output `grid`.
+
     Parameters
     ----------
+    lmax
+        Output maximum multipole (defaults to the band limit of `alms`).
     grid
         `"healpix"` (default, requires `nside`, returns `(S, 12 * nside**2)`) or
         `"GL"` (Gauss-Legendre 2D grid, returns `(S, ntheta, nphi)`).
@@ -623,8 +662,8 @@ def gaussian_alms_to_lognormal_shells(
     """
     alms = jnp.asarray(alms)
     n_shells = alms.shape[0]
-    if lmax is None:
-        lmax = sht.alm_size_to_lmax(alms.shape[-1])
+    gen_lmax_eff = sht.alm_size_to_lmax(alms.shape[-1])
+    lmax_eff = gen_lmax_eff if lmax is None else int(lmax)
     rdtype = sht._real_dtype(alms.dtype)
     variances_arr = jnp.asarray(variances, dtype=rdtype)
     shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
@@ -637,17 +676,39 @@ def gaussian_alms_to_lognormal_shells(
     elif grid_key != "gl":
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
+    use_oversample = gen_lmax_eff > lmax_eff
+    gen_gl_dims = (
+        _oversampled_gl_shape(lmax_eff, gen_lmax_eff, gl_oversample) if use_oversample else None
+    )
+
     alms_list = [x[0] for x in jnp.split(alms, n_shells, axis=0)]
     shells = []
     for i in range(n_shells):
-        if grid_key == "gl":
+        if use_oversample:
             g_map = sht.alm2map_gl(
-                alms_list[i], lmax=lmax, spin=0, oversample=gl_oversample, nthreads=nthreads
+                alms_list[i],
+                lmax=gen_lmax_eff,
+                spin=0,
+                ntheta=gen_gl_dims[0],
+                nphi=gen_gl_dims[1],
+                nthreads=nthreads,
             )
+            delta_hi = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
+            alm_lo = sht.map2alm_gl(delta_hi, lmax_eff, spin=0, nthreads=nthreads)
+            if grid_key == "gl":
+                delta = sht.alm2map_gl(
+                    alm_lo, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads
+                )
+            else:
+                delta = sht.alm2map(alm_lo, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+        elif grid_key == "gl":
+            g_map = sht.alm2map_gl(
+                alms_list[i], lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads
+            )
+            delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         else:
-            assert nside is not None
-            g_map = sht.alm2map(alms_list[i], nside, lmax=lmax, spin=0, nthreads=nthreads)
-        delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
+            g_map = sht.alm2map(alms_list[i], nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+            delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         shells.append(delta)
     return jnp.stack(shells, axis=0)
 
@@ -659,7 +720,9 @@ def lognormal_shells(
     *,
     shifts: float | jax.Array = 1.0,
     lmax: int | None = None,
+    gen_lmax: int | None = None,
     ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
     pad: int | None = None,
     cltol: float = 1e-10,
     maxiter: int = 30,
@@ -680,15 +743,24 @@ def lognormal_shells(
         Symmetric target angular power spectra of shape `(n_shells, n_shells, nl)`.
     latents
         Independent standard-normal real harmonic latents of shape `(n_shells, n_real)`,
-        where `n_real = 2 * sht.nalm(lmax) - lmax - 1`.
+        where `n_real = 2 * sht.nalm(gen_lmax) - gen_lmax - 1` (`gen_lmax` defaults to `lmax`).
     nside
         HEALPix resolution parameter (required when `grid="healpix"`, ignored for `grid="GL"`).
     shifts
         Scalar or length-`n_shells` lognormal shift parameter `lambda`.
     lmax
-        Maximum multipole (defaults to `shell_cls.shape[-1] - 1`).
+        Output maximum multipole (defaults to `shell_cls.shape[-1] - 1`).
+    gen_lmax
+        Band limit of the Gaussian field (default `lmax`; `shell_cls` must reach it).
+        Above `lmax`, the spectra are solved and the latents correlated up to `gen_lmax`,
+        and `exp(g)` is evaluated without aliasing and band-limited to `lmax`
+        (`gaussian_alms_to_lognormal_shells`).
     ncorr
         Maximum shell lag to correlate (`None` correlates all shells via Cholesky).
+    ncorr_full_below_ell
+        Below this multipole, all shell pairs are solved and correlated with the full
+        `(S, S)` Cholesky factor even when `ncorr` is set (default `0`: banded everywhere).
+        Distant shells are anticorrelated on large scales; `50` keeps that.
     pad, cltol, maxiter, fix_monopole
         Parameters for the Gauss-Newton Gaussian-spectrum solver (always solved in
         `float64` when `jax_enable_x64=True`).
@@ -711,12 +783,15 @@ def lognormal_shells(
     latents = jnp.asarray(latents)
     if lmax is None:
         lmax = shell_cls.shape[-1] - 1
+    lmax_eff = int(lmax)
+    gen_lmax_eff = lmax_eff if gen_lmax is None else int(gen_lmax)
     solve_dtype = jnp.float64 if jax.config.jax_enable_x64 else shell_cls.dtype
-    cls_use = shell_cls[:, :, : lmax + 1].astype(solve_dtype)
+    cls_use = shell_cls[:, :, : gen_lmax_eff + 1].astype(solve_dtype)
     gls = solve_gaussian_spectra(
         cls_use,
         shifts=shifts,
         ncorr=ncorr,
+        ncorr_full_below_ell=ncorr_full_below_ell,
         pad=pad,
         cltol=cltol,
         maxiter=maxiter,
@@ -725,14 +800,20 @@ def lognormal_shells(
     )
     target_dtype = sht._real_dtype(latents.dtype) if dtype is None else jnp.dtype(dtype)
     latents_use = latents.astype(target_dtype)
-    alms = correlate_latents(gls, latents_use, lmax=lmax, ncorr=ncorr)
-    diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T  # (S, lmax + 1)
+    alms = correlate_latents(
+        gls,
+        latents_use,
+        lmax=gen_lmax_eff,
+        ncorr=ncorr,
+        ncorr_full_below_ell=ncorr_full_below_ell,
+    )
+    diag_gls = jnp.diagonal(gls, axis1=0, axis2=1).T  # (S, gen_lmax + 1)
     variances = cl2var(diag_gls).astype(target_dtype)
     return gaussian_alms_to_lognormal_shells(
         alms,
         variances,
         nside,
-        lmax=lmax,
+        lmax=lmax_eff,
         shifts=shifts,
         grid=grid,
         gl_oversample=gl_oversample,

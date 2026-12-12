@@ -15,6 +15,8 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/validation/scaling.md) |
 | `plot_scaling.py` | Figures and `results/scaling_summary.json` for the scaling page | [scaling](../docs/validation/scaling.md) |
 | `validate_neutrinos.py` | What CAMB "counts" shells contain, and the lensing bias from weighting them by total $\Omega_m$ | [neutrinos](../docs/validation/neutrinos.md) |
+| `validate_born_weights.py` | Shell-discretisation bias of point and 16-node Born weights across shell widths and source redshifts | [`lensing`](../docs/tools/lensing.md) |
+| `validate_gen_lmax.py` | Band-limit aliasing of the lognormal transform and `gen_lmax` oversampling | [`lognormal`](../docs/tools/lognormal.md) |
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
