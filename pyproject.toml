@@ -12,6 +12,7 @@ dependencies = [
     "jax",
     "jaxbind",
     "numpy",
+    "pyarrow",
 ]
 
 [project.optional-dependencies]
