@@ -753,7 +753,7 @@ def _resolve_hpx_analysis(
     """Resolve HEALPix `map2alm` quadrature weights and iteration count.
 
     Default (`weights="pixel"`) uses HEALPix full pixel weights with `niter=1`
-    (3 SHTs, <1e-7 RMS error vs exact truth) when pixel weights are available on
+    (3 SHTs; shear relative RMS error 4.3e-6 at nside 256, 9.3e-7 at nside 1024) when pixel weights are available on
     disk, and falls back to uniform weights with `niter=3` otherwise.
     """
     if isinstance(weights, str):
@@ -821,7 +821,8 @@ def kappa_to_shear(
 
     Accepts either a 1D HEALPix map `(npix,)` or a 2D Gauss-Legendre map `(ntheta, nphi)`.
     - For HEALPix input, defaults to pixel-weighted analysis (`weights="pixel"`, `niter=1`,
-      3 SHTs, <1e-7 accuracy; pass `niter=0` for 1-pass GLASS-equivalent analysis or
+      3 SHTs, relative RMS error 4.3e-6 at nside 256 and 9.3e-7 at nside 1024; pass `niter=0`
+      for 1-pass GLASS-equivalent analysis or
       `weights="uniform"` for uniform-weight Richardson iteration).
     - For GL input, performs exact 1-pass `sht.map2alm_gl`, then synthesizes onto HEALPix
       if `nside` is given, or onto the input GL grid if `nside is None`.

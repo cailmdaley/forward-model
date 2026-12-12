@@ -9,7 +9,7 @@ Limber hybrid shell projector (`shell_cls_from_pk`).
 Supports three interchangeable `P(k, z)` sources, all explicitly parameterized
 by `matter_type` (`"total"` for CDM + baryons + neutrinos, the gravitational
 lensing default; `"cb"` for CDM + baryons, matching galaxy clustering and
-CAMB's `counts_density`):
+CAMB's `delta_nonu`; CAMB's `counts_density` shells are CDM alone):
   1. `CloelibPowerSpectrum` / `make_cloelib_pk`: backed by `cailmdaley/cloelib@cmbx`
      (Euclid DR1 CosmoPower-JAX linear/nonlinear/Halofit emulators + JAX HMcode-2020
      baryonic feedback response), sharing one theory code with the likelihood.
@@ -547,7 +547,7 @@ def linear_matter_power(
         Redshifts, scalar or shape `(nz,)`.
     matter_type
         `"total"` (CDM + baryons + neutrinos) or `"cb"` (CDM + baryons, matching
-        CAMB `counts_density` / `delta_nonu`).
+        CAMB `delta_nonu`; CAMB `counts_density` is CDM alone).
     """
     if matter_type not in ("total", "cb"):
         raise ValueError(f"Unknown matter_type={matter_type!r}; expected 'total' or 'cb'.")

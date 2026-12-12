@@ -368,8 +368,7 @@ def solve_gaussian_spectra(
 
     # Eager multi-threaded path: ducc0's 1D mmax=0 Legendre transform has high
     # per-call barrier overhead across many threads, so solving independent
-    # shell pairs concurrently with nthreads=1 per pair is ~15-20x faster at
-    # high lmax (e.g. 21s vs 394s for 54 UNIONS shells at lmax=8192 on 24 cores).
+    # shell pairs concurrently with nthreads=1 per pair is much faster at high lmax.
     is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(
         shifts_arr, jax.core.Tracer
     )
