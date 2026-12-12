@@ -134,9 +134,14 @@ def plot(out: dict):
     ax.set_xlabel(r"Multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{\kappa\kappa}$, GL over HEALPix $-1$ [%]")
     ax.set_title(f"{out['n_shells']} shells {out['dx_mpc']:.0f} Mpc thick, $\\ell_{{\\max}} = {out['lmax']}$")
-    ax.legend(ncol=2)
+    ax.legend(ncol=3, loc="upper left", fontsize=8)
     fig.savefig(ROOT / "docs" / "figures" / "thin_shell_aliasing.png")
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if "--replot" in sys.argv:
+        plot(json.loads((ROOT / "results" / "thin_shells.json").read_text()))
+    else:
+        main()
