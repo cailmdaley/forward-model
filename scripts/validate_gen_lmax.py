@@ -62,10 +62,8 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
     w_pix = jnp.asarray(sht.load_pixel_weights(nside))
     n_shells = len(shells)
 
-    # Use single-threaded ducc0 per call inside JIT to avoid oversubscribing CPU cgroup cores
-    # when XLA schedules independent shell SHTs concurrently.
-    sht_threads = 1
-
+    # Run SHTs eagerly with full ducc0 threads so XLA never schedules concurrent FFI callbacks
+    # or contends with ducc0's thread pool.
     def _eval_gl(alms, variances, gl_oversample):
         d = lognormal.gaussian_alms_to_lognormal_shells(
             alms[:2],
@@ -73,26 +71,25 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
             lmax=lmax,
             grid="GL",
             gl_oversample=gl_oversample,
-            nthreads=sht_threads,
+            nthreads=nthreads,
         )
-        a0 = sht.map2alm_gl(d[0], lmax, spin=0, nthreads=sht_threads)
-        a1 = sht.map2alm_gl(d[1], lmax, spin=0, nthreads=sht_threads)
-        return sht.alm2cl(a0, lmax=lmax), sht.alm2cl(a0, a1, lmax=lmax)
+        a0 = sht.map2alm_gl(d[0], lmax, spin=0, nthreads=nthreads)
+        a1 = sht.map2alm_gl(d[1], lmax, spin=0, nthreads=nthreads)
+        return np.asarray(sht.alm2cl(a0, lmax=lmax)), np.asarray(sht.alm2cl(a0, a1, lmax=lmax))
 
-    def _eval_hp(alms, variances, weights):
+    def _eval_hp(alms, variances):
         d = lognormal.gaussian_alms_to_lognormal_shells(
             alms[:2],
             variances[:2],
             nside,
             lmax=lmax,
             grid="healpix",
-            nthreads=sht_threads,
+            nthreads=nthreads,
         )
-        a0 = sht.map2alm(d[0], lmax, spin=0, niter=1, weights=weights, nthreads=sht_threads)
-        a1 = sht.map2alm(d[1], lmax, spin=0, niter=1, weights=weights, nthreads=sht_threads)
-        return sht.alm2cl(a0, lmax=lmax), sht.alm2cl(a0, a1, lmax=lmax)
+        a0 = sht.map2alm(d[0], lmax, spin=0, niter=1, weights=w_pix, nthreads=nthreads)
+        a1 = sht.map2alm(d[1], lmax, spin=0, niter=1, weights=w_pix, nthreads=nthreads)
+        return np.asarray(sht.alm2cl(a0, lmax=lmax)), np.asarray(sht.alm2cl(a0, a1, lmax=lmax))
 
-    @jax.jit
     def _draw_alms(key):
         k_lo, k_gen = jax.random.split(key)
         z_lo = cmb.white_noise_latents(k_lo, lmax, shape=(n_shells,))
@@ -102,40 +99,32 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
             lognormal.correlate_latents(gls_gen, z_gen, lmax=gen_lmax, ncorr=2),
         )
 
-    _eval_gl_10 = jax.jit(lambda a: _eval_gl(a, var_lo, 1.0))
-    _eval_gl_125 = jax.jit(lambda a: _eval_gl(a, var_lo, 1.25))
-    _eval_hp_lo = jax.jit(lambda a, w: _eval_hp(a, var_lo, w))
-    _eval_gl_gen = jax.jit(lambda a: _eval_gl(a, var_gen, 1.0))
-    _eval_hp_gen = jax.jit(lambda a, w: _eval_hp(a, var_gen, w))
-
     def one_draw(key):
         alms_lo, alms_gen = _draw_alms(key)
-        return (
-            _eval_gl_10(alms_lo),
-            _eval_gl_125(alms_lo),
-            _eval_hp_lo(alms_lo, w_pix),
-            _eval_gl_gen(alms_gen),
-            _eval_hp_gen(alms_gen, w_pix),
-        )
+        return [
+            _eval_gl(alms_lo, var_lo, 1.0),
+            _eval_gl(alms_lo, var_lo, 1.25),
+            _eval_hp(alms_lo, var_lo),
+            _eval_gl(alms_gen, var_gen, 1.0),
+            _eval_hp(alms_gen, var_gen),
+        ]
 
     methods = ["gl_1p0", "gl_1p25", "hpx_lmax", "gl_gen_lmax", "hpx_gen_lmax"]
     auto_store = {m: np.zeros((n_ens, lmax + 1)) for m in methods}
     cross_store = {m: np.zeros((n_ens, lmax + 1)) for m in methods}
 
-    # Warmup JIT (block until ready)
     t_step = time.perf_counter()
-    warm = one_draw(jax.random.PRNGKey(0))
-    warm[-1][0].block_until_ready()
-    print(f"    JIT warmup done in {time.perf_counter() - t_step:.1f}s; running N={n_ens}...", flush=True)
+    one_draw(jax.random.PRNGKey(0))
+    print(f"    Warmup done in {time.perf_counter() - t_step:.1f}s; running N={n_ens}...", flush=True)
     t0 = time.perf_counter()
     key = jax.random.PRNGKey(700 + nside)
     for r in range(n_ens):
         key, k = jax.random.split(key)
         outs = one_draw(k)
         for m, (c00, c01) in zip(methods, outs, strict=True):
-            auto_store[m][r] = np.asarray(c00)
-            cross_store[m][r] = np.asarray(c01)
-        if (r + 1) % max(1, n_ens // 4) == 0:
+            auto_store[m][r] = c00
+            cross_store[m][r] = c01
+        if r == 0 or (r + 1) % max(1, n_ens // 8) == 0:
             print(f"      {r + 1}/{n_ens} done in {time.perf_counter() - t0:.1f}s", flush=True)
     elapsed = time.perf_counter() - t0
     print(f"    Ensemble N={n_ens} done in {elapsed:.1f}s", flush=True)
