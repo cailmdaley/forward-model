@@ -1,0 +1,78 @@
+site_name: narcissus
+site_description: A differentiable forward model of the sky as a survey sees it
+site_url: https://cailmdaley.github.io/narcissus/
+repo_url: https://github.com/cailmdaley/narcissus
+repo_name: cailmdaley/narcissus
+docs_dir: docs
+
+theme:
+  name: material
+  font:
+    text: Palatino
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+markdown_extensions:
+  - tables
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Design: design.md
+  - Tools:
+      - theory: tools/theory.md
+      - lognormal: tools/lognormal.md
+      - lensing: tools/lensing.md
+      - cmb: tools/cmb.md
+      - condition: tools/condition.md
+      - catalog: tools/catalog.md
+      - sampling: tools/sampling.md
+      - pixel: tools/pixel.md
+      - measure: tools/measure.md
+      - sht: tools/sht.md
+      - contracts: tools/contracts.md
+      - surveys: tools/surveys.md
+  - Validation:
+      - Against GLASS: validation/glass.md
+      - Speed: validation/speed.md
+      - Scaling: validation/scaling.md
+      - Gradients: validation/gradients.md
+      - Massive neutrinos: validation/neutrinos.md
+  - Development: development.md

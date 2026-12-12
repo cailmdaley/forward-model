@@ -76,6 +76,7 @@ dev = [
     "scipy>=1.18.1",
 ]
 docs = [
+    "mkdocs<2",
     "mkdocs-material",
     "pymdown-extensions",
 ]

@@ -1,0 +1,58 @@
+/* Colours matched to docs/assets/header.svg and docs/assets/narcissus.mplstyle. */
+
+:root,
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #173540;
+  --md-primary-fg-color--light: #2f7f86;
+  --md-primary-fg-color--dark: #0c121b;
+  --md-primary-bg-color: #f2ead6;
+  --md-primary-bg-color--light: rgba(242, 234, 214, 0.78);
+
+  --md-accent-fg-color: #d2691e;
+  --md-accent-fg-color--transparent: rgba(210, 105, 30, 0.12);
+  --md-accent-bg-color: #ffffff;
+
+  --md-typeset-color: #0c121b;
+  --md-typeset-a-color: #008c99;
+  --md-default-fg-color: #0c121b;
+  --md-default-fg-color--light: #5b6470;
+  --md-default-fg-color--lighter: #8a929c;
+  --md-default-fg-color--lightest: #e4e1d8;
+  --md-default-bg-color: #ffffff;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #0c121b;
+  --md-primary-fg-color--light: #173540;
+  --md-primary-fg-color--dark: #080c13;
+  --md-primary-bg-color: #f2ead6;
+  --md-primary-bg-color--light: rgba(242, 234, 214, 0.78);
+
+  --md-accent-fg-color: #eeb02c;
+  --md-accent-fg-color--transparent: rgba(238, 176, 44, 0.14);
+
+  --md-typeset-color: #ece3cb;
+  --md-typeset-a-color: #4eb8c2;
+  --md-default-fg-color: #ece3cb;
+  --md-default-fg-color--light: #b8c2cc;
+  --md-default-bg-color: #0f1722;
+}
+
+.md-typeset {
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+}
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  font-weight: 500;
+}
+
+.md-typeset img {
+  border-radius: 3px;
+}
+
+[data-md-color-scheme="slate"] .md-typeset img[src*="figures/"] {
+  background: #ffffff;
+  padding: 6px;
+}

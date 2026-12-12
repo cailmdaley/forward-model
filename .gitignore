@@ -11,3 +11,4 @@ results/healpy_data/
 *.err
 build/
 dist/
+site/

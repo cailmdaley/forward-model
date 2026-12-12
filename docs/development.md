@@ -30,7 +30,7 @@ Three things need care there.
 
 - **`cloelib`.** Its package metadata lists development tools that do not build on the cluster, so install it without dependencies: `hatchling` and `hatch-vcs` from the wheelhouse (`--no-index`), then `interpax`, `cosmopower-jax` and `jaxkd` from PyPI, then `pip install --no-deps --no-build-isolation git+https://github.com/cailmdaley/cloelib.git@cmbx`. Its emulator weights (`.npz` files) download on first use: run one `theory` call on the login node, or copy them into `cloelib/cosmology/emulator-data-jax/`, before computing offline.
 - **HEALPix pixel weights.** The HEALPix transforms use the pixel-weight files healpy distributes. Put them in a directory and point `HEALPY_DATAPATH` at it (the Slurm launchers default to `.healpy_data` in the repository root); the astropy download cache is also searched.
-- **JAX-GalSim** imports a warning class that GalSim 2.6.1 (the wheelhouse version) lacks; `pixel.render.get_backend_module` supplies it. It also needs `equinox` 0.13.8 or later from PyPI. GPU JAX uses the wheelhouse's `jax` 0.10.2 with `jax_cuda12_plugin` 0.10.2 and `module load cuda/12.6`, in a separate virtual environment.
+- **JAX-GalSim** needs GalSim 2.8.5 or later (the Alliance wheelhouse's 2.6.1 lacks `GalSimFFTSizeWarning`) and `equinox` 0.13.8 or later, both from PyPI. GPU JAX uses the wheelhouse's `jax` 0.10.2 with `jax_cuda12_plugin` 0.10.2 and `module load cuda/12.6`, in a separate virtual environment.
 
 ## Run tests and scripts through Slurm
 
@@ -46,7 +46,7 @@ sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=00:45:00 \
 Both launchers load `python/3.12.4 arrow`, activate `VENV` (default `.venv`), put `src/` on `PYTHONPATH`, match the thread counts to the allocation, and log to `logs/`.
 Override with `--export=ALL,VENV=<path>,HEALPY_DATAPATH=<path>`; for a GPU, add `--gpus=a100_1g.5gb:1` and `MODULES="python/3.12.4 cuda/12.6"` with a GPU virtual environment.
 Tests that need real UNIONS data or SWarp skip where those are absent.
-[`scripts/README.md`](../scripts/README.md) lists every validation and benchmark script and the page it feeds; each page gives the `sbatch` command and resources that produced its numbers.
+[`scripts/README.md`](https://github.com/cailmdaley/narcissus/blob/main/scripts/README.md) lists every validation and benchmark script and the page it feeds; each page gives the `sbatch` command and resources that produced its numbers.
 
 ## Add a tool
 

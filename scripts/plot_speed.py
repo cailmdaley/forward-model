@@ -99,17 +99,6 @@ def plot_head_to_head(by_key: dict) -> None:
     ]
 
     def _tag(prefix: str, ns: int) -> str:
-        if prefix == "glass":
-            return f"glass_{ns}"
-        if ns == 1024:
-            mapping = {
-                "hpx_pix1_f64": "step2a_hpx_pix1_f64",
-                "gl_to_hpx_f64": "step3a_gl_to_hpx_f64",
-                "gl_to_alm_f64": "step3b_gl_to_alm_f64",
-                "gl_to_hpx_f32": "step4a_gl_to_hpx_f32",
-                "gl_to_alm_f32": "step4b_gl_to_alm_f32",
-            }
-            return mapping[prefix]
         return f"{prefix}_{ns}"
 
     fig, axes = plt.subplots(2, 2, figsize=(12.5, 10.0))
@@ -210,10 +199,10 @@ def plot_head_to_head(by_key: dict) -> None:
 def plot_stage_breakdown(by_key: dict) -> None:
     """Figure 3: Per-stage wall-time share of optimized GL engine (what limits speed now)."""
     rows_spec = [
-        ("step3a_gl_to_hpx_f64", 1024, 8, "1024 GL->HPX f64 (8t)"),
-        ("step4a_gl_to_hpx_f32", 1024, 8, "1024 GL->HPX f32 (8t)"),
-        ("step3a_gl_to_hpx_f64", 1024, 32, "1024 GL->HPX f64 (32t)"),
-        ("step4a_gl_to_hpx_f32", 1024, 32, "1024 GL->HPX f32 (32t)"),
+        ("gl_to_hpx_f64_1024", 1024, 8, "1024 GL->HPX f64 (8t)"),
+        ("gl_to_hpx_f32_1024", 1024, 8, "1024 GL->HPX f32 (8t)"),
+        ("gl_to_hpx_f64_1024", 1024, 32, "1024 GL->HPX f64 (32t)"),
+        ("gl_to_hpx_f32_1024", 1024, 32, "1024 GL->HPX f32 (32t)"),
         ("gl_to_hpx_f64_2048", 2048, 32, "2048 GL->HPX f64 (32t)"),
         ("gl_to_hpx_f32_2048", 2048, 32, "2048 GL->HPX f32 (32t)"),
         ("gl_to_hpx_f64_4096", 4096, 8, "4096 GL->HPX f64 (8t)"),
@@ -339,10 +328,9 @@ def plot_validation_accuracy() -> None:
 
 def main():
     rows = _load_jsonl(
-        "bench_speed_1024_2048.jsonl",
+        "bench_speed_1024.jsonl",
+        "bench_speed_2048.jsonl",
         "bench_speed_4096.jsonl",
-        "bench_speed_4096_nt8_rest.jsonl",
-        "bench_speed_4096_nt32.jsonl",
     )
     by_key = _dedup(rows)
     print(f"Loaded {len(by_key)} unique benchmark configurations.")

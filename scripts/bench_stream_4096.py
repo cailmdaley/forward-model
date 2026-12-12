@@ -44,7 +44,7 @@ def main() -> None:
     ncorr = args.ncorr
     nthreads = args.nthreads
 
-    # Smooth positive-definite shell spectra matching scale_bench.py
+    # Smooth positive-definite shell spectra matching bench_scaling.py
     ell = np.arange(lmax + 1, dtype=np.float64)
     base = np.zeros(lmax + 1, dtype=np.float64)
     base[1:] = 2e-4 / (ell[1:] + 20.0) ** 1.3

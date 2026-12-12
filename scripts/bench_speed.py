@@ -299,7 +299,7 @@ def run_narcissus(
     out_dtype = str(y_warm.dtype)
     del y_warm
 
-    # Steady-state per-realization timing (from explicit latents, matching bench_single.py)
+    # Steady-state per-realization timing from explicit latents
     times = []
     for r in range(nruns):
         t_start = time.perf_counter()

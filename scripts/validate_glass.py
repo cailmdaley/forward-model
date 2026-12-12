@@ -870,11 +870,9 @@ def run_benchmarks(setup_256: dict, setup_1024: dict, nthreads: int) -> list[dic
         for code in ["glass", "narcissus"]:
             cmd = [
                 sys.executable,
-                str(ROOT / "benchmarks" / "bench_single.py"),
+                str(ROOT / "scripts" / "bench_speed.py"),
                 "--code",
                 code,
-                "--inputs",
-                str(in_path),
                 "--nside",
                 str(nside),
                 "--lmax",
@@ -884,6 +882,8 @@ def run_benchmarks(setup_256: dict, setup_1024: dict, nthreads: int) -> list[dic
                 "--nthreads",
                 str(nthreads),
             ]
+            if code == "narcissus":
+                cmd.extend(["--mode", "hpx_pix1_f64"])
             out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
             res = json.loads(out)
             res["nthreads"] = nthreads

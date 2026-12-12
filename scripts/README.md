@@ -9,7 +9,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_theory.py` | Shell spectra, $P(k)$ and parameter derivatives against CAMB | [`theory`](../docs/tools/theory.md) |
 | `validate_theory_cloelib.py` | The `cloelib@cmbx` $P(k, z)$ source against CAMB | [`theory`](../docs/tools/theory.md) |
 | `validate_glass.py` | Lognormal shells, Born lensing and shear against GLASS, map for map and in ensembles; end-to-end gradients | [GLASS](../docs/validation/glass.md) |
-| `validate_speed.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing, `float32` | [speed](../docs/validation/speed.md) |
+| `validate_speed.py`, `validate_thin_shells.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing (including thin shells at $\ell_{\max} = 8192$), `float32` | [speed](../docs/validation/speed.md) |
 | `bench_speed.py`, `bench_speed.sh`, `bench_stream_4096.py` | Wall time and memory per realisation against GLASS; streamed 20-shell gradient at `nside` 4096 | [speed](../docs/validation/speed.md), [GLASS](../docs/validation/glass.md) |
 | `plot_speed.py` | Figures for the speed page | [speed](../docs/validation/speed.md) |
 | `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/validation/scaling.md) |
@@ -18,7 +18,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
-| `bench_catalog.py`, `bench_catalog.sh` | Painting wall time and memory up to $1.4 \times 10^8$ galaxies | [`catalog`](../docs/tools/catalog.md) |
+| `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
 | `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
 | `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`pixel`](../docs/tools/pixel.md) |
 | `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`pixel`](../docs/tools/pixel.md) |

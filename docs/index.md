@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/header.svg" alt="narcissus: a flower leaning over water, its reflection made of noisy pixels" width="100%"></p>
+
 # narcissus documentation
 
 Start with the design, then read the page of the tool you need. Every tool page has the same four parts: what it does, how to call it, what it was checked against, and its limits.
