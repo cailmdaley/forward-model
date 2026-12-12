@@ -45,7 +45,7 @@ def check(dtype: str, eps: float) -> dict:
     cdtype, rdtype = (np.complex128, np.float64) if dtype == "float64" else (np.complex64, np.float32)
     rng = np.random.default_rng(12345)
     nalm = sht.nalm(LMAX)
-    kappa_alm = (rng.standard_normal(nalm) + 1j * rng.standard_normal(nalm)).astype(cdtype) * rdtype(1e-5)
+    kappa_alm = (rng.standard_normal(nalm) + 1j * rng.standard_normal(nalm)).astype(cdtype) * rdtype(1e-6)
     kappa_alm[: LMAX + 1] = kappa_alm[: LMAX + 1].real
     kappa_alm[0] = 0.0
     kappa_alm = jnp.asarray(kappa_alm)
@@ -54,8 +54,9 @@ def check(dtype: str, eps: float) -> dict:
     dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=NPTS)))
     e_mod = rng.uniform(0.0, 0.5, size=NPTS).astype(rdtype)
     weight = np.ones(NPTS, dtype=rdtype)
-    kw = dict(kappa_alm=kappa_alm, shear_alm=shear_alm, key=jax.random.PRNGKey(7), reduced_shear=True,
-              lmax=LMAX, epsilon=eps, nthreads=NTHREADS)
+    rotation_angle = rng.uniform(0.0, 2.0 * np.pi, size=NPTS).astype(rdtype)
+    kw = dict(kappa_alm=kappa_alm, shear_alm=shear_alm, rotation_angle=rotation_angle,
+              reduced_shear=True, lmax=LMAX, epsilon=eps, nthreads=NTHREADS)
 
     full = catalog.paint_sources(ra, dec, e_mod, weight, **kw)
     calls: list = []
@@ -72,6 +73,7 @@ def check(dtype: str, eps: float) -> dict:
         d = np.abs(b - a)
         out[f"max_abs_{name}"] = float(d.max())
         out[f"rel_rms_{name}"] = float(np.sqrt(np.mean(d**2) / np.mean(a**2)))
+        out[f"rel_max_{name}"] = float(d.max() / np.max(np.abs(a)))
         out[f"rms_{name}"] = float(np.sqrt(np.mean(a**2)))
     return out
 
