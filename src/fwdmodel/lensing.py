@@ -7,13 +7,29 @@ pipeline pure JAX and end-to-end differentiable.
 
 from __future__ import annotations
 
+import importlib
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import cmb, sht
+
+class _LazySubmodule:
+    """Defer optional SHT/CMB imports (`jaxbind`/`ducc0`) until map transforms run."""
+
+    def __init__(self, name: str):
+        self._name = name
+        self._mod = None
+
+    def __getattr__(self, attr: str):
+        if self._mod is None:
+            self._mod = importlib.import_module(f".{self._name}", __package__)
+        return getattr(self._mod, attr)
+
+
+cmb = _LazySubmodule("cmb")
+sht = _LazySubmodule("sht")
 
 
 def shell_lensing_weight(za: jax.Array, wa: jax.Array, zeff: float | jax.Array) -> jax.Array:
@@ -923,7 +939,7 @@ def camb_matter_shell_cls(
     p.WantCls = True
     p.Want_CMB = False
     p.min_l = 1
-    p.set_for_lmax(lmax)
+    p.set_for_lmax(lmax, lens_potential_accuracy=0)
     p.NonLinear = pars.NonLinear
     p.SourceTerms.limber_windows = limber
     p.SourceTerms.limber_phi_lmin = limber_lmin
