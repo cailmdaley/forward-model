@@ -5,7 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fwdmodel"
 version = "0.1.0"
-description = "Differentiable JAX spherical lightcone forward model"
+description = "Differentiable JAX spherical lightcone and survey forward-modeling toolbox"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"
 dependencies = [
     "ducc0>=0.42.0",
@@ -13,17 +15,52 @@ dependencies = [
     "jaxbind",
     "numpy",
     "pyarrow",
+    "scipy",
 ]
 
 [project.optional-dependencies]
+theory = [
+    "cloelib @ git+https://github.com/cailmdaley/cloelib.git@cmbx",
+    "cosmopower-jax",
+    "interpax>=0.3.15",
+]
+cloe = [
+    "cloelib @ git+https://github.com/cailmdaley/cloelib.git@cmbx",
+    "cosmopower-jax",
+    "interpax>=0.3.15",
+]
 pixel = [
     "galsim",
+    "astropy",
+    "fitsio",
+    "healsparse",
+    "h5py",
+]
+jax-galsim = [
+    "galsim",
+    "jax-galsim",
+    "equinox",
+    "quadax",
 ]
 pixel-jax = [
     "galsim",
     "jax-galsim",
     "equinox",
     "quadax",
+]
+psf = [
+    "piff",
+    "treegp",
+    "scikit-learn",
+]
+measure = [
+    "astropy",
+    "fitsio",
+]
+emulators = [
+    "equinox",
+    "optax",
+    "flowjax",
 ]
 dev = [
     "camb",
@@ -35,11 +72,6 @@ dev = [
     "matplotlib",
     "pytest",
     "scipy",
-]
-cloe = [
-    "cloelib @ git+https://github.com/cailmdaley/cloelib.git@cmbx",
-    "cosmopower-jax",
-    "interpax>=0.3.15",
 ]
 
 [tool.setuptools.packages.find]
