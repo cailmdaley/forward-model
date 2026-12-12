@@ -1,8 +1,9 @@
-"""Differentiable HEALPix spherical harmonic transforms backed by ducc0 via jaxbind.
+"""Differentiable HEALPix and off-grid spherical harmonic transforms backed by ducc0 via jaxbind.
 
-Provides spin-0 and spin-2 `alm2map`, `adjoint_alm2map`, `map2alm`, and
-`adjoint_map2alm` as JAX functions with exact JVP and VJP, usable under
-`jax.jit`, `jax.grad`, and `jax.vmap`.
+Provides spin-0 and spin-2 `alm2map`, `adjoint_alm2map`, `map2alm`,
+`adjoint_map2alm`, `synthesis_points`, and `adjoint_synthesis_points` as JAX
+functions with exact JVP and VJP, usable under `jax.jit`, `jax.grad`, and
+`jax.vmap`.
 
 All `alm` arrays use HEALPix m-major triangular packing (`m = 0..lmax`,
 `l = m..lmax`) with `m = 0` modes real. Maps use HEALPix RING ordering.
@@ -32,6 +33,7 @@ import math
 import ducc0
 import jax
 import jax.numpy as jnp
+from jaxbind import get_linear_call, load_kwargs
 from jaxbind.contrib.jaxducc0 import get_healpix_sht
 import numpy as np
 
@@ -351,3 +353,199 @@ def adjoint_map2alm(
         r = r - adjoint_alm2map(proj * w, lmax, spin=spin, nthreads=nthreads)
         acc = acc + r
     return alm2map(acc, nside, lmax=lmax, spin=spin, nthreads=nthreads) * w
+
+
+def _realalm_to_complex_np(realalm: np.ndarray, lmax: int) -> np.ndarray:
+    """Unpack isometric real harmonic vector `(ncomp, n_real)` to complex `(ncomp, nalm)`."""
+    cdtype = np.complex128 if realalm.dtype == np.float64 else np.complex64
+    ncomp, n_real = realalm.shape
+    out = np.empty((ncomp, (n_real + lmax + 1) // 2), dtype=cdtype)
+    out[:, : lmax + 1] = realalm[:, : lmax + 1]
+    mp = np.ascontiguousarray(realalm[:, lmax + 1 :]).view(cdtype)
+    out[:, lmax + 1 :] = mp * np.asarray(math.sqrt(0.5), dtype=realalm.dtype)
+    return out
+
+
+def _complex_to_realalm_np(
+    alm: np.ndarray, lmax: int, rdtype: np.dtype, out: np.ndarray
+) -> None:
+    """Pack complex `(ncomp, nalm)` into preallocated isometric real `(ncomp, n_real)`."""
+    out[:, : lmax + 1] = alm[:, : lmax + 1].real
+    mp = np.ascontiguousarray(alm[:, lmax + 1 :]).view(rdtype)
+    out[:, lmax + 1 :] = mp * np.asarray(math.sqrt(2.0), dtype=rdtype)
+
+
+def _general_sht_impl(out, args, kwargs_dump):
+    loc, realalm = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = _realalm_to_complex_np(realalm, lmax)
+    ducc0.sht.synthesis_general(
+        alm=alm_c,
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        loc=np.ascontiguousarray(loc, dtype=np.float64),
+        epsilon=kw["epsilon"],
+        nthreads=kw["nthreads"],
+        map=out[0],
+    )
+
+
+def _general_sht_T_impl(out, args, kwargs_dump):
+    loc, values = args
+    kw = load_kwargs(kwargs_dump)
+    lmax = kw["lmax"]
+    alm_c = ducc0.sht.adjoint_synthesis_general(
+        map=values,
+        spin=kw["spin"],
+        lmax=lmax,
+        mmax=lmax,
+        loc=np.ascontiguousarray(loc, dtype=np.float64),
+        epsilon=kw["epsilon"],
+        nthreads=kw["nthreads"],
+    )
+    _complex_to_realalm_np(alm_c, lmax, values.dtype, out=out[0])
+
+
+def _general_sht_abstract(*args, **kwargs):
+    loc, realalm = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    return (((ncomp, loc.shape[0]), realalm.dtype),)
+
+
+def _general_sht_abstract_T(*args, **kwargs):
+    _, values = args
+    ncomp = 1 if kwargs["spin"] == 0 else 2
+    lmax = kwargs["lmax"]
+    n_real = 2 * nalm(lmax) - lmax - 1
+    return (((ncomp, n_real), values.dtype),)
+
+
+_general_sht_prim = get_linear_call(
+    _general_sht_impl,
+    _general_sht_T_impl,
+    _general_sht_abstract,
+    _general_sht_abstract_T,
+    first_n_args_fixed=1,
+)
+
+_general_sht_T_prim = get_linear_call(
+    _general_sht_T_impl,
+    _general_sht_impl,
+    _general_sht_abstract_T,
+    _general_sht_abstract,
+    first_n_args_fixed=1,
+)
+
+
+def _ra_dec_to_loc(ra: jax.Array, dec: jax.Array) -> jax.Array:
+    """Convert ICRS `(ra, dec)` in degrees to `(N, 2)` `(colatitude, longitude)` in radians."""
+    dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+    ra = jnp.asarray(ra, dtype=dtype)
+    dec = jnp.asarray(dec, dtype=dtype)
+    if ra.ndim != 1 or dec.shape != ra.shape:
+        raise ValueError(
+            f"Expected matching 1D ra and dec arrays, got {ra.shape} and {dec.shape}"
+        )
+    theta = jnp.deg2rad(90.0 - dec)
+    phi = jnp.deg2rad(jnp.mod(ra, 360.0))
+    return jnp.stack([theta, phi], axis=-1)
+
+
+def _default_epsilon(dtype, epsilon: float | None) -> float:
+    if epsilon is not None:
+        return float(epsilon)
+    return 1e-5 if jnp.dtype(dtype) == jnp.float32 else 1e-10
+
+
+def synthesis_points(
+    alm: jax.Array,
+    ra: jax.Array,
+    dec: jax.Array,
+    lmax: int | None = None,
+    *,
+    spin: int = 0,
+    epsilon: float | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Evaluate spin-0 or spin-2 `alm` at arbitrary `(ra, dec)` positions in degrees.
+
+    Backed by `ducc0.sht.synthesis_general` with exact JVP/VJP via
+    `ducc0.sht.adjoint_synthesis_general` and no HEALPix pixel window.
+
+    For `spin=0`, `alm` has shape `(nalm,)` (returning `(N,)`) or `(1, nalm)`
+    (returning `(1, N)`). For `spin=2`, `alm` has shape `(2, nalm)` (`[E, B]`)
+    and returns `(2, N)` (`[Q, U]` / `[gamma1, gamma2]` in HEALPix convention).
+    """
+    ncomp = _check_spin(spin)
+    alm = jnp.asarray(alm)
+    if lmax is None:
+        lmax = alm_size_to_lmax(alm.shape[-1])
+    squeeze = spin == 0 and alm.ndim == 1
+    alm_2d = alm[None, :] if squeeze else alm
+    if alm_2d.shape != (ncomp, nalm(lmax)):
+        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
+
+    loc = _ra_dec_to_loc(ra, dec)
+    rdtype = _real_dtype(alm_2d.dtype)
+    if loc.shape[0] == 0:
+        out = jnp.zeros((ncomp, 0), dtype=rdtype)
+        return out[0] if squeeze else out
+
+    eps = _default_epsilon(rdtype, epsilon)
+    realalm = complex_alm_to_real(alm_2d, lmax)
+    (values,) = _general_sht_prim(
+        loc,
+        realalm,
+        lmax=int(lmax),
+        spin=int(spin),
+        epsilon=eps,
+        nthreads=int(nthreads),
+    )
+    return values[0] if squeeze else values
+
+
+def adjoint_synthesis_points(
+    values: jax.Array,
+    ra: jax.Array,
+    dec: jax.Array,
+    lmax: int,
+    *,
+    spin: int = 0,
+    epsilon: float | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Exact spherical-harmonic adjoint of `synthesis_points` (`ducc0.sht.adjoint_synthesis_general`).
+
+    Satisfies `<synthesis_points(a, ra, dec), v>_pts == <a, adjoint_synthesis_points(v, ra, dec)>_alm`
+    to machine precision.
+
+    For `spin=0`, `values` has shape `(N,)` (returning `(nalm,)`) or `(1, N)`
+    (returning `(1, nalm)`). For `spin=2`, `values` has shape `(2, N)` and
+    returns `(2, nalm)` (`[E, B]`).
+    """
+    ncomp = _check_spin(spin)
+    values = jnp.asarray(values)
+    squeeze = spin == 0 and values.ndim == 1
+    values_2d = values[None, :] if squeeze else values
+    loc = _ra_dec_to_loc(ra, dec)
+    if values_2d.shape != (ncomp, loc.shape[0]):
+        raise ValueError(
+            f"Expected values shape {(ncomp, loc.shape[0])}, got {values_2d.shape}"
+        )
+    if loc.shape[0] == 0:
+        out = jnp.zeros((ncomp, nalm(lmax)), dtype=_complex_dtype(values_2d.dtype))
+        return out[0] if squeeze else out
+
+    eps = _default_epsilon(values_2d.dtype, epsilon)
+    (realalm,) = _general_sht_T_prim(
+        loc,
+        values_2d,
+        lmax=int(lmax),
+        spin=int(spin),
+        epsilon=eps,
+        nthreads=int(nthreads),
+    )
+    alm = real_to_complex_alm(realalm, lmax)
+    return alm[0] if squeeze else alm

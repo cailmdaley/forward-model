@@ -7,11 +7,13 @@ pipeline pure JAX and end-to-end differentiable.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import sht
+from . import cmb, sht
 
 
 def shell_lensing_weight(za: jax.Array, wa: jax.Array, zeff: float | jax.Array) -> jax.Array:
@@ -25,27 +27,35 @@ def flat_lcdm_background(
     z: jax.Array,
     omega_m0: float | jax.Array,
     omega_de0: float | jax.Array | None = None,
+    omega_r0: float | jax.Array = 0.0,
     *,
     n_quad: int = 32,
 ) -> tuple[jax.Array, jax.Array]:
-    """Return dimensionless `(chi(z), H(z)/H0)` for flat LCDM via Gauss-Legendre quadrature."""
+    """Return dimensionless `(chi(z), H(z)/H0)` for flat LCDM via Gauss-Legendre quadrature.
+
+    Integrates in `u = (1 + z)^(-1/2)` so the integrand is smooth and bounded
+    from `z = 0` through recombination (`z_* ~ 1090`).
+    """
     z = jnp.asarray(z)
     dtype = z.dtype
     om0 = jnp.asarray(omega_m0, dtype=dtype)
-    ode0 = (1.0 - om0) if omega_de0 is None else jnp.asarray(omega_de0, dtype=dtype)
-
-    def e_func(zv):
-        return jnp.sqrt(om0 * (1.0 + zv) ** 3 + ode0)
+    or0 = jnp.asarray(omega_r0, dtype=dtype)
+    ode0 = (1.0 - om0 - or0) if omega_de0 is None else jnp.asarray(omega_de0, dtype=dtype)
 
     nodes, weights = np.polynomial.legendre.leggauss(n_quad)
     nodes_j = jnp.asarray(nodes, dtype=dtype)
     weights_j = jnp.asarray(weights, dtype=dtype)
 
-    # Map [-1, 1] to [0, z_i] for each z_i
-    half_z = 0.5 * z[..., None]
-    z_grid = half_z * (nodes_j + 1.0)
-    chi = jnp.sum(weights_j / e_func(z_grid), axis=-1) * (0.5 * z)
-    return chi, e_func(z)
+    # Substitute u = (1 + z)^(-1/2): dz / E(z) = 2 du / sqrt(or0 / u^2 + om0 + ode0 * u^6)
+    u_min = (1.0 + z) ** (-0.5)
+    half_du = 0.5 * (1.0 - u_min)
+    u_grid = u_min[..., None] + half_du[..., None] * (nodes_j + 1.0)
+    integrand = 2.0 / jnp.sqrt(or0 / (u_grid * u_grid) + om0 + ode0 * (u_grid**6))
+    chi = jnp.sum(weights_j * integrand, axis=-1) * half_du
+
+    zp1 = 1.0 + z
+    h_over_h0 = jnp.sqrt(or0 * (zp1**4) + om0 * (zp1**3) + ode0)
+    return chi, h_over_h0
 
 
 def _transverse_distance_between(
@@ -133,7 +143,12 @@ def born_convergence(
     h_over_h0
         Dimensionless Hubble rate `H(z_eff) / H_0` per shell.
     omega_m0
-        Present-day total matter density parameter `Omega_m0`.
+        Present-day total matter density parameter `Omega_m0` for total-matter
+        shells `delta_tot` (e.g. from `camb_matter_shell_cls(..., target="delta_tot")`).
+        Note that `glass.ext.camb.matter_cls` returns CAMB `"counts"` (CDM-only
+        `delta_cdm`) spectra, which inflate lensing power by `(1 - f_nu)^-2` at
+        `k >> k_fs` plus a redshift-dependent CDM-vs-baryon lag (`+0.2–0.7%`) when
+        weighted by total `Omega_m0`.
     omega_k0
         Present-day curvature density parameter `Omega_k0` (default `0.0`).
 
@@ -175,6 +190,185 @@ def born_weights_matrix(
     n_shells = jnp.asarray(z_eff).shape[0]
     eye = jnp.eye(n_shells, dtype=jnp.asarray(z_eff).dtype)
     return born_convergence(eye, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
+
+
+def born_source_weights(
+    nz_weights: jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array = 0.0,
+) -> jax.Array:
+    """Return effective Born shell weights `(..., S)` for source-bin weights `nz_weights` `(..., S)`.
+
+    Normalizes `nz_weights` to sum to 1 along the shell axis and contracts with the
+    Born transfer matrix `W`, matching `glass.multi_plane_weights`.
+    """
+    w_mat = born_weights_matrix(z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0)
+    nw = jnp.asarray(nz_weights, dtype=w_mat.dtype)
+    nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
+    return jnp.tensordot(nw, w_mat, axes=(-1, 0))
+
+
+def born_cmb_weights(
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    chi_cmb: float | jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array = 0.0,
+) -> jax.Array:
+    """Born convergence weights `(S,)` for a CMB source plane at `chi_cmb = D_M(z_*) / D_H`.
+
+    Exact equivalent of advancing `glass.MultiPlaneConvergence` to `z_*` with
+    `add_plane(zeros, z_cmb)`: every matter shell `j = 0..S-1` contributes
+    `1.5 * omega_m0 * (chi_j * D_M(z_j, z_*) / D_M(z_*)) * ((1 + z_j) / E_j) * w_j`.
+    """
+    z_eff = jnp.asarray(z_eff)
+    dtype = z_eff.dtype
+    w_lens = jnp.asarray(w_lens, dtype=dtype)
+    chi = jnp.asarray(chi, dtype=dtype)
+    h_over_h0 = jnp.asarray(h_over_h0, dtype=dtype)
+    x_cmb = jnp.asarray(chi_cmb, dtype=dtype)
+    om0 = jnp.asarray(omega_m0, dtype=dtype)
+    ok0 = jnp.asarray(omega_k0, dtype=dtype)
+
+    r_j_cmb = _transverse_distance_between(chi, x_cmb, ok0) / x_cmb
+    return 1.5 * om0 * (chi * r_j_cmb) * ((1.0 + z_eff) / h_over_h0) * w_lens
+
+
+def born_cmb_convergence(
+    delta_shells: jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    chi_cmb: float | jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array = 0.0,
+    *,
+    cl_tail: jax.Array | None = None,
+    tail_latents: jax.Array | None = None,
+    tail_key: jax.Array | None = None,
+    lmax: int | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Compute CMB lensing convergence at `chi_cmb` from matter shells plus optional `z > z_max` tail.
+
+    The Born contribution sums all `S` simulated matter shells weighted by
+    `born_cmb_weights`. When `cl_tail` is provided, adds an independent Gaussian
+    convergence field synthesized from `cl_tail` using explicit `tail_latents` or
+    `tail_key` to supply the uncorrelated `z > z_max` lensing power.
+    """
+    delta_shells = jnp.asarray(delta_shells)
+    weights = born_cmb_weights(
+        z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
+    )
+    kappa = jnp.tensordot(weights, delta_shells, axes=(0, 0))
+    if cl_tail is not None:
+        nside = sht.npix2nside(kappa.shape[-1])
+        tail = cmb.gaussian_map(
+            cl_tail,
+            nside,
+            latents=tail_latents,
+            key=tail_key,
+            lmax=lmax,
+            nthreads=nthreads,
+        )
+        kappa = kappa + tail
+    return kappa
+
+
+class BornLensingResult(NamedTuple):
+    """Output pytree of `born_lensing`: per-shell, projected-source, and CMB convergence."""
+
+    kappa_shells: jax.Array | None
+    kappa_sources: jax.Array | None = None
+    kappa_cmb: jax.Array | None = None
+
+
+def born_lensing(
+    delta_shells: jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    *,
+    omega_k0: float | jax.Array = 0.0,
+    nz_weights: jax.Array | None = None,
+    chi_cmb: float | jax.Array | None = None,
+    cl_tail: jax.Array | None = None,
+    tail_latents: jax.Array | None = None,
+    tail_key: jax.Array | None = None,
+    lmax: int | None = None,
+    nthreads: int = 1,
+    return_shells: bool = True,
+) -> BornLensingResult:
+    """Compute Born convergence for matter shells, optional source bins, and CMB plane.
+
+    Parameters
+    ----------
+    delta_shells
+        Matter overdensity shells `(S, npix)` (or `(S, ...)`).
+    z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0
+        Shell effective redshifts, lensing weights, dimensionless comoving distances,
+        Hubble rates, and background density parameters.
+    nz_weights
+        Optional source-bin shell weights of shape `(S,)` or `(B, S)`. Normalized to
+        sum to 1 along the shell axis, matching `glass.multi_plane_weights`.
+    chi_cmb
+        Optional dimensionless transverse comoving distance `D_M(z_*) / D_H` of the
+        CMB last-scattering surface (`z_* ~ 1090`).
+    cl_tail, tail_latents, tail_key, lmax, nthreads
+        Optional independent Gaussian `z > z_max` tail added to `kappa_cmb`.
+    return_shells
+        If `False`, skips materializing the `(S, npix)` per-shell convergence stack and
+        contracts `nz_weights` directly via `born_source_weights`.
+    """
+    kappa_shells = (
+        born_convergence(
+            delta_shells, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+        )
+        if return_shells
+        else None
+    )
+    kappa_sources = None
+    if nz_weights is not None:
+        if kappa_shells is not None:
+            nw = jnp.asarray(nz_weights, dtype=kappa_shells.dtype)
+            nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
+            kappa_sources = jnp.tensordot(nw, kappa_shells, axes=(-1, 0))
+        else:
+            w_src = born_source_weights(
+                nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
+            )
+            kappa_sources = jnp.tensordot(w_src, jnp.asarray(delta_shells), axes=(-1, 0))
+    kappa_cmb = None
+    if chi_cmb is not None:
+        kappa_cmb = born_cmb_convergence(
+            delta_shells,
+            z_eff,
+            w_lens,
+            chi,
+            h_over_h0,
+            chi_cmb,
+            omega_m0,
+            omega_k0=omega_k0,
+            cl_tail=cl_tail,
+            tail_latents=tail_latents,
+            tail_key=tail_key,
+            lmax=lmax,
+            nthreads=nthreads,
+        )
+    return BornLensingResult(
+        kappa_shells=kappa_shells,
+        kappa_sources=kappa_sources,
+        kappa_cmb=kappa_cmb,
+    )
 
 
 def kappa_to_shear_factor(
@@ -239,3 +433,132 @@ def kappa_to_shear(
     )
     shear_alm = kappa_alm_to_shear_alm(kappa_alm, lmax=lmax, pixwin_ratio=pixwin_ratio)
     return sht.alm2map(shear_alm, nside, lmax=lmax, spin=2, nthreads=nthreads)
+
+
+def camb_matter_shell_cls(
+    pars,
+    lmax: int,
+    shells,
+    *,
+    target: str = "delta_tot",
+    limber: bool = True,
+    limber_lmin: int = 100,
+    kmax: float = 20.0,
+    n_k: int = 200,
+) -> np.ndarray:
+    """Compute symmetric `(S, S, lmax + 1)` matter shell `C_ell` via CAMB for a chosen perturbation variable.
+
+    CAMB's `SplinedSourceWindow(source_type="counts")` with `counts_density=True`
+    (used by `glass.ext.camb.matter_cls`) projects synchronous-gauge CDM overdensity
+    `delta_cdm` rather than total matter `delta_tot` or CDM+baryon `delta_nonu`.
+    For `target != "delta_cdm"`, this attaches the exact scale- and redshift-dependent
+    transfer ratio `bias_kz(k, z) = sqrt(P_target(k, z) / P_cdm(k, z))` to each
+    `SplinedSourceWindow`, producing true `delta_tot` (for lensing with total
+    `Omega_m0`) or `delta_nonu` (CDM+baryon) shell spectra across all scales and
+    redshifts, including the neutrino free-streaming transition.
+
+    Parameters
+    ----------
+    pars
+        Configured `camb.CAMBparams` instance.
+    lmax
+        Maximum multipole (inclusive).
+    shells
+        Sequence of radial windows, each either a GLASS `RadialWindow` (with `.za`,
+        `.wa`) or a `(za, wa)` tuple.
+    target
+        CAMB transfer variable to project: `"delta_tot"` (default, total matter for
+        lensing), `"delta_nonu"` (CDM + baryons), or `"delta_cdm"` (matches
+        `glass.ext.camb.matter_cls`).
+    limber, limber_lmin
+        Passed to `pars.SourceTerms.limber_windows` and `limber_phi_lmin`.
+    kmax, n_k
+        Maximum wavenumber `[Mpc^-1]` and log-spaced grid size for `bias_kz(k, z)`.
+        The high-`k` asymptotic ratio at `kmax` is extended flat to `1e4 Mpc^-1` so
+        low-redshift shells never exceed the `k_bias` table bounds.
+    """
+    import camb
+
+    windows_zw = [
+        (np.asarray(w.za, dtype=np.float64), np.asarray(w.wa, dtype=np.float64))
+        if hasattr(w, "za")
+        else (np.asarray(w[0], dtype=np.float64), np.asarray(w[1], dtype=np.float64))
+        for w in shells
+    ]
+    n_shells = len(windows_zw)
+
+    want_nl = pars.NonLinear in (camb.model.NonLinear_pk, camb.model.NonLinear_both)
+    z_max_shells = max(float(np.max(za)) for za, _ in windows_zw)
+
+    if target != "delta_cdm":
+        pk_target = camb.get_matter_power_interpolator(
+            pars,
+            nonlinear=want_nl,
+            hubble_units=False,
+            k_hunit=False,
+            kmax=kmax,
+            zmax=z_max_shells + 0.1,
+            var1=target,
+            var2=target,
+        )
+        pk_cdm = camb.get_matter_power_interpolator(
+            pars,
+            nonlinear=want_nl,
+            hubble_units=False,
+            k_hunit=False,
+            kmax=kmax,
+            zmax=z_max_shells + 0.1,
+            var1="delta_cdm",
+            var2="delta_cdm",
+        )
+        k_lo = max(float(pk_target.kmin), float(pk_cdm.kmin), 1e-5)
+        k_hi = min(float(pk_target.kmax), float(pk_cdm.kmax), kmax)
+        k_eval = np.geomspace(k_lo, k_hi, n_k)
+        # Pad ends flat so SetTable2DBias covers any k required by low-z or high-l shells
+        k_bias = np.concatenate([[1e-6], k_eval, [1e4]])
+
+    p = pars.copy()
+    p.WantTransfer = False
+    p.WantCls = True
+    p.Want_CMB = False
+    p.min_l = 1
+    p.set_for_lmax(lmax)
+    p.NonLinear = pars.NonLinear
+    p.SourceTerms.limber_windows = limber
+    p.SourceTerms.limber_phi_lmin = limber_lmin
+    p.SourceTerms.counts_density = True
+    p.SourceTerms.counts_redshift = False
+    p.SourceTerms.counts_lensing = False
+    p.SourceTerms.counts_velocity = False
+    p.SourceTerms.counts_radial = False
+    p.SourceTerms.counts_timedelay = False
+    p.SourceTerms.counts_ISW = False
+    p.SourceTerms.counts_potential = False
+    p.SourceTerms.counts_evolve = False
+
+    source_windows = []
+    for za, wa in windows_zw:
+        if target == "delta_cdm":
+            sw = camb.sources.SplinedSourceWindow(z=za, W=wa, source_type="counts")
+        else:
+            p_t = pk_target.P(za, k_eval, grid=True).T  # (n_k, n_z)
+            p_c = pk_cdm.P(za, k_eval, grid=True).T
+            ratio = np.sqrt(np.maximum(p_t, 0.0) / np.maximum(p_c, 1e-300))
+            bkz = np.ascontiguousarray(
+                np.vstack([ratio[:1, :], ratio, ratio[-1:, :]]),
+                dtype=np.float64,
+            )
+            sw = camb.sources.SplinedSourceWindow(
+                z=za, W=wa, k_bias=k_bias, bias_kz=bkz, source_type="counts"
+            )
+        source_windows.append(sw)
+    p.SourceWindows = source_windows
+
+    d = camb.get_results(p).get_source_cls_dict(lmax=lmax, raw_cl=True)
+    cls = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(i + 1):
+            c_ij = np.asarray(d[f"W{i + 1}xW{j + 1}"], dtype=np.float64)[: lmax + 1]
+            cls[i, j] = c_ij
+            cls[j, i] = c_ij
+    return cls
