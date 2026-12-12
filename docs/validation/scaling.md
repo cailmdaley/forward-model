@@ -74,6 +74,7 @@ The loss is `0.5 * mean(gamma**2)` on the final shear map, differentiated with r
 | 8192 / 16384 | 20 | streamed, `f64` | 191.78 | 510.33 | 161.5 | 302.6 |
 
 A gradient costs 2.2× to 2.8× a forward pass, and checkpointing adds almost no time.
+With the current SHT binding on 32 threads, the 20-shell streamed gradient at `nside = 4096` takes 114.0 s and 79.2 GiB on HEALPix shells in `float64`, and 62.1 s and 74.2 GiB (`float64`) or 49.9 s and 38.3 GiB (`float32`) on the Gauss-Legendre grid (`results/bench_main_stream_4096.jsonl`, reproduced by `bash scripts/bench_speed.sh main`).
 Streamed gradient memory grows linearly with shell count: 5.8 GiB + 3.51 GiB per shell at `nside = 4096` and 21.5 GiB + 14.05 GiB per shell at `nside = 8192`, `lmax = 16384`, in `float64`; `float32` halves the slope.
 Extrapolating, 50 shells at `nside = 8192` would need about 724 GiB in `float64` and 365 GiB in `float32` (not measured), which fits a Narval large-memory node.
 

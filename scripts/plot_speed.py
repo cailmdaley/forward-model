@@ -1,4 +1,4 @@
-"""Plot the speed page figures from results/bench_speed_*.jsonl and results/speed_validation.json."""
+"""Plot the speed page figures from results/bench_main_32core.jsonl, results/bench_speed_*.jsonl and results/speed_validation.json."""
 
 from __future__ import annotations
 
@@ -40,49 +40,35 @@ def _dedup(rows: list[dict]) -> dict[tuple[str, int, int], dict]:
     return out
 
 
-def plot_modes_1024(by_key: dict) -> None:
-    """Wall time per realisation of each mode at nside 1024 (lmax 2048, 5 shells), 8 and 32 threads."""
+def plot_modes(rows: list[dict]) -> None:
+    """Wall time per realisation of each mode against GLASS, 32 threads, nside 1024 and 2048 (bench_main_32core)."""
     order = [
-        ("glass_1024", "GLASS", "0.55"),
-        ("step2a_hpx_pix1_f64", "HEALPix, pixel weights niter=1", "C0"),
-        ("step2b_hpx_pix0_f64", "HEALPix, pixel weights niter=0", "C0"),
-        ("step4c_hpx_pix1_f32", "HEALPix, niter=1, float32", "C0"),
-        ("step3c_gl125_hpx_f64", "GL 1.25x to HEALPix shear", "C1"),
-        ("step3a_gl_to_hpx_f64", "GL to HEALPix shear", "C1"),
-        ("step4a_gl_to_hpx_f32", "GL to HEALPix shear, float32", "C1"),
-        ("step3b_gl_to_alm_f64", "GL to shear alm", "C2"),
-        ("step4b_gl_to_alm_f32", "GL to shear alm, float32", "C2"),
+        ("glass_default", "GLASS", "0.55"),
+        ("hpx_pix1_f64", "HEALPix, pixel weights niter=1", "C0"),
+        ("gl_to_hpx_f64", "GL to HEALPix shear", "C1"),
+        ("gl_to_hpx_f32", "GL to HEALPix shear, float32", "C1"),
+        ("gl_to_alm_f64", "GL to shear alm", "C2"),
+        ("gl_to_alm_f32", "GL to shear alm, float32", "C2"),
     ]
+    by = {(r["mode"], int(r["nside"])): r for r in rows}
     colors = [c for _, _, c in order]
 
-    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.0), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.2), sharey=True)
     y = np.arange(len(order))
-
-    for ax, nt in zip(axes, (8, 32)):
-        glass_t = by_key[("glass_1024", 1024, nt)]["t_realization_mean_s"]
-        fwd_vals = []
-        rng_extra = []
-        for tag, _, _ in order:
-            r = by_key[(tag, 1024, nt)]
-            tf = r["t_realization_mean_s"]
-            tr = r["t_realization_with_rng_mean_s"]
-            fwd_vals.append(tf)
-            rng_extra.append(max(0.0, tr - tf))
-
-        ax.barh(y, fwd_vals, color=colors, height=0.66)
-        ax.barh(y, rng_extra, left=fwd_vals, color=colors, alpha=0.35, height=0.66)
+    for ax, ns in zip(axes, (1024, 2048)):
+        glass_t = by[("glass_default", ns)]["t_realization_mean_s"]
+        fwd = [by[(m, ns)]["t_realization_mean_s"] for m, _, _ in order]
+        rng = [max(0.0, by[(m, ns)]["t_realization_with_rng_mean_s"] - by[(m, ns)]["t_realization_mean_s"])
+               for m, _, _ in order]
+        ax.barh(y, fwd, color=colors, height=0.66)
+        ax.barh(y, rng, left=fwd, color=colors, alpha=0.35, height=0.66)
         ax.axvline(glass_t, color="0.4", linestyle="--", linewidth=0.8)
-
-        xmax = max(f + e for f, e in zip(fwd_vals, rng_extra))
-        ax.set_xlim(0, xmax * 1.9)
-        for i, (tf, re_) in enumerate(zip(fwd_vals, rng_extra)):
-            if i == 0:
-                txt = f"{tf:.2f} s"
-            else:
-                txt = f"{tf:.2f} s: {glass_t / tf:.1f}x, {glass_t / (tf + re_):.1f}x with RNG"
+        xmax = max(f + e for f, e in zip(fwd, rng))
+        ax.set_xlim(0, xmax * 1.75)
+        for i, (tf, re_) in enumerate(zip(fwd, rng)):
+            txt = f"{tf:.2f} s" if i == 0 else f"{glass_t / tf:.1f}x given latents, {glass_t / (tf + re_):.1f}x drawing them"
             ax.text(tf + re_ + xmax * 0.015, i, txt, va="center", ha="left", fontsize=8)
-
-        ax.set_title(f"{nt} threads")
+        ax.set_title(f"nside = {ns}, lmax = {2 * ns}, 32 threads")
         ax.set_xlabel("wall time per realisation [s]")
         ax.grid(axis="y", visible=False)
 
@@ -90,11 +76,11 @@ def plot_modes_1024(by_key: dict) -> None:
     axes[0].set_yticks(y)
     axes[0].set_yticklabels([lbl for _, lbl, _ in order])
     handles = [Patch(color="0.35", label="engine, given the latents"),
-               Patch(color="0.35", alpha=0.35, label="drawing the latents (JAX PRNG)"),
+               Patch(color="0.35", alpha=0.35, label="drawing the latents (jax.random)"),
                Line2D([], [], color="0.4", ls="--", lw=0.8, label="GLASS")]
     fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, 0.0))
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
-    out = PLOTS / "speed_progression_1024.png"
+    fig.tight_layout(rect=(0, 0.09, 1, 1))
+    out = PLOTS / "speed_modes.png"
     fig.savefig(out)
     plt.close(fig)
     print(f"Wrote {out}")
@@ -360,7 +346,7 @@ def main():
     )
     by_key = _dedup(rows)
     print(f"Loaded {len(by_key)} unique benchmark configurations.")
-    plot_modes_1024(by_key)
+    plot_modes(_load_jsonl("bench_main_32core.jsonl"))
     plot_head_to_head(by_key)
     plot_stage_breakdown(by_key)
     plot_validation_accuracy()
