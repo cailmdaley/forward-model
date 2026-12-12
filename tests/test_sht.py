@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -253,3 +256,22 @@ def test_cosine_taper_values_smoothness_and_gradients():
     ) / (2.0 * eps_p)
     fd_p = float(jnp.dot(diff_vec, cot_r))
     np.testing.assert_allclose(vjp_p, fd_p, rtol=1e-10, atol=1e-12)
+
+
+def test_async_sht_teardown_exits_cleanly():
+    """Fresh process exiting with queued async SHT calls must drain cleanly (no SIGABRT)."""
+    code = (
+        "import jax.numpy as jnp, numpy as np\n"
+        "from narcissus import sht\n"
+        "lmax, npts = 512, 200_000\n"
+        "rng = np.random.default_rng(0)\n"
+        "alm = (rng.standard_normal(sht.nalm(lmax)) + 1j * rng.standard_normal(sht.nalm(lmax))).astype(np.complex64)\n"
+        "alm[:lmax + 1] = alm[:lmax + 1].real\n"
+        "ra = rng.uniform(0.0, 360.0, size=npts)\n"
+        "dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=npts)))\n"
+        "alm_j = jnp.asarray(alm)\n"
+        "for _ in range(4):\n"
+        "    _ = sht.synthesis_points(alm_j, ra, dec, lmax=lmax, spin=0, nthreads=2)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, f"rc={proc.returncode} stderr={proc.stderr!r}"

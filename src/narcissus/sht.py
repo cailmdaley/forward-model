@@ -36,16 +36,52 @@ VJP via `ducc0.sht.adjoint_analysis_2d`.
 
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import lru_cache, partial
 import math
 import os
 from pathlib import Path
+import pickle
 
 import ducc0
 import jax
+from jax._src import ffi as _jax_ffi
+from jax.interpreters import mlir as _mlir
 import jax.numpy as jnp
 from jaxbind import get_linear_call, load_kwargs
+import jaxbind.jaxbind as _jb
 import numpy as np
+
+
+def _enable_jaxbind_ffi_effect() -> None:
+    """Mark jaxbind FFI calls side-effecting so JAX's atexit barrier drains them.
+
+    JAX executes pure FFI calls without runtime tokens, so `wait_for_tokens` at
+    shutdown does not wait for queued `cpu_pycall` callbacks. An XLA worker
+    thread calling `PyGILState_Ensure` after `Py_FinalizeEx` begins triggers
+    `PyThread_exit_thread` -> `pthread_exit` -> `_Unwind_ForcedUnwind` across a
+    `noexcept` frame, aborting with `terminate called without an active exception`.
+    """
+
+    def _exec_abstract_eff(*args, _func, **kwargs):
+        return _jb._exec_abstract(*args, _func=_func, **kwargs), {_jax_ffi._FfiEffect}
+
+    def _ffi_func_se(*args, _func, _platform="cpu", **kwargs):
+        out_type = _jb._exec_abstract(*args, _func=_func, **kwargs)
+        if _func.can_batch:
+            assert "batch_axes" not in kwargs
+            kwargs["batch_axes"] = _func.batch_axes
+        kwargs_serial = np.frombuffer(pickle.dumps(kwargs), dtype=np.uint8)
+        return jax.ffi.ffi_call(_platform + "_pycall", out_type, has_side_effect=True)(
+            kwargs_serial, *args, id_func=id(_func.f)
+        )
+
+    _jb._prim.def_effectful_abstract_eval(_exec_abstract_eff)
+    lowering = _mlir.lower_fun(_ffi_func_se, multiple_results=True)
+    for platform in ("cpu", "gpu"):
+        _mlir.register_lowering(_jb._prim, partial(lowering, _platform=platform), platform=platform)
+
+
+_enable_jaxbind_ffi_effect()
 
 
 def expand_ring_weights(nside: int, ring_weights: np.ndarray) -> np.ndarray:
