@@ -9,6 +9,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +55,7 @@ def plot_modes_1024(by_key: dict) -> None:
     ]
     colors = [c for _, _, c in order]
 
-    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.6), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.0), sharey=True)
     y = np.arange(len(order))
 
     for ax, nt in zip(axes, (8, 32)):
@@ -67,16 +69,18 @@ def plot_modes_1024(by_key: dict) -> None:
             fwd_vals.append(tf)
             rng_extra.append(max(0.0, tr - tf))
 
-        ax.barh(y, fwd_vals, color=colors, height=0.66, label="engine, given latents")
-        ax.barh(y, rng_extra, left=fwd_vals, color=colors, alpha=0.35, height=0.66,
-                label="drawing the latents (JAX PRNG)")
+        ax.barh(y, fwd_vals, color=colors, height=0.66)
+        ax.barh(y, rng_extra, left=fwd_vals, color=colors, alpha=0.35, height=0.66)
         ax.axvline(glass_t, color="0.4", linestyle="--", linewidth=0.8)
 
         xmax = max(f + e for f, e in zip(fwd_vals, rng_extra))
-        ax.set_xlim(0, xmax * 1.45)
+        ax.set_xlim(0, xmax * 1.9)
         for i, (tf, re_) in enumerate(zip(fwd_vals, rng_extra)):
-            txt = f"{tf:.2f} s" if i == 0 else f"{tf:.2f} s ({glass_t / tf:.1f}x)"
-            ax.text(tf + re_ + xmax * 0.015, i, txt, va="center", ha="left")
+            if i == 0:
+                txt = f"{tf:.2f} s"
+            else:
+                txt = f"{tf:.2f} s: {glass_t / tf:.1f}x, {glass_t / (tf + re_):.1f}x with RNG"
+            ax.text(tf + re_ + xmax * 0.015, i, txt, va="center", ha="left", fontsize=8)
 
         ax.set_title(f"{nt} threads")
         ax.set_xlabel("wall time per realisation [s]")
@@ -85,8 +89,11 @@ def plot_modes_1024(by_key: dict) -> None:
     axes[0].invert_yaxis()
     axes[0].set_yticks(y)
     axes[0].set_yticklabels([lbl for _, lbl, _ in order])
-    axes[1].legend(loc="lower right")
-    fig.tight_layout()
+    handles = [Patch(color="0.35", label="engine, given the latents"),
+               Patch(color="0.35", alpha=0.35, label="drawing the latents (JAX PRNG)"),
+               Line2D([], [], color="0.4", ls="--", lw=0.8, label="GLASS")]
+    fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, 0.0))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     out = PLOTS / "speed_progression_1024.png"
     fig.savefig(out)
     plt.close(fig)
@@ -119,7 +126,7 @@ def plot_head_to_head(by_key: dict) -> None:
             return mapping[prefix]
         return f"{prefix}_{ns}"
 
-    fig, axes = plt.subplots(2, 2, figsize=(12.5, 8.6))
+    fig, axes = plt.subplots(2, 2, figsize=(12.5, 10.0))
     x = np.arange(len(nsides))
 
     # Top row: Forward per realization (with JAX RNG included for apples-to-apples vs GLASS!)
@@ -128,7 +135,7 @@ def plot_head_to_head(by_key: dict) -> None:
         for pref, lbl, clr, mk, ls in series:
             ys = [by_key[(_tag(pref, ns), ns, nt)]["t_realization_with_rng_mean_s"] for ns in nsides]
             ax.plot(x, ys, marker=mk, linestyle=ls, color=clr, linewidth=2.0, markersize=6.5, label=lbl)
-            if pref in ("glass", "gl_to_hpx_f64", "gl_to_alm_f32"):
+            if pref in ("glass", "gl_to_alm_f32"):
                 for xi, yi in zip(x, ys):
                     if pref == "glass":
                         xy_off = (0, 6)
@@ -177,7 +184,7 @@ def plot_head_to_head(by_key: dict) -> None:
     ax_g.set_xticklabels([f"nside={ns}\n(lmax={2*ns})" for ns in nsides])
     ax_g.set_ylabel("value_and_grad wall time (s)")
     ax_g.set_title("Reverse-mode gradient, 8 and 32 threads")
-    ax_g.legend(loc="upper left", ncol=2)
+    ax_g.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=3, fontsize=8)
 
     # Bottom right: Peak RSS (forward & grad) at 32 threads
     ax_m = axes[1, 1]

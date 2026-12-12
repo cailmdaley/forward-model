@@ -65,7 +65,7 @@ def plot_agreement(cpu_data: dict, out_path: Path):
     ax.set_title("Adaptive-moment shape difference")
     ax.set_ylim(1e-16, 5e-2)
     ax.text(hlrs[0], 3.5e-16, "Dynamic & FFT 128 (f64): |Δe| = 0 (floored)", color="0.2")
-    ax.legend(loc="center right")
+    ax.legend(loc="center left", bbox_to_anchor=(0.0, 0.3))
 
     # Panel C: Sersic(n) exact matches vs best-fit Spergel surrogate (hlr = 0.6")
     ax = axes[2]

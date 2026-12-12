@@ -101,7 +101,7 @@ def main():
             mem_vals.append(r["peak_rss_gb"])
             lbl_vals.append(lb)
     ax.plot(mem_vals, wall_vals, "o-", ms=7)
-    offsets = [(8, -14), (8, -6), (8, 4), (-52, 8)]
+    offsets = [(8, -14), (8, -6), (8, 4), (-34, -30)]
     for m, t, lb, off in zip(mem_vals, wall_vals, lbl_vals, offsets, strict=True):
         ax.annotate(lb, (m, t), textcoords="offset points", xytext=off)
     ax.set_xlim(min(mem_vals) - 0.25, max(mem_vals) + 0.35)

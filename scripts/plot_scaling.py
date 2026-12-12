@@ -19,8 +19,7 @@ plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 
 
 def load_all() -> dict:
-    # Load in chronological order so follow-up / final runs supersede earlier buggy ones
-    # (specifically hp_map2alm_s0_pix3 at nside 2048/4096 and fixed ckpt_stream/f32 grad runs)
+    # Later files supersede earlier ones for the same configuration.
     order = [
         RESULTS_DIR / "scale_base.jsonl",
         RESULTS_DIR / "scale_8192.jsonl",
@@ -50,7 +49,8 @@ def load_all() -> dict:
             elif b == "jaxbind_overhead":
                 overhead[(r["nside"], r["lmax"], r["nthreads"])] = r
             elif b == "stages":
-                stages[(r["code"], r["nside"], r["lmax"], r["nthreads"])] = r
+                code = "narcissus" if r["code"] == "fwdmodel" else r["code"]  # results predate the package name
+                stages[(code, r["nside"], r["lmax"], r["nthreads"])] = r
             elif b == "grad":
                 grad[(r["mode"], r["nside"], r["lmax"], r["nshells"], r["nthreads"])] = r
 
@@ -118,7 +118,7 @@ def make_plot_sht_and_threads(data: dict) -> None:
     ax2.set_xlabel("Threads (AMD EPYC 7532 Rome)")
     ax2.set_ylabel("5-shell realization wall time [s]")
     ax2.set_title("Thread scaling of one realisation (5 shells)")
-    ax2.legend(ncol=2, loc="lower left")
+    ax2.legend(ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.14))
 
     fig.tight_layout()
     out = PLOTS_DIR / "scaling_sht_and_threads.png"
@@ -275,7 +275,7 @@ def make_plot_grad_memory(data: dict) -> None:
     ax1.set_xlabel("Number of shells $S$ ($n_{\\mathrm{corr}}=3$, 64 threads)")
     ax1.set_ylabel("Reverse-mode (value_and_grad) peak RSS [GiB]")
     ax1.set_title("Reverse-mode peak memory")
-    ax1.legend(loc="lower right")
+    ax1.legend(ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.14), fontsize=8)
 
     # Right: Forward vs value_and_grad wall time across nside (S=5, 64 threads)
     nsides = [1024, 2048, 4096, 8192]
