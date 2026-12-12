@@ -432,14 +432,15 @@ def test_born_quadrature_weights():
     # Default cells are the midpoints between centres, which here are the edges
     np.testing.assert_allclose(np.asarray(lensing.shell_cells(chi)), np.asarray(edges), rtol=1e-14, atol=1e-15)
 
+    # 16 vs 512 nodes on ~1600 Mpc shells (~1e-8 from C^1 Hermite knot at the cell midpoint)
     w16 = lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0)
     w512 = lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, n_quad=512)
-    np.testing.assert_allclose(np.asarray(w16), np.asarray(w512), rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(w16), np.asarray(w512), rtol=1e-7, atol=1e-15)
     for ok0 in (-0.02, 0.02):
         np.testing.assert_allclose(
             np.asarray(lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, ok0)),
             np.asarray(lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, ok0, n_quad=512)),
-            rtol=1e-12, atol=1e-15,
+            rtol=1e-7, atol=1e-15,
         )
 
     # Zero weight behind the source; a source inside a shell is lensed by the matter in front of it there
@@ -447,11 +448,17 @@ def test_born_quadrature_weights():
     assert float(w16[1, 0]) > 0.0 and float(jnp.max(jnp.abs(w16[1, 1:]))) == 0.0
     assert float(w16[3, 1]) > 0.0 and float(jnp.max(jnp.abs(w16[3, 2:]))) == 0.0
 
-    # z(chi) through 20 shell centres (150 Mpc at z ~ 1) is accurate to 1e-6
+    # z(chi) through 20 shell centres (~150 Mpc at z ~ 1) is accurate to 1e-6, and 16 vs 512 nodes to 1e-11
     edges20, chi20, z20, h20, _ = _flat_shells(20, 1.0, om0)
     chi_q = jnp.linspace(0.0, float(edges20[-1]), 2001)
     z_q = lensing._z_of_chi(chi_q, z20, chi20, h20, jnp.asarray(0.0))
     assert float(jnp.max(jnp.abs(z_q - jnp.interp(chi_q, chi_tab, z_tab)))) < 1e-6
+    chi_src20 = jnp.asarray([0.1, 0.35, 0.65, float(edges20[-1]), float(chi_cmb)])
+    np.testing.assert_allclose(
+        np.asarray(lensing.born_quadrature_weights(chi_src20, z20, chi20, h20, om0)),
+        np.asarray(lensing.born_quadrature_weights(chi_src20, z20, chi20, h20, om0, n_quad=512)),
+        rtol=1e-11, atol=1e-15,
+    )
 
     # Thin shells: cell quadrature and point weights (w_lens = dz = E dchi) agree for the CMB plane to 0.3%
     w_lens20 = (edges20[1] - edges20[0]) * h20

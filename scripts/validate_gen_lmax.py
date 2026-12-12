@@ -59,7 +59,7 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
     var_lo = lognormal.cl2var(jnp.diagonal(gls_lo, axis1=0, axis2=1).T)
     var_gen = lognormal.cl2var(jnp.diagonal(gls_gen, axis1=0, axis2=1).T)
     print(f"    solve_gaussian_spectra done in {time.perf_counter() - t_step:.1f}s (var_gen={[round(float(x), 3) for x in var_gen]})", flush=True)
-    w_pix = sht.load_pixel_weights(nside)
+    w_pix = jnp.asarray(sht.load_pixel_weights(nside))
     n_shells = len(shells)
 
     # Use single-threaded ducc0 per call inside JIT to avoid oversubscribing CPU cgroup cores
@@ -68,8 +68,8 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
 
     def _eval_gl(alms, variances, gl_oversample):
         d = lognormal.gaussian_alms_to_lognormal_shells(
-            alms,
-            variances,
+            alms[:2],
+            variances[:2],
             lmax=lmax,
             grid="GL",
             gl_oversample=gl_oversample,
@@ -79,17 +79,17 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
         a1 = sht.map2alm_gl(d[1], lmax, spin=0, nthreads=sht_threads)
         return sht.alm2cl(a0, lmax=lmax), sht.alm2cl(a0, a1, lmax=lmax)
 
-    def _eval_hp(alms, variances):
+    def _eval_hp(alms, variances, weights):
         d = lognormal.gaussian_alms_to_lognormal_shells(
-            alms,
-            variances,
+            alms[:2],
+            variances[:2],
             nside,
             lmax=lmax,
             grid="healpix",
             nthreads=sht_threads,
         )
-        a0 = sht.map2alm(d[0], lmax, spin=0, niter=1, weights=w_pix, nthreads=sht_threads)
-        a1 = sht.map2alm(d[1], lmax, spin=0, niter=1, weights=w_pix, nthreads=sht_threads)
+        a0 = sht.map2alm(d[0], lmax, spin=0, niter=1, weights=weights, nthreads=sht_threads)
+        a1 = sht.map2alm(d[1], lmax, spin=0, niter=1, weights=weights, nthreads=sht_threads)
         return sht.alm2cl(a0, lmax=lmax), sht.alm2cl(a0, a1, lmax=lmax)
 
     @jax.jit
@@ -104,18 +104,18 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
 
     _eval_gl_10 = jax.jit(lambda a: _eval_gl(a, var_lo, 1.0))
     _eval_gl_125 = jax.jit(lambda a: _eval_gl(a, var_lo, 1.25))
-    _eval_hp_lo = jax.jit(lambda a: _eval_hp(a, var_lo))
+    _eval_hp_lo = jax.jit(lambda a, w: _eval_hp(a, var_lo, w))
     _eval_gl_gen = jax.jit(lambda a: _eval_gl(a, var_gen, 1.0))
-    _eval_hp_gen = jax.jit(lambda a: _eval_hp(a, var_gen))
+    _eval_hp_gen = jax.jit(lambda a, w: _eval_hp(a, var_gen, w))
 
     def one_draw(key):
         alms_lo, alms_gen = _draw_alms(key)
         return (
             _eval_gl_10(alms_lo),
             _eval_gl_125(alms_lo),
-            _eval_hp_lo(alms_lo),
+            _eval_hp_lo(alms_lo, w_pix),
             _eval_gl_gen(alms_gen),
-            _eval_hp_gen(alms_gen),
+            _eval_hp_gen(alms_gen, w_pix),
         )
 
     methods = ["gl_1p0", "gl_1p25", "hpx_lmax", "gl_gen_lmax", "hpx_gen_lmax"]
@@ -135,6 +135,8 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
         for m, (c00, c01) in zip(methods, outs, strict=True):
             auto_store[m][r] = np.asarray(c00)
             cross_store[m][r] = np.asarray(c01)
+        if (r + 1) % max(1, n_ens // 4) == 0:
+            print(f"      {r + 1}/{n_ens} done in {time.perf_counter() - t0:.1f}s", flush=True)
     elapsed = time.perf_counter() - t0
     print(f"    Ensemble N={n_ens} done in {elapsed:.1f}s", flush=True)
 

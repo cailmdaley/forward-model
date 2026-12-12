@@ -460,7 +460,7 @@ def _build_case(name: str) -> GradCase:
         fn = lambda p: sht.complex_alm_to_real(
             lognormal.correlate_latents(p[0], p[1], lmax=lmax, ncorr=1, ncorr_full_below_ell=l_cut), lmax
         )
-        return GradCase(fn, (gls0, z0), (dgls, dz), step=5e-5)
+        return GradCase(fn, (gls0, z0), (dgls, dz), step=2e-5)
 
     if name == "lognormal.gaussian_alms_to_lognormal_shells[healpix]":
         n_s = 3
