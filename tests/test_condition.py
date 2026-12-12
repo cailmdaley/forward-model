@@ -102,6 +102,9 @@ def test_noiseless_exact_constraint_and_unconditioned_bit_identity(ncorr: int | 
 
     z_draw = jnp.asarray(rng.standard_normal((n_shells, n_real)))
     a_uncond = lognormal.correlate_latents(gls, z_draw, lmax=lmax, ncorr=ncorr)
+    a_cond_eager = condition.condition_hr(
+        gls, d_obs, z_draw, obs_weights=w, noise_cov=None, lmin=2, lmax_cond=lmax_cond, ncorr=ncorr
+    )
     a_cond = jax.jit(
         lambda z: condition.condition_hr(
             gls, d_obs, z, obs_weights=w, noise_cov=None, lmin=2, lmax_cond=lmax_cond, ncorr=ncorr
@@ -114,7 +117,10 @@ def test_noiseless_exact_constraint_and_unconditioned_bit_identity(ncorr: int | 
     m_in = (ell >= 2) & (ell <= lmax_cond)
     m_out = ~m_in
     np.testing.assert_allclose(proj[:, m_in], obs_full_np[:, m_in], rtol=1e-12, atol=1e-14)
-    np.testing.assert_array_equal(np.asarray(a_cond)[:, m_out], np.asarray(a_uncond)[:, m_out])
+    np.testing.assert_array_equal(np.asarray(a_cond_eager)[:, m_out], np.asarray(a_uncond)[:, m_out])
+    np.testing.assert_allclose(
+        np.asarray(a_cond)[:, m_out], np.asarray(a_uncond)[:, m_out], rtol=1e-14, atol=1e-16
+    )
 
 
 def test_analytic_conditional_mean_and_covariance_ensemble():

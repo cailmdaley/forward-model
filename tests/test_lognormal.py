@@ -187,3 +187,48 @@ def test_gaussian_to_lognormal_spectrum_roundtrip_and_public_iternorm():
     gls = jnp.stack([jnp.stack([gl, 0.3 * gl], axis=0), jnp.stack([0.3 * gl, gl], axis=0)], axis=0)
     ws = lognormal.iternorm_weights(gls, ncorr=1)
     assert len(ws) == 2 and ws[1].shape == (65, 2)
+
+
+def test_ensure_positive_definite_repairs_only_invalid_multipoles_and_differentiates():
+    """Verify PD regularization matches sp_validation#543 and passes float64 JVP/VJP/FD checks."""
+    auto = np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float64)
+    neighbour = auto * np.array([0.0, 0.3, 0.3, 0.9], dtype=np.float64)
+    # 3 shells: neighbour corr 0.9 with 0 next-neighbour corr has lambda_min = 1 - 0.9*sqrt(2) < 0 at ell=3.
+    gls = np.zeros((3, 3, 4), dtype=np.float64)
+    for i in range(3):
+        gls[i, i] = auto
+    gls[0, 1] = gls[1, 0] = neighbour
+    gls[1, 2] = gls[2, 1] = neighbour
+
+    gls_j = jnp.asarray(gls)
+    gls_pd, factor = jax.jit(lognormal.ensure_positive_definite)(gls_j)
+    np.testing.assert_allclose(np.asarray(factor[:3]), 1.0, rtol=1e-14, atol=1e-14)
+    # Diagonal auto-spectra never change.
+    for i in range(3):
+        np.testing.assert_array_equal(np.asarray(gls_pd[i, i]), auto)
+    # Off-diagonal at ell=3 shrunk so smallest correlation eigenvalue == CORRELATION_FLOOR.
+    c = float(gls_pd[0, 1, 3] / 3.0)
+    smallest = np.linalg.eigvalsh([[1.0, c, 0.0], [c, 1.0, c], [0.0, c, 1.0]])[0]
+    np.testing.assert_allclose(smallest, lognormal.CORRELATION_FLOOR, rtol=1e-13, atol=1e-14)
+
+    # Differentiability gate (float64 JVP, VJP, central FD to 1e-10)
+    rng = np.random.default_rng(314)
+    w_loss = jnp.asarray(rng.standard_normal(gls.shape))
+
+    def loss(x):
+        pd, _ = lognormal.ensure_positive_definite(x)
+        return jnp.sum(w_loss * pd)
+
+    loss_jit = jax.jit(loss)
+    grad_x = jax.jit(jax.grad(loss))(gls_j)
+    # Symmetric perturbation on active multipoles (avoiding the kink at ell where smallest == floor)
+    v = rng.standard_normal(gls.shape) * 1e-2
+    v = 0.5 * (v + np.swapaxes(v, 0, 1))
+    v[:, :, 0] = 0.0
+    v_j = jnp.asarray(v)
+    _, jvp_val = jax.jvp(loss_jit, (gls_j,), (v_j,))
+    vjp_val = jnp.sum(grad_x * v_j)
+    eps = 1e-6
+    fd_val = (loss_jit(gls_j + eps * v_j) - loss_jit(gls_j - eps * v_j)) / (2.0 * eps)
+    np.testing.assert_allclose(float(jvp_val), float(vjp_val), rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(float(vjp_val), float(fd_val), rtol=1e-8, atol=1e-10)

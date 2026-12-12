@@ -379,6 +379,58 @@ def solve_gaussian_spectra(
     return gls
 
 
+# Smallest eigenvalue allowed in the shells' Gaussian correlation matrix.
+CORRELATION_FLOOR = 0.01
+
+
+def ensure_positive_definite(
+    gls: jax.Array,
+    *,
+    floor: float = CORRELATION_FLOOR,
+) -> tuple[jax.Array, jax.Array]:
+    """Shrink off-diagonal shell cross-spectra where the correlation matrix dips below `floor`.
+
+    Thin nearby shells are strongly lognormal on small scales, where their
+    Gaussianised neighbour correlations can lose positive definiteness. At each
+    multipole where the smallest eigenvalue of the correlation matrix falls
+    below `floor`, every off-diagonal cross-spectrum is scaled by the single
+    factor that raises the minimum eigenvalue to `floor`; diagonal auto-spectra
+    never change.
+
+    Pure JAX function, differentiable with respect to `gls`.
+
+    Returns
+    -------
+    gls_pd
+        Symmetric `(S, S, nl)` regularized Gaussian shell spectra.
+    factor
+        Per-multipole cross-spectrum shrinkage factor of shape `(nl,)` in `(0, 1]`.
+    """
+    gls = jnp.asarray(gls)
+    dtype = gls.dtype
+    n_shells = gls.shape[0]
+    g = jnp.moveaxis(gls, -1, 0)  # (nl, S, S)
+    diag = jnp.diagonal(g, axis1=-2, axis2=-1)  # (nl, S)
+    active = diag > 0.0
+    scale = jnp.sqrt(jnp.where(active, diag, 1.0))
+    eye = jnp.eye(n_shells, dtype=dtype)[None, :, :]
+    active2d = active[:, :, None] & active[:, None, :]
+    corr = jnp.where(active2d, g / (scale[:, :, None] * scale[:, None, :]), 0.0)
+    corr = corr + jnp.where(active[:, :, None], 0.0, eye)
+    corr = 0.5 * (corr + jnp.swapaxes(corr, -1, -2))
+
+    smallest = jnp.linalg.eigvalsh(corr)[:, 0]  # (nl,)
+    floor_j = jnp.asarray(floor, dtype=dtype)
+    need = smallest < floor_j
+    denom = jnp.maximum(1.0 - jnp.minimum(smallest, 1.0 - 1e-6), 1e-6)
+    factor = jnp.where(need, (1.0 - floor_j) / denom, jnp.ones_like(smallest))
+
+    off_diag = 1.0 - jnp.eye(n_shells, dtype=dtype)[None, :, :]
+    mult = jnp.eye(n_shells, dtype=dtype)[None, :, :] + off_diag * factor[:, None, None]
+    gls_pd = jnp.moveaxis(g * mult, 0, -1)
+    return gls_pd, factor
+
+
 def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
     """Compute lower-triangular Cholesky factor `(lmax + 1, S, S)` with safe zero-mode handling."""
     # gls: (S, S, nl) -> g: (nl, S, S)
