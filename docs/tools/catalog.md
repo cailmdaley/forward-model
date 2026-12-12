@@ -1,135 +1,61 @@
-# Off-Grid Spherical Harmonic Evaluation and Shear Painting
+# `catalog`: shear at galaxy positions
 
-`narcissus.sht.synthesis_points` evaluates spin-0 and spin-2 spherical harmonic coefficients (`alm`) at arbitrary ICRS `(ra, dec)` coordinates in degrees using `ducc0.sht.synthesis_general` (v0.41.0), with exact JAX JVP and VJP derivatives backed by `ducc0.sht.adjoint_synthesis_general` through `jaxbind`.
-`narcissus.catalog.paint_sources` paints convergence and shear onto real galaxy positions, intrinsic ellipticity moduli `|e|`, weights, and optional tomographic bin indices (`tomo_bin`) without introducing a HEALPix pixel window anywhere.
+## What it does
 
-## Overview and API
+`catalog` puts a simulated lensing field onto a real galaxy catalogue.
+`paint_sources` evaluates convergence and shear from their harmonic coefficients exactly at each galaxy's `(ra, dec)`, with no HEALPix pixel and therefore no pixel window, rotates each galaxy's intrinsic ellipticity modulus to a random orientation, and combines the two into an observed ellipticity.
+`inject_systematics` then adds PSF leakage and additive bias to those shapes.
+Both are pure functions, differentiable with respect to the fields and the systematics parameters, and their output is the input a shear two-point measurement expects.
 
-`sht.synthesis_points(alm, ra, dec, lmax=None, *, spin=0, epsilon=None, nthreads=1)` accepts complex HEALPix `m`-major triangular `alm` arrays (`(nalm,)` or `(1, nalm)` for spin-0; `(2, nalm)` `[E, B]` for spin-2) and returns field values in HEALPix convention (`(N,)` / `(1, N)` for spin-0; `(2, N)` `[gamma1, gamma2]` for spin-2).
-`sht.adjoint_synthesis_points(values, ra, dec, lmax, *, spin=0, epsilon=None, nthreads=1)` exposes the exact discrete transpose satisfying $\langle S a, v \rangle_{\mathrm{pts}} = \langle a, S^\top v \rangle_{\mathrm{alm}}$.
-The accuracy parameter `epsilon` defaults to `1e-10` for `float64`/`complex128` inputs and `1e-5` for `float32`/`complex64` inputs (matching `ducc0`'s single-precision lower bound of `1e-6`).
-Both primitives compose with `jax.jit`, `jax.grad`, `jax.jvp`, `jax.vjp`, and `jax.vmap` over `alm` while treating `(ra, dec)` as fixed non-differentiable coordinates.
+## Use it
 
-`catalog.paint_sources(ra, dec, e_mod, weight=None, *, kappa_alm=None, shear_alm=None, tomo_bin=None, key=None, rotation_angle=None, reduced_shear=True, composition="seitz_schneider", spin2="IAU", lmax=None, epsilon=None, nthreads=1, block_size=None)` is a pure function with no hidden random state.
-It returns a registered JAX pytree `PaintedCatalog` carrying `(ra, dec, e1, e2, weight, e1_noise, e2_noise, g1_true, g2_true, kappa_true, tomo_bin)` plus static convention metadata `(spin2, composition, reduced_shear)`.
-Key behaviors:
+```python
+from narcissus import catalog
 
-- **Typed spin-2 convention:** `spin2` accepts only `"IAU"` ($e_2 = -\gamma_{2,\mathrm{HEALPix}}$, matching UNIONS ShapePipe, DES metadetect, TreeCorr, and GalSim) or `"HEALPix"` ($e_2 = +\gamma_{2,\mathrm{HEALPix}}$, matching `ducc0`, `healpy`, GLASS, and Euclid `dr1_cmbx`); integers and booleans raise `ValueError`.
-- **Explicit rotation:** each intrinsic ellipticity modulus `|e|` receives a uniform spin-2 orientation in $[0, 2\pi)$ drawn from an explicit JAX PRNG `key`, or from caller-supplied `rotation_angle` arrays in radians.
-- **Shear and composition switches:** `reduced_shear=True` computes $g = \gamma / (1 - \kappa)$ while `reduced_shear=False` uses $g = \gamma$ (allowing `kappa_alm=None` when only `shear_alm` is supplied); `composition="seitz_schneider"` evaluates $(\epsilon_{\mathrm{int}} + g)/(1 + g^*\epsilon_{\mathrm{int}})$ and `composition="linear"` evaluates $\epsilon_{\mathrm{int}} + g$.
-- **Multi-bin and chunked evaluation:** when `tomo_bin` selects among multiple source bins, rows are grouped by bin so each bin runs `synthesis_points` only on its own galaxies; setting `block_size` streams bin-grouped blocks into pre-allocated NumPy arrays for memory-bounded runs.
+painted = catalog.paint_sources(
+    ra, dec, e_mod, weight,                        # real positions (degrees), |e|, weights
+    kappa_alm=kappa_alm, shear_alm=shear_alm,      # from lensing: (nalm,) and (2, nalm), or (B, ...) per bin
+    tomo_bin=tomo_bin,                             # 0-indexed bin per galaxy, when several bins
+    key=key,                                       # random orientations; or rotation_angle= in radians
+    reduced_shear=True, composition="seitz_schneider", spin2="IAU",
+)
+# painted: PaintedCatalog with ra, dec, e1, e2, weight, e1_noise, e2_noise, g1_true, g2_true, kappa_true, tomo_bin
 
-## Validation
+e1_obs, e2_obs, e1_inj, e2_inj = catalog.inject_systematics(
+    painted.e1, painted.e2, psf=(e1_psf, e2_psf), alpha=0.02, additive=(c1, c2), tomo_bin=tomo_bin)
+```
 
-All unit tests (`pytest -v tests/`, 55 passed including 24 in `tests/test_paint.py`) and validation scripts (`benchmarks/validate_paint.py`, `benchmarks/bench_paint_scale.py`) ran on Narval CPU compute nodes (`ducc0 0.41.0`, `jax 0.11.1`, `healpy 1.19.0`, `glass 2026.5`, `camb 2.0.5`).
+**Conventions are explicit.** `spin2="IAU"` gives $e_2 = -\gamma_2^{\rm HEALPix}$, the convention of ShapePipe, metadetect, TreeCorr and GalSim; `spin2="HEALPix"` keeps the sign of `healpy`, GLASS and `ducc0`.
+`reduced_shear=True` uses $g = \gamma / (1 - \kappa)$ and needs `kappa_alm`; `composition="seitz_schneider"` applies $(\epsilon + g)/(1 + g^* \epsilon)$, `"linear"` applies $\epsilon + g$.
 
-### 1. HEALPix Pixel Centres vs `healpy` and `GLASS`
+**Systematics.** `inject_systematics` computes $e_{\rm obs} = e + c + \alpha\, e_{\rm PSF} + \beta\, \delta e_{\rm PSF} + \eta\, q_{\rm PSF}$, where the PSF templates are pairs of arrays per galaxy and each coefficient is a scalar, one value per bin, or one per galaxy.
 
-Evaluated at all `196,608` HEALPix RING pixel centres of `nside=128` (`lmax=256`) against `hp.alm2map`, `hp.alm2map_spin`, and `glass.galaxy_shear`:
+**Large catalogues.** With `tomo_bin`, each bin's fields are evaluated only at that bin's galaxies, one transform call per bin.
+Leave `block_size=None`: the off-grid transform sets up a fixed `lmax`-dependent grid per call, so splitting a bin into chunks repeats that cost (at `lmax = 8192`, $10^8$ galaxies in 8M-row chunks take 71.5 s against 10.75 s in one call, for 2.1 GB less memory).
+Set it only when memory forces bounded reads, and then keep it at 32M rows or more.
 
-| Comparison | Dtype / `epsilon` | Max abs error | Relative RMS error |
-|---|---|---:|---:|
-| Spin-0 `synthesis_points` vs `hp.alm2map` | `float64` / `1e-10` | `8.45e-12` | `9.31e-12` |
-| Spin-0 `synthesis_points` vs `hp.alm2map` | `float64` / `1e-12` | `4.99e-14` | `3.62e-14` |
-| Spin-0 `synthesis_points` vs `hp.alm2map` | `float32` / `1e-5` | `1.81e-07` | `2.78e-07` |
-| Spin-2 `synthesis_points` vs `hp.alm2map_spin` | `float64` / `1e-10` | `8.82e-12` | `9.34e-12` |
-| Spin-2 `synthesis_points` vs `hp.alm2map_spin` | `float64` / `1e-12` | `7.18e-14` | `3.61e-14` |
-| Spin-2 `synthesis_points` vs `hp.alm2map_spin` | `float32` / `1e-5` | `2.08e-07` | `2.76e-07` |
-| `paint_sources` vs `glass.galaxy_shear` (`reduced_shear=True`, Seitz-Schneider) | `float64` / `1e-12` | `2.07e-15` | `2.21e-16` (abs RMS) |
-| `paint_sources` vs `glass.galaxy_shear` (`reduced_shear=False`, linear) | `float64` / `1e-12` | `2.01e-15` | `2.17e-16` (abs RMS) |
+## Checked against
 
-### 2. Value-for-Value Agreement Against `sp_validation/mocks/painted.py` (PR `#543`)
+| What | Reference | Agreement | Source |
+|---|---|---|---|
+| Spin-0 and spin-2 fields at all `nside = 128` pixel centres | `hp.alm2map`, `hp.alm2map_spin` | 9.3e-12 relative RMS (`epsilon = 1e-10`), 2.8e-7 (`float32`) | `results/catalog_validation.json` |
+| Painted shear at the same points, reduced and linear | `glass.galaxy_shear` | 2.2e-16 RMS | same |
+| All columns, 100,000 points, all four `spin2` and shear choices | `sp_validation` `mocks/painted.py` | below 3.7e-15 maximum; shape noise identical | same |
+| Gradients with respect to `kappa_alm`, 2 bins | forward against reverse mode; finite differences | 2.1e-13; 1.1e-8 at step $10^{-5}$ | same |
+| Pseudo-$C_\ell^{EE}$ of 4 million painted galaxies, $\ell \le 2048$ | input realisation | flat; 1.0021 in $\ell \in [1900, 2048]$ | same |
+| Shape-noise level, $\sigma_e = 0.26$ | analytic $N_\ell$ | B-mode within 0.09% of it | same |
+| Nearest-pixel lookup on HEALPix maps, for comparison | HEALPix pixel window $w_0(\ell)^2$ | follows it: 0.7067 at `nside = 1024`, 0.9187 at 2048, in $\ell \in [1900, 2048]$ | same |
 
-Compared on `100,000` random sky positions at `lmax=512` (`epsilon=1e-10`) against verbatim `shear_alm`, `evaluate_alm`, and `paint_shear` from `CosmoStat/sp_validation` branch `painted-tomo` (PR `#543`), feeding identical rotation angles across all four combinations of `spin2 in ("IAU", "HEALPix")` (`pol_factor in (-1, +1)`) and `reduced_shear in (False, True)` (`shear in ("gamma", "reduced")`):
+All with `ducc0 0.41.0`.
+At UNIONS scale (`lmax = 8192`, $1.4 \times 10^8$ galaxies in 4 bins, 16 threads), painting reduced shear takes 44.2 s and 20.3 GB in `float32` and 54.2 s and 30.5 GB in `float64` (`results/bench_catalog*.jsonl`, figure [`paint_scaling.png`](../figures/paint_scaling.png)).
 
-| Column | Max abs error across all 4 modes | RMS error |
-|---|---:|---:|
-| `kappa_true` | `8.50e-17` | `6.25e-18` |
-| `g1_true` | `3.55e-15` | `2.79e-17` |
-| `g2_true` | `1.29e-15` | `9.50e-18` |
-| `e1_noise`, `e2_noise` | `0.0` | `0.0` |
-| `e1` | `3.69e-15` | `3.65e-17` |
-| `e2` | `1.44e-15` | `2.54e-17` |
+![Pseudo-Cl of 4 million painted galaxies, off-grid against nearest-pixel lookup](../figures/paint_pseudo_cl_pixel_window.png)
 
-### 3. Adjoint Dot-Product Identity and Autodiff Gradient Check
+*Measured shear E-mode power of 4 million galaxies over the input. Off-grid painting stays at one up to $\ell = 2048$; nearest-pixel lookup on HEALPix maps falls with the pixel window, by 29% at `nside = 1024` and 8% at `nside = 2048` near the band limit.*
 
-The discrete adjoint identity $\langle S a, v \rangle_{\mathrm{pts}} = \langle a, S^\top v \rangle_{\mathrm{alm}}$ holds to `float64` machine precision on `50,000` random sky points at `lmax=128`, independent of `epsilon`:
+## Limits
 
-| Spin | `epsilon` | Relative adjoint error |
-|---|---|---:|
-| `0` | `1e-10` | `1.36e-16` |
-| `0` | `1e-5` | `0.0` |
-| `2` | `1e-10` | `1.93e-16` |
-| `2` | `1e-5` | `0.0` |
-
-Differentiating a weighted squared-error loss on 2-bin Seitz-Schneider reduced-shear ellipticities (`lmax=32`, `N=2000`, `"IAU"` convention) with respect to the input `kappa_alm` gives `max |JVP - VJP| / |VJP| = 2.11e-13` across 8 random unit directions and matches central finite differences with the expected $O(\varepsilon_{\mathrm{FD}}^2)$ scaling down to `1.12e-8` at $\varepsilon_{\mathrm{FD}} = 10^{-5}$.
-
-![Autodiff vs finite-difference step scan for painted ellipticities](../figures/paint_grad_check.png)
-
-### 4. Catalog Pseudo-$C_\ell$ of 4 Million Painted Points vs Nearest-Pixel Lookup
-
-We drew one full-sky Gaussian convergence realization up to `lmax=2048` from a nonlinear CAMB $C_\ell^{\kappa\kappa}$ spectrum ($z \sim 0.5$–$1.5$ lensing source distribution), painted `4,000,000` uniformly distributed galaxies with lognormal weights, and measured unpixelized catalog pseudo-$C_\ell$ via `sht.adjoint_synthesis_points` after subtracting exact analytic shot/shape noise $N_\ell = \frac{2\pi}{W^2}\sum_i w_i^2 (e_{1,i}^2 + e_{2,i}^2)$ (where $W = \sum_i w_i$).
-We compared `paint_sources` against nearest-pixel lookup (`hp.ang2pix`) on HEALPix maps synthesized from the same `shear_alm` at `nside=1024` and `nside=2048`.
-
-- **Off-grid `paint_sources` (`g_true`):** recovers the input realization $C_\ell^{EE}$ flat across $\ell \in [10, 2048]$ with ratio `1.0021` in the highest bandpower ($\ell \in [1900, 2048]$) and `max |C_ell^BB| / C_ell^EE = 5.95e-3` (pure sampling variance).
-- **Off-grid `paint_sources` (reduced shear + Seitz-Schneider, $\sigma_e = 0.02$):** ratio `0.9962` in $\ell \in [1900, 2048]$, zero pixel-window suppression.
-- **Realistic shape noise ($\sigma_e = 0.26$, $N = 4\times 10^6$):** measured raw $C_\ell^{BB}$ mean over $\ell \in [100, 2000]$ is `2.3129e-7` versus analytic shot noise `2.3149e-7` (residual `-0.088%` of shot noise).
-- **Nearest-pixel lookup:** suppressed tightly along the HEALPix pixel window $w_0(\ell)^2$, dropping to `0.7067` at `nside=1024` (vs $w_0^2 = 0.7031$, `-29.3%`) and `0.9187` at `nside=2048` (vs $w_0^2 = 0.9166$, `-8.1%`) in $\ell \in [1900, 2048]$.
-
-![Catalog pseudo-Cl of 4M painted galaxies comparing off-grid painting against nearest-pixel HEALPix lookup](../figures/paint_pseudo_cl_pixel_window.png)
-
-## Scaling and Production Chunking
-
-All timings and uncontaminated peak RSS (`VmHWM`) measurements ran in fresh subprocesses on 16 cores of a Narval CPU node (64 cores, 249 GB RAM per node) using `benchmarks/bench_paint_scale.py`.
-
-### Single-Bin Scaling (`reduced_shear=True`, both `kappa` and `gamma`, 16 threads)
-
-| `lmax` | $N$ | Dtype / `epsilon` | `block_size` | Wall time (s) | Peak RSS `VmHWM` (GB) |
-|---:|---:|---|---:|---:|---:|
-| 2048 | `1e6` | `float64` / `1e-10` | `None` | 1.61 | 0.96 |
-| 2048 | `1e7` | `float64` / `1e-10` | `None` | 1.81 | 2.48 |
-| 2048 | `1e8` | `float64` / `1e-10` | `None` | 11.52 | 15.37 |
-| 2048 | `1e8` | `float64` / `1e-10` | `16M` | 11.91 | 9.74 |
-| 2048 | `1e8` | `float32` / `1e-5` | `16M` | 7.81 | 6.05 |
-| 8192 | `1e6` | `float64` / `1e-10` | `None` | 7.05 | 10.03 |
-| 8192 | `1e7` | `float64` / `1e-10` | `None` | 7.13 | 10.78 |
-| 8192 | `1e8` | `float64` / `1e-10` | `None` | 18.22 | 19.31 |
-| 8192 | `1e8` | `float64` / `1e-10` | `16M` | 60.12 | 18.16 |
-| 8192 | `1e6` | `float32` / `1e-5` | `None` | 6.74 | 5.95 |
-| 8192 | `1e7` | `float32` / `1e-5` | `None` | 6.57 | 6.43 |
-| 8192 | `1e8` | `float32` / `1e-5` | `None` | 10.75 | 13.37 |
-
-### Chunk-Size Sweep at `lmax=8192`, $N = 10^8$ (`float32`, `reduced_shear=True`, 16 threads)
-
-| `block_size` | `synthesis_general` calls per field | Wall time (s) | Peak RSS `VmHWM` (GB) |
-|---:|---:|---:|---:|
-| `8M` | 13 | 71.50 | 11.25 |
-| `16M` | 7 | 43.24 | 10.97 |
-| `32M` | 4 | 25.62 | 11.51 |
-| `None` | 1 | 10.75 | 13.37 |
-
-### UNIONS Production Scale (`lmax=8192`, $1.4 \times 10^8$ Galaxies, 4 Tomographic Bins, 16 threads)
-
-| Mode | Dtype / `epsilon` | `block_size` | Wall time (s) | Peak RSS `VmHWM` (GB) |
-|---|---|---:|---:|---:|
-| `reduced_shear=True` (`kappa + gamma`) | `float32` / `1e-5` | `None` (1 call/bin) | 44.24 | 20.29 |
-| `reduced_shear=False` (`gamma` only) | `float32` / `1e-5` | `None` (1 call/bin) | 29.44 | 20.47 |
-| `reduced_shear=True` (`kappa + gamma`) | `float64` / `1e-10` | `None` (1 call/bin) | 54.16 | 30.54 |
-| `reduced_shear=False` (`gamma` only) | `float64` / `1e-10` | `None` (1 call/bin) | 37.19 | 30.04 |
-
-![Wall time, peak RSS, and chunking trade-off across N=1e6 to 1e8 and lmax=2048, 8192](../figures/paint_scaling.png)
-
-### Single-Node Capacity and Recommended Chunking
-
-One Narval CPU node (64 cores, 249 GB RAM) handles UNIONS production (`nside=4096`, `lmax=8192`, `1.4e8` galaxies, 4 tomographic bins) comfortably with wide headroom, running **4 independent realizations concurrently** (16 cores and 20–31 GB each, ~80–125 GB total) in under a minute per batch.
-
-The key chunking lesson runs opposite to the `8M`-row block default in `sp_validation/mocks/painted.py` and `architecture-draft.md` §1.2.
-Because `ducc0.sht.synthesis_general` allocates a constant `lmax`-dependent oversampled NUFFT grid (~5–7 GB at `lmax=8192`) and already streams points against it internally, splitting `1e8` galaxies into `8M`-row chunks pays the full-sky SHT setup 13 times (`71.5 s`, `11.25 GB`) instead of once (`10.75 s`, `13.37 GB`)—a **6.6× wall-time penalty for only 2.1 GB of RAM saved**.
-For UNIONS production, chunk **by tomographic bin** (one `synthesis_points` call per bin, ~35M galaxies per bin, `block_size=None`).
-Use a finite `block_size` only when out-of-core I/O forces bounded row reads on a memory-constrained node (< 32 GB), and in that case group rows by `tomo_bin` first and keep `block_size >= 32M`–`40M`.
-
-## Design Notes
-
-- **`ducc0.sht.synthesis_general` is no longer experimental:** `ducc0 0.41.0` exposes `synthesis_general` and `adjoint_synthesis_general` directly under `ducc0.sht`.
-- **`mode="GRAD_ONLY"` is slower than `mode="STANDARD"`:** at `lmax=8192`, $N = 10^7$ (`float32`, 16 threads), `mode="STANDARD"` finished in `2.83 s` versus `4.28 s` for `mode="GRAD_ONLY"`, so `synthesis_points` uses `mode="STANDARD"` unconditionally.
-- **Minimal signature for `catalog.paint_sources`:** `architecture-draft.md` §2.2 couples `paint_sources` to `SurveyConditions.sky`, `TruthCatalog`, metacal recalibration, and discrete redshift draws (`clustered_z`). Keeping `paint_sources` as a pure array-level function over `(ra, dec, e_mod, weight, kappa_alm/shear_alm, tomo_bin, key)` keeps it cleanly differentiable end-to-end and independent of downstream catalogue/survey schemas.
+- **Positions are fixed.** Gradients flow through the fields, shapes and systematics, not through `(ra, dec)`, and galaxies do not move with lensing (no magnification or position deflection).
+- **No intrinsic alignments, no source clustering.** Orientations are uniform and independent; positions are whatever catalogue you supply.
+- **Systematics are linear templates.** Multiplicative bias and anything a template cannot express need [the pixel path](pixel.md).
+- **Accuracy is set by `epsilon`**: $10^{-10}$ in `float64`, $10^{-5}$ in `float32` by default.
