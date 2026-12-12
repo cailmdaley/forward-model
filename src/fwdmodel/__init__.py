@@ -3,7 +3,7 @@
 The `pixel` subpackage needs GalSim and is imported explicitly (`import fwdmodel.pixel`).
 """
 
-from . import catalog, cmb, condition, lensing, lognormal, sht, theory
+from . import catalog, cmb, condition, contracts, lensing, lognormal, sht, theory
 from .cmb import observe_cmb
 from .lensing import born_lensing, stream_born_lensing
 
@@ -12,6 +12,7 @@ __all__ = [
     "catalog",
     "cmb",
     "condition",
+    "contracts",
     "lensing",
     "lognormal",
     "observe_cmb",
