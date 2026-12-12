@@ -1,0 +1,699 @@
+"""Unit tests and Rung 2 verification gates for UNIONS Slice 1 injection and SWarp coadd."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+
+from astropy.io import fits
+from astropy.wcs import WCS
+import galsim
+import numpy as np
+import pytest
+
+from fwdmodel.contracts import (
+    BackgroundMode,
+    CatalogMetadata,
+    EllipticityType,
+    ExposureMetadata,
+    ExposureTable,
+    InjectionFlag,
+    InjectionMask,
+    InstrumentConfig,
+    MorphType,
+    NoiseCancellation,
+    ObjectType,
+    PsfField,
+    Reddening,
+    Spin2Convention,
+    StampOrigin,
+    SurveyConditions,
+    TruthCatalog,
+)
+from fwdmodel.pixel import (
+    CoaddSet,
+    coadd,
+    default_gsparams,
+    inject,
+    inject_arms,
+)
+from fwdmodel.surveys.unions_conditions import (
+    BAND_R,
+    DEFAULT_IMAGE_SIMS_ROOT,
+    OVERSCAN_X,
+    PsfExField,
+    PsfExModel,
+    UnionsTileConditions,
+    load_tile_conditions,
+    parse_amp_gains,
+    resolve_tile_id,
+)
+
+NIBI_G2_TILE = DEFAULT_IMAGE_SIMS_ROOT / "fields" / "g2-253-246" / "tiles" / "CFIS.253.246.r.fits"
+HAS_NIBI_DATA = NIBI_G2_TILE.exists()
+HAS_SWARP = (shutil.which("swarp") is not None) or (shutil.which("SWarp") is not None)
+
+
+def _tan_wcs_header(
+    nx: int,
+    ny: int,
+    ra0: float = 150.834,
+    dec0: float = 33.0,
+    scale_arcsec: float = 0.187,
+    zp: float = 31.5,
+    gain: float = 1.6,
+) -> str:
+    scale_deg = scale_arcsec / 3600.0
+    fscale = 10.0 ** (-0.4 * (zp - 30.0))
+    cards = [
+        ("NAXIS", 2),
+        ("NAXIS1", nx),
+        ("NAXIS2", ny),
+        ("EQUINOX", 2000.0),
+        ("RADESYS", "ICRS"),
+        ("CTYPE1", "RA---TAN"),
+        ("CUNIT1", "deg"),
+        ("CRVAL1", ra0),
+        ("CRPIX1", (nx + 1) / 2.0),
+        ("CD1_1", -scale_deg),
+        ("CD1_2", 0.0),
+        ("CTYPE2", "DEC--TAN"),
+        ("CUNIT2", "deg"),
+        ("CRVAL2", dec0),
+        ("CRPIX2", (ny + 1) / 2.0),
+        ("CD2_1", 0.0),
+        ("CD2_2", scale_deg),
+        ("PHOTZP", zp),
+        ("FSCALE", fscale),
+        ("GAIN", gain),
+        ("OBJECT", "TEST_TILE"),
+        ("FILTER", "r.MP9602"),
+    ]
+    return fits.Header(cards).tostring(sep="\n", endcard=False, padding=False)
+
+
+def _make_synthetic_psfex_model(
+    fwhm_arcsec: float = 0.70,
+    scale_arcsec: float = 0.187,
+    g1: float = 0.02,
+    g2: float = -0.015,
+    stamp_size: int = 51,
+) -> tuple[PsfExModel, galsim.GSObject]:
+    """Build a pixel-convolved Moffat PSFEx model and its exact analytic continuous truth."""
+    analytic_sky = galsim.Moffat(beta=3.5, fwhm=fwhm_arcsec, flux=1.0).shear(g1=g1, g2=g2)
+    pix = galsim.Pixel(scale_arcsec)
+    eff = galsim.Convolve([analytic_sky, pix])
+    stamp = eff.drawImage(
+        nx=stamp_size,
+        ny=stamp_size,
+        scale=scale_arcsec,
+        method="no_pixel",
+        dtype=np.float64,
+    ).array
+    stamp /= stamp.sum()
+    model = PsfExModel(
+        basis=stamp[None, :, :],
+        poldeg1=0,
+        polzero1=0.0,
+        polscal1=1.0,
+        polzero2=0.0,
+        polscal2=1.0,
+        psf_samp=1.0,
+        accepted=50,
+        chi2=1.0,
+    )
+    return model, analytic_sky
+
+
+def _make_synthetic_conditions(
+    *,
+    nx: int = 256,
+    ny: int = 256,
+    n_exp: int = 1,
+    noise_var: float = 100.0,
+    gain: float = 1.6,
+    amp_gains: list[float] | None = None,
+    saturation_adu: float = 32600.0,
+    zp: float = 31.5,
+    psf_model: PsfExModel | None = None,
+    seed_manifest: dict[str, int] | None = None,
+) -> tuple[UnionsTileConditions, WCS]:
+    scale = 0.187
+    hdr_str = _tan_wcs_header(nx, ny, scale_arcsec=scale, zp=zp, gain=gain)
+    wcs = WCS(fits.Header.fromstring(hdr_str, sep="\n"))
+    corners = wcs.all_pix2world([[0.5, 0.5], [nx + 0.5, 0.5], [0.5, ny + 0.5], [nx + 0.5, ny + 0.5]], 1)
+    ra_min, ra_max = float(corners[:, 0].min()), float(corners[:, 0].max())
+    dec_min, dec_max = float(corners[:, 1].min()), float(corners[:, 1].max())
+    ra0, dec0 = wcs.all_pix2world([[nx / 2.0, ny / 2.0]], 1)[0]
+
+    if psf_model is None:
+        psf_model, _ = _make_synthetic_psfex_model(scale_arcsec=scale)
+
+    seeds = {"shot_noise": 1001, "background": 2002} if seed_manifest is None else seed_manifest
+    exp_ids = [9000001 + i for i in range(n_exp)]
+    ag = [gain, gain] if amp_gains is None else amp_gains
+
+    exposures = ExposureTable.from_columns(
+        {
+            "exp_id": np.array(exp_ids, dtype=np.int64),
+            "ccd_id": np.zeros(n_exp, dtype=np.int32),
+            "band": [BAND_R] * n_exp,
+            "ra_min": np.full(n_exp, ra_min, dtype=np.float64),
+            "ra_max": np.full(n_exp, ra_max, dtype=np.float64),
+            "dec_min": np.full(n_exp, dec_min, dtype=np.float64),
+            "dec_max": np.full(n_exp, dec_max, dtype=np.float64),
+            "wcs_header": [hdr_str] * n_exp,
+            "naxis1": np.full(n_exp, nx, dtype=np.int32),
+            "naxis2": np.full(n_exp, ny, dtype=np.int32),
+            "pixel_scale": np.full(n_exp, scale, dtype=np.float32),
+            "trim_offset_x": np.full(n_exp, -float(OVERSCAN_X), dtype=np.float32),
+            "trim_offset_y": np.zeros(n_exp, dtype=np.float32),
+            "zeropoint": np.full(n_exp, zp, dtype=np.float32),
+            "exptime": np.full(n_exp, 150.0, dtype=np.float32),
+            "sky_bg": np.full(n_exp, 300.0, dtype=np.float32),
+            "noise_var": np.full(n_exp, noise_var, dtype=np.float32),
+            "gain": np.full(n_exp, gain, dtype=np.float32),
+            "blank_sky_var_ratio": np.ones(n_exp, dtype=np.float32),
+            "saturation_adu": np.full(n_exp, saturation_adu, dtype=np.float32),
+            "airmass": np.full(n_exp, 1.05, dtype=np.float32),
+            "zenith_pa": np.zeros(n_exp, dtype=np.float32),
+            "mjd": np.full(n_exp, 59000.0, dtype=np.float64),
+            "mask_flags": np.zeros(n_exp, dtype=np.int32),
+            "image_path": [""] * n_exp,
+            "weight_path": [""] * n_exp,
+            "mask_path": [""] * n_exp,
+            "noise_corr_path": [""] * n_exp,
+            "amp_gains": [ag for _ in range(n_exp)],
+            "gain_is_empirical": np.zeros(n_exp, dtype=np.bool_),
+            "amp_split_x": np.full(n_exp, nx // 2, dtype=np.int32),
+        },
+        metadata=ExposureMetadata(
+            spin2=Spin2Convention.IAU,
+            seed_manifest=seeds,
+            survey="unions_test",
+        ),
+    )
+
+    models = {(eid, 0): psf_model for eid in exp_ids}
+    psf_field = PsfExField(exposures=exposures, models=models)
+    instrument = InstrumentConfig(
+        name="cfis_megacam_test",
+        pixel_scale=scale,
+        bands=(BAND_R,),
+        detection_bands=(BAND_R,),
+        edge_buffer_px=0,
+        saturation_adu=saturation_adu,
+        gain_default=gain,
+    )
+    cond = UnionsTileConditions(
+        tile_id="999.999",
+        instrument=instrument,
+        exposures=exposures,
+        psf_true=psf_field,
+        psf_model=psf_field,
+        tile_header=hdr_str,
+        tile_naxis1=nx,
+        tile_naxis2=ny,
+        tile_center=(float(ra0), float(dec0)),
+        exposure_ids=tuple(exp_ids),
+    )
+    return cond, wcs
+
+
+def _make_truth(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    flux_nmgy: np.ndarray,
+    *,
+    object_type: np.ndarray | None = None,
+    morph_type: np.ndarray | None = None,
+    hlr: np.ndarray | None = None,
+    sersic_n: np.ndarray | None = None,
+    bulge_frac: np.ndarray | None = None,
+    bulge_hlr: np.ndarray | None = None,
+    e1_int: np.ndarray | None = None,
+    e2_int: np.ndarray | None = None,
+    gamma1: np.ndarray | None = None,
+    gamma2: np.ndarray | None = None,
+    kappa: np.ndarray | None = None,
+) -> TruthCatalog:
+    n = len(ra)
+    meta = CatalogMetadata(
+        spin2=Spin2Convention.IAU,
+        ellipticity_type=EllipticityType.SHEAR,
+        reddening=Reddening.EXTINCTED,
+        bands=(BAND_R,),
+        seed_manifest={"population": 42, "shot_noise": 1001},
+    )
+    return TruthCatalog.from_arrays(
+        {
+            "object_id": np.arange(1, n + 1, dtype=np.int64),
+            "object_type": (
+                np.full(n, ObjectType.GALAXY, dtype=np.uint8)
+                if object_type is None
+                else np.asarray(object_type, dtype=np.uint8)
+            ),
+            "ra": np.asarray(ra, dtype=np.float64),
+            "dec": np.asarray(dec, dtype=np.float64),
+            "z_true": np.full(n, 0.5, dtype=np.float32),
+            "e1_int": np.zeros(n, dtype=np.float32) if e1_int is None else np.asarray(e1_int, dtype=np.float32),
+            "e2_int": np.zeros(n, dtype=np.float32) if e2_int is None else np.asarray(e2_int, dtype=np.float32),
+            "gamma1": np.zeros(n, dtype=np.float32) if gamma1 is None else np.asarray(gamma1, dtype=np.float32),
+            "gamma2": np.zeros(n, dtype=np.float32) if gamma2 is None else np.asarray(gamma2, dtype=np.float32),
+            "kappa": np.zeros(n, dtype=np.float32) if kappa is None else np.asarray(kappa, dtype=np.float32),
+            "weight": np.ones(n, dtype=np.float32),
+            "sed_id": np.full(n, -1, dtype=np.int32),
+            "morph_type": (
+                np.full(n, MorphType.SERSIC, dtype=np.uint8)
+                if morph_type is None
+                else np.asarray(morph_type, dtype=np.uint8)
+            ),
+            "hlr": np.full(n, 0.45, dtype=np.float32) if hlr is None else np.asarray(hlr, dtype=np.float32),
+            "sersic_n": np.ones(n, dtype=np.float32) if sersic_n is None else np.asarray(sersic_n, dtype=np.float32),
+            "bulge_frac": np.zeros(n, dtype=np.float32) if bulge_frac is None else np.asarray(bulge_frac, dtype=np.float32),
+            "bulge_hlr": np.full(n, np.nan, dtype=np.float32) if bulge_hlr is None else np.asarray(bulge_hlr, dtype=np.float32),
+            "tomo_bin": np.zeros(n, dtype=np.int16),
+            "inj_tier": np.zeros(n, dtype=np.uint8),
+            "inj_weight": np.ones(n, dtype=np.float32),
+            "pair_id": np.full(n, -1, dtype=np.int64),
+            "rot_angle": np.zeros(n, dtype=np.float32),
+            f"flux_{BAND_R}": np.asarray(flux_nmgy, dtype=np.float32),
+        },
+        metadata=meta,
+    )
+
+
+def test_protocols_and_empirical_gain_fallback(tmp_path: Path) -> None:
+    cond, _ = _make_synthetic_conditions()
+    assert isinstance(cond, SurveyConditions)
+    assert isinstance(cond.psf_true, PsfField)
+    assert cond.psf_true.includes_pixel is True
+    assert cond.psf_true.stamp_origin is StampOrigin.TRUE_CENTER
+    assert cond.psf_true.interpolant == "lanczos15"
+
+    # Empirical gain fallback when GAIN / GAINA / GAINB are absent.
+    empty_hdr = fits.Header()
+    g, amp_g, split_x, is_emp = parse_amp_gains(empty_hdr, sky_bg=320.0, noise_var=200.0)
+    assert is_emp is True
+    assert np.isclose(g, 1.6, rtol=1e-6)
+    assert amp_g == [g]
+    assert split_x == 1024
+
+    # Tile ID resolution reads coordination file.
+    coord = tmp_path / "tile_id.txt"
+    coord.write_text("253.246\n", encoding="utf-8")
+    assert resolve_tile_id(None, coord_file=coord) == "253.246"
+    assert resolve_tile_id("254.245", coord_file=coord) == "254.245"
+
+
+def test_rung2_gate1_injection_off_and_dark_mode_bit_identical() -> None:
+    """Rung 2 Gate 1: zero injections and dark mode reproduce real exposures bit-identically."""
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128)
+    rng = np.random.default_rng(7)
+    # Include a real saturated pixel (>32600) to confirm untouched pixels are never modified.
+    real_sci = rng.integers(280, 420, size=(128, 128), dtype=np.int16)
+    real_sci[10, 10] = 32760
+    real_wht = np.ones((128, 128), dtype=np.int16)
+    real_wht[0:4, :] = 0
+    real_flg = np.zeros((128, 128), dtype=np.uint8)
+    real_flg[0:4, :] = 1
+    bg_imgs = {(9000001, 0): (real_sci, real_wht, real_flg)}
+
+    # Zero-row truth catalog -> bit-identical science, weight, flag, and dtypes.
+    empty_truth = _make_truth(np.empty(0), np.empty(0), np.empty(0))
+    imset = inject(empty_truth, cond, bg="real", background_images=bg_imgs)
+    ccd = imset.get_ccd(9000001, 0, BAND_R)
+    assert ccd.science.dtype == real_sci.dtype
+    assert ccd.weight.dtype == real_wht.dtype
+    np.testing.assert_array_equal(ccd.science, real_sci)
+    np.testing.assert_array_equal(ccd.weight, real_wht)
+    np.testing.assert_array_equal(ccd.flag, real_flg)
+    assert np.all(ccd.injection_mask == 0)
+
+    # Zero-flux dark mode -> bit-identical real image, ZERO_FLUX recorded for all rows.
+    ra, dec = wcs.all_pix2world([40.0, 80.0], [50.0, 90.0], 1)
+    dark_truth = _make_truth(ra, dec, np.array([10.0, 20.0]))
+    dark_set = inject(dark_truth, cond, bg="real", dark=True, background_images=bg_imgs)
+    dark_ccd = dark_set.get_ccd(9000001, 0, BAND_R)
+    np.testing.assert_array_equal(dark_ccd.science, real_sci)
+    np.testing.assert_array_equal(dark_ccd.weight, real_wht)
+    assert np.all(~dark_set.injected)
+    assert np.all((dark_set.injection_flags & int(InjectionFlag.ZERO_FLUX)) != 0)
+
+
+def test_strict_noise_order_per_amp_gain_and_saturation() -> None:
+    """Verify per-amp shot noise scaling, untouched real sky, variance update, and 32600 ADU clip."""
+    # Left half gain=1.0, right half gain=4.0 => left shot variance is 4x right shot variance.
+    cond, wcs = _make_synthetic_conditions(
+        nx=256, ny=128, noise_var=100.0, gain=2.5, amp_gains=[1.0, 4.0], saturation_adu=32600.0
+    )
+    real_sci = np.full((128, 256), 300.0, dtype=np.float32)
+    real_wht = np.ones((128, 256), dtype=np.float32)
+    bg_imgs = {(9000001, 0): (real_sci, real_wht, None)}
+
+    # Two identical bright galaxies: one on amp A (x=64), one on amp B (x=192), plus one saturating star.
+    ra, dec = wcs.all_pix2world([64.0, 192.0, 128.0], [64.0, 64.0, 96.0], 1)
+    truth = _make_truth(
+        ra,
+        dec,
+        np.array([2.0, 2.0, 500.0]),  # 500 nmgy at ZP=31.5 => ~2e6 ADU, saturates 32600
+        object_type=np.array([ObjectType.GALAXY, ObjectType.GALAXY, ObjectType.STAR]),
+        morph_type=np.array([MorphType.SERSIC, MorphType.SERSIC, MorphType.POINT]),
+        hlr=np.array([0.8, 0.8, np.nan]),
+    )
+    imset = inject(truth, cond, bg="real", background_images=bg_imgs)
+    ccd = imset.get_ccd(9000001, 0, BAND_R)
+
+    # Untouched sky corner has exact real_sci=300.0 and untouched variance=100.0.
+    assert np.all(ccd.science[:10, :10] == 300.0)
+    assert np.all(ccd.variance[:10, :10] == 100.0)
+    assert np.all(ccd.injection_mask[:10, :10] == 0)
+
+    # Variance delta at identical galaxy centers reflects amp_gains=[1.0, 4.0] => 4x ratio.
+    dvar_a = float(ccd.variance[63, 63] - 100.0)
+    dvar_b = float(ccd.variance[63, 191] - 100.0)
+    assert dvar_a > 0.0 and dvar_b > 0.0
+    assert np.isclose(dvar_a / dvar_b, 4.0, rtol=0.05)
+
+    # Weight plane strictly decreases where flux was injected.
+    assert float(ccd.weight[63, 63]) < float(ccd.weight[5, 5])
+
+    # Saturating star clipped at 32600, SATURATED mask & flag set, weight=0, variance=inf.
+    assert float(ccd.science.max()) == pytest.approx(32600.0)
+    sat_mask = (ccd.injection_mask & int(InjectionMask.SATURATED)) != 0
+    assert np.any(sat_mask)
+    assert np.all(ccd.weight[sat_mask] == 0.0)
+    assert np.all(np.isinf(ccd.variance[sat_mask]))
+    assert bool(imset.injection_flags[2] & int(InjectionFlag.SATURATED))
+    assert not bool(imset.injection_flags[0] & int(InjectionFlag.SATURATED))
+    # Core mask bits are a non-empty subset of INJECTED mask bits.
+    inj_bits = (ccd.injection_mask & int(InjectionMask.INJECTED)) != 0
+    core_bits = (ccd.injection_mask & int(InjectionMask.INJECTED_CORE)) != 0
+    assert np.any(core_bits)
+    assert np.all(inj_bits[core_bits])
+
+
+def test_noise_cancellation_modes_and_deduplication() -> None:
+    """Verify synthetic common/invert/none noise modes and shear-branch deduplication."""
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128, noise_var=64.0)
+    ra, dec = wcs.all_pix2world([40.0, 90.0], [64.0, 64.0], 1)
+    truth_0 = _make_truth(
+        ra,
+        dec,
+        np.array([5.0, 8.0]),
+        object_type=np.array([ObjectType.GALAXY, ObjectType.STAR]),
+        morph_type=np.array([MorphType.SERSIC, MorphType.POINT]),
+        hlr=np.array([0.45, np.nan]),
+    )
+
+    # bg="real" forbids noise_cancellation="invert".
+    with pytest.raises(ValueError, match="INVERT"):
+        inject(truth_0, cond, bg="real", noise_cancellation="invert")
+
+    # Synthetic common vs invert: exact +/- noise cancellation around noiseless signal.
+    im_clean = inject(truth_0, cond, bg="synthetic", add_noise=False)
+    im_common = inject(truth_0, cond, bg="synthetic", noise_cancellation="common")
+    im_invert = inject(truth_0, cond, bg="synthetic", noise_cancellation="invert")
+    im_none = inject(truth_0, cond, bg="synthetic", noise_cancellation="none", arm_name="arm_x")
+
+    s_clean = im_clean.get_ccd(9000001, 0, BAND_R).science
+    s_pos = im_common.get_ccd(9000001, 0, BAND_R).science
+    s_neg = im_invert.get_ccd(9000001, 0, BAND_R).science
+    s_none = im_none.get_ccd(9000001, 0, BAND_R).science
+    np.testing.assert_allclose(0.5 * (s_pos + s_neg), s_clean, atol=1e-4)
+    assert not np.allclose(s_pos, s_none)
+
+    # Paired shear arms: star rendered once across 3 arms; standalone 1p matches bundled 1p identically.
+    arms = {
+        "noshear": truth_0,
+        "1p": truth_0.with_added_shear(+0.025, 0.0),
+        "1m": truth_0.with_added_shear(-0.025, 0.0),
+    }
+    bundled = inject_arms(arms, cond, bg="synthetic", noise_cancellation="common")
+    # 2 objects x 3 arms = 6 requests; star deduplicates 3->1, galaxy is 3 => 4 unique renders.
+    assert bundled["noshear"].stats["dedup_total_requests"] == 6
+    assert bundled["noshear"].stats["dedup_unique_renders"] == 4
+
+    standalone_1p = inject(arms["1p"], cond, bg="synthetic", noise_cancellation="common")
+    np.testing.assert_array_equal(
+        bundled["1p"].get_ccd(9000001, 0, BAND_R).science,
+        standalone_1p.get_ccd(9000001, 0, BAND_R).science,
+    )
+
+
+def test_non_crashing_skip_bookkeeping_zero_silent_skips() -> None:
+    """Verify OUT_OF_BOUNDS, FFT_SIZE_ERROR, WCS_FOLD_ERROR, and MASKED flags without crashing."""
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128, noise_var=10.0)
+    real_sci = np.zeros((128, 128), dtype=np.float32)
+    real_wht = np.ones((128, 128), dtype=np.float32)
+    real_wht[60:68, 60:68] = 0.0  # masked patch around (64, 64)
+    bg_imgs = {(9000001, 0): (real_sci, real_wht, None)}
+
+    ra_in, dec_in = wcs.all_pix2world([64.0, 30.0], [64.0, 30.0], 1)
+    # 0: masked good galaxy, 1: normal galaxy, 2: off-chip, 3: NaN sky coord (WCS_FOLD_ERROR)
+    ra = np.array([ra_in[0], ra_in[1], ra_in[0] + 5.0, np.nan], dtype=np.float64)
+    dec = np.array([dec_in[0], dec_in[1], dec_in[0] + 5.0, np.nan], dtype=np.float64)
+    truth = _make_truth(ra, dec, np.array([5.0, 5.0, 5.0, 5.0]))
+
+    imset = inject(truth, cond, bg="real", background_images=bg_imgs)
+    assert imset.injected.tolist() == [True, True, False, False]
+    assert bool(imset.injection_flags[0] & int(InjectionFlag.MASKED))
+    assert int(imset.injection_flags[1]) == 0
+    assert bool(imset.injection_flags[2] & int(InjectionFlag.OUT_OF_BOUNDS))
+    assert bool(imset.injection_flags[3] & int(InjectionFlag.WCS_FOLD_ERROR))
+
+    # Force FFT_SIZE_ERROR on a high-n Sersic galaxy with tiny maximum_fft_size=32.
+    tiny_gs = default_gsparams(folding_threshold=1e-4, maximum_fft_size=32)
+    fft_truth = _make_truth(
+        np.array([ra_in[1]]),
+        np.array([dec_in[1]]),
+        np.array([10.0]),
+        hlr=np.array([2.5]),
+        sersic_n=np.array([4.0]),
+    )
+    fft_set = inject(fft_truth, cond, bg="synthetic", gsparams=tiny_gs, add_noise=False)
+    assert fft_set.injected.tolist() == [False]
+    assert bool(fft_set.injection_flags[0] & int(InjectionFlag.FFT_SIZE_ERROR))
+
+
+def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
+    """Rung 2 Gate 2: noiseless blank canvas recovers centroid <0.02 px, flux <1%, PSF shear <1e-4."""
+    scale = 0.187
+    psf_model, analytic_psf = _make_synthetic_psfex_model(
+        fwhm_arcsec=0.70, scale_arcsec=scale, g1=0.025, g2=-0.015, stamp_size=51
+    )
+    cond, wcs = _make_synthetic_conditions(
+        nx=512, ny=512, noise_var=0.0, saturation_adu=float("inf"), psf_model=psf_model
+    )
+
+    # 9 bright isolated galaxies (r ~ 19.5..20.8 < 21) on a 3x3 well-spaced grid.
+    xs = np.array([110.3, 256.7, 402.2, 110.8, 256.1, 402.6, 110.4, 256.5, 402.9])
+    ys = np.array([110.6, 110.2, 110.9, 256.4, 256.8, 256.1, 402.7, 402.3, 402.5])
+    ra, dec = wcs.all_pix2world(xs, ys, 1)
+    mags = np.linspace(19.5, 20.8, 9)
+    flux_nmgy = (10.0 ** ((22.5 - mags) / 2.5)).astype(np.float32)
+    sersic_n = np.array([1.0, 1.5, 2.0, 2.5, 1.0, 3.0, 0.8, 1.2, 2.2], dtype=np.float32)
+    hlr = np.array([0.35, 0.45, 0.50, 0.40, 0.55, 0.38, 0.48, 0.42, 0.52], dtype=np.float32)
+    e1 = np.array([0.10, -0.12, 0.05, -0.08, 0.15, -0.04, 0.07, -0.10, 0.03], dtype=np.float32)
+    e2 = np.array([-0.06, 0.09, -0.11, 0.04, -0.07, 0.12, -0.05, 0.08, -0.09], dtype=np.float32)
+
+    truth = _make_truth(ra, dec, flux_nmgy, hlr=hlr, sersic_n=sersic_n, e1_int=e1, e2_int=e2)
+    imset = inject(truth, cond, bg="synthetic", add_noise=False)
+    img = imset.get_ccd(9000001, 0, BAND_R).science.astype(np.float64)
+
+    flux_scale = 10.0 ** (0.4 * (31.5 - 22.5))
+    dx_err, dy_err, flux_rel_err = [], [], []
+    half = 48
+    for i in range(len(xs)):
+        cx = int(round(xs[i])) - 1
+        cy = int(round(ys[i])) - 1
+        cut = img[cy - half : cy + half + 1, cx - half : cx + half + 1]
+        res = galsim.hsm.FindAdaptiveMom(galsim.ImageD(cut, scale=scale))
+        # Cutout pixel (1,1) corresponds to image pixel (cx - half + 1, cy - half + 1).
+        x_meas = res.moments_centroid.x + (cx - half)
+        y_meas = res.moments_centroid.y + (cy - half)
+        dx_err.append(x_meas - xs[i])
+        dy_err.append(y_meas - ys[i])
+        expected_flux = float(flux_nmgy[i]) * flux_scale
+        flux_rel_err.append(abs(float(cut.sum()) - expected_flux) / expected_flux)
+
+    centroid_rms = float(np.sqrt(np.mean(np.square(dx_err) + np.square(dy_err))))
+    max_flux_rel = float(np.max(flux_rel_err))
+    assert centroid_rms < 0.02, f"Centroid RMS {centroid_rms:.5f} px >= 0.02 px"
+    assert max_flux_rel < 0.01, f"Max flux rel error {max_flux_rel:.5f} >= 1%"
+
+    # PSF-convolved shear accuracy: compare Lanczos(15)+no_pixel PsfExField render vs exact analytic PSF.
+    gs_params = default_gsparams()
+    hdr = fits.Header.fromstring(cond.exposures["wcs_header"][0], sep="\n")
+    gwcs = galsim.GSFitsWCS(header=hdr)
+    lw = gwcs.local(galsim.PositionD(256.3, 256.7))
+
+    ra_c, dec_c = wcs.all_pix2world([256.3], [256.7], 1)
+    t_base = _make_truth(
+        ra_c, dec_c, np.array([100.0]), hlr=np.array([0.45]), sersic_n=np.array([1.0])
+    )
+    arms = {
+        "1p": t_base.with_added_shear(+0.02, 0.0),
+        "1m": t_base.with_added_shear(-0.02, 0.0),
+        "2p": t_base.with_added_shear(0.0, +0.02),
+        "2m": t_base.with_added_shear(0.0, -0.02),
+    }
+    arm_imgs = inject_arms(arms, cond, bg="synthetic", add_noise=False)
+
+    def _measure_hsm_g(cut_arr: np.ndarray, psf_arr: np.ndarray) -> tuple[float, float]:
+        res = galsim.hsm.EstimateShear(
+            galsim.ImageD(np.ascontiguousarray(cut_arr, dtype=np.float64), scale=scale),
+            galsim.ImageD(np.ascontiguousarray(psf_arr, dtype=np.float64), scale=scale),
+            shear_est="REGAUSS",
+        )
+        return float(res.corrected_e1), float(res.corrected_e2)
+
+    psf_cut = psf_model.basis[0]
+    g_inj = {}
+    g_exact = {}
+    for label, (dg1, dg2) in [("1p", (0.02, 0.0)), ("1m", (-0.02, 0.0)), ("2p", (0.0, 0.02)), ("2m", (0.0, -0.02))]:
+        full = arm_imgs[label].get_ccd(9000001, 0, BAND_R).science.astype(np.float64)
+        cut_inj = full[256 - 48 : 256 + 49, 256 - 48 : 256 + 49]
+        gal_exact = galsim.Exponential(half_light_radius=0.45, flux=100.0 * flux_scale, gsparams=gs_params)
+        gal_exact = gal_exact.lens(g1=dg1, g2=dg2, mu=1.0 / (1.0 - dg1 * dg1 - dg2 * dg2))
+        conv_exact = galsim.Convolve([gal_exact, analytic_psf], gsparams=gs_params)
+        im_exact = conv_exact.drawImage(
+            nx=97,
+            ny=97,
+            wcs=lw,
+            center=galsim.PositionD(256.3 - (256 - 48), 256.7 - (256 - 48)),
+            method="auto",
+            dtype=np.float64,
+        ).array
+        # Direct pixel-level & HSM shear comparison between Lanczos(15) PSFEx and exact analytic PSF.
+        g_inj[label] = _measure_hsm_g(cut_inj, psf_cut)
+        g_exact[label] = _measure_hsm_g(im_exact, psf_cut)
+
+    # Compare multiplicative response ratio (Lanczos15 vs exact analytic PSF): bias must be < 1e-4.
+    r1_inj = (g_inj["1p"][0] - g_inj["1m"][0]) / (2.0 * 0.04)
+    r1_exact = (g_exact["1p"][0] - g_exact["1m"][0]) / (2.0 * 0.04)
+    r2_inj = (g_inj["2p"][1] - g_inj["2m"][1]) / (2.0 * 0.04)
+    r2_exact = (g_exact["2p"][1] - g_exact["2m"][1]) / (2.0 * 0.04)
+    dm1 = abs(r1_inj / r1_exact - 1.0)
+    dm2 = abs(r2_inj / r2_exact - 1.0)
+    assert dm1 < 1e-4, f"Lanczos(15) PSF shear bias |dm1|={dm1:.2e} >= 1e-4"
+    assert dm2 < 1e-4, f"Lanczos(15) PSF shear bias |dm2|={dm2:.2e} >= 1e-4"
+
+
+@pytest.mark.skipif(not HAS_SWARP, reason="SWarp binary not available on PATH")
+def test_swarp_coadd_synthetic_two_exposure(tmp_path: Path) -> None:
+    """Verify SWarp coadd wrapper on a 2-exposure synthetic scene."""
+    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, n_exp=2, noise_var=0.0, saturation_adu=float("inf"))
+    ra, dec = wcs.all_pix2world([128.4], [128.6], 1)
+    truth = _make_truth(ra, dec, np.array([25.0]), hlr=np.array([0.45]), sersic_n=np.array([1.0]))
+    imset = inject(truth, cond, bg="synthetic", add_noise=False)
+
+    res = coadd(imset, cond, backend="swarp", workdir=tmp_path / "work", outdir=tmp_path / "out", nthreads=2)
+    assert isinstance(res, CoaddSet)
+    assert res.science_path.exists()
+    assert res.weight_path.exists()
+    sci = res.read_science()
+    wht = res.read_weight()
+    assert sci.shape == (256, 256)
+    assert wht.shape == (256, 256)
+    assert np.all(np.isfinite(sci))
+    assert float(sci.max()) > 100.0
+    assert float(np.median(wht)) > 0.0
+
+
+@pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi g2-253-246 real data not available")
+def test_real_nibi_tile_conditions_and_psfex_parity(tmp_path: Path) -> None:
+    """Verify load_tile_conditions on real g2-253-246 tile 253.246 and PSFEx parity with ShapePipe."""
+    cond = load_tile_conditions("253.246", compute_sky_stats=False)
+    assert isinstance(cond, SurveyConditions)
+    assert isinstance(cond.psf_true, PsfField)
+    assert cond.tile_id == "253.246"
+    assert cond.tile_naxis1 == 10000 and cond.tile_naxis2 == 10000
+    assert len(cond.exposure_ids) == 8
+    assert len(cond.exposures) == 58  # exact overlapping CCD count for tile 253.246
+
+    # Production TAN+PV WCS preserved verbatim (never downgraded) & overscan trim tracked.
+    hdr0 = fits.Header.fromstring(str(cond.exposures["wcs_header"][0]), sep="\n")
+    assert "PV1_0" in hdr0 and "PV1_1" in hdr0 and "PV2_0" in hdr0
+    assert np.all(cond.exposures["trim_offset_x"] == -32.0)
+    assert np.all(cond.exposures["saturation_adu"] == 32600.0)
+    assert np.all(cond.exposures["naxis1"] == 2048)
+    assert np.all(cond.exposures["naxis2"] == 4612)
+
+    # ExposureTable Parquet round-trip.
+    pq_path = tmp_path / "exposures_253_246.parquet"
+    cond.exposures.write_parquet(pq_path)
+    reloaded = ExposureTable.read_parquet(pq_path)
+    assert len(reloaded) == len(cond.exposures)
+
+    # Real PSFEx model loads with POLZERO1 shifted by -32 and matches ShapePipe interpsfex.
+    eid = int(cond.exposures["exp_id"][0])
+    cid = int(cond.exposures["ccd_id"][0])
+    model = cond.psf_true.get_model(eid, cid)
+    assert np.isclose(model.polzero1, model.raw_polzero1 - 32.0, atol=1e-6)
+    stamp = cond.psf_true.eval_at_pixels([1024.5], [2306.5], exp_id=eid, ccd_id=cid)[0]
+    assert stamp.shape == (51, 51)
+    assert np.isclose(stamp.sum(), 1.0, atol=1e-6)
+
+    # Compare directly against ShapePipe's PSFExInterpolator when available.
+    try:
+        import tarfile
+        from types import SimpleNamespace
+        from shapepipe.modules.psfex_interp_package.psfex_interp import PSFExInterpolator
+
+        tar_path = DEFAULT_IMAGE_SIMS_ROOT / "exp_psf" / f"{eid}.tar"
+        psf_tmp = tmp_path / f"star_split_ratio_80-{eid}-{cid}.psf"
+        with tarfile.open(tar_path) as tf:
+            hdul = fits.HDUList.fromstring(tf.extractfile(psf_tmp.name).read())
+            hdul[1].header["POLZERO1"] -= 32.0
+            hdul.writeto(psf_tmp, overwrite=True)
+        gate = SimpleNamespace(_star_thresh=0, _chi2_thresh=np.inf, _w_log=None)
+        ref_stamp = PSFExInterpolator.interpsfex(gate, str(psf_tmp), np.array([[1023.5, 2305.5]]))[0]
+        ref_stamp = ref_stamp / ref_stamp.sum()
+        np.testing.assert_allclose(stamp, ref_stamp, rtol=1e-6, atol=1e-7)
+    except ImportError:
+        pass
+
+
+@pytest.mark.skipif(
+    not (HAS_NIBI_DATA and HAS_SWARP),
+    reason="Requires real Nibi g2-253-246 data and SWarp",
+)
+def test_real_nibi_gate1_injection_off_real_ccd() -> None:
+    """Rung 2 Gate 1 on real g2-253-246 exposure: 0 injections reproduce trimmed CCD bit-identically."""
+    cond = load_tile_conditions("253.246", compute_sky_stats=False)
+    # Slice to first overlapping CCD for a fast real-FITS bit-identity check.
+    sub_exp = ExposureTable(table=cond.exposures.table.slice(0, 1), metadata=cond.exposures.metadata)
+    sub_cond = UnionsTileConditions(
+        tile_id=cond.tile_id,
+        instrument=cond.instrument,
+        exposures=sub_exp,
+        psf_true=cond.psf_true,
+        psf_model=cond.psf_model,
+        tile_header=cond.tile_header,
+        tile_naxis1=cond.tile_naxis1,
+        tile_naxis2=cond.tile_naxis2,
+        tile_center=cond.tile_center,
+        exposure_ids=(int(sub_exp["exp_id"][0]),),
+    )
+    empty = _make_truth(np.empty(0), np.empty(0), np.empty(0))
+    imset = inject(empty, sub_cond, bg="real")
+    eid = int(sub_exp["exp_id"][0])
+    cid = int(sub_exp["ccd_id"][0])
+    ccd = imset.get_ccd(eid, cid, BAND_R)
+
+    raw_sci = fits.getdata(str(sub_exp["image_path"][0]), cid + 1)[:4612, 32:2080]
+    raw_wht = fits.getdata(str(sub_exp["weight_path"][0]), cid + 1)[:4612, 32:2080]
+    raw_flg = fits.getdata(str(sub_exp["mask_path"][0]), cid + 1)[:4612, 32:2080]
+    np.testing.assert_array_equal(ccd.science, raw_sci)
+    np.testing.assert_array_equal(ccd.weight, raw_wht)
+    np.testing.assert_array_equal(ccd.flag, raw_flg)
+    assert ccd.science.dtype == raw_sci.dtype
+
+    # Far-away sky object (+10 deg) on a real TAN+PV WCS must be OUT_OF_BOUNDS, never WCS_FOLD_ERROR.
+    oob = _make_truth(np.array([160.834]), np.array([43.0]), np.array([10.0]))
+    oob_set = inject(oob, sub_cond, bg="real")
+    assert oob_set.injected.tolist() == [False]
+    assert int(oob_set.injection_flags[0]) == int(InjectionFlag.OUT_OF_BOUNDS)
