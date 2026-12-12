@@ -221,14 +221,15 @@ def test_ensure_positive_definite_repairs_only_invalid_multipoles_and_differenti
 
     loss_jit = jax.jit(loss)
     grad_x = jax.jit(jax.grad(loss))(gls_j)
-    # Symmetric perturbation on active multipoles (avoiding the kink at ell where smallest == floor)
-    v = rng.standard_normal(gls.shape) * 1e-2
+    # Symmetric perturbation on active multipoles; a 1e-5 step stays far from the kink at
+    # smallest == floor and keeps central-FD roundoff below the tolerance.
+    v = rng.standard_normal(gls.shape)
     v = 0.5 * (v + np.swapaxes(v, 0, 1))
     v[:, :, 0] = 0.0
     v_j = jnp.asarray(v)
     _, jvp_val = jax.jvp(loss_jit, (gls_j,), (v_j,))
     vjp_val = jnp.sum(grad_x * v_j)
-    eps = 1e-6
+    eps = 1e-5
     fd_val = (loss_jit(gls_j + eps * v_j) - loss_jit(gls_j - eps * v_j)) / (2.0 * eps)
     np.testing.assert_allclose(float(jvp_val), float(vjp_val), rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(float(vjp_val), float(fd_val), rtol=1e-8, atol=1e-10)
