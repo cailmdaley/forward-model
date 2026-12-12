@@ -1,4 +1,4 @@
-"""Draw docs/assets/header.svg: a narcissus on the bank of a stream, looking at its reflection in noisy pixels.
+"""Draw docs/assets/header.svg: a narcissus over water, looking at its reflection in noisy pixels.
 
 The flower and the galaxies it shears above the waterline are the sky; the reflection
 below is what a survey records of it. Run `python docs/assets/make_header.py` to regenerate.
@@ -99,31 +99,13 @@ def gradient(p0, p1, stops):
     return f"url(#{gid})"
 
 
-def leaf(p0, p1, p2, p3, width):
-    spine = bezier(p0, p1, p2, p3, 80)
-    w = width * np.sin(np.pi * np.linspace(0.12, 1, 80) ** 0.8) ** 0.7
-    shapes.append((ribbon(spine, w), gradient(spine[0], spine[-1], [(0, "#3f6b49"), (1, "#6f9d63")]), LEAF))
-    strokes.append((spine[4:-6], "#9cc58a", 1.1, 0.55, len(shapes) - 1))
-
-
-# the bank of the stream, where the flower is rooted
-bx = np.linspace(905, W, 80)
-rise = np.clip((bx - 905) / 230, 0, 1)
-bank_top = WATER - 30 * rise**2 * (3 - 2 * rise) - 2.5 * np.sin(bx / 23) * rise
-bank = np.concatenate([np.stack([bx, bank_top], 1), [[W, WATER + 1], [905, WATER + 1]]])
-shapes.append((bank, gradient((0, WATER - 34), (0, WATER), [(0, "#1d3a2c"), (1, "#0f201c")]), "#1a3328"))
-for gx0 in rng.uniform(940, W - 10, 46):
-    base = np.array([gx0, np.interp(gx0, bx, bank_top) + 2])
-    tip = base + [rng.normal(0, 4), -rng.uniform(5, 15)]
-    strokes.append((np.array([base, 0.5 * (base + tip) + [rng.normal(0, 1.5), 0], tip]), "#3f6b49", 1.0, rng.uniform(0.4, 0.9), len(shapes) - 1))
-
-leaf((1030, WATER - 2), (1046, 120), (1090, 70), (1122, 40), 16)
-leaf((1000, WATER - 2), (992, 168), (980, 140), (952, 118), 13)
+shapes += [
+    (ribbon(bezier((1030, WATER + 6), (1046, 120), (1090, 70), (1118, 44), 40), np.linspace(15, 0.5, 40)), LEAF, LEAF),
+    (ribbon(bezier((1000, WATER + 6), (982, 150), (958, 118), (930, 100), 40), np.linspace(13, 0.5, 40)), LEAF, LEAF),
+]
 neck = head - 14 * u
-stem_spine = bezier((1012, WATER - 2), (1030, 10), (880, -8), neck, 80)
+stem_spine = bezier((1012, WATER + 6), (1030, 10), (880, -8), neck, 80)
 shapes.append((ribbon(stem_spine, np.linspace(8, 5, 80)), gradient((1004, 0), (1020, 0), [(0, "#5d8c57"), (1, "#86b277")]), STEM))
-sheath, _ = tepal(stem_spine[66], frame(205, 1.0), 0.0, 38, 11, curl=0.0, sway=0.5)
-shapes.append((sheath, "#b9a57a", "#b9a57a"))
 
 # six tepals: the outer three first, the inner three over them
 for whorl, (length, width, tint) in enumerate([(74, 48, "#e9dfc4"), (67, 44, IVORY)]):
@@ -174,7 +156,7 @@ for k in range(120):
         if not 14 < y < WATER - 16:
             continue
     r = np.hypot(x - head[0], y - head[1])
-    if r < 96 or (60 < x < 720 and 105 < y < WATER) or (880 < x < 1130 and y > 20) or y > np.interp(x, bx, bank_top) - 8:
+    if r < 96 or (60 < x < 720 and 105 < y < WATER) or (880 < x < 1130 and y > 20):
         continue
     e = rng.normal(0, 0.16) + 1j * rng.normal(0, 0.16)
     e -= min(0.62, 62 / r) * np.exp(2j * np.arctan2(y - head[1], x - head[0]))
