@@ -56,9 +56,10 @@ def _toy_shell_cls(n_shells: int, lmax: int) -> np.ndarray:
 
 @pytest.mark.parametrize("nside", [32, 256])
 def test_load_pixel_weights_matches_astropy(nside: int):
+    path = sht._find_pixel_weights_file(nside)
+    if path is None:
+        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
     w_pure = sht.load_pixel_weights(nside)
-    dp = os.environ["HEALPY_DATAPATH"]
-    path = os.path.join(dp, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")
     with fits.open(path) as hdul:
         pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
     w_ref = sht.expand_pixel_weights(nside, pw_comp)
@@ -76,6 +77,9 @@ def test_kappa_to_shear_pixel_weighted_default_accuracy_and_glass_parity():
         sht.alm2map(lensing.kappa_alm_to_shear_alm(jnp.asarray(alm), lmax=lmax), nside, lmax=lmax, spin=2)
     )
     rms_true = float(np.sqrt(np.mean(gamma_true**2)))
+    (gamma_glass,) = glass.from_convergence(kappa, lmax=lmax, shear=True, discretized=False)
+    if not sht.has_pixel_weights(nside):
+        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
 
     # Default: pixel weights + niter=1 -> >10x more accurate than niter=0 with 3 SHTs
     gamma_default = np.asarray(jax.jit(lambda k: lensing.kappa_to_shear(k, lmax=lmax))(jnp.asarray(kappa)))
@@ -88,7 +92,6 @@ def test_kappa_to_shear_pixel_weighted_default_accuracy_and_glass_parity():
     err_pix0 = float(np.sqrt(np.mean((gamma_pix0 - gamma_true) ** 2))) / rms_true
     assert err_default < 2e-5, f"Expected <2e-5 RMS error at nside=64 with pixel+niter=1, got {err_default}"
     assert err_default < err_pix0 / 10.0, f"Expected pixel+niter=1 ({err_default}) << pixel+niter=0 ({err_pix0})"
-    (gamma_glass,) = glass.from_convergence(kappa, lmax=lmax, shear=True, discretized=False)
     np.testing.assert_allclose(gamma_pix0[0], gamma_glass.real, rtol=1e-12, atol=1e-13)
     np.testing.assert_allclose(gamma_pix0[1], gamma_glass.imag, rtol=1e-12, atol=1e-13)
 

@@ -233,3 +233,33 @@ def test_ensure_positive_definite_repairs_only_invalid_multipoles_and_differenti
     fd_val = (loss_jit(gls_j + eps * v_j) - loss_jit(gls_j - eps * v_j)) / (2.0 * eps)
     np.testing.assert_allclose(float(jvp_val), float(vjp_val), rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(float(vjp_val), float(fd_val), rtol=1e-8, atol=1e-10)
+
+
+def test_solve_gaussian_spectra_parallel_matches_serial_and_autodiff():
+    """Multi-threaded eager solve matches serial bit-for-bit, skips zero pairs, and preserves autodiff."""
+    lmax = 32
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    base = 1e-3 / (ell + 5.0) ** 1.6
+    base[0] = 0.0
+    n_shells = 4
+    cls = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        cls[i, i] = (1.0 + 0.15 * i) * base
+        if i > 0:
+            cls[i, i - 1] = cls[i - 1, i] = 0.35 * np.sqrt(cls[i, i] * cls[i - 1, i - 1])
+    # Leave |i - j| == 2 identically zero inside ncorr=2 to exercise zero-pair skipping
+    shifts = jnp.asarray([1.0, 1.1, 0.95, 1.05], dtype=jnp.float64)
+
+    gls_1 = lognormal.solve_gaussian_spectra(jnp.asarray(cls), shifts=shifts, ncorr=2, nthreads=1)
+    gls_4 = lognormal.solve_gaussian_spectra(jnp.asarray(cls), shifts=shifts, ncorr=2, nthreads=4)
+    np.testing.assert_allclose(np.asarray(gls_4), np.asarray(gls_1), rtol=1e-14, atol=1e-16)
+    np.testing.assert_array_equal(np.asarray(gls_4[2, 0]), np.zeros(lmax + 1))
+
+    # Traced / differentiable path with nthreads > 1 must still differentiate cleanly
+    def loss_fn(c):
+        g = lognormal.solve_gaussian_spectra(c, shifts=shifts, ncorr=1, nthreads=4)
+        return jnp.sum(g * g)
+
+    grad_4 = jax.jit(jax.grad(loss_fn))(jnp.asarray(cls))
+    grad_1 = jax.jit(jax.grad(lambda c: jnp.sum(lognormal.solve_gaussian_spectra(c, shifts=shifts, ncorr=1, nthreads=1) ** 2)))(jnp.asarray(cls))
+    np.testing.assert_allclose(np.asarray(grad_4), np.asarray(grad_1), rtol=1e-12, atol=1e-15)
