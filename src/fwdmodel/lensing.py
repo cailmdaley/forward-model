@@ -156,6 +156,10 @@ def born_convergence(
     t_arr, f_arr = _born_recurrence_coeffs(
         z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
     )
+    map_dtype = delta_shells.dtype
+    t_arr = t_arr.astype(map_dtype)
+    f_arr = f_arr.astype(map_dtype)
+    one = jnp.asarray(1.0, dtype=map_dtype)
     n_shells = delta_shells.shape[0]
     zeros = jnp.zeros_like(delta_shells[0])
     kappa2 = zeros
@@ -164,7 +168,7 @@ def born_convergence(
     kappas = []
     for i in range(n_shells):
         delta2, delta3 = delta3, delta_shells[i]
-        kappa_next = (1.0 - t_arr[i]) * kappa2 + t_arr[i] * kappa3 + f_arr[i] * delta2
+        kappa_next = (one - t_arr[i]) * kappa2 + t_arr[i] * kappa3 + f_arr[i] * delta2
         kappa2, kappa3 = kappa3, kappa_next
         kappas.append(kappa3)
     return jnp.stack(kappas, axis=0)
@@ -261,18 +265,38 @@ def born_cmb_convergence(
     delta_shells = jnp.asarray(delta_shells)
     weights = born_cmb_weights(
         z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0, omega_k0=omega_k0
-    )
+    ).astype(delta_shells.dtype)
     kappa = jnp.tensordot(weights, delta_shells, axes=(0, 0))
     if cl_tail is not None:
-        nside = sht.npix2nside(kappa.shape[-1])
-        tail = cmb.gaussian_map(
-            cl_tail,
-            nside,
-            latents=tail_latents,
-            key=tail_key,
-            lmax=lmax,
-            nthreads=nthreads,
-        )
+        if kappa.ndim == 1:
+            nside = sht.npix2nside(kappa.shape[-1])
+            tail = cmb.gaussian_map(
+                cl_tail,
+                nside,
+                latents=tail_latents,
+                key=tail_key,
+                lmax=lmax,
+                dtype=kappa.dtype,
+                nthreads=nthreads,
+            )
+        elif kappa.ndim == 2:
+            tail_alm = cmb.gaussian_alm(
+                cl_tail,
+                latents=tail_latents,
+                key=tail_key,
+                lmax=lmax,
+                dtype=kappa.dtype,
+            )
+            tail = sht.alm2map_gl(
+                tail_alm,
+                lmax=sht.alm_size_to_lmax(tail_alm.shape[-1]),
+                spin=0,
+                ntheta=kappa.shape[0],
+                nphi=kappa.shape[1],
+                nthreads=nthreads,
+            )
+        else:
+            raise ValueError(f"Expected 1D HEALPix or 2D GL kappa map, got shape {kappa.shape}")
         kappa = kappa + tail
     return kappa
 
@@ -340,7 +364,7 @@ def born_lensing(
         else:
             w_src = born_source_weights(
                 nz_weights, z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0=omega_k0
-            )
+            ).astype(jnp.asarray(delta_shells).dtype)
             kappa_sources = jnp.tensordot(w_src, jnp.asarray(delta_shells), axes=(-1, 0))
     kappa_cmb = None
     if chi_cmb is not None:
@@ -406,25 +430,108 @@ def kappa_alm_to_shear_alm(
     return jnp.stack([e_alm, b_alm], axis=0)
 
 
+def _resolve_hpx_analysis(
+    nside: int,
+    niter: int | None,
+    weights: jax.Array | str | None,
+) -> tuple[jax.Array | np.ndarray | None, int]:
+    """Resolve HEALPix `map2alm` quadrature weights and iteration count.
+
+    Default (`weights="pixel"`) uses HEALPix full pixel weights with `niter=1`
+    (3 SHTs, <1e-7 RMS error vs exact truth) when pixel weights are available on
+    disk, and falls back to uniform weights with `niter=3` otherwise.
+    """
+    if isinstance(weights, str):
+        key = weights.lower()
+        if key == "pixel":
+            if sht.has_pixel_weights(nside):
+                w = sht.load_pixel_weights(nside)
+                return w, (1 if niter is None else int(niter))
+            return None, (3 if niter is None else int(niter))
+        if key == "uniform":
+            return None, (3 if niter is None else int(niter))
+        raise ValueError(f"Unsupported weights={weights!r}; expected 'pixel', 'uniform', None, or array")
+    return weights, (3 if niter is None else int(niter))
+
+
+def kappa_to_alm(
+    kappa: jax.Array,
+    *,
+    lmax: int | None = None,
+    niter: int | None = None,
+    weights: jax.Array | str | None = "pixel",
+    nthreads: int = 1,
+) -> jax.Array:
+    """Analyze a convergence map (2D GL `(ntheta, nphi)` or 1D HEALPix `(npix,)`) to `kappa_alm`."""
+    kappa = jnp.asarray(kappa)
+    if kappa.ndim == 2:
+        if lmax is None:
+            lmax = kappa.shape[0] - 1
+        return sht.map2alm_gl(kappa, lmax, spin=0, nthreads=nthreads)
+    if kappa.ndim == 1:
+        nside = sht.npix2nside(kappa.shape[0])
+        if lmax is None:
+            lmax = 3 * nside - 1
+        w, eff_niter = _resolve_hpx_analysis(nside, niter, weights)
+        return sht.map2alm(kappa, lmax, spin=0, niter=eff_niter, weights=w, nthreads=nthreads)
+    raise ValueError(f"Expected 1D HEALPix or 2D GL kappa map, got shape {kappa.shape}")
+
+
+def kappa_to_shear_alm(
+    kappa: jax.Array,
+    *,
+    lmax: int | None = None,
+    niter: int | None = None,
+    weights: jax.Array | str | None = "pixel",
+    pixwin_ratio: jax.Array | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Transform a convergence map (2D GL or 1D HEALPix) directly to spin-2 `[E_lm, B_lm]` `(2, nalm)`."""
+    kappa_alm = kappa_to_alm(kappa, lmax=lmax, niter=niter, weights=weights, nthreads=nthreads)
+    lmax_eff = sht.alm_size_to_lmax(kappa_alm.shape[-1])
+    return kappa_alm_to_shear_alm(kappa_alm, lmax=lmax_eff, pixwin_ratio=pixwin_ratio)
+
+
 def kappa_to_shear(
     kappa: jax.Array,
     *,
     lmax: int | None = None,
-    niter: int = 3,
-    weights: jax.Array | None = None,
+    nside: int | None = None,
+    niter: int | None = None,
+    weights: jax.Array | str | None = "pixel",
     pixwin_ratio: jax.Array | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
-    """Transform a HEALPix convergence map `(npix,)` to spin-2 shear `(2, npix)` (`[gamma1, gamma2]`).
+    """Transform a convergence map to spin-2 shear (`[gamma1, gamma2]` in HEALPix convention).
 
-    Follows the HEALPix spin-2 sign convention matching `glass.from_convergence(..., shear=True)`
-    where `gamma = gamma1 + 1j * gamma2`.
+    Accepts either a 1D HEALPix map `(npix,)` or a 2D Gauss-Legendre map `(ntheta, nphi)`.
+    - For HEALPix input, defaults to pixel-weighted analysis (`weights="pixel"`, `niter=1`,
+      3 SHTs, <1e-7 accuracy; pass `niter=0` for 1-pass GLASS-equivalent analysis or
+      `weights="uniform"` for uniform-weight Richardson iteration).
+    - For GL input, performs exact 1-pass `sht.map2alm_gl`, then synthesizes onto HEALPix
+      if `nside` is given, or onto the input GL grid if `nside is None`.
     """
-    nside = sht.npix2nside(kappa.shape[-1])
-    if lmax is None:
-        lmax = 3 * nside - 1
-    kappa_alm = sht.map2alm(
-        kappa, lmax, spin=0, niter=niter, weights=weights, nthreads=nthreads
+    kappa = jnp.asarray(kappa)
+    shear_alm = kappa_to_shear_alm(
+        kappa,
+        lmax=lmax,
+        niter=niter,
+        weights=weights,
+        pixwin_ratio=pixwin_ratio,
+        nthreads=nthreads,
     )
-    shear_alm = kappa_alm_to_shear_alm(kappa_alm, lmax=lmax, pixwin_ratio=pixwin_ratio)
-    return sht.alm2map(shear_alm, nside, lmax=lmax, spin=2, nthreads=nthreads)
+    lmax_eff = sht.alm_size_to_lmax(shear_alm.shape[-1])
+    if nside is not None:
+        return sht.alm2map(shear_alm, nside, lmax=lmax_eff, spin=2, nthreads=nthreads)
+    if kappa.ndim == 1:
+        return sht.alm2map(
+            shear_alm, sht.npix2nside(kappa.shape[0]), lmax=lmax_eff, spin=2, nthreads=nthreads
+        )
+    return sht.alm2map_gl(
+        shear_alm,
+        lmax=lmax_eff,
+        spin=2,
+        ntheta=kappa.shape[0],
+        nphi=kappa.shape[1],
+        nthreads=nthreads,
+    )
