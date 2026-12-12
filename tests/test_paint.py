@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fwdmodel import catalog, lensing, sht
+from narcissus import catalog, lensing, sht
 
 jax.config.update("jax_enable_x64", True)
 

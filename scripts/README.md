@@ -1,0 +1,26 @@
+# Scripts
+
+Each script produces numbers in `results/` and figures in `docs/figures/` for one docs page.
+Run them from the repository root through `slurm/run.sh`; each docs page gives the exact `sbatch` command and resources.
+The `.sh` files are sweeps that call the matching `.py` once per case, in a fresh process, so peak-memory readings stay clean.
+
+| Script | What it checks | Feeds |
+|---|---|---|
+| `validate_theory.py` | Shell spectra, $P(k)$ and parameter derivatives against CAMB | [`theory`](../docs/tools/theory.md) |
+| `validate_theory_cloelib.py` | The `cloelib@cmbx` $P(k, z)$ source against CAMB | [`theory`](../docs/tools/theory.md) |
+| `validate_glass.py` | Lognormal shells, Born lensing and shear against GLASS, map for map and in ensembles; end-to-end gradients | [GLASS](../docs/validation/glass.md) |
+| `validate_speed.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing, `float32` | [speed](../docs/validation/speed.md) |
+| `bench_speed.py`, `bench_speed.sh` | Wall time and memory per realisation against GLASS | [speed](../docs/validation/speed.md), [GLASS](../docs/validation/glass.md) |
+| `plot_speed.py` | Figures for the speed page | [speed](../docs/validation/speed.md) |
+| `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/validation/scaling.md) |
+| `plot_scaling.py` | Figures and `results/scaling_summary.json` for the scaling page | [scaling](../docs/validation/scaling.md) |
+| `validate_neutrinos.py` | What CAMB "counts" shells contain, and the lensing bias from weighting them by total $\Omega_m$ | [neutrinos](../docs/validation/neutrinos.md) |
+| `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
+| `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
+| `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
+| `bench_catalog.py`, `bench_catalog.sh` | Painting wall time and memory up to $1.4 \times 10^8$ galaxies | [`catalog`](../docs/tools/catalog.md) |
+| `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
+| `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`pixel`](../docs/tools/pixel.md) |
+| `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`pixel`](../docs/tools/pixel.md) |
+| `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`pixel`](../docs/tools/pixel.md) |
+| `plot_render.py` | Figures for the rendering section | [`pixel`](../docs/tools/pixel.md) |

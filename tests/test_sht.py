@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fwdmodel import sht
+from narcissus import sht
 
 jax.config.update("jax_enable_x64", True)
 

@@ -3,9 +3,9 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fwdmodel"
+name = "narcissus"
 version = "0.1.0"
-description = "Differentiable JAX spherical lightcone and survey forward-modeling toolbox"
+description = "A differentiable forward model of the sky as a survey sees it"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"

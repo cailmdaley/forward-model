@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fwdmodel import born_lensing, cmb, lensing, lognormal, observe_cmb, sht
+from narcissus import born_lensing, cmb, lensing, lognormal, observe_cmb, sht
 
 jax.config.update("jax_enable_x64", True)
 

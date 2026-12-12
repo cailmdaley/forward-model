@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fwdmodel import condition, lognormal, sht
+from narcissus import condition, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 

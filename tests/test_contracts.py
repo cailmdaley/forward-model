@@ -1,4 +1,4 @@
-"""Round-trip, invariant, and differentiability tests for `fwdmodel.contracts`."""
+"""Round-trip, invariant, and differentiability tests for `narcissus.contracts`."""
 
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from fwdmodel import cmb, sht
+from narcissus import cmb, sht
 
 jax.config.update("jax_enable_x64", True)
-from fwdmodel.contracts import (
+from narcissus.contracts import (
     CONVENTIONS_META_KEY,
     BackgroundMode,
     BaselineMatchFlag,
@@ -632,7 +632,7 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         nside=nside,
         lmax=3 * nside - 1,
     )
-    # CmbLensingConditions plugs straight into fwdmodel.cmb.observe_cmb.
+    # CmbLensingConditions plugs straight into narcissus.cmb.observe_cmb.
     obs_map = cmb.observe_cmb(
         jnp.zeros(npix, dtype=jnp.float64),
         key=jax.random.PRNGKey(0),

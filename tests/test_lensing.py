@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fwdmodel import lensing, sht
+from narcissus import lensing, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -54,7 +54,7 @@ def test_born_convergence_and_matrix_match_glass():
         kappas_glass.append(mpc.kappa.copy())
     kappas_glass = np.stack(kappas_glass, axis=0)
 
-    # fwdmodel born_convergence
+    # narcissus born_convergence
     kappas_ours = np.asarray(
         jax.jit(lensing.born_convergence)(
             jnp.asarray(delta),
@@ -285,7 +285,7 @@ def test_camb_matter_shell_cls_total_matter_removes_cdm_and_neutrino_bias():
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     """Verify checkpointed streaming Born matches stacked born_lensing in value and gradients."""
-    from fwdmodel import lognormal
+    from narcissus import lognormal
 
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)

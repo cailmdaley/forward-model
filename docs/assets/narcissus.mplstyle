@@ -1,0 +1,46 @@
+# The narcissus figure style: ink text on white, thin marks, recessive axes.
+# Use with: plt.style.use("docs/assets/narcissus.mplstyle")
+# Series colours are assigned in this order: teal, orange, indigo, saffron, plum, green.
+axes.prop_cycle: cycler("color", ["008c99", "d2691e", "3f4a9a", "b0850a", "9a3466", "2f9450"])
+image.cmap: cividis
+
+figure.figsize: 6.4, 4.0
+figure.dpi: 110
+savefig.dpi: 200
+savefig.bbox: tight
+figure.facecolor: white
+axes.facecolor: white
+
+font.family: serif
+font.serif: Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, DejaVu Serif
+mathtext.fontset: dejavuserif
+font.size: 10
+axes.titlesize: 11
+axes.titleweight: normal
+axes.titlelocation: left
+axes.labelsize: 10
+legend.fontsize: 9
+xtick.labelsize: 9
+ytick.labelsize: 9
+
+text.color: 0c121b
+axes.labelcolor: 0c121b
+axes.edgecolor: 5b6470
+xtick.color: 5b6470
+ytick.color: 5b6470
+xtick.labelcolor: 0c121b
+ytick.labelcolor: 0c121b
+
+axes.spines.top: False
+axes.spines.right: False
+axes.linewidth: 0.8
+axes.grid: True
+grid.color: e4e1d8
+grid.linewidth: 0.6
+axes.axisbelow: True
+
+lines.linewidth: 1.6
+lines.markersize: 5
+errorbar.capsize: 0
+patch.linewidth: 0
+legend.frameon: False

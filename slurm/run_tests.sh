@@ -1,28 +1,28 @@
 #!/bin/bash
-#SBATCH --account=def-waerbeke_cpu
-#SBATCH --job-name=fwdmodel-tests
+#SBATCH --job-name=narcissus-tests
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=00:30:00
-#SBATCH --output=/project/def-waerbeke/cdaley/forward-model/logs/tests_%j.out
-#SBATCH --error=/project/def-waerbeke/cdaley/forward-model/logs/tests_%j.err
+#SBATCH --output=logs/tests_%j.out
+
+# Submit from the repository root: sbatch --account=<account> slurm/run_tests.sh [pytest args]
+# VENV names the virtual environment (default: .venv in the repository root).
 
 set -euo pipefail
-cd /project/def-waerbeke/cdaley/forward-model
-mkdir -p logs
+cd "$SLURM_SUBMIT_DIR"
 
 module load python/3.12.4 arrow
-source .venv/bin/activate
+source "${VENV:-.venv}/bin/activate"
 
 export PYTHONPATH="$PWD/src:${PYTHONPATH:-}"
-export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
-export XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=${SLURM_CPUS_PER_TASK:-8}"
-export HEALPY_DATAPATH=/project/def-waerbeke/cdaley/forward-model/.healpy_data
-export MPLCONFIGDIR=${SLURM_TMPDIR:-/tmp}/matplotlib
+export XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=$SLURM_CPUS_PER_TASK"
+export HEALPY_DATAPATH="${HEALPY_DATAPATH:-$PWD/.healpy_data}"
+export MPLCONFIGDIR=$SLURM_TMPDIR/matplotlib
 mkdir -p "$MPLCONFIGDIR"
 
 pytest -v "${@:-tests/}"
