@@ -1,0 +1,64 @@
+# `sht`: spherical harmonic transforms
+
+## What it does
+
+`sht` moves fields between harmonic coefficients $a_{\ell m}$ and the sphere, for spin 0 (density, convergence) and spin 2 (shear), on three kinds of points: full or partial HEALPix maps, Gauss-Legendre grids, and arbitrary positions such as real galaxies.
+Every transform is a JAX function backed by `ducc0`, with its exact adjoint registered as the derivative, so it works under `jax.jit`, `jax.grad` and `jax.vmap` in `float64` or `float32`.
+The other tools build on it; you call it directly to make maps, measure spectra, or write your own transform-based statistic.
+
+Conventions throughout: HEALPix `m`-major triangular $a_{\ell m}$ packing, RING ordering, spin-2 arrays as `[E, B]` in harmonic space and `[gamma1, gamma2]` (HEALPix sign convention) on the sphere, `(ra, dec)` in degrees.
+
+## Use it
+
+```python
+from narcissus import sht
+
+m = sht.alm2map(alm, nside, lmax, spin=0, nthreads=8)            # (npix,); spin=2: (2, nalm) -> (2, npix)
+alm = sht.map2alm(m, lmax, spin=0, niter=3, weights=None)         # HEALPix analysis, Richardson-iterated
+w = sht.load_pixel_weights(nside)                                 # HEALPix pixel weights, (npix,)
+
+g = sht.alm2map_gl(alm, lmax, spin=0, oversample=1.0)             # Gauss-Legendre grid, shape sht.gl_shape(lmax)
+alm = sht.map2alm_gl(g, lmax, spin=0)                             # exact in one pass
+
+vals = sht.synthesis_points(alm, ra, dec, lmax, spin=2)           # (2, N) at galaxy positions, no pixel window
+alm_t = sht.adjoint_synthesis_points(vals, ra, dec, lmax, spin=2) # its exact transpose
+
+ring = sht.healpix_ring_subset(nside, theta_max=np.radians(60))   # only the rings a footprint needs
+cap = sht.alm2map_rings(alm, ring["theta"], ring["nphi"], ring["phi0"], ring["ringstart"], lmax)
+cl = sht.alm2cl(alm1, alm2)
+```
+
+Every map-side function has its adjoint (`adjoint_alm2map`, `adjoint_map2alm`, `adjoint_alm2map_gl`, `adjoint_map2alm_gl`, `adjoint_alm2map_rings`).
+`nalm(lmax)` gives the number of coefficients; `almxfl` filters by $\ell$.
+
+**HEALPix analysis is approximate, Gauss-Legendre analysis is exact.**
+HEALPix pixel centres are not a quadrature grid, so `map2alm` runs `niter` steps of Richardson iteration, each costing one synthesis and one adjoint synthesis, with uniform weights by default or pixel weights if you pass `weights=`.
+Its derivative is the exact transpose of the operator actually evaluated, at the same cost.
+On a Gauss-Legendre grid (`ntheta ≥ lmax + 1`), `map2alm_gl` is exact in one pass, which is why the lightcone can run internally on that grid; see [speed](../validation/speed.md).
+
+`load_pixel_weights` looks in its `datapath` argument, `HEALPY_DATAPATH`, `<repo>/.healpy_data`, `~/.healpy` and the astropy download cache; `has_pixel_weights(nside)` says whether a file was found.
+
+## Checked against
+
+| What | Reference | Agreement | Source |
+|---|---|---|---|
+| Spin-0 synthesis inside the lightcone, `nside` 256 and 1024 | `healpy` (through GLASS) | 3.6e-14 and 1.5e-13 relative RMS | [GLASS](../validation/glass.md) |
+| `synthesis_points` at all `nside = 128` pixel centres, spin 0 and 2, `lmax = 256` | `hp.alm2map`, `hp.alm2map_spin` | 9.3e-12 relative RMS (`epsilon = 1e-10`), 3.6e-14 (`1e-12`), 2.8e-7 (`float32`, `1e-5`) | `results/catalog_validation.json` |
+| Adjoint of `synthesis_points`, 50,000 points, `lmax = 128` | dot-product identity | 1.4e-16 (spin 0), 1.9e-16 (spin 2) | `results/catalog_validation.json` |
+| Shear analysis accuracy by method, `nside` 64 to 1024 | exact bandlimited shear | GL 2.1e-13; HEALPix pixel weights `niter = 1`, 9.3e-7 at `nside = 1024` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
+| `alm2map_rings` on a cap and a Galactic cut | full-sky synthesis | below 2e-12 | `results/speed_validation.json` |
+| `alm2map`, `map2alm` for every spin and `niter`; adjoints; gradients through a nonlinearity | `healpy`; dot-product identities; finite differences | to test tolerance | `tests/test_sht.py` |
+
+The `synthesis_points` and lightcone measurements used `ducc0 0.41.0`; the speed-page accuracy run used `0.42.0`.
+
+![Shear quadrature error against nside for each analysis method](../figures/speed_validation_accuracy.png)
+
+*Left panel: relative error of shear recovered from a bandlimited convergence map. Each extra HEALPix iteration buys about an order of magnitude; the exact GL analysis sits at machine precision. (The right panel belongs to the [speed page](../validation/speed.md).)*
+
+## Limits
+
+- **HEALPix analysis never becomes exact.** With pixel weights, `niter = 1` leaves $10^{-6}$ relative error at `nside = 1024`, worst near the poles; use the GL grid or more iterations when that matters.
+- **Pixel-weight files stop at `nside = 4096`.** Above that, pass uniform weights with iteration.
+- **Positions are not differentiable.** `synthesis_points` differentiates with respect to $a_{\ell m}$ only; `(ra, dec)` are fixed inputs.
+- **Off-grid accuracy is set by `epsilon`**, `1e-10` by default in `float64` and `1e-5` in `float32` (`ducc0` will not go below about `1e-6` in single precision).
+- **Triangular coefficients only** (`mmax = lmax`), and CPU only: `ducc0` has no GPU path.
