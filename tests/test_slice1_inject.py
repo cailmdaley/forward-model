@@ -41,18 +41,17 @@ from narcissus.pixel import (
 )
 from narcissus.surveys.unions_conditions import (
     BAND_R,
-    DEFAULT_IMAGE_SIMS_ROOT,
     OVERSCAN_X,
     PsfExField,
     PsfExModel,
     UnionsTileConditions,
     load_tile_conditions,
     parse_amp_gains,
-    resolve_tile_id,
 )
 
-NIBI_G2_TILE = DEFAULT_IMAGE_SIMS_ROOT / "fields" / "g2-253-246" / "tiles" / "CFIS.253.246.r.fits"
-HAS_NIBI_DATA = NIBI_G2_TILE.exists()
+# Root of the staged UNIONS image-simulation data (fields/g2-253-246/, exp_psf/); real-tile tests skip without it.
+IMAGE_SIMS_ROOT = Path(os.environ.get("UNIONS_IMAGE_SIMS_ROOT", "/nonexistent"))
+HAS_NIBI_DATA = (IMAGE_SIMS_ROOT / "fields" / "g2-253-246" / "tiles" / "CFIS.253.246.r.fits").exists()
 HAS_SWARP = (shutil.which("swarp") is not None) or (shutil.which("SWarp") is not None)
 
 
@@ -300,12 +299,6 @@ def test_protocols_and_empirical_gain_fallback(tmp_path: Path) -> None:
     assert np.isclose(g, 1.6, rtol=1e-6)
     assert amp_g == [g]
     assert split_x == 1024
-
-    # Tile ID resolution reads coordination file.
-    coord = tmp_path / "tile_id.txt"
-    coord.write_text("253.246\n", encoding="utf-8")
-    assert resolve_tile_id(None, coord_file=coord) == "253.246"
-    assert resolve_tile_id("254.245", coord_file=coord) == "254.245"
 
 
 def test_rung2_gate1_injection_off_and_dark_mode_bit_identical() -> None:
@@ -606,7 +599,7 @@ def test_swarp_coadd_synthetic_two_exposure(tmp_path: Path) -> None:
 @pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi g2-253-246 real data not available")
 def test_real_nibi_tile_conditions_and_psfex_parity(tmp_path: Path) -> None:
     """Verify load_tile_conditions on real g2-253-246 tile 253.246 and PSFEx parity with ShapePipe."""
-    cond = load_tile_conditions("253.246", compute_sky_stats=False)
+    cond = load_tile_conditions("253.246", root=IMAGE_SIMS_ROOT, compute_sky_stats=False)
     assert isinstance(cond, SurveyConditions)
     assert isinstance(cond.psf_true, PsfField)
     assert cond.tile_id == "253.246"
@@ -643,7 +636,7 @@ def test_real_nibi_tile_conditions_and_psfex_parity(tmp_path: Path) -> None:
         from types import SimpleNamespace
         from shapepipe.modules.psfex_interp_package.psfex_interp import PSFExInterpolator
 
-        tar_path = DEFAULT_IMAGE_SIMS_ROOT / "exp_psf" / f"{eid}.tar"
+        tar_path = IMAGE_SIMS_ROOT / "exp_psf" / f"{eid}.tar"
         psf_tmp = tmp_path / f"star_split_ratio_80-{eid}-{cid}.psf"
         with tarfile.open(tar_path) as tf:
             hdul = fits.HDUList.fromstring(tf.extractfile(psf_tmp.name).read())
@@ -663,7 +656,7 @@ def test_real_nibi_tile_conditions_and_psfex_parity(tmp_path: Path) -> None:
 )
 def test_real_nibi_gate1_injection_off_real_ccd() -> None:
     """Rung 2 Gate 1 on real g2-253-246 exposure: 0 injections reproduce trimmed CCD bit-identically."""
-    cond = load_tile_conditions("253.246", compute_sky_stats=False)
+    cond = load_tile_conditions("253.246", root=IMAGE_SIMS_ROOT, compute_sky_stats=False)
     # Slice to first overlapping CCD for a fast real-FITS bit-identity check.
     sub_exp = ExposureTable(table=cond.exposures.table.slice(0, 1), metadata=cond.exposures.metadata)
     sub_cond = UnionsTileConditions(

@@ -18,8 +18,9 @@ The PSFEx models are the ones the UNIONS shape pipeline (ShapePipe) fitted per e
 from narcissus.surveys import load_tile_conditions
 from narcissus.surveys.unions_tiles import select_clean_interior_tile, load_tile_geometry
 
-cov = select_clean_interior_tile(preferred_tile="253.246")   # TileCoverage
-cond = load_tile_conditions(cov.tile_id)                     # UnionsTileConditions (a SurveyConditions)
+root = "<image-sims root>"                                         # holds fields/g2-253-246/ and exp_psf/
+cov = select_clean_interior_tile(root, preferred_tile="253.246")   # TileCoverage
+cond = load_tile_conditions(cov.tile_id, root=root)                # UnionsTileConditions (a SurveyConditions)
 
 cond.exposures                       # ExposureTable, one row per (exp_id, ccd_id, band)
 hits = cond.query_exposures(ra, dec) # the CCDs covering these positions
@@ -49,7 +50,7 @@ No figure yet.
 ## Limits
 
 - UNIONS $r$ band only (`cfis_megacam_r`); other bands and other surveys need their own loader.
-- Default data paths (`DEFAULT_IMAGE_SIMS_ROOT`, `DEFAULT_MASK_ROOT`, the tile-id file) point at the Alliance clusters where the UNIONS image-simulation campaign `g2-253-246` is staged; pass `root=` elsewhere.
+- Expects the directory layout of the UNIONS image-simulation campaign `g2-253-246` under `root` (`fields/<campaign>/tiles/`, `exp_psf/`); the real-data tests read that root from `$UNIONS_IMAGE_SIMS_ROOT`.
 - `psf_true` and `psf_model` are the same PSFEx field: injection draws with the PSF the survey measured, so it tests measurement given the PSF model, not PSF-model error.
 - No sky-level conditions (`SkyConditions`, such as depth or extinction maps) or CMB-lensing conditions are attached; `query_sky` raises.
 - Not differentiable: these are file readers.

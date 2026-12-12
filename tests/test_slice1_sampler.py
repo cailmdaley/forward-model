@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import math
 from pathlib import Path
 
@@ -27,7 +28,6 @@ from narcissus.sampling import (
     with_zero_flux,
 )
 from narcissus.surveys.unions_tiles import (
-    DEFAULT_IMAGE_SIMS_ROOT,
     Q_MAX,
     Q_MIN,
     SERSIC_N_MAX,
@@ -43,8 +43,10 @@ from narcissus.surveys.unions_tiles import (
     select_clean_interior_tile,
 )
 
-REAL_TRUTH_DIR = Path("/scratch/cdaley/narcissus-slice1/truth")
-HAS_NIBI_DATA = (DEFAULT_IMAGE_SIMS_ROOT / "fields/g2-253-246/tiles/CFIS.253.246.r.fits").exists()
+# Staged UNIONS image-simulation data and the real-tile truth artefacts; the real-tile test skips without them.
+IMAGE_SIMS_ROOT = Path(os.environ.get("UNIONS_IMAGE_SIMS_ROOT", "/nonexistent"))
+REAL_TRUTH_DIR = Path(os.environ.get("NARCISSUS_SLICE1_TRUTH_DIR", "/nonexistent"))
+HAS_NIBI_DATA = (IMAGE_SIMS_ROOT / "fields/g2-253-246/tiles/CFIS.253.246.r.fits").exists()
 
 
 def _assert_catalogs_equal(a: TruthCatalog, b: TruthCatalog) -> None:
@@ -391,14 +393,14 @@ def test_ab_mag_to_nanomaggies() -> None:
 
 @pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi UNIONS g2-253-246 dataset not mounted")
 def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
-    cov = select_clean_interior_tile(preferred_tile="253.246")
+    cov = select_clean_interior_tile(IMAGE_SIMS_ROOT, preferred_tile="253.246")
     assert cov.tile_id == "253.246"
     assert cov.is_interior is True
     assert cov.has_full_exposure_coverage is True
     assert cov.n_exposures == 8
     assert cov.zero_weight_frac_interior < 0.001
 
-    tile = load_tile_geometry("253.246")
+    tile = load_tile_geometry("253.246", root=IMAGE_SIMS_ROOT)
     assert tile.naxis1 == 10000
     assert tile.naxis2 == 10000
     assert tile.pixel_scale == pytest.approx(0.1857684474, rel=1e-6)
@@ -415,7 +417,7 @@ def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
     np.testing.assert_allclose(ra_t, ra_a, atol=1e-12)
     np.testing.assert_allclose(dec_t, dec_a, atol=1e-12)
 
-    # Verify generated Parquet artifacts and QA summary under /scratch/cdaley/narcissus-slice1/truth/.
+    # Verify generated Parquet artifacts and QA summary in REAL_TRUTH_DIR.
     if not (REAL_TRUTH_DIR / "qa_summary.json").exists():
         pytest.skip("Real-tile truth artifacts not yet generated in scratch.")
 

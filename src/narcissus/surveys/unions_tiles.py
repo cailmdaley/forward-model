@@ -16,7 +16,6 @@ import numpy as np
 import pyarrow.feather as feather
 
 UNIONS_BAND_R = "cfis_megacam_r"
-DEFAULT_IMAGE_SIMS_ROOT = Path("/project/def-mjhudson/cdaley/unions/data/image-sims")
 DEFAULT_CAMPAIGN = "g2-253-246"
 DEFAULT_TILE_ID = "253.246"
 
@@ -261,12 +260,17 @@ class StarParentPool:
 def load_tile_geometry(
     tile_id: str = DEFAULT_TILE_ID,
     *,
-    root: str | Path = DEFAULT_IMAGE_SIMS_ROOT,
+    root: str | Path | None = None,
     campaign: str = DEFAULT_CAMPAIGN,
     fits_path: str | Path | None = None,
 ) -> TileGeometry:
-    """Load a UNIONS CFIS coadd tile's TAN WCS, footprint bounds, and HISTORY exposures."""
+    """Load a UNIONS CFIS coadd tile's TAN WCS, footprint bounds, and HISTORY exposures.
+
+    Reads `<root>/fields/<campaign>/tiles/CFIS.<tile_id>.r.fits`, or `fits_path` when given.
+    """
     if fits_path is None:
+        if root is None:
+            raise ValueError("load_tile_geometry needs root= (the image-simulation data root) or fits_path=.")
         tile_dir = Path(root) / "fields" / campaign / "tiles"
         fpath = tile_dir / f"CFIS.{tile_id}.r.fits"
         wpath = tile_dir / f"CFIS.{tile_id}.r.weight.fits.fz"
@@ -324,7 +328,7 @@ def _read_weight_image(path: Path) -> np.ndarray:
 def inspect_tile_coverage(
     tile_id: str,
     *,
-    root: str | Path = DEFAULT_IMAGE_SIMS_ROOT,
+    root: str | Path,
     campaign: str = DEFAULT_CAMPAIGN,
     edge_buffer_px: int = 250,
 ) -> TileCoverage:
@@ -369,8 +373,8 @@ def inspect_tile_coverage(
 
 
 def select_clean_interior_tile(
+    root: str | Path,
     *,
-    root: str | Path = DEFAULT_IMAGE_SIMS_ROOT,
     campaign: str = DEFAULT_CAMPAIGN,
     preferred_tile: str = DEFAULT_TILE_ID,
     edge_buffer_px: int = 250,
@@ -416,7 +420,7 @@ def select_clean_interior_tile(
 
 
 def load_skills_galaxies(
-    skills_dir: str | Path = DEFAULT_IMAGE_SIMS_ROOT / "skills",
+    skills_dir: str | Path,
     *,
     parts: tuple[int, ...] = (0,),
     mag_range: tuple[float, float] = (17.0, 26.5),
@@ -485,7 +489,7 @@ def load_skills_galaxies(
 
 
 def load_trilegal_stars(
-    skills_dir: str | Path = DEFAULT_IMAGE_SIMS_ROOT / "skills",
+    skills_dir: str | Path,
     *,
     tangent_center: tuple[float, float] | None = None,
     filename: str | None = None,

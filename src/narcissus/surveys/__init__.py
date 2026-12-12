@@ -6,7 +6,6 @@ from .unions_conditions import (
     PsfExModel,
     UnionsTileConditions,
     load_tile_conditions,
-    resolve_tile_id,
 )
 
 __all__ = [
@@ -14,6 +13,5 @@ __all__ = [
     "PsfExModel",
     "UnionsTileConditions",
     "load_tile_conditions",
-    "resolve_tile_id",
     "unions_conditions",
 ]

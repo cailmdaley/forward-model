@@ -19,7 +19,8 @@ baseline = run_sextractor("CFIS.253.246.r.fits", "CFIS.253.246.r.weight.fits")  
 measured = run_sextractor(tile.science_path, tile.weight_path, segmap_path="seg.fits")
 
 shapes = run_shapepipe(ShapePipeConfig(tile_id="253.246", tiles_dir=tiles, exposures_dir=exps,
-                                       cores=48, ngmix_chunks=32))
+                                       shapepipe_repo=sp_repo, snakemake_env=sm_env,
+                                       container=sif, cores=48, ngmix_chunks=32))
 
 truth = TruthCatalog.read_parquet("truth/tile_truth_noshear.parquet")
 matched = match(truth, measured, baseline_real_cat=baseline)        # MatchedTable
@@ -47,7 +48,7 @@ No figure yet.
 
 ## Limits
 
-- UNIONS only: the configurations, container and workflow are the UNIONS v2 ones. The ShapePipe defaults (`DEFAULT_SHAPEPIPE_REPO`, `DEFAULT_SNAKEMAKE_ENV`, the masks directory) point at paths on the Alliance cluster where the UNIONS image simulations are staged.
+- UNIONS only: the configurations, container and workflow are the UNIONS v2 ones. You supply the ShapePipe checkout (`shapepipe_repo`), its Snakemake environment (`snakemake_env`), the container (`container=` or `$SP_CONTAINER`) and, for real data, `masks_dir`.
 - Not differentiable: these are external codes.
 - No metadetect, Tractor or AnaCal adapter yet (see [the design](../design.md)).
 - `run_shapepipe` is a narrow wrapper of one workflow configuration; it does not expose ShapePipe's internals.

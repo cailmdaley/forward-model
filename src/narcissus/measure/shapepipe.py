@@ -33,9 +33,6 @@ from .sextractor import (
     resolve_container,
 )
 
-DEFAULT_SHAPEPIPE_REPO = Path("/scratch/cdaley/imsim/shapepipe")
-DEFAULT_SNAKEMAKE_ENV = Path("/project/def-mjhudson/cdaley/snakemake-env")
-DEFAULT_MASKS_DIR = Path("/project/def-mjhudson/unions-wl/masks/dr6-2026-09-29")
 
 # ShapePipe metacal shear step (ngmix_package/ngmix.py: metacal_pars['step'] = 0.01).
 SHAPEPIPE_METACAL_STEP = 0.01
@@ -50,10 +47,10 @@ class ShapePipeConfig:
     tile_id: str
     tiles_dir: Path
     exposures_dir: Path
-    masks_dir: Path | None = DEFAULT_MASKS_DIR
+    shapepipe_repo: Path
+    snakemake_env: Path
+    masks_dir: Path | None = None
     container: Path | str | None = None
-    shapepipe_repo: Path = DEFAULT_SHAPEPIPE_REPO
-    snakemake_env: Path = DEFAULT_SNAKEMAKE_ENV
     input_type: Literal["data", "image_sims"] = "data"
     tile_detection: Literal["sextractor", "unions_catalogue"] = "sextractor"
     psf_model: Literal["psfex", "fake"] = "psfex"
@@ -450,7 +447,7 @@ def run_shapepipe(
         f"--cleanenv --env OMP_NUM_THREADS=1 --env MALLOC_ARENA_MAX=2 "
         f"--env SP_CACHE_DIR={cache_dir} "
         f"--env PYTHONPATH={state_dir / 'code' / 'src'} "
-        f"--home {os.environ.get('HOME', '/home/cdaley')} "
+        f"--home {Path.home()} "
         f"--bind /project --bind /scratch {local_binds}"
     )
 

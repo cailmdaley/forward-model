@@ -6,7 +6,7 @@
 
 - **`render`** draws one PSF-convolved, pixel-integrated postage stamp, or a batch of them, with either of two backends written against the same GalSim API: C++ GalSim (`backend="galsim"`, the default) or JAX-GalSim (`backend="jax"`). The JAX backend is differentiable and runs batched on a GPU, but supports fewer profiles.
 - **`inject`** renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures with C++ GalSim, Balrog-style (fake sources added to real images, so the measurement codes see real noise, real neighbours and real artefacts). It injects into each exposure separately, never into a coadd. Noise is handled in a fixed order: render onto an empty buffer, add Poisson shot noise with the per-amplifier gain, then add the real image; the variance and weight planes are updated and injected pixels clip at the saturation level. Paired arms (`noshear`, `1p`, `1m`, `mag_p`, from [`sampling`](sampling.md)) are injected together: objects identical across arms, such as stars, are rendered once and shared, and every arm uses the same random numbers. Objects that cannot be rendered are flagged with an `InjectionFlag` bit, never silently dropped.
-- **`coadd`** runs SWarp on the injected exposures onto the UNIONS tile grid, inside the pinned UNIONS container when SWarp is not on `PATH`, staging intermediates in `$SLURM_TMPDIR`.
+- **`coadd`** runs SWarp on the injected exposures onto the UNIONS tile grid, inside an Apptainer image you pass as `container=` when SWarp is not on `PATH`, staging intermediates in `$SLURM_TMPDIR`.
 
 ## Use it
 
@@ -20,9 +20,9 @@ stamp = render_stamp(gal, psf, nx=48, ny=48, scale=0.187)                   # C+
 stamps = render_batch("exponential", columns, psf, nx=48, ny=48, scale=0.187,
                       backend="jax", fft_size=128)                         # vmap; jit/grad-able
 
-cond = load_tile_conditions("253.246")                                     # real exposures + PSFEx
+cond = load_tile_conditions("253.246", root=image_sims_root)               # real exposures + PSFEx
 images = inject_arms({"noshear": t0, "1p": tp, "1m": tm}, cond, bg="real")  # dict of ImageSet
-tile = coadd(images["noshear"], cond, outdir="coadds/")                    # CoaddSet: science + weight FITS
+tile = coadd(images["noshear"], cond, outdir="coadds/", container=sif)    # CoaddSet: science + weight FITS
 ```
 
 `inject(truth, cond, ...)` is the one-arm form of `inject_arms`.

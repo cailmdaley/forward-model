@@ -27,11 +27,6 @@ from narcissus.contracts import (
     Spin2Convention,
 )
 
-DEFAULT_CONTAINER_CANDIDATES: tuple[Path, ...] = (
-    Path("/scratch/cdaley/imsim/containers/sp_validation-3013c6ee.sif"),
-    Path("/scratch/cdaley/imsim/sp_validation-3013c6ee.sif"),
-)
-DEFAULT_SHAPEPIPE_CONFIG_DIR = Path("/scratch/cdaley/imsim/shapepipe/workflow/config/cfis")
 
 # UNIONS tile SExtractor defaults aligned with ShapePipe's config/cfis/default_tile.sex.
 DEFAULT_SEX_PARAMS: dict[str, str] = {
@@ -137,7 +132,7 @@ CONV NORM
 
 
 def resolve_container(container: str | Path | bool | None = None) -> Path | None:
-    """Resolve the Apptainer SIF path, or `None` to run a host binary directly."""
+    """Resolve the Apptainer SIF path: `container`, else `$SP_CONTAINER`, else `None` (run a host binary)."""
     if container is False or container == "none":
         return None
     if isinstance(container, (str, Path)):
@@ -150,9 +145,6 @@ def resolve_container(container: str | Path | bool | None = None) -> Path | None
         path = Path(env_container)
         if path.is_file():
             return path
-    for cand in DEFAULT_CONTAINER_CANDIDATES:
-        if cand.is_file():
-            return cand
     return None
 
 

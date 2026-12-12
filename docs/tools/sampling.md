@@ -28,9 +28,9 @@ from narcissus.sampling import sample_tile_balrog, make_paired_arms, write_tile_
 from narcissus.surveys.unions_tiles import (load_tile_geometry, load_skills_galaxies,
                                             load_trilegal_stars)
 
-tile = load_tile_geometry("253.246")
-galaxies = load_skills_galaxies()
-stars = load_trilegal_stars(tangent_center=tile.tangent_center)
+tile = load_tile_geometry("253.246", root=image_sims_root)
+galaxies = load_skills_galaxies(f"{image_sims_root}/skills")
+stars = load_trilegal_stars(f"{image_sims_root}/skills", tangent_center=tile.tangent_center)
 
 base = sample_tile_balrog(tile, galaxies, stars, seed=42)            # TruthCatalog, the noshear arm
 arms = make_paired_arms(base, tangent_center=tile.tangent_center)    # dict: noshear, 1p, 1m, mag_p, dark

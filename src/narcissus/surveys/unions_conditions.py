@@ -43,10 +43,7 @@ PSFEX_PATTERN = "star_split_ratio_80"
 PSFEX_STAR_THRESH = 22
 PSFEX_CHI2_THRESH = 2.0
 
-DEFAULT_IMAGE_SIMS_ROOT = Path("/project/def-mjhudson/cdaley/unions/data/image-sims")
 DEFAULT_FIELD = "g2-253-246"
-DEFAULT_MASK_ROOT = Path("/project/def-mjhudson/unions-wl/masks/dr6-2026-09-29")
-TILE_ID_COORD_FILE = Path("/scratch/cdaley/narcissus-slice1/tile_id.txt")
 DEFAULT_SEED_MANIFEST: dict[str, int] = {
     "population": 42,
     "shot_noise": 1001,
@@ -56,23 +53,6 @@ DEFAULT_SEED_MANIFEST: dict[str, int] = {
 
 _EXP_RE = re.compile(r"(\d{7})p\.fits")
 _SEC_RE = re.compile(r"\[(\d+):(\d+),(\d+):(\d+)\]")
-
-
-def resolve_tile_id(
-    tile_id: str | None = None,
-    *,
-    coord_file: str | Path = TILE_ID_COORD_FILE,
-    default: str = "253.246",
-) -> str:
-    """Resolve the active UNIONS tile ID from explicit input, coordination file, or default."""
-    if tile_id is not None and str(tile_id).strip():
-        return str(tile_id).strip()
-    path = Path(coord_file)
-    if path.exists():
-        text = path.read_text(encoding="utf-8").strip()
-        if text:
-            return text.splitlines()[0].strip()
-    return default
 
 
 def parse_history_exposures(header: fits.Header) -> list[int]:
@@ -577,24 +557,22 @@ class UnionsTileConditions:
 
 
 def load_tile_conditions(
-    tile_id: str | None = None,
+    tile_id: str,
     *,
-    root: str | Path = DEFAULT_IMAGE_SIMS_ROOT,
+    root: str | Path,
     field: str = DEFAULT_FIELD,
     exp_psf_dir: str | Path | None = None,
-    mask_root: str | Path | None = DEFAULT_MASK_ROOT,
+    mask_root: str | Path | None = None,
     seed_manifest: Mapping[str, int] | None = None,
     compute_sky_stats: bool = True,
     ccd_filter: str = "overlap",
-    coord_file: str | Path = TILE_ID_COORD_FILE,
 ) -> UnionsTileConditions:
     """Load real UNIONS single-exposure conditions and PSFEx field for one tile.
 
     Parameters
     ----------
-    tile_id : str or None
-        UNIONS tile identifier (e.g. ``"253.246"``). When ``None``, reads
-        ``coord_file`` if present and otherwise defaults to ``"253.246"``.
+    tile_id : str
+        UNIONS tile identifier (e.g. ``"253.246"``).
     root : path-like
         Root directory containing ``fields/<field>/`` and ``exp_psf/``.
     field : str
@@ -603,7 +581,7 @@ def load_tile_conditions(
         Directory containing Run-1 ``<exp_id>.tar`` PSFEx archives. Defaults to
         ``<root>/exp_psf``.
     mask_root : path-like or None
-        Survey mask directory (e.g. ``/project/def-mjhudson/unions-wl/masks/dr6-2026-09-29``).
+        UNIONS survey mask directory, recorded in the conditions; ``None`` records none.
     seed_manifest : mapping or None
         Deterministic CRN seed manifest embedded in ``ExposureMetadata``.
     compute_sky_stats : bool
@@ -617,7 +595,7 @@ def load_tile_conditions(
     if ccd_filter not in ("overlap", "all"):
         raise ValueError(f"ccd_filter must be 'overlap' or 'all', got {ccd_filter!r}.")
 
-    resolved_tile = resolve_tile_id(tile_id, coord_file=coord_file)
+    resolved_tile = str(tile_id).strip()
     root_path = Path(root)
     field_dir = root_path / "fields" / field
     tile_path = field_dir / "tiles" / f"CFIS.{resolved_tile}.r.fits"

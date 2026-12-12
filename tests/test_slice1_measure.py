@@ -587,6 +587,8 @@ def test_shapepipe_hdf5_to_measured_catalog_and_yaml(tmp_path: Path) -> None:
         tile_id="253.246",
         tiles_dir=tmp_path / "tiles",
         exposures_dir=tmp_path / "exposures",
+        shapepipe_repo=tmp_path / "shapepipe",
+        snakemake_env=tmp_path / "snakemake-env",
         masks_dir=tmp_path / "masks",
     )
     yml = _format_sp_run_yaml(

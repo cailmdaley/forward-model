@@ -2,7 +2,7 @@
 
 Stages per-exposure multi-extension FITS files and SWarp resample intermediates inside
 node-local `$SLURM_TMPDIR` (or an explicit `workdir`), runs `SWarp` directly when on
-`PATH` or inside the pinned UNIONS container, and produces coadd science + weight FITS
+`PATH` or inside an Apptainer image passed as `container`, and produces coadd science + weight FITS
 matching the UNIONS tile geometry.
 """
 
@@ -24,10 +24,6 @@ import numpy as np
 from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.pixel.inject import ImageSet, InjectedExposure
 
-DEFAULT_SIF_CANDIDATES: tuple[Path, ...] = (
-    Path("/scratch/cdaley/imsim/containers/sp_validation-3013c6ee.sif"),
-    Path("/scratch/cdaley/imsim/sp_validation-3013c6ee.sif"),
-)
 
 _SWARP_GEOMETRY_KEYS: tuple[str, ...] = (
     "NAXIS",
@@ -91,16 +87,11 @@ def resolve_swarp_launcher(
         if direct is not None:
             return [direct]
 
-    sif: Path | None = Path(container) if container is not None else None
-    if sif is None:
-        for candidate in DEFAULT_SIF_CANDIDATES:
-            if candidate.exists():
-                sif = candidate
-                break
-    if sif is None or not sif.exists():
-        raise FileNotFoundError(
-            f"SWarp binary not on PATH and container SIF not found (checked {container or DEFAULT_SIF_CANDIDATES})."
-        )
+    if container is None:
+        raise FileNotFoundError("SWarp is not on PATH; pass container= (an Apptainer image with swarp) or swarp_bin=.")
+    sif = Path(container)
+    if not sif.exists():
+        raise FileNotFoundError(f"Container image not found: {sif}")
     apptainer = shutil.which("apptainer") or shutil.which("singularity") or "apptainer"
     binds: list[str] = []
     for base in (Path("/project"), Path("/scratch"), Path("/home"), *bind_paths):
