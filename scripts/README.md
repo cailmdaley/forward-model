@@ -18,6 +18,8 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
+| `validate_galaxies.py` | Clustered galaxy positions, magnification cross-spectra and redshift sampling against GLASS and theory | [`galaxies`](../docs/tools/galaxies.md) |
+| `validate_redshift_clustering.py` | Clustering redshifts against `yet_another_wizz` and 12-sky mock closure with bias, magnification and scale-cut ablations | [`redshift_clustering`](../docs/tools/redshift_clustering.md) |
 | `bench_catalog.py`, `bench_catalog.sh` | Painting wall time and memory up to $1.4 \times 10^8$ galaxies | [`catalog`](../docs/tools/catalog.md) |
 | `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
 | `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`pixel`](../docs/tools/pixel.md) |

@@ -1058,8 +1058,8 @@ def _adaptive_1d_log_marginal(
     def log_joint(x):
         return log_lik_fn(x) + log_norm_p - 0.5 * ((x - mu) / sig) ** 2
 
-    # 1. Coarse scan on 33 points over [mu - 5*sig, mu + 5*sig]
-    n_coarse = 33
+    # 1. Coarse scan on 17 points over [mu - 5*sig, mu + 5*sig]
+    n_coarse = 17
     coarse = mu + sig * jnp.linspace(-5.0, 5.0, n_coarse)
     h0 = 10.0 * sig / (n_coarse - 1)
     vals = jax.vmap(log_joint)(coarse)
@@ -1111,9 +1111,10 @@ def wz_log_likelihood_nz(
     include_magnification: bool = True,
     c_mag_u_prior: tuple[float, float] = (0.0, 3.0),
     c_mag_r: float | jax.Array = 0.0,
-    n_quad: int = 21,
+    n_quad: int = 15,
     _use_alpha_quad: bool | None = None,
     _use_c_mag_u_marg: bool | None = None,
+    _precomputed_cov: tuple[jax.Array, jax.Array] | None = None,
 ) -> jax.Array:
     """Marginalised log-likelihood `ln P(data | n_u)` for a candidate `n_u(z)` on `ops.z_grid`.
 
@@ -1149,10 +1150,15 @@ def wz_log_likelihood_nz(
     """
     n_u = jnp.asarray(nz_u, dtype=jnp.float64)
     y = jnp.asarray(data, dtype=jnp.float64)
-    C = jnp.asarray(cov, dtype=jnp.float64)
-    chol_c = jnp.linalg.cholesky(C)
-    cov_inv = jax.scipy.linalg.cho_solve((chol_c, True), jnp.eye(C.shape[0], dtype=jnp.float64))
-    logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_c)))
+    if _precomputed_cov is None:
+        C = jnp.asarray(cov, dtype=jnp.float64)
+        chol_c = jnp.linalg.cholesky(C)
+        cov_inv = jax.scipy.linalg.cho_solve(
+            (chol_c, True), jnp.eye(C.shape[0], dtype=jnp.float64)
+        )
+        logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_c)))
+    else:
+        cov_inv, logdet_cov = _precomputed_cov
 
     b_r_arr = jnp.ones_like(ops.z_mid) if b_r is None else jnp.asarray(b_r, dtype=jnp.float64)
     c_mr = jnp.broadcast_to(jnp.asarray(c_mag_r, dtype=jnp.float64), ops.z_mid.shape)
@@ -1356,6 +1362,12 @@ def _eval_shift_stretch_grid_jit(
     use_ls_prior: bool,
 ):
     z_g = ops_use.z_grid
+    chol_c = jnp.linalg.cholesky(c_use_j)
+    cov_inv = jax.scipy.linalg.cho_solve(
+        (chol_c, True), jnp.eye(c_use_j.shape[0], dtype=jnp.float64)
+    )
+    logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_c)))
+    pre_cov = (cov_inv, logdet_cov)
 
     def eval_one(dz_val, ls_val):
         nz_c = shift_stretch_nz(z_g, n_f, dz_val, jnp.exp(ls_val), z_pivot=z_mean_fid)
@@ -1378,6 +1390,7 @@ def _eval_shift_stretch_grid_jit(
             n_quad=n_quad,
             _use_alpha_quad=use_alpha_quad,
             _use_c_mag_u_marg=use_c_mag_u_marg,
+            _precomputed_cov=pre_cov,
         )
         lp = -0.5 * ((dz_val - dz_pr_mu) / dz_pr_sig) ** 2
         if use_ls_prior:
@@ -1385,7 +1398,8 @@ def _eval_shift_stretch_grid_jit(
         z_m = jnp.trapezoid(z_g * nz_c, z_g)
         return ll + lp, z_m
 
-    return jax.vmap(lambda d: jax.vmap(lambda s: eval_one(d, s))(ls_grid))(dz_grid)
+    # Use lax.map over outer dz_grid to keep intermediate working set inside L2/L3 cache
+    return jax.lax.map(lambda d: jax.vmap(lambda s: eval_one(d, s))(ls_grid), dz_grid)
 
 
 def fit_nz_shift_stretch(
@@ -1399,8 +1413,8 @@ def fit_nz_shift_stretch(
     ln_stretch_prior: tuple[float, float] = (0.0, 0.25),
     dz_bounds: tuple[float, float] = (-0.25, 0.25),
     ln_stretch_bounds: tuple[float, float] = (-0.5, 0.5),
-    n_dz: int = 51,
-    n_stretch: int = 31,
+    n_dz: int = 41,
+    n_stretch: int = 21,
     diagonal_cov: bool = False,
     **lik_kwargs,
 ) -> ShiftStretchFit:
@@ -1455,7 +1469,7 @@ def fit_nz_shift_stretch(
         c_mag_r_arr = jnp.asarray(np.asarray(c_mag_r_in, dtype=np.float64)[valid], dtype=jnp.float64)
     else:
         c_mag_r_arr = jnp.full(int(np.sum(valid)), float(c_mag_r_in), dtype=jnp.float64)
-    n_quad = int(lik_kwargs.get("n_quad", 21))
+    n_quad = int(lik_kwargs.get("n_quad", 15))
 
     log_post, z_means = _eval_shift_stretch_grid_jit(
         dz_grid,

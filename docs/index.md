@@ -15,7 +15,9 @@ From cosmology to catalogue, in the order the data flows:
 3. [`lensing`](tools/lensing.md): convergence and shear.
 4. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 5. [`condition`](tools/condition.md): realisations constrained by data.
-6. [`catalog`](tools/catalog.md): shear at galaxy positions.
+6. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+7. [`catalog`](tools/catalog.md): shear at galaxy positions.
+8. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 

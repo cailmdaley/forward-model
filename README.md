@@ -15,7 +15,9 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB | yes | GLASS, CAMB |
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
+| [`galaxies`](docs/tools/galaxies.md) | Clustered galaxy positions and redshifts from matter shells, with optional magnification | no | GLASS, input theory |
 | [`catalog`](docs/tools/catalog.md) | Shear evaluated at real galaxy positions, no pixel window | yes | healpy, `sp_validation` |
+| [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance and DES Y6-style $n(z)$ likelihood | likelihood only | `yet_another_wizz`, 12-sky mocks |
 | [`sampling`](docs/tools/sampling.md) | Paired truth catalogues to inject into a UNIONS tile | no | astropy, GalSim |
 | [`pixel`](docs/tools/pixel.md) | Galaxy and star images, injected into real exposures and coadded | with the JAX renderer | GalSim, real UNIONS exposures |
 | [`measure`](docs/tools/measure.md) | SExtractor and ShapePipe on the images, matched back to the truth | no | repeat runs on a real UNIONS tile |

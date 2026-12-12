@@ -124,7 +124,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     p_ru = treecorr.Catalog(ra=ra_ru, dec=dec_ru, ra_units="deg", dec_units="deg", patch_centers=pc).patch
 
     astropy_cosmo = FlatLambdaCDM(H0=100.0 * float(cosmo.h), Om0=float(cosmo.omega_m))
-    scale_range = (2.5, 10.0)
+    scale_range = (2.0, 8.0)
     n_rad_bins = 25
 
     t0 = time.perf_counter()
@@ -132,7 +132,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
         cat_unk.ra, cat_unk.dec, cat_ref.ra, cat_ref.dec, cat_ref.z,
         ra_rr, dec_rr, z_edges, cosmo=cosmo, z_rand_ref=z_rr,
         ra_rand_unk=ra_ru, dec_rand_unk=dec_ru,
-        scale_range=scale_range, scale_unit="cMpc/h", n_rad_bins=n_rad_bins,
+        scale_range=scale_range, scale_unit="pMpc", n_rad_bins=n_rad_bins,
         estimator="LS", weight_mode="pair", r_power=-1.0,
         patch_unk=p_u, patch_ref=p_r, patch_rand_ref=p_rr, patch_rand_unk=p_ru,
         bin_slop=0.0, num_threads=num_threads,
@@ -143,7 +143,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
         cat_unk.ra, cat_unk.dec, cat_ref.ra, cat_ref.dec, cat_ref.z,
         ra_rr, dec_rr, z_edges, cosmo=cosmo, z_rand_ref=z_rr,
         ra_rand_unk=ra_ru, dec_rand_unk=dec_ru,
-        scale_range=scale_range, scale_unit="cMpc/h", n_rad_bins=n_rad_bins,
+        scale_range=scale_range, scale_unit="pMpc", n_rad_bins=n_rad_bins,
         estimator="LS", weight_mode="pair", r_power=-1.0,
         patch_unk=p_u, patch_ref=p_r, patch_rand_ref=p_rr, patch_rand_unk=p_ru,
         bin_slop=0.01, num_threads=num_threads,
@@ -152,7 +152,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     meas_dp = wz.measure_clustering_redshifts(
         cat_unk.ra, cat_unk.dec, cat_ref.ra, cat_ref.dec, cat_ref.z,
         ra_rr, dec_rr, z_edges, cosmo=cosmo, z_rand_ref=z_rr,
-        scale_range=scale_range, scale_unit="cMpc/h", n_rad_bins=n_rad_bins,
+        scale_range=scale_range, scale_unit="pMpc", n_rad_bins=n_rad_bins,
         estimator="DP", weight_mode="pair", r_power=-1.0,
         patch_unk=p_u, patch_ref=p_r, patch_rand_ref=p_rr,
         bin_slop=0.0, num_threads=num_threads,
@@ -172,40 +172,41 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
         pq.write_table(pa.table({"ra": cat_unk.ra, "dec": cat_unk.dec, "patch": p_u}), p_u_pq)
         pq.write_table(pa.table({"ra": ra_ru, "dec": dec_ru, "patch": p_ru}), p_ru_pq)
 
+        # yaw uses multiprocessing fork when max_workers > 1, which deadlocks after JAX init
         cfg = yaw.Configuration.create(
-            rmin=scale_range[0], rmax=scale_range[1], unit="Mpc/h",
+            rmin=scale_range[0], rmax=scale_range[1], unit="Mpc",
             rweight=-1.0, resolution=n_rad_bins, edges=z_edges, closed="left",
-            cosmology=astropy_cosmo, max_workers=num_threads,
+            cosmology=astropy_cosmo, max_workers=1,
         )
         t0 = time.perf_counter()
         yc_r = yaw.Catalog.from_file(
             tmp_p / "r", p_r_pq,
             ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch",
-            overwrite=True, max_workers=num_threads,
+            overwrite=True, max_workers=1,
         )
         yc_rr = yaw.Catalog.from_file(
             tmp_p / "rr", p_rr_pq,
             ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch",
-            overwrite=True, max_workers=num_threads,
+            overwrite=True, max_workers=1,
         )
         yc_u = yaw.Catalog.from_file(
             tmp_p / "u", p_u_pq,
             ra_name="ra", dec_name="dec", patch_name="patch",
-            overwrite=True, max_workers=num_threads,
+            overwrite=True, max_workers=1,
         )
         yc_ru = yaw.Catalog.from_file(
             tmp_p / "ru", p_ru_pq,
             ra_name="ra", dec_name="dec", patch_name="patch",
-            overwrite=True, max_workers=num_threads,
+            overwrite=True, max_workers=1,
         )
-        yc_cross_ls = yaw.crosscorrelate(cfg, yc_r, yc_u, ref_rand=yc_rr, unk_rand=yc_ru, max_workers=num_threads)[0]
-        yc_auto_ls = yaw.autocorrelate(cfg, yc_r, random=yc_rr, max_workers=num_threads)[0]
+        yc_cross_ls = yaw.crosscorrelate(cfg, yc_r, yc_u, ref_rand=yc_rr, unk_rand=yc_ru, max_workers=1)[0]
+        yc_auto_ls = yaw.autocorrelate(cfg, yc_r, random=yc_rr, max_workers=1)[0]
         y_cross_ls = yc_cross_ls.sample()
         y_auto_ls = yc_auto_ls.sample()
         y_nz_ls = yaw.RedshiftData.from_corrdata(y_cross_ls, y_auto_ls)
         t_yaw_ls = time.perf_counter() - t0
 
-        yc_cross_dp = yaw.crosscorrelate(cfg, yc_r, yc_u, ref_rand=yc_rr, max_workers=num_threads)[0]
+        yc_cross_dp = yaw.crosscorrelate(cfg, yc_r, yc_u, ref_rand=yc_rr, max_workers=1)[0]
         y_cross_dp = yc_cross_dp.sample()
 
     # yaw RedshiftData computes w_sp / sqrt(dz^2 * w_ss) = w_ur / (dz * sqrt(w_rr))
@@ -231,7 +232,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
             "n_unk": int(cat_unk.size),
             "n_rand_ref": int(len(ra_rr)),
             "n_patch": n_patch,
-            "scale_range_cMpc_h": list(scale_range),
+            "scale_range_pMpc": list(scale_range),
             "n_rad_bins": n_rad_bins,
         },
         "z_mid": meas_ls.z_mid.tolist(),
@@ -280,7 +281,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     ax.errorbar(zm + dx, y_cross_ls.data, yerr=y_cross_ls.error, fmt="s", ms=4, mfc="none", color="C1", label="yet_another_wizz")
     ax.axhline(0.0, color="0.5", ls=":")
     ax.set_xlabel("Redshift $z$")
-    ax.set_ylabel(r"$w_{ur}(z)$ (LS, 2.5–10 cMpc/$h$)")
+    ax.set_ylabel(r"$w_{ur}(z)$ (LS, 2–8 pMpc)")
     ax.set_title("Cross-correlation")
     ax.legend(frameon=False)
 
@@ -361,7 +362,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
 
     # Reference spectroscopic slices: 24 slices from z=0.10 to 1.30 (dz=0.05)
     z_ref_edges = np.round(np.linspace(0.10, 1.30, 25), 4)
-    z_grid = np.linspace(0.0, 1.50, 601)
+    z_grid = np.linspace(0.0, 1.50, 301)
 
     print("Computing theory shell_cls and Gaussian spectra...", flush=True)
     cls_matter = np.asarray(
@@ -430,9 +431,10 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
         bin_modes.append(np.stack([m1, m2], axis=0))
 
     # Shared high-density angular randoms (same footprint for every sky; 32 k-means patches)
+    print(f"Operators ready in {time.perf_counter() - t_start:.1f} s; building randoms & patches...", flush=True)
     n_patch = 32
     ra_rand, dec_rand, _ = galaxies.sample_uniform_randoms(
-        0.014, jax.random.key(9999), visibility=vis
+        0.008, jax.random.key(9999), visibility=vis
     )
     base_rand = treecorr.Catalog(
         ra=ra_rand, dec=dec_rand, ra_units="deg", dec_units="deg",
@@ -501,8 +503,8 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
         },
     }
 
-    ngal_ref = 0.025   # ~430k ref galaxies across 24 slices (~18k/slice) over 4800 deg^2
-    ngal_unk = 0.012   # ~207k unk galaxies per bin over 4800 deg^2
+    ngal_ref = 0.015   # ~260k ref galaxies across 24 slices (~11k/slice) over 4800 deg^2
+    ngal_unk = 0.006   # ~104k unk galaxies per bin over 4800 deg^2
     nalm = sht.nalm(lmax)
     n_lat = 2 * nalm - (lmax + 1)
 
@@ -580,7 +582,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 n_rad_bins=10, estimator="DP", weight_mode="bin", r_power=-1.0,
                 compute_ref_auto=need_auto,
                 patch_unk=p_u, patch_ref=pr, patch_rand_ref=patch_rand,
-                bin_slop=0.01, num_threads=num_threads,
+                bin_slop=0.05, num_threads=num_threads,
             )
             if need_auto:
                 assert m.w_rr is not None and m.w_rr_jk is not None
@@ -616,8 +618,10 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias=b_fn_base, bias_model="loglinear",
                 kappa_shells=kappa, mag_alpha=b["mag_alpha"], visibility=vis,
             )
+            t_b0 = time.perf_counter()
             m_des = measure_bin(cat_base, scale_des, w_mm_des_np, "des_base")
             m_uni = measure_bin(cat_base, scale_unions, w_mm_unions_np, "unions_base")
+            t_b_pair = time.perf_counter() - t_b0
 
             # 1a. Full DES Y6 marginalised likelihood on 1.5-5 cMpc (mock-matched w_mm)
             fit_full = wz.fit_nz_shift_stretch(
@@ -795,6 +799,12 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                     rec["bias_ablation"][str(a_true)][f"{btag}_fixed0"].append(_fit_record(f_fix0, z_piv))
                     rec["bias_ablation"][str(a_true)][f"{btag}_unions_a1"].append(_fit_record(f_u1, z_piv))
                     rec["bias_ablation"][str(a_true)][f"{btag}_marg"].append(_fit_record(f_marg, z_piv))
+
+            if i_sky == 0:
+                print(
+                    f"  Sky 1 bin {b_idx + 1}: base_pairs={t_b_pair:.1f}s total_bin={time.perf_counter() - t_b0:.1f}s",
+                    flush=True,
+                )
 
         print(f"Sky {i_sky + 1}/{n_skies} done in {time.perf_counter() - t_sky:.1f} s", flush=True)
 
