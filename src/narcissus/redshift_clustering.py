@@ -13,6 +13,7 @@ et al. 2025, arXiv:2510.23565).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import math
 from typing import Literal
 
@@ -58,6 +59,7 @@ class ClusteringMeasurement:
     n_patch: int
 
 
+@jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True)
 class WZForwardOperators:
     """Precomputed cosmology and projection matrices for the WZ forward model.
@@ -77,6 +79,24 @@ class WZForwardOperators:
     M_r_to_u: jax.Array    # (Nz, Ng): <delta_{r,i} kappa_u> = M_r_to_u @ n_u
     M_u_to_r: jax.Array    # (Nz, Ng): <kappa_{r,i} delta_{g,u}> = M_u_to_r @ (b_u * n_u)
     M_kk: jax.Array        # (Nz, Ng): <kappa_{r,i} kappa_u> = M_kk @ n_u
+
+    def tree_flatten(self):
+        return (
+            self.z_grid,
+            self.z_edges,
+            self.z_mid,
+            self.dz,
+            self.w_mm_slice,
+            self.w_mm_grid,
+            self.R_mat,
+            self.M_r_to_u,
+            self.M_u_to_r,
+            self.M_kk,
+        ), None
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        return cls(*children)
 
 
 @dataclass(frozen=True)
@@ -834,7 +854,7 @@ def build_wz_operators(
 
     R_mat = n_r * w_trap[None, :]  # (Nz, Ng)
 
-    # Matter correlation kernel at slice centres and on z_grid (clip z_g >= 1e-3 for chi > 0)
+    # Matter correlation kernel at slice centres and smoothly interpolated onto z_grid
     z_g_safe = np.maximum(z_g, 1e-3)
     w_mm_slice = np.asarray(
         matter_correlation_kernel(
@@ -852,10 +872,11 @@ def build_wz_operators(
         ),
         dtype=np.float64,
     )
-    w_mm_grid = np.asarray(
+    z_knots = np.linspace(max(float(z_g_safe[0]), 0.01), float(z_g_safe[-1]), 48)
+    w_mm_knots = np.asarray(
         matter_correlation_kernel(
             cosmo,
-            z_g_safe,
+            z_knots,
             scale_range=scale_range,
             scale_unit=scale_unit,
             n_rad_bins=n_rad_bins,
@@ -868,6 +889,7 @@ def build_wz_operators(
         ),
         dtype=np.float64,
     )
+    w_mm_grid = np.interp(z_g_safe, z_knots, w_mm_knots)
     w_mm_grid = np.where(z_g > 1e-4, w_mm_grid, 0.0)
 
     # Lensing kernel L(z_lens, z_src) on z_grid x z_grid:
@@ -1025,9 +1047,9 @@ def _adaptive_1d_log_marginal(
 ) -> jax.Array:
     """Integrate `exp(log_lik(x)) * N(x | prior_mean, prior_std^2)` over 1D `x`.
 
-    Finds the posterior mode and curvature via coarse scan + Newton steps, then
-    evaluates `n_quad`-point mode-centered Gauss-Hermite quadrature (exact even
-    when the likelihood is much sharper than the prior).
+    Locates the posterior mode and width via coarse grid + 3-point quadratic
+    refinement (zero nested autodiff), then evaluates `n_quad`-point
+    mode-centered Gauss-Hermite quadrature.
     """
     mu = jnp.asarray(prior_mean, dtype=jnp.float64)
     sig = jnp.asarray(prior_std, dtype=jnp.float64)
@@ -1036,33 +1058,32 @@ def _adaptive_1d_log_marginal(
     def log_joint(x):
         return log_lik_fn(x) + log_norm_p - 0.5 * ((x - mu) / sig) ** 2
 
-    # 1. Coarse scan over [mu - 4*sig, mu + 4*sig] for global starting point
-    coarse = mu + sig * jnp.linspace(-4.0, 4.0, 21)
+    # 1. Coarse scan on 33 points over [mu - 5*sig, mu + 5*sig]
+    n_coarse = 33
+    coarse = mu + sig * jnp.linspace(-5.0, 5.0, n_coarse)
+    h0 = 10.0 * sig / (n_coarse - 1)
     vals = jax.vmap(log_joint)(coarse)
-    x0 = coarse[jnp.argmax(vals)]
+    k = jnp.clip(jnp.argmax(vals), 1, n_coarse - 2)
+    g_m, g_0, g_p = vals[k - 1], vals[k], vals[k + 1]
+    d2 = g_p - 2.0 * g_0 + g_m
+    d1 = 0.5 * (g_p - g_m)
+    neg_d2 = jnp.maximum(-d2, 1e-6)
+    x1 = coarse[k] + h0 * jnp.clip(d1 / neg_d2, -1.0, 1.0)
+    s1 = jnp.clip(h0 / jnp.sqrt(neg_d2), 1e-3 * sig, 2.0 * sig)
 
-    # 2. Damped Newton steps to locate mode and local curvature
-    g_fn = jax.grad(log_joint)
-    h_fn = jax.grad(g_fn)
+    # 2. One local 3-point quadratic refinement around (x1, s1)
+    pts = jnp.array([x1 - s1, x1, x1 + s1])
+    v2 = jax.vmap(log_joint)(pts)
+    d2_loc = v2[2] - 2.0 * v2[1] + v2[0]
+    d1_loc = 0.5 * (v2[2] - v2[0])
+    neg_d2_loc = jnp.maximum(-d2_loc, 1e-6)
+    x_hat = x1 + s1 * jnp.clip(d1_loc / neg_d2_loc, -1.0, 1.0)
+    sig_post = jnp.clip(s1 / jnp.sqrt(neg_d2_loc), 1e-3 * sig, 2.0 * sig)
 
-    def newton_step(x, _):
-        g = g_fn(x)
-        h = h_fn(x)
-        # Ensure concave step direction
-        neg_h = jnp.maximum(-h, 1.0 / (sig * sig))
-        step = jnp.clip(g / neg_h, -sig, sig)
-        return x + step, None
-
-    x_hat, _ = jax.lax.scan(newton_step, x0, None, length=5)
-    neg_h_hat = jnp.maximum(-h_fn(x_hat), 0.25 / (sig * sig))
-    sig_post = jnp.clip(1.0 / jnp.sqrt(neg_h_hat), 1e-3 * sig, 2.0 * sig)
-
-    # Importance center & scale do not affect the exact integral value
     x_c = jax.lax.stop_gradient(x_hat)
     s_c = jax.lax.stop_gradient(sig_post)
 
-    # 3. Mode-centered Gauss-Hermite quadrature:
-    # int exp(g(x)) dx = sqrt(2) * s_c * sum_q w_q * exp(g(x_c + sqrt(2)*s_c*t_q) + t_q^2)
+    # 3. Mode-centered Gauss-Hermite quadrature
     t_np, w_np = np.polynomial.hermite.hermgauss(n_quad)
     t_j = jnp.asarray(t_np, dtype=jnp.float64)
     log_w_j = jnp.asarray(np.log(w_np), dtype=jnp.float64)
@@ -1091,6 +1112,8 @@ def wz_log_likelihood_nz(
     c_mag_u_prior: tuple[float, float] = (0.0, 3.0),
     c_mag_r: float | jax.Array = 0.0,
     n_quad: int = 21,
+    _use_alpha_quad: bool | None = None,
+    _use_c_mag_u_marg: bool | None = None,
 ) -> jax.Array:
     """Marginalised log-likelihood `ln P(data | n_u)` for a candidate `n_u(z)` on `ops.z_grid`.
 
@@ -1161,6 +1184,13 @@ def wz_log_likelihood_nz(
             w_clust = w_clust + c_mr * (ops.M_u_to_r @ bn)
         return w_clust * obs_scale
 
+    marg_c_mag_u = (
+        (float(c_mag_u_prior[1]) > 0.0) if _use_c_mag_u_marg is None else bool(_use_c_mag_u_marg)
+    )
+    use_alpha_q = (
+        (float(alpha_prior[1]) > 0.0) if _use_alpha_quad is None else bool(_use_alpha_quad)
+    )
+
     if bias_model == "poly":
         L = _legendre_basis(x_g, poly_order)  # (M+1, Ng)
         cols = [_clustering_col(L[k]) for k in range(poly_order + 1)]
@@ -1170,7 +1200,7 @@ def wz_log_likelihood_nz(
             stds_b = tuple(float(s) for s in poly_prior_stds)
         means_b = (b0_prior[0],) + tuple(0.0 for _ in range(poly_order))
 
-        if include_magnification and c_mag_u_prior[1] > 0.0:
+        if include_magnification and marg_c_mag_u:
             cols.append(mag_u_col)
             mu = jnp.asarray(means_b + (c_mag_u_prior[0],), dtype=jnp.float64)
             stds = jnp.asarray(stds_b + (c_mag_u_prior[1],), dtype=jnp.float64)
@@ -1189,7 +1219,7 @@ def wz_log_likelihood_nz(
 
     def _marg_b0_and_mag(shape_g: jax.Array) -> jax.Array:
         c0 = _clustering_col(shape_g)
-        if include_magnification and c_mag_u_prior[1] > 0.0:
+        if include_magnification and marg_c_mag_u:
             X = jnp.stack([c0, mag_u_col], axis=-1)
             mu = jnp.asarray([b0_prior[0], c_mag_u_prior[0]], dtype=jnp.float64)
             stds = jnp.asarray([b0_prior[1], c_mag_u_prior[1]], dtype=jnp.float64)
@@ -1206,9 +1236,10 @@ def wz_log_likelihood_nz(
         )
 
     if bias_model == "powerlaw":
-        alpha_mu, alpha_sig = float(alpha_prior[0]), float(alpha_prior[1])
+        alpha_mu = jnp.asarray(alpha_prior[0], dtype=jnp.float64)
+        alpha_sig = jnp.asarray(alpha_prior[1], dtype=jnp.float64)
         log_ratio = jnp.log((1.0 + z_g) / (1.0 + z_piv))
-        if alpha_sig <= 0.0:
+        if not use_alpha_q:
             return _marg_b0_and_mag(jnp.exp(alpha_mu * log_ratio))
         return _adaptive_1d_log_marginal(
             lambda a: _marg_b0_and_mag(jnp.exp(a * log_ratio)),
@@ -1228,7 +1259,7 @@ def wz_log_likelihood_nz(
             return _adaptive_1d_log_marginal(
                 lambda s: _marg_b0_and_mag(jnp.exp(s * L[0])),
                 0.0,
-                float(s_stds[0]),
+                s_stds[0],
                 n_quad=n_quad,
             )
         # Multi-D (order >= 2): Laplace approximation around MAP s* via damped Newton
@@ -1278,6 +1309,85 @@ def _slice_operators(ops: WZForwardOperators, mask: np.ndarray) -> WZForwardOper
     )
 
 
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "observable",
+        "bias_model",
+        "poly_order",
+        "poly_prior_stds",
+        "include_magnification",
+        "n_quad",
+        "use_alpha_quad",
+        "use_c_mag_u_marg",
+        "use_ls_prior",
+    ),
+)
+def _eval_shift_stretch_grid_jit(
+    dz_grid: jax.Array,
+    ls_grid: jax.Array,
+    n_f: jax.Array,
+    z_mean_fid: jax.Array,
+    d_use: jax.Array,
+    c_use_j: jax.Array,
+    ops_use: WZForwardOperators,
+    b_r_use: jax.Array,
+    z_piv: jax.Array,
+    b0_mu: jax.Array,
+    b0_sig: jax.Array,
+    alpha_mu: jax.Array,
+    alpha_sig: jax.Array,
+    c_mag_u_mu: jax.Array,
+    c_mag_u_sig: jax.Array,
+    c_mag_r_arr: jax.Array,
+    dz_pr_mu: jax.Array,
+    dz_pr_sig: jax.Array,
+    ls_pr_mu: jax.Array,
+    ls_pr_sig: jax.Array,
+    *,
+    observable: str,
+    bias_model: str,
+    poly_order: int,
+    poly_prior_stds: tuple[float, ...] | None,
+    include_magnification: bool,
+    n_quad: int,
+    use_alpha_quad: bool,
+    use_c_mag_u_marg: bool,
+    use_ls_prior: bool,
+):
+    z_g = ops_use.z_grid
+
+    def eval_one(dz_val, ls_val):
+        nz_c = shift_stretch_nz(z_g, n_f, dz_val, jnp.exp(ls_val), z_pivot=z_mean_fid)
+        ll = wz_log_likelihood_nz(
+            nz_c,
+            d_use,
+            c_use_j,
+            ops_use,
+            b_r=b_r_use,
+            observable=observable,
+            bias_model=bias_model,
+            z_pivot=z_piv,
+            b0_prior=(b0_mu, b0_sig),
+            alpha_prior=(alpha_mu, alpha_sig),
+            poly_order=poly_order,
+            poly_prior_stds=poly_prior_stds,
+            include_magnification=include_magnification,
+            c_mag_u_prior=(c_mag_u_mu, c_mag_u_sig),
+            c_mag_r=c_mag_r_arr,
+            n_quad=n_quad,
+            _use_alpha_quad=use_alpha_quad,
+            _use_c_mag_u_marg=use_c_mag_u_marg,
+        )
+        lp = -0.5 * ((dz_val - dz_pr_mu) / dz_pr_sig) ** 2
+        if use_ls_prior:
+            lp = lp - 0.5 * ((ls_val - ls_pr_mu) / ls_pr_sig) ** 2
+        z_m = jnp.trapezoid(z_g * nz_c, z_g)
+        return ll + lp, z_m
+
+    return jax.vmap(lambda d: jax.vmap(lambda s: eval_one(d, s))(ls_grid))(dz_grid)
+
+
 def fit_nz_shift_stretch(
     measurement: ClusteringMeasurement,
     ops: WZForwardOperators,
@@ -1315,12 +1425,11 @@ def fit_nz_shift_stretch(
         c_use = np.diag(np.diag(c_use))
     c_use_j = jnp.asarray(c_use, dtype=jnp.float64)
     ops_use = _slice_operators(ops, valid)
-    b_r_use = None if measurement.b_r is None else jnp.asarray(measurement.b_r[valid], dtype=jnp.float64)
-
-    # Slice c_mag_r if array was passed
-    kw = dict(lik_kwargs)
-    if "c_mag_r" in kw and np.ndim(kw["c_mag_r"]) == 1:
-        kw["c_mag_r"] = jnp.asarray(np.asarray(kw["c_mag_r"])[valid], dtype=jnp.float64)
+    b_r_use = (
+        jnp.ones(int(np.sum(valid)), dtype=jnp.float64)
+        if measurement.b_r is None
+        else jnp.asarray(measurement.b_r[valid], dtype=jnp.float64)
+    )
 
     z_g = ops.z_grid
     n_f = jnp.asarray(nz_fid, dtype=jnp.float64)
@@ -1330,22 +1439,55 @@ def fit_nz_shift_stretch(
     dz_grid = jnp.linspace(dz_bounds[0], dz_bounds[1], n_dz)
     ls_grid = jnp.linspace(ln_stretch_bounds[0], ln_stretch_bounds[1], n_stretch)
 
-    @jax.jit
-    def eval_grid():
-        def eval_one(dz_val, ls_val):
-            nz_c = shift_stretch_nz(z_g, n_f, dz_val, jnp.exp(ls_val), z_pivot=z_mean_fid)
-            ll = wz_log_likelihood_nz(
-                nz_c, d_use, c_use_j, ops_use, b_r=b_r_use, observable=observable, **kw
-            )
-            lp = -0.5 * ((dz_val - dz_prior[0]) / dz_prior[1]) ** 2
-            if ln_stretch_prior[1] > 0.0:
-                lp = lp - 0.5 * ((ls_val - ln_stretch_prior[0]) / ln_stretch_prior[1]) ** 2
-            z_m = jnp.trapezoid(z_g * nz_c, z_g)
-            return ll + lp, z_m
+    bias_model = lik_kwargs.get("bias_model", "powerlaw")
+    z_piv_in = lik_kwargs.get("z_pivot", None)
+    z_piv_val = float(0.5 * (ops_use.z_edges[0] + ops_use.z_edges[-1])) if z_piv_in is None else float(z_piv_in)
+    b0_pr = lik_kwargs.get("b0_prior", (1.5, 5.0))
+    alpha_pr = lik_kwargs.get("alpha_prior", (1.0, 1.0))
+    poly_order = int(lik_kwargs.get("poly_order", 2))
+    poly_stds = lik_kwargs.get("poly_prior_stds", None)
+    if poly_stds is not None:
+        poly_stds = tuple(float(x) for x in poly_stds)
+    include_mag = bool(lik_kwargs.get("include_magnification", True))
+    c_mag_u_pr = lik_kwargs.get("c_mag_u_prior", (0.0, 3.0))
+    c_mag_r_in = lik_kwargs.get("c_mag_r", 0.0)
+    if np.ndim(c_mag_r_in) == 1:
+        c_mag_r_arr = jnp.asarray(np.asarray(c_mag_r_in, dtype=np.float64)[valid], dtype=jnp.float64)
+    else:
+        c_mag_r_arr = jnp.full(int(np.sum(valid)), float(c_mag_r_in), dtype=jnp.float64)
+    n_quad = int(lik_kwargs.get("n_quad", 21))
 
-        return jax.vmap(lambda d: jax.vmap(lambda s: eval_one(d, s))(ls_grid))(dz_grid)
-
-    log_post, z_means = eval_grid()
+    log_post, z_means = _eval_shift_stretch_grid_jit(
+        dz_grid,
+        ls_grid,
+        n_f,
+        jnp.asarray(z_mean_fid, dtype=jnp.float64),
+        d_use,
+        c_use_j,
+        ops_use,
+        b_r_use,
+        jnp.asarray(z_piv_val, dtype=jnp.float64),
+        jnp.asarray(b0_pr[0], dtype=jnp.float64),
+        jnp.asarray(b0_pr[1], dtype=jnp.float64),
+        jnp.asarray(alpha_pr[0], dtype=jnp.float64),
+        jnp.asarray(alpha_pr[1], dtype=jnp.float64),
+        jnp.asarray(c_mag_u_pr[0], dtype=jnp.float64),
+        jnp.asarray(c_mag_u_pr[1], dtype=jnp.float64),
+        c_mag_r_arr,
+        jnp.asarray(dz_prior[0], dtype=jnp.float64),
+        jnp.asarray(dz_prior[1], dtype=jnp.float64),
+        jnp.asarray(ln_stretch_prior[0], dtype=jnp.float64),
+        jnp.asarray(max(ln_stretch_prior[1], 1e-6), dtype=jnp.float64),
+        observable=observable,
+        bias_model=bias_model,
+        poly_order=poly_order,
+        poly_prior_stds=poly_stds,
+        include_magnification=include_mag,
+        n_quad=n_quad,
+        use_alpha_quad=(float(alpha_pr[1]) > 0.0),
+        use_c_mag_u_marg=(float(c_mag_u_pr[1]) > 0.0),
+        use_ls_prior=(float(ln_stretch_prior[1]) > 0.0),
+    )
     lp_np = np.asarray(log_post, dtype=np.float64)
     zm_np = np.asarray(z_means, dtype=np.float64)
     dz_np = np.asarray(dz_grid, dtype=np.float64)

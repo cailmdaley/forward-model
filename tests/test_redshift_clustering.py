@@ -342,15 +342,22 @@ def test_measure_clustering_matches_yet_another_wizz(tmp_path):
         cosmology=astropy_cosmo,
         max_workers=1,
     )
-    d_r = {"ra": cat_ref.ra, "dec": cat_ref.dec, "z": cat_ref.z, "patch": p_r}
-    d_rr = {"ra": ra_rr, "dec": dec_rr, "z": z_rr, "patch": p_rr}
-    d_u = {"ra": cat_unk.ra, "dec": cat_unk.dec, "patch": p_u}
-    d_ru = {"ra": ra_ru, "dec": dec_ru, "patch": p_ru}
+    import pyarrow as pa
+    import pyarrow.parquet as pq
 
-    yc_r = yaw.Catalog.from_dataframe(tmp_path / "r", d_r, ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch", overwrite=True, max_workers=1)
-    yc_rr = yaw.Catalog.from_dataframe(tmp_path / "rr", d_rr, ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch", overwrite=True, max_workers=1)
-    yc_u = yaw.Catalog.from_dataframe(tmp_path / "u", d_u, ra_name="ra", dec_name="dec", patch_name="patch", overwrite=True, max_workers=1)
-    yc_ru = yaw.Catalog.from_dataframe(tmp_path / "ru", d_ru, ra_name="ra", dec_name="dec", patch_name="patch", overwrite=True, max_workers=1)
+    p_r_pq = tmp_path / "r.parquet"
+    p_rr_pq = tmp_path / "rr.parquet"
+    p_u_pq = tmp_path / "u.parquet"
+    p_ru_pq = tmp_path / "ru.parquet"
+    pq.write_table(pa.table({"ra": cat_ref.ra, "dec": cat_ref.dec, "z": cat_ref.z, "patch": p_r}), p_r_pq)
+    pq.write_table(pa.table({"ra": ra_rr, "dec": dec_rr, "z": z_rr, "patch": p_rr}), p_rr_pq)
+    pq.write_table(pa.table({"ra": cat_unk.ra, "dec": cat_unk.dec, "patch": p_u}), p_u_pq)
+    pq.write_table(pa.table({"ra": ra_ru, "dec": dec_ru, "patch": p_ru}), p_ru_pq)
+
+    yc_r = yaw.Catalog.from_file(tmp_path / "r", p_r_pq, ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch", overwrite=True, max_workers=1)
+    yc_rr = yaw.Catalog.from_file(tmp_path / "rr", p_rr_pq, ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch", overwrite=True, max_workers=1)
+    yc_u = yaw.Catalog.from_file(tmp_path / "u", p_u_pq, ra_name="ra", dec_name="dec", patch_name="patch", overwrite=True, max_workers=1)
+    yc_ru = yaw.Catalog.from_file(tmp_path / "ru", p_ru_pq, ra_name="ra", dec_name="dec", patch_name="patch", overwrite=True, max_workers=1)
 
     y_cross = yaw.crosscorrelate(cfg, yc_r, yc_u, ref_rand=yc_rr, unk_rand=yc_ru, max_workers=1)[0].sample()
     y_auto = yaw.autocorrelate(cfg, yc_r, random=yc_rr, max_workers=1)[0].sample()

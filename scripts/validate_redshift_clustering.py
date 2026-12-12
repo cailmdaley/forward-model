@@ -159,30 +159,42 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     )
 
     with tempfile.TemporaryDirectory() as tmp:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
         tmp_p = Path(tmp)
+        p_r_pq = tmp_p / "ref.parquet"
+        p_rr_pq = tmp_p / "rand_ref.parquet"
+        p_u_pq = tmp_p / "unk.parquet"
+        p_ru_pq = tmp_p / "rand_unk.parquet"
+        pq.write_table(pa.table({"ra": cat_ref.ra, "dec": cat_ref.dec, "z": cat_ref.z, "patch": p_r}), p_r_pq)
+        pq.write_table(pa.table({"ra": ra_rr, "dec": dec_rr, "z": z_rr, "patch": p_rr}), p_rr_pq)
+        pq.write_table(pa.table({"ra": cat_unk.ra, "dec": cat_unk.dec, "patch": p_u}), p_u_pq)
+        pq.write_table(pa.table({"ra": ra_ru, "dec": dec_ru, "patch": p_ru}), p_ru_pq)
+
         cfg = yaw.Configuration.create(
             rmin=scale_range[0], rmax=scale_range[1], unit="Mpc/h",
             rweight=-1.0, resolution=n_rad_bins, edges=z_edges, closed="left",
             cosmology=astropy_cosmo, max_workers=num_threads,
         )
         t0 = time.perf_counter()
-        yc_r = yaw.Catalog.from_dataframe(
-            tmp_p / "r", {"ra": cat_ref.ra, "dec": cat_ref.dec, "z": cat_ref.z, "patch": p_r},
+        yc_r = yaw.Catalog.from_file(
+            tmp_p / "r", p_r_pq,
             ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch",
             overwrite=True, max_workers=num_threads,
         )
-        yc_rr = yaw.Catalog.from_dataframe(
-            tmp_p / "rr", {"ra": ra_rr, "dec": dec_rr, "z": z_rr, "patch": p_rr},
+        yc_rr = yaw.Catalog.from_file(
+            tmp_p / "rr", p_rr_pq,
             ra_name="ra", dec_name="dec", redshift_name="z", patch_name="patch",
             overwrite=True, max_workers=num_threads,
         )
-        yc_u = yaw.Catalog.from_dataframe(
-            tmp_p / "u", {"ra": cat_unk.ra, "dec": cat_unk.dec, "patch": p_u},
+        yc_u = yaw.Catalog.from_file(
+            tmp_p / "u", p_u_pq,
             ra_name="ra", dec_name="dec", patch_name="patch",
             overwrite=True, max_workers=num_threads,
         )
-        yc_ru = yaw.Catalog.from_dataframe(
-            tmp_p / "ru", {"ra": ra_ru, "dec": dec_ru, "patch": p_ru},
+        yc_ru = yaw.Catalog.from_file(
+            tmp_p / "ru", p_ru_pq,
             ra_name="ra", dec_name="dec", patch_name="patch",
             overwrite=True, max_workers=num_threads,
         )

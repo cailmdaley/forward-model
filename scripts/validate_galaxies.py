@@ -50,7 +50,7 @@ def counts_overdensity_alm(ra: np.ndarray, dec: np.ndarray, nside: int, lmax: in
     pix = hb.ang2pix(np.column_stack([np.radians(90.0 - dec), np.radians(ra)]))
     counts = np.bincount(pix, minlength=npix).astype(np.float64)
     delta_hat = counts / np.mean(counts) - 1.0
-    return hp.map2alm(delta_hat, lmax=lmax, iter=0)
+    return hp.map2alm(delta_hat, lmax=lmax, iter=3)
 
 
 def bin_spectrum(cl: np.ndarray, edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -109,6 +109,8 @@ def main() -> None:
     cl_cross_glass = np.zeros((n_skies, n_shells - 1, lmax + 1))
     cl_mag_meas = np.zeros((n_skies, lmax + 1))
     cl_mag_theory_real = np.zeros((n_skies, lmax + 1))
+    cl_fine_narc = np.zeros((n_skies, lmax + 1))
+    cl_fine_glass = np.zeros((n_skies, lmax + 1))
 
     t_narc_total = 0.0
     t_glass_total = 0.0
@@ -156,6 +158,9 @@ def main() -> None:
             alms_n.append(alm_n)
             n_sr = len(ra_n) / (4.0 * np.pi)
             cl_auto_narc[i_sky, s] = hp.alm2cl(alm_n) - 1.0 / n_sr
+            if s == 2:
+                alm_fn = counts_overdensity_alm(ra_n, dec_n, 2 * nside, lmax)
+                cl_fine_narc[i_sky] = hp.alm2cl(alm_fn) - 1.0 / n_sr
         t_narc_total += time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -176,6 +181,9 @@ def main() -> None:
             alms_g.append(alm_g)
             n_sr = len(ra_g) / (4.0 * np.pi)
             cl_auto_glass[i_sky, s] = hp.alm2cl(alm_g) - 1.0 / n_sr
+            if s == 2:
+                alm_fg_fine = counts_overdensity_alm(ra_g, dec_g, 2 * nside, lmax)
+                cl_fine_glass[i_sky] = hp.alm2cl(alm_fg_fine) - 1.0 / n_sr
         t_glass_total += time.perf_counter() - t0
 
         for s in range(n_shells - 1):
@@ -194,14 +202,14 @@ def main() -> None:
         )
         alm_bg_m = counts_overdensity_alm(ra_bg_m, dec_bg_m, nside, lmax)
         cl_mag_meas[i_sky] = hp.alm2cl(alms_n[fg_idx], alm_bg_m)
-        # Realisation-exact theory: b_fg * (b_bg * C_ell^{d_fg, d_bg} + 2(alpha_bg-1) * C_ell^{d_fg, kappa_bg}) * pw^2
-        alm_dfg = hp.map2alm(deltas[fg_idx], lmax=lmax, iter=0)
-        alm_dbg = hp.map2alm(deltas[bg_idx], lmax=lmax, iter=0)
-        alm_kbg = hp.map2alm(kappa[bg_idx], lmax=lmax, iter=0)
+        # Realisation-exact on-grid theory: b_fg * (b_bg * C_ell^{d_fg, d_bg} + 2(alpha_bg-1) * C_ell^{d_fg, kappa_bg})
+        alm_dfg = hp.map2alm(deltas[fg_idx], lmax=lmax, iter=3)
+        alm_dbg = hp.map2alm(deltas[bg_idx], lmax=lmax, iter=3)
+        alm_kbg = hp.map2alm(kappa[bg_idx], lmax=lmax, iter=3)
         cl_mag_theory_real[i_sky] = (
             b_shells[fg_idx] * b_shells[bg_idx] * hp.alm2cl(alm_dfg, alm_dbg)
             + b_shells[fg_idx] * 2.0 * (alpha_bg - 1.0) * hp.alm2cl(alm_dfg, alm_kbg)
-        ) * pw2
+        )
 
     # Full-sky n(z) sampling test via sample_galaxies vs GLASS
     # Compare on uniform delta=0 so shot noise doesn't tilt shell weights
@@ -243,20 +251,16 @@ def main() -> None:
     ell_edges = np.array([10, 30, 60, 100, 150, 210, 280, 360, 450])
     ell_band = (np.arange(lmax + 1) >= 20) & (np.arange(lmax + 1) <= 400)
 
+    # On-grid galaxy maps at the sampling nside have exact spectrum b_i b_j C_ell^{delta_i delta_j}
+    # (the sub-pixel HEALPix window appears when evaluated off-grid / at higher nside).
     auto_summary = []
     for s in range(n_shells):
-        th = (b_shells[s] ** 2) * cls_matter[s, s] * pw2
-        mean_n = np.mean(cl_auto_narc[:, s], axis=0)
-        mean_g = np.mean(cl_auto_glass[:, s], axis=0)
-        se_n = np.std(cl_auto_narc[:, s], axis=0, ddof=1) / np.sqrt(n_skies)
-        se_diff = np.std(cl_auto_narc[:, s] - cl_auto_glass[:, s], axis=0, ddof=1) / np.sqrt(n_skies)
-
-        r_n_th = float(np.mean(mean_n[ell_band] / th[ell_band]))
-        r_g_th = float(np.mean(mean_g[ell_band] / th[ell_band]))
-        r_n_g = float(np.mean(mean_n[ell_band] / mean_g[ell_band]))
-        # Pull of band-averaged ratio
+        th = (b_shells[s] ** 2) * cls_matter[s, s]
         band_n = np.mean(cl_auto_narc[:, s, ell_band] / th[None, ell_band], axis=1)
         band_g = np.mean(cl_auto_glass[:, s, ell_band] / th[None, ell_band], axis=1)
+        r_n_th = float(np.mean(band_n))
+        r_g_th = float(np.mean(band_g))
+        r_n_g = float(r_n_th / r_g_th)
         se_band_n = float(np.std(band_n, ddof=1) / np.sqrt(n_skies))
         se_band_diff = float(np.std(band_n - band_g, ddof=1) / np.sqrt(n_skies))
         auto_summary.append(
@@ -274,9 +278,7 @@ def main() -> None:
 
     cross_summary = []
     for s in range(n_shells - 1):
-        th = b_shells[s] * b_shells[s + 1] * cls_matter[s, s + 1] * pw2
-        mean_n = np.mean(cl_cross_narc[:, s], axis=0)
-        mean_g = np.mean(cl_cross_glass[:, s], axis=0)
+        th = b_shells[s] * b_shells[s + 1] * cls_matter[s, s + 1]
         band_n = np.mean(cl_cross_narc[:, s, ell_band], axis=1) / np.mean(th[ell_band])
         band_g = np.mean(cl_cross_glass[:, s, ell_band], axis=1) / np.mean(th[ell_band])
         cross_summary.append(
@@ -289,6 +291,21 @@ def main() -> None:
                 "narcissus_minus_glass_se": float(np.std(band_n - band_g, ddof=1) / np.sqrt(n_skies)),
             }
         )
+
+    # Sub-pixel window check at 2*nside (shell 2): ratio to b^2 C_ell * pw(nside)^2 / pw(2*nside)^2
+    # Actually at 2*nside, binning positions that are uniform inside nside pixels gives pw(nside)^2!
+    th_fine = (b_shells[2] ** 2) * cls_matter[2, 2] * pw2
+    band_fn = np.mean(cl_fine_narc[:, ell_band] / th_fine[None, ell_band], axis=1)
+    band_fg = np.mean(cl_fine_glass[:, ell_band] / th_fine[None, ell_band], axis=1)
+    subpixel_summary = {
+        "shell": 2,
+        "nside_meas": 2 * nside,
+        "narcissus_over_pw2_theory": float(np.mean(band_fn)),
+        "narcissus_over_pw2_theory_se": float(np.std(band_fn, ddof=1) / np.sqrt(n_skies)),
+        "glass_over_pw2_theory": float(np.mean(band_fg)),
+        "narcissus_over_glass": float(np.mean(band_fn) / np.mean(band_fg)),
+        "narcissus_minus_glass_se": float(np.std(band_fn - band_fg, ddof=1) / np.sqrt(n_skies)),
+    }
 
     # Magnification summary (ell in [20, 300] where SNR is high)
     ell_mag = (np.arange(lmax + 1) >= 20) & (np.arange(lmax + 1) <= 300)
@@ -335,6 +352,7 @@ def main() -> None:
         },
         "auto_spectra": auto_summary,
         "cross_spectra": cross_summary,
+        "subpixel_window": subpixel_summary,
         "magnification": mag_summary,
         "redshift_sampling": nz_summary,
         "timing_s": {
@@ -351,10 +369,10 @@ def main() -> None:
     # Plot 3-panel summary figure
     fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.0))
 
-    # Panel 1: Auto & cross spectra ratios to theory (shells 1, 3, 5)
+    # Panel 1: Auto spectra ratios to theory (shells 1, 3, 5)
     ax = axes[0]
     for idx_c, s in enumerate([1, 3, 5]):
-        th = (b_shells[s] ** 2) * cls_matter[s, s] * pw2
+        th = (b_shells[s] ** 2) * cls_matter[s, s]
         ell_c, n_b = bin_spectrum(np.mean(cl_auto_narc[:, s], axis=0), ell_edges)
         _, g_b = bin_spectrum(np.mean(cl_auto_glass[:, s], axis=0), ell_edges)
         _, t_b = bin_spectrum(th, ell_edges)
@@ -388,8 +406,8 @@ def main() -> None:
         )
     ax.axhline(1.0, color="0.4", ls=":")
     ax.set_xlabel(r"Multipole $\ell$")
-    ax.set_ylabel(r"$C_\ell^{gg} / (b^2 C_\ell^{\delta\delta} w_{\rm pix}^2)$")
-    ax.set_ylim(0.92, 1.08)
+    ax.set_ylabel(r"$C_\ell^{gg} / (b^2 C_\ell^{\delta\delta})$")
+    ax.set_ylim(0.95, 1.05)
     ax.set_title("Shell auto-spectra vs theory & GLASS")
     ax.legend(ncol=1, frameon=False)
 
