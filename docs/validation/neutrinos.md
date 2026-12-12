@@ -74,7 +74,7 @@ A mock with thick shells can therefore look right by accident, the smoothing def
 
 *Each curve is a choice of shell spectra and lensing weights. Only the fixed shells (cyan, black) converge to zero; raw counts with $\Omega_m$ weights (red) head for +1.12%, and $\Omega_{cb}$ weights (blue) still keep the baryon lag.*
 
-A full `narcissus` lognormal ensemble confirms it: `nside = 1024`, `lmax = 2048`, 54 shells 120 Mpc thick, 12 realisations per case (`ducc0 0.41.0`).
+A full `narcissus` lognormal ensemble confirms it: `nside = 1024`, `lmax = 2048`, 54 shells 120 Mpc thick, 12 realisations per case (`ducc0 0.42.0`).
 
 | Ensemble, $\ell \in [300, 1600]$ | vs CAMB lensing | vs Limber $P_{\rm tot}$ | vs discrete Born theory |
 |---|---:|---:|---:|
@@ -91,7 +91,7 @@ For a UNIONS-like analysis this excess shifts inferred $S_8$ up by roughly 0.35%
 
 ## Reproduce
 
-From the repository root; writes `results/neutrino_validation.json` and the three figures:
+From the repository root; writes `results/neutrino_validation.json`, `results/neutrino_ensemble_spectra.json`, and the three figures:
 
 ```bash
 sbatch --account=<account> --cpus-per-task=8 --mem=24G --time=0:45:00 slurm/run.sh python scripts/validate_neutrinos.py
