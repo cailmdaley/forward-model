@@ -1,4 +1,4 @@
-"""Draw docs/assets/header.svg: a narcissus over water, its reflection resolved into noisy pixels.
+"""Draw docs/assets/header.svg: a narcissus on the bank of a stream, looking at its reflection in noisy pixels.
 
 The flower and the galaxies it shears above the waterline are the sky; the reflection
 below is what a survey records of it. Run `python docs/assets/make_header.py` to regenerate.
@@ -82,8 +82,8 @@ def inside(poly, pts):
 # `shapes` holds (polygon, svg fill, flat colour): the fill paints the flower, the flat colour its reflection.
 # `strokes` holds (polyline, colour, width, opacity, index of the shape it is drawn on) for veins and ribs,
 # which the reflection does not resolve.
-head = np.array([868.0, 126.0])
-basis = frame(155, 0.6)  # the flower nods down and to the left, toward the water
+head = np.array([860.0, 106.0])
+basis = frame(104, 0.42)  # the flower hangs its head and looks down at its reflection
 u, v, q = basis
 gradients, shapes, strokes = [], [], []
 
@@ -106,12 +106,23 @@ def leaf(p0, p1, p2, p3, width):
     strokes.append((spine[4:-6], "#9cc58a", 1.1, 0.55, len(shapes) - 1))
 
 
-leaf((1030, WATER + 6), (1046, 120), (1090, 70), (1122, 40), 16)
-leaf((1000, WATER + 6), (984, 150), (962, 116), (926, 96), 14)
+# the bank of the stream, where the flower is rooted
+bx = np.linspace(905, W, 80)
+rise = np.clip((bx - 905) / 230, 0, 1)
+bank_top = WATER - 30 * rise**2 * (3 - 2 * rise) - 2.5 * np.sin(bx / 23) * rise
+bank = np.concatenate([np.stack([bx, bank_top], 1), [[W, WATER + 1], [905, WATER + 1]]])
+shapes.append((bank, gradient((0, WATER - 34), (0, WATER), [(0, "#1d3a2c"), (1, "#0f201c")]), "#1a3328"))
+for gx0 in rng.uniform(940, W - 10, 46):
+    base = np.array([gx0, np.interp(gx0, bx, bank_top) + 2])
+    tip = base + [rng.normal(0, 4), -rng.uniform(5, 15)]
+    strokes.append((np.array([base, 0.5 * (base + tip) + [rng.normal(0, 1.5), 0], tip]), "#3f6b49", 1.0, rng.uniform(0.4, 0.9), len(shapes) - 1))
+
+leaf((1030, WATER - 2), (1046, 120), (1090, 70), (1122, 40), 16)
+leaf((1000, WATER - 2), (992, 168), (980, 140), (952, 118), 13)
 neck = head - 14 * u
-stem_spine = bezier((1012, WATER + 6), (1020, 64), (942, 22), neck, 80)
+stem_spine = bezier((1012, WATER - 2), (1030, 10), (880, -8), neck, 80)
 shapes.append((ribbon(stem_spine, np.linspace(8, 5, 80)), gradient((1004, 0), (1020, 0), [(0, "#5d8c57"), (1, "#86b277")]), STEM))
-sheath, _ = tepal(stem_spine[62], frame(250, 1.0), 0.0, 40, 11, curl=0.0, sway=0.5)
+sheath, _ = tepal(stem_spine[66], frame(205, 1.0), 0.0, 38, 11, curl=0.0, sway=0.5)
 shapes.append((sheath, "#b9a57a", "#b9a57a"))
 
 # six tepals: the outer three first, the inner three over them
@@ -138,7 +149,7 @@ def ring(center, radius, wobble=1.0):
     return center + np.outer(r * np.cos(turn) * q, u) + np.outer(r * np.sin(turn), v)
 
 
-mouth = head + 31 * u
+mouth = head + 35 * u
 cup_fill = gradient(head, mouth, [(0, "#f3c446"), (1, ORANGE)])
 shapes.append((ring(head, 13, 0), cup_fill, SAFFRON))
 shapes.append((np.array([head + 13 * v, mouth + 23 * v, mouth - 23 * v, head - 13 * v]), cup_fill, SAFFRON))
@@ -163,7 +174,7 @@ for k in range(120):
         if not 14 < y < WATER - 16:
             continue
     r = np.hypot(x - head[0], y - head[1])
-    if r < 96 or (60 < x < 720 and 105 < y < WATER) or (960 < x < 1130 and y > 30):
+    if r < 96 or (60 < x < 720 and 105 < y < WATER) or (880 < x < 1130 and y > 20) or y > np.interp(x, bx, bank_top) - 8:
         continue
     e = rng.normal(0, 0.16) + 1j * rng.normal(0, 0.16)
     e -= min(0.62, 62 / r) * np.exp(2j * np.arctan2(y - head[1], x - head[0]))
@@ -238,7 +249,7 @@ svg += [
     f'<text x="88" y="{WATER - 22}" font-family="{serif}" font-size="92" font-style="italic" '
     f'letter-spacing="1" fill="{IVORY}">narcissus</text>',
     f'<text x="92" y="{WATER + 44}" font-family="{serif}" font-size="21" letter-spacing="0.6" '
-    f'fill="{IVORY}" opacity="0.72">a differentiable forward model of the sky, conditioned on its reflection</text>',
+    f'fill="{IVORY}" opacity="0.72">a differentiable forward model of the sky conditioned on its image</text>',
     "</svg>",
 ]
 Path(__file__).with_name("header.svg").write_text("\n".join(svg))
