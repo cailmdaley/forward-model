@@ -4,26 +4,39 @@ Provides two conditioning layers built on `narcissus.sht`, `narcissus.lognormal`
 and `narcissus.lensing`, all as pure functions with explicit white-noise latents
 and no internal RNG:
 
-1. `condition_hr`: exact per-ell harmonic-space Hoffman-Ribak conditioning of
-   correlated Gaussian shell alms given either
+1. `condition_hr` (+ `condition_hr_operators`, `min_norm_cross_cov`): exact
+   per-ell harmonic-space Hoffman-Ribak conditioning of correlated Gaussian
+   shell alms given either
    - noisy observed alms of a linear combination `d_lm = W_l a_lm + n_lm`, or
    - an external observed field with explicit target cross-covariance `cross_cov`
      and total auto-covariance `obs_cov` (with optional realizability cap
      `f_cond_cap`), plus `min_norm_cross_cov` for observable-space minimum-norm
      Stein's-lemma conditioning.
 
-2. Gradient-based MAP and Perturbed-Data MAP (Randomize-then-Optimize, RTO)
-   conditioning of the nonlinear lognormal + Born convergence forward model on
-   masked, noisy pixel-space convergence maps via `jax.value_and_grad` and
-   L-BFGS-B.
+2. `condition_hr_masked_resid`: 1-step pixel-masked residual Hoffman-Ribak
+   conditioning on masked HEALPix maps with homogeneous noise. Masks the
+   pixel-space residual `mask * (obs_map - d_sim_map)` before applying the
+   harmonic Wiener gain `K_l`, preserving unconstrained prior variance outside
+   the mask at ~30x lower cost than iterative masked RTO.
+
+3. `solve_map_latents` / `masked_convergence_neg_log_posterior`: gradient-based
+   MAP and Perturbed-Data MAP (Randomize-then-Optimize, RTO) conditioning of
+   the Gaussian or lognormal + Born convergence forward model on masked, noisy
+   pixel-space convergence maps via `jax.value_and_grad` and L-BFGS-B.
+   Exact posterior sampling on inhomogeneous-noise or complex masks uses
+   `model="gaussian"` (followed by `lognormal.gaussian_alms_to_lognormal_shells`
+   for `G-RTO->LN`); pure `LN-MAP` and uncorrected `LN-RTO` are biased and must
+   not be used as posterior samples (feed `masked_convergence_neg_log_posterior`
+   into an external HMC/NUTS sampler for exact non-Gaussian posterior draws).
 """
 
 from __future__ import annotations
 
 import math
-from functools import lru_cache
+from functools import lru_cache, partial
 import time
 from typing import NamedTuple
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -88,6 +101,7 @@ def _safe_solve_spd(a: jax.Array, b: jax.Array) -> jax.Array:
     return jnp.where(active[:, :, None], x, 0.0)
 
 
+@partial(jax.custom_jvp, nondiff_argnums=(2,))
 def _safe_pinv_spd(a: jax.Array, b: jax.Array, rtol: float = 1e-12) -> jax.Array:
     """Pseudoinverse solve `a^+ b` for batched symmetric PSD matrices `(nl, n, n)`."""
     a_sym = 0.5 * (a + jnp.swapaxes(a, -1, -2))
@@ -98,6 +112,38 @@ def _safe_pinv_spd(a: jax.Array, b: jax.Array, rtol: float = 1e-12) -> jax.Array
     inv_eig = jnp.where(keep, 1.0 / jnp.where(keep, eigvals, 1.0), 0.0)
     vt_b = jnp.einsum("lji,ljk->lik", eigvecs, b)
     return jnp.einsum("lij,lj,ljk->lik", eigvecs, inv_eig, vt_b)
+
+
+@_safe_pinv_spd.defjvp
+def _safe_pinv_spd_jvp(rtol: float, primals, tangents):
+    """Exact constant-rank Moore-Penrose JVP avoiding `eigh` eigenvector NaNs on repeated/zero eigenvalues."""
+    a, b = primals
+    da, db = tangents
+    a_sym = 0.5 * (a + jnp.swapaxes(a, -1, -2))
+    da_sym = 0.5 * (da + jnp.swapaxes(da, -1, -2))
+    eigvals, eigvecs = jnp.linalg.eigh(a_sym)
+    max_eig = jnp.maximum(eigvals[:, -1:], 0.0)
+    tol = max_eig * jnp.asarray(rtol, dtype=a.dtype)
+    keep = eigvals > tol
+    inv_eig = jnp.where(keep, 1.0 / jnp.where(keep, eigvals, 1.0), 0.0)
+    keep_f = keep.astype(a.dtype)
+
+    def apply_pinv(v):
+        vt_v = jnp.einsum("lji,ljk->lik", eigvecs, v)
+        return jnp.einsum("lij,lj,ljk->lik", eigvecs, inv_eig, vt_v)
+
+    def apply_proj(v):
+        vt_v = jnp.einsum("lji,ljk->lik", eigvecs, v)
+        return jnp.einsum("lij,lj,ljk->lik", eigvecs, keep_f, vt_v)
+
+    x = apply_pinv(b)
+    y = apply_pinv(x)
+    r = b - apply_proj(b)
+    da_x = jnp.einsum("lij,ljk->lik", da_sym, x)
+    da_r = jnp.einsum("lij,ljk->lik", da_sym, r)
+    da_y = jnp.einsum("lij,ljk->lik", da_sym, y)
+    dx = apply_pinv(db - da_x) + apply_pinv(apply_pinv(da_r)) + (da_y - apply_proj(da_y))
+    return x, dx
 
 
 def _safe_cholesky_batch(a: jax.Array) -> jax.Array:
@@ -362,6 +408,65 @@ def condition_hr_operators(
     )
 
 
+def _project_sim_alms(a_sim: jax.Array, projection: jax.Array, ell_j: jax.Array) -> jax.Array:
+    """Compute `d_sim = H_l^T a_sim` of shape `(M, nalm)` via a memory-safe shell scan."""
+    n_obs = projection.shape[1]
+
+    def _proj_step(d_acc, inputs):
+        a_s, h_s = inputs  # a_s: (nalm,), h_s: (M, nl)
+        return d_acc + a_s[None, :] * h_s[:, ell_j], None
+
+    d_sim, _ = jax.lax.scan(
+        _proj_step,
+        jnp.zeros((n_obs, a_sim.shape[-1]), dtype=a_sim.dtype),
+        (a_sim, projection),
+    )
+    return d_sim
+
+
+def _draw_harmonic_residual(
+    residual_cov: jax.Array,
+    noise_latents: jax.Array,
+    lmax: int,
+    lmin: int,
+    lmax_cond: int,
+    ell_j: jax.Array,
+    out_dtype,
+) -> jax.Array:
+    """Draw correlated harmonic residual `L_{R,l} u_noise` of shape `(M, nalm)`."""
+    n_obs = residual_cov.shape[0]
+    nl_arr = jnp.asarray(noise_latents)
+    if nl_arr.ndim == 1:
+        nl_arr = nl_arr[None, :]
+    lmax_nl = math.isqrt(nl_arr.shape[-1]) - 1
+    if (lmax_nl + 1) ** 2 != nl_arr.shape[-1]:
+        raise ValueError(f"Invalid noise_latents length {nl_arr.shape[-1]}; expected (lmax+1)^2")
+    u_noise = sht.real_to_complex_alm(nl_arr, lmax_nl).astype(out_dtype)  # (M, nalm_nl)
+    if lmax_nl != lmax:
+        u_noise = _embed_alm(u_noise, lmax_nl, lmax, int(lmin), int(lmax_cond))
+    rdtype = sht._real_dtype(out_dtype)
+    r_l = jnp.moveaxis(residual_cov, -1, 0)  # (nl, M, M)
+    if n_obs == 1:
+        r0 = r_l[:, 0, 0]
+        r_pos = r0 > 0.0
+        lr = jnp.where(r_pos, jnp.sqrt(jnp.where(r_pos, r0, 1.0)), 0.0).astype(rdtype)  # (nl,)
+        return u_noise * lr[ell_j][None, :]
+    chol_r = _safe_cholesky_batch(r_l).astype(rdtype)  # (nl, M, M)
+    return jnp.einsum("pmk,kp->mp", chol_r[ell_j], u_noise)
+
+
+def _apply_hr_gain(
+    a_sim: jax.Array, gain: jax.Array, delta_d: jax.Array, ell_j: jax.Array
+) -> jax.Array:
+    """Compute `a_cond = a_sim + K_l delta_d` of shape `(S, nalm)` via a memory-safe shell scan."""
+    def _corr_step(_, inputs):
+        a_s, k_s = inputs  # a_s: (nalm,), k_s: (M, nl)
+        return None, a_s + jnp.sum(delta_d * k_s[:, ell_j], axis=0)
+
+    _, a_cond = jax.lax.scan(_corr_step, None, (a_sim, gain))
+    return a_cond
+
+
 def condition_hr(
     gls: jax.Array,
     obs_alm: jax.Array,
@@ -439,7 +544,6 @@ def condition_hr(
     obs = jnp.asarray(obs_alm)
     if obs.ndim == 1:
         obs = obs[None, :]
-    n_obs = obs.shape[0]
     lmax_obs = sht.alm_size_to_lmax(obs.shape[-1])
     if lmax_cond is None:
         lmax_cond = min(lmax, lmax_obs)
@@ -466,52 +570,194 @@ def condition_hr(
 
     # Embed observed alms on [lmin, lmax_cond] into target lmax packing
     d_obs = _embed_alm(obs, lmax_obs, lmax, int(lmin), int(lmax_cond)).astype(a_sim.dtype)
+    d_sim = _project_sim_alms(a_sim, ops.projection, ell_j)
 
-    # Simulated noiseless projection H_l^T a_sim without materializing (nalm, S, M)
-    def _proj_step(d_acc, inputs):
-        a_s, h_s = inputs  # a_s: (nalm,), h_s: (M, nl)
-        return d_acc + a_s[None, :] * h_s[:, ell_j], None
-
-    d_sim, _ = jax.lax.scan(
-        _proj_step,
-        jnp.zeros((n_obs, a_sim.shape[-1]), dtype=a_sim.dtype),
-        (a_sim, ops.projection),
-    )
-
-    # Add simulated residual L_R u_noise if residual covariance is present
     has_residual = (obs_weights is None) or (noise_cov is not None) or (f_cond_cap is not None)
     if has_residual:
         if noise_latents is None:
             raise ValueError(
                 "`noise_latents` must be provided when residual/noise covariance is non-zero."
             )
-        nl_arr = jnp.asarray(noise_latents)
-        if nl_arr.ndim == 1:
-            nl_arr = nl_arr[None, :]
-        lmax_nl = math.isqrt(nl_arr.shape[-1]) - 1
-        if (lmax_nl + 1) ** 2 != nl_arr.shape[-1]:
-            raise ValueError(f"Invalid noise_latents length {nl_arr.shape[-1]}; expected (lmax+1)^2")
-        u_noise = sht.real_to_complex_alm(nl_arr, lmax_nl)  # (M, nalm_nl)
-        if lmax_nl != lmax:
-            u_noise = _embed_alm(u_noise, lmax_nl, lmax, int(lmin), int(lmax_cond))
-        r_l = jnp.moveaxis(ops.residual_cov, -1, 0)  # (nl, M, M)
-        if n_obs == 1:
-            r0 = r_l[:, 0, 0]
-            r_pos = r0 > 0.0
-            lr = jnp.where(r_pos, jnp.sqrt(jnp.where(r_pos, r0, 1.0)), 0.0)  # (nl,)
-            d_sim = d_sim + u_noise * lr[ell_j][None, :]
+        d_sim = d_sim + _draw_harmonic_residual(
+            ops.residual_cov, noise_latents, lmax, int(lmin), int(lmax_cond), ell_j, a_sim.dtype
+        )
+
+    return _apply_hr_gain(a_sim, ops.gain, d_obs - d_sim, ell_j)
+
+
+def condition_hr_masked_resid(
+    gls: jax.Array,
+    obs_map: jax.Array,
+    mask: jax.Array,
+    latents: jax.Array,
+    *,
+    obs_weights: jax.Array | None = None,
+    noise_cov: jax.Array | None = None,
+    cross_cov: jax.Array | None = None,
+    obs_cov: jax.Array | None = None,
+    projection: jax.Array | None = None,
+    noise_latents: jax.Array | None = None,
+    pix_noise_std: jax.Array | None = None,
+    sigma_pix: float | jax.Array | None = None,
+    f_cond_cap: float | None = None,
+    lmin: int = 0,
+    lmax: int | None = None,
+    lmax_cond: int | None = None,
+    ncorr: int | None = None,
+    niter: int = 3,
+    weights: jax.Array | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """One-step pixel-masked residual Hoffman-Ribak (`HR-masked-resid`) conditioning.
+
+    Fixes naive masked HR's outside-mask zero-pull by masking the pixel-space
+    residual before applying the harmonic Wiener gain:
+
+        a_sim     = correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr)
+        d_sim_map = alm2map(H_l^T a_sim [+ L_{R,l} u_noise]) [+ sigma_pix * pix_noise_std]
+        resid_alm = map2alm(mask * (obs_map - d_sim_map))
+        a_cond    = a_sim + K_l resid_alm
+
+    Preserves unconstrained prior variance and skewness outside the mask and
+    agrees within ~1% with exact masked Gaussian RTO (`G-RTO->LN`) on
+    homogeneous-noise masks at ~30x lower cost. For spatially inhomogeneous
+    noise or complex disconnected masks where no scalar harmonic `N_l` exists,
+    use `solve_map_latents(..., model="gaussian")` instead.
+
+    Pure JAX function, differentiable with respect to `gls`, `obs_map`, `mask`,
+    `latents`, `obs_weights`/`cross_cov`, `noise_cov`/`obs_cov`/`sigma_pix`,
+    and `pix_noise_std`/`noise_latents`.
+
+    Parameters
+    ----------
+    gls
+        Symmetric `(S, S, nl)` Gaussian shell power spectra.
+    obs_map
+        Observed HEALPix RING map of shape `(npix,)` or `(M, npix)`.
+    mask
+        HEALPix RING mask (0 outside footprint, 1 inside, or apodized) of shape
+        `(npix,)` or `(M, npix)`.
+    latents
+        Independent standard-normal real harmonic latents of shape `(S, n_real)`.
+    obs_weights, noise_cov, cross_cov, obs_cov, projection, f_cond_cap
+        Observation model arguments forwarded to `condition_hr_operators`.
+        In linear mode (`obs_weights` set), if `noise_cov is None` and scalar
+        or `(M,)` `sigma_pix` is given, `noise_cov` defaults to the homogeneous
+        white-noise spectrum `(4 * pi / npix) * sigma_pix^2`.
+    pix_noise_std, sigma_pix
+        Pixel-space standard-normal noise draw `(npix,)` / `(M, npix)` and pixel
+        noise RMS `sigma_pix` for simulated pixel noise `sigma_pix * pix_noise_std`.
+        Mutually exclusive with `noise_latents`.
+    noise_latents
+        Harmonic-space standard-normal latents `(M, n_real)` / `(n_real,)` for
+        colored or external-field residual covariance `R_l`. Mutually exclusive
+        with `pix_noise_std`.
+    lmin, lmax, lmax_cond, ncorr
+        Conditioning multipole range, output `lmax`, and shell-lag truncation.
+    niter, weights, nthreads
+        `sht.map2alm` Richardson iteration count, quadrature weights, and threads.
+
+    Returns
+    -------
+    constrained_alms
+        Complex HEALPix shell alms of shape `(S, sht.nalm(lmax))`.
+    """
+    gls = jnp.asarray(gls)
+    if lmax is None:
+        lmax = gls.shape[-1] - 1
+    else:
+        lmax = int(lmax)
+    gls_use = gls[:, :, : lmax + 1]
+    lmax_cond_eff = lmax if lmax_cond is None else min(int(lmax_cond), lmax)
+
+    obs = jnp.asarray(obs_map)
+    if obs.ndim == 1:
+        obs = obs[None, :]
+    n_obs, npix = obs.shape
+    nside = sht.npix2nside(npix)
+
+    mask_j = jnp.asarray(mask, dtype=obs.dtype)
+    if mask_j.ndim == 1:
+        mask_j = mask_j[None, :]
+
+    if pix_noise_std is not None and noise_latents is not None:
+        raise ValueError("Specify at most one of `pix_noise_std` or `noise_latents`.")
+    if pix_noise_std is not None and sigma_pix is None:
+        raise ValueError("`sigma_pix` is required when `pix_noise_std` is provided.")
+
+    noise_cov_eff = noise_cov
+    if obs_weights is not None and noise_cov_eff is None and sigma_pix is not None:
+        sig_arr = jnp.asarray(sigma_pix, dtype=gls.dtype)
+        omega_pix = jnp.asarray(4.0 * math.pi / npix, dtype=gls.dtype)
+        if sig_arr.ndim == 0:
+            noise_cov_eff = jnp.ones((n_obs, lmax + 1), dtype=gls.dtype) * (omega_pix * sig_arr * sig_arr)
+        elif sig_arr.ndim == 1 and sig_arr.shape[0] == n_obs:
+            noise_cov_eff = (omega_pix * sig_arr * sig_arr)[:, None] * jnp.ones(
+                (1, lmax + 1), dtype=gls.dtype
+            )
         else:
-            chol_r = _safe_cholesky_batch(r_l)  # (nl, M, M)
-            d_sim = d_sim + jnp.einsum("pmk,kp->mp", chol_r[ell_j], u_noise)
+            raise ValueError(
+                "Pass `noise_cov` explicitly when `sigma_pix` is spatially varying; "
+                f"got sigma_pix shape {sig_arr.shape} for n_obs={n_obs}."
+            )
 
-    delta_d = d_obs - d_sim  # (M, nalm)
+    has_residual = (obs_weights is None) or (noise_cov_eff is not None) or (f_cond_cap is not None)
+    if has_residual and pix_noise_std is None and noise_latents is None:
+        raise ValueError(
+            "Provide `pix_noise_std` (with `sigma_pix`) or `noise_latents` "
+            "when residual/noise covariance is non-zero."
+        )
 
-    def _corr_step(_, inputs):
-        a_s, k_s = inputs  # a_s: (nalm,), k_s: (M, nl)
-        return None, a_s + jnp.sum(delta_d * k_s[:, ell_j], axis=0)
+    ops = condition_hr_operators(
+        gls_use,
+        obs_weights=obs_weights,
+        noise_cov=noise_cov_eff,
+        cross_cov=cross_cov,
+        obs_cov=obs_cov,
+        projection=projection,
+        f_cond_cap=f_cond_cap,
+        lmin=lmin,
+        lmax_cond=lmax_cond_eff,
+        ncorr=ncorr,
+        return_cond_cov=False,
+    )
 
-    _, a_cond = jax.lax.scan(_corr_step, None, (a_sim, ops.gain))
-    return a_cond
+    a_sim = lognormal.correlate_latents(gls_use, latents, lmax=lmax, ncorr=ncorr)  # (S, nalm)
+    ell, _ = sht.alm_ell_m(lmax)
+    ell_j = jnp.asarray(ell)
+
+    d_sim_alm = _project_sim_alms(a_sim, ops.projection, ell_j)
+    if noise_latents is not None:
+        d_sim_alm = d_sim_alm + _draw_harmonic_residual(
+            ops.residual_cov, noise_latents, lmax, int(lmin), int(lmax_cond_eff), ell_j, a_sim.dtype
+        )
+
+    d_sim_map = jnp.stack(
+        [sht.alm2map(d_sim_alm[m], nside, lmax=lmax, spin=0, nthreads=nthreads) for m in range(n_obs)],
+        axis=0,
+    )
+
+    if pix_noise_std is not None:
+        pn = jnp.asarray(pix_noise_std, dtype=d_sim_map.dtype)
+        if pn.ndim == 1:
+            pn = pn[None, :]
+        sig = jnp.asarray(sigma_pix, dtype=d_sim_map.dtype)
+        if sig.ndim == 1 and sig.shape[0] == n_obs and n_obs != npix:
+            sig = sig[:, None]
+        elif sig.ndim == 1 and sig.shape[0] == npix:
+            sig = sig[None, :]
+        d_sim_map = d_sim_map + sig * pn
+
+    resid_map = mask_j.astype(d_sim_map.dtype) * (obs.astype(d_sim_map.dtype) - d_sim_map)
+    resid_alm = jnp.stack(
+        [
+            sht.map2alm(resid_map[m], lmax, spin=0, niter=niter, weights=weights, nthreads=nthreads)
+            for m in range(n_obs)
+        ],
+        axis=0,
+    ).astype(a_sim.dtype)
+
+    return _apply_hr_gain(a_sim, ops.gain, resid_alm, ell_j)
 
 
 def forward_convergence_map(
@@ -576,6 +822,17 @@ def masked_convergence_neg_log_posterior(
     where `inv_var_map` is `mask / sigma_pix^2` (zero outside the mask) and
     `pix_noise_std` is a standard-normal pixel noise perturbation `eps ~ N(0, 1)`
     for Randomize-then-Optimize (RTO) perturbed-data MAP draws.
+
+    Warning
+    -------
+    With `model="lognormal"`, minimizing this objective returns either `LN-MAP`
+    (which collapses unobserved variance and induces a negative outside-mask
+    offset `~ -0.5 * sum_s w_s sigma_s^2`) or uncorrected `LN-RTO` (which omits
+    the non-constant Jacobian determinant and biases inside-mask power and
+    skewness high). Neither is a valid posterior sample; feed this function and
+    its `jax.value_and_grad` into an external HMC/NUTS sampler for exact
+    lognormal posterior draws, or use `model="gaussian"` (`G-RTO->LN`) or
+    `condition_hr_masked_resid`.
     """
     kappa = forward_convergence_map(
         latents,
@@ -628,12 +885,53 @@ def solve_map_latents(
 
     With `prior_mean=None` and `pix_noise_std=None`, returns the posterior mode
     (MAP). With `prior_mean = z_0 ~ N(0, I)` and `pix_noise_std = eps_0 ~ N(0, I)`,
-    returns an RTO constrained realization (exact posterior sample for `model="gaussian"`,
-    Laplace-approximate constrained realization for `model="lognormal"`).
+    returns an RTO perturbed-data MAP draw (exact posterior sample for
+    `model="gaussian"`).
+
+    Warning
+    -------
+    Do **not** use `model="lognormal"` outputs (`LN-MAP` or uncorrected `LN-RTO`)
+    as posterior samples:
+
+    - `LN-MAP` (`prior_mean=None, pix_noise_std=None`) collapses small-scale and
+      outside-mask variance (`~0.001x`) and induces a negative outside-mask mean
+      offset `~ -0.5 * sum_s w_s sigma_s^2` that inflates outside-mask skewness.
+    - Uncorrected `LN-RTO` (`model="lognormal"` with `prior_mean` / `pix_noise_std`)
+      omits the non-constant Riemannian volume factor
+      `sqrt(det(I + J_f(z)^T W J_f(z)))`, biasing Gaussian shell means positive
+      inside the mask (`+1.6%` to `+4.3%` in small-scale power and `+9%` to `+14%`
+      in skewness) and degrading low-ell cross-correlation.
+
+    For valid constrained realizations, use `condition_hr_masked_resid` on
+    homogeneous-noise masks, `solve_map_latents(..., model="gaussian")` followed
+    by `lognormal.gaussian_alms_to_lognormal_shells` (`G-RTO->LN`) on
+    inhomogeneous-noise or complex masks, or external HMC/NUTS consuming
+    `masked_convergence_neg_log_posterior`.
 
     Pass a pre-compiled `_vg_fn` from `make_map_value_and_grad(...)` to amortize
     JIT compilation across an ensemble of realizations.
     """
+    if model == "lognormal":
+        if prior_mean is None and pix_noise_std is None:
+            warnings.warn(
+                "solve_map_latents(model='lognormal') without perturbations returns the "
+                "LN-MAP mode, not a posterior sample: unobserved variance collapses and "
+                "outside-mask convergence shifts negative by ~-0.5 * sum(w_s * sigma_s^2). "
+                "Use condition_hr_masked_resid, model='gaussian' RTO (G-RTO->LN), or HMC/NUTS "
+                "on masked_convergence_neg_log_posterior for posterior samples.",
+                UserWarning,
+                stacklevel=2,
+            )
+        else:
+            warnings.warn(
+                "Uncorrected LN-RTO (solve_map_latents with model='lognormal' and "
+                "prior_mean/pix_noise_std) omits the lognormal Jacobian volume factor and "
+                "biases power (+1.6-4.3%) and skewness (+9-14%). Do not use as posterior "
+                "samples; use condition_hr_masked_resid, model='gaussian' RTO (G-RTO->LN), "
+                "or HMC/NUTS on masked_convergence_neg_log_posterior.",
+                UserWarning,
+                stacklevel=2,
+            )
     gls_j = jnp.asarray(gls)
     vars_j = jnp.asarray(variances)
     bw_j = jnp.asarray(born_weights)

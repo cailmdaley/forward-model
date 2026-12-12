@@ -159,3 +159,97 @@ def test_quadrature_non_exactness_effect():
     err3 = float(jnp.linalg.norm(a3 - alm) / jnp.linalg.norm(alm))
     assert err0 > 1e-5, f"Expected non-zero iter=0 quadrature error, got {err0}"
     assert err3 < err0 * 1e-2, f"Expected iter=3 ({err3}) << iter=0 ({err0})"
+
+
+def test_cosine_taper_values_smoothness_and_gradients():
+    """Verify cosine_taper window values, ringing suppression, dtype preservation, and gradients to 1e-12."""
+    lmax = 64
+    l_min, l_cut, l_width = 2, 48, 16
+    ell, _ = sht.alm_ell_m(lmax)
+    ones = jnp.ones(sht.nalm(lmax), dtype=jnp.complex128)
+
+    tapered = np.asarray(sht.cosine_taper(ones, l_min, l_cut, l_width, lmax=lmax))
+    # Extract one entry per ell (m=0 occupies indices 0..lmax)
+    w_ell = tapered[: lmax + 1].real
+    np.testing.assert_array_equal(tapered[: lmax + 1].imag, 0.0)
+    np.testing.assert_array_equal(w_ell[:l_min], 0.0)
+    np.testing.assert_array_equal(w_ell[l_min : l_cut - l_width + 1], 1.0)
+    np.testing.assert_array_equal(w_ell[l_cut:], 0.0)
+    # Exact raised-cosine profile and monotonicity on the transition band
+    ell_trans = np.arange(l_cut - l_width, l_cut + 1, dtype=np.float64)
+    expected_trans = 0.5 * (1.0 + np.cos(np.pi * (ell_trans - (l_cut - l_width)) / l_width))
+    np.testing.assert_allclose(w_ell[l_cut - l_width : l_cut + 1], expected_trans, rtol=1e-14, atol=1e-15)
+    assert np.all(np.diff(w_ell[l_cut - l_width : l_cut + 1]) < 0.0)
+    # Check C^1 smoothness: second differences are bounded by pi^2 / (2 * l_width^2)
+    max_d2 = float(np.max(np.abs(np.diff(w_ell[l_min:], n=2))))
+    assert max_d2 <= (np.pi**2) / (2.0 * l_width**2) + 1e-12
+
+    # Hard cut when l_width == 0
+    hard = np.asarray(sht.cosine_taper(ones, l_min, l_cut, 0, lmax=lmax))[: lmax + 1].real
+    expected_hard = ((np.arange(lmax + 1) >= l_min) & (np.arange(lmax + 1) <= l_cut)).astype(np.float64)
+    np.testing.assert_array_equal(hard, expected_hard)
+
+    # Batch shape and float32/complex64 preservation
+    ones_spin2_f32 = jnp.ones((2, sht.nalm(lmax)), dtype=jnp.complex64)
+    out_f32 = sht.cosine_taper(ones_spin2_f32, l_min, l_cut, l_width, lmax=lmax)
+    assert out_f32.shape == (2, sht.nalm(lmax))
+    assert out_f32.dtype == jnp.complex64
+
+    # Ringing suppression vs hard cutoff on a localized pixel spike
+    nside = 32
+    spike = np.zeros(sht.nside2npix(nside), dtype=np.float64)
+    spike[0] = 1.0
+    spike_alm = sht.map2alm(jnp.asarray(spike), lmax, spin=0, niter=3)
+    map_hard = np.asarray(sht.alm2map(sht.cosine_taper(spike_alm, l_min, l_cut, 0, lmax=lmax), nside, lmax=lmax))
+    map_smooth = np.asarray(
+        sht.alm2map(sht.cosine_taper(spike_alm, l_min, l_cut, l_width, lmax=lmax), nside, lmax=lmax)
+    )
+    # Away from the north-pole spike (southern hemisphere), cosine taper suppresses Gibbs ringing
+    south = slice(sht.nside2npix(nside) // 2, None)
+    rms_hard = float(np.sqrt(np.mean(map_hard[south] ** 2)))
+    rms_smooth = float(np.sqrt(np.mean(map_smooth[south] ** 2)))
+    assert rms_smooth < 0.25 * rms_hard, f"Expected strong ringing reduction, got {rms_smooth} vs {rms_hard}"
+
+    # Differentiability to < 1e-12: JVP/VJP transpose + central FD wrt alm, l_cut, l_width
+    rng = np.random.default_rng(707)
+    n_real = (lmax + 1) ** 2
+    x0 = jnp.asarray(rng.standard_normal(n_real))
+    v_x = jnp.asarray(rng.standard_normal(n_real))
+    v_x = v_x / jnp.linalg.norm(v_x)
+    cot_r = jnp.asarray(rng.standard_normal(n_real))
+
+    def f_alm(x_real):
+        a = sht.real_to_complex_alm(x_real, lmax)
+        return sht.complex_alm_to_real(sht.cosine_taper(a, l_min, l_cut, l_width, lmax=lmax), lmax)
+
+    y0, jvp_y = jax.jvp(jax.jit(f_alm), (x0,), (v_x,))
+    _, vjp_fn = jax.vjp(jax.jit(f_alm), x0)
+    (vjp_x,) = vjp_fn(cot_r)
+    lhs = float(jnp.dot(jvp_y, cot_r))
+    rhs = float(jnp.dot(v_x, vjp_x))
+    np.testing.assert_allclose(lhs, rhs, rtol=1e-13, atol=1e-14)
+    # Linear in x_real -> central FD has zero truncation error; step=1.0 avoids cancellation roundoff
+    eps_lin = 1.0
+    fd_alm = float(jnp.dot((f_alm(x0 + eps_lin * v_x) - f_alm(x0 - eps_lin * v_x)) / (2.0 * eps_lin), cot_r))
+    np.testing.assert_allclose(lhs, fd_alm, rtol=1e-13, atol=1e-14)
+
+    # Smooth differentiability wrt (l_cut, l_width)
+    def vec_params(lc, lw):
+        a = sht.real_to_complex_alm(x0, lmax)
+        return sht.complex_alm_to_real(sht.cosine_taper(a, l_min, lc, lw, lmax=lmax), lmax)
+
+    p0 = (jnp.asarray(48.3), jnp.asarray(15.7))
+    vp = (jnp.asarray(0.6), jnp.asarray(-0.8))
+    _, jvp_p_vec = jax.jvp(jax.jit(vec_params), p0, vp)
+    _, vjp_p_fn = jax.vjp(jax.jit(vec_params), *p0)
+    g_p = vjp_p_fn(cot_r)
+    jvp_p = float(jnp.dot(jvp_p_vec, cot_r))
+    vjp_p = float(g_p[0] * vp[0] + g_p[1] * vp[1])
+    np.testing.assert_allclose(jvp_p, vjp_p, rtol=1e-13, atol=1e-14)
+    eps_p = 5e-5
+    diff_vec = (
+        vec_params(p0[0] + eps_p * vp[0], p0[1] + eps_p * vp[1])
+        - vec_params(p0[0] - eps_p * vp[0], p0[1] - eps_p * vp[1])
+    ) / (2.0 * eps_p)
+    fd_p = float(jnp.dot(diff_vec, cot_r))
+    np.testing.assert_allclose(vjp_p, fd_p, rtol=1e-10, atol=1e-12)

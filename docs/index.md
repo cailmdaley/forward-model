@@ -29,6 +29,7 @@ Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tool
 
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
 - [Speed](validation/speed.md) and [scaling](validation/scaling.md): wall time and memory up to `nside = 8192`.
+- [Gradients](validation/gradients.md): every differentiable function against finite differences.
 - [Massive neutrinos](validation/neutrinos.md): why lensing shells need total matter, and what it costs to get it wrong.
 
 ## Working here

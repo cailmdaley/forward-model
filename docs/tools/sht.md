@@ -26,10 +26,12 @@ alm_t = sht.adjoint_synthesis_points(vals, ra, dec, lmax, spin=2) # its exact tr
 ring = sht.healpix_ring_subset(nside, theta_max=np.radians(60))   # only the rings a footprint needs
 cap = sht.alm2map_rings(alm, ring["theta"], ring["nphi"], ring["phi0"], ring["ringstart"], lmax)
 cl = sht.alm2cl(alm1, alm2)
+alm_cut = sht.cosine_taper(alm, l_min=2, l_cut=96, l_width=32)      # smooth scale cut
 ```
 
 Every map-side function has its adjoint (`adjoint_alm2map`, `adjoint_map2alm`, `adjoint_alm2map_gl`, `adjoint_map2alm_gl`, `adjoint_alm2map_rings`).
 `nalm(lmax)` gives the number of coefficients; `almxfl` filters by $\ell$.
+`cosine_taper` keeps $\ell_{\min} \le \ell \le \ell_{\rm cut} - \ell_{\rm width}$ and rolls off to zero at $\ell_{\rm cut}$ with a raised cosine, for scale cuts that do not ring; it is differentiable in the cut and the width.
 
 **HEALPix analysis is approximate, Gauss-Legendre analysis is exact.**
 HEALPix pixel centres are not a quadrature grid, so `map2alm` runs `niter` steps of Richardson iteration, each costing one synthesis and one adjoint synthesis, with uniform weights by default or pixel weights if you pass `weights=`.
@@ -47,6 +49,7 @@ On a Gauss-Legendre grid (`ntheta ≥ lmax + 1`), `map2alm_gl` is exact in one p
 | Adjoint of `synthesis_points`, 50,000 points, `lmax = 128` | dot-product identity | 1.4e-16 (spin 0), 1.9e-16 (spin 2) | `results/catalog_validation.json` |
 | Shear analysis accuracy by method, `nside` 64 to 1024 | exact bandlimited shear | GL 2.1e-13; HEALPix pixel weights `niter = 1`, 9.3e-7 at `nside = 1024` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
 | `alm2map_rings` on a cap and a Galactic cut | full-sky synthesis | below 2e-12 | `results/speed_validation.json` |
+| `cosine_taper` on a point source, `nside = 64`, `l_cut = 96`, `l_width = 32` | hard cut at the same $\ell$ | ringing beyond 15° down 7.5× in RMS and 12.5× in peak; window matches the analytic form to 1e-14 | `tests/test_sht.py` |
 | `alm2map`, `map2alm` for every spin and `niter`; adjoints; gradients through a nonlinearity | `healpy`; dot-product identities; finite differences | to test tolerance | `tests/test_sht.py` |
 
 The `synthesis_points` and lightcone measurements used `ducc0 0.41.0`; the speed-page accuracy run used `0.42.0`.

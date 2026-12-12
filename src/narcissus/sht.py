@@ -9,6 +9,7 @@ and `float32`/`complex64`:
 - Gauss-Legendre 2D grids (exact 1-pass quadrature): `alm2map_gl`, `adjoint_alm2map_gl`,
   `map2alm_gl`, `adjoint_map2alm_gl`, `gl_shape`, `gl_weights`
 - Off-grid arbitrary `(ra, dec)` positions: `synthesis_points`, `adjoint_synthesis_points`
+- Harmonic filtering and spectra: `almxfl`, `cosine_taper`, `alm2cl`
 
 All `alm` arrays use HEALPix m-major triangular packing (`m = 0..lmax`,
 `l = m..lmax`) with `m = 0` modes real. HEALPix maps use RING ordering.
@@ -313,6 +314,52 @@ def almxfl(alm: jax.Array, fl: jax.Array, lmax: int | None = None) -> jax.Array:
     if fl.shape[0] <= lmax:
         fl = jnp.pad(fl, (0, lmax + 1 - fl.shape[0]))
     return alm * fl[ell]
+
+
+def cosine_taper(
+    alm: jax.Array,
+    l_min: int,
+    l_cut: float | jax.Array,
+    l_width: float | jax.Array,
+    *,
+    lmax: int | None = None,
+) -> jax.Array:
+    """Apply a ringing-free cosine-tapered harmonic scale cut to HEALPix `alm`.
+
+    Multiplies `alm` by the smooth raised-cosine window `w_ell` (`jax-fli` Eq. 12):
+
+        w_ell = 0                                                   for ell < l_min or ell >= l_cut
+        w_ell = 1                                                   for l_min <= ell <= l_cut - l_width
+        w_ell = 0.5 * (1 + cos(pi * (ell - (l_cut - l_width)) / l_width))
+                                                                    for l_cut - l_width < ell < l_cut
+
+    When `l_width == 0`, reduces to the hard top-hat `l_min <= ell <= l_cut`.
+    Preserves `alm.dtype` and arbitrary leading batch dimensions, and is
+    differentiable with respect to `alm` (and `l_cut`, `l_width` for `l_width > 0`).
+    """
+    if not isinstance(l_width, jax.core.Tracer) and float(l_width) < 0.0:
+        raise ValueError(f"l_width must be non-negative, got {l_width}")
+    alm = jnp.asarray(alm)
+    if lmax is None:
+        lmax = alm_size_to_lmax(alm.shape[-1])
+    rdtype = _real_dtype(alm.dtype)
+    ell = jnp.arange(lmax + 1, dtype=rdtype)
+    l_cut_j = jnp.asarray(l_cut, dtype=rdtype)
+    l_width_j = jnp.asarray(l_width, dtype=rdtype)
+    l_start = l_cut_j - l_width_j
+
+    has_taper = l_width_j > 0.0
+    safe_width = jnp.where(has_taper, l_width_j, jnp.asarray(1.0, dtype=rdtype))
+    t = jnp.clip((ell - l_start) / safe_width, 0.0, 1.0)
+    taper = jnp.asarray(0.5, dtype=rdtype) * (
+        jnp.asarray(1.0, dtype=rdtype) + jnp.cos(jnp.asarray(math.pi, dtype=rdtype) * t)
+    )
+    hard = jnp.where(
+        ell <= l_cut_j, jnp.asarray(1.0, dtype=rdtype), jnp.asarray(0.0, dtype=rdtype)
+    )
+    w_hi = jnp.where(has_taper, taper, hard)
+    fl = jnp.where(ell >= jnp.asarray(l_min, dtype=rdtype), w_hi, jnp.asarray(0.0, dtype=rdtype))
+    return almxfl(alm, fl, lmax=lmax)
 
 
 def alm2cl(

@@ -713,8 +713,11 @@ def kappa_to_shear_factor(
 ) -> jax.Array:
     """Spherical spin-2 Kaiser-Squires factor `-sqrt((l+2)(l-1) / (l(l+1)))` for `l >= 2`.
 
-    Matches `glass.from_convergence(..., shear=True)`. When `pixwin_ratio` (`pw2 / pw0`)
-    is provided, multiplies by it to match `glass.from_convergence(..., discretized=True)`.
+    Uses the HEALPix spin-2 sign convention matching `glass.from_convergence(..., shear=True)`
+    and `KaRMMa` (`transforms.py`). Note that `jax-fli` (`_src/lensing/_kaiser_squires.py`)
+    uses the opposite `+` sign (`+sqrt((l+2)(l-1) / (l(l+1)))`). When `pixwin_ratio`
+    (`pw2 / pw0`) is provided, multiplies by it to match
+    `glass.from_convergence(..., discretized=True)`.
     """
     ell = jnp.arange(lmax + 1, dtype=dtype)
     valid = ell >= 2.0
@@ -735,7 +738,13 @@ def kappa_alm_to_shear_alm(
     lmax: int | None = None,
     pixwin_ratio: jax.Array | None = None,
 ) -> jax.Array:
-    """Convert scalar convergence `kappa_alm` `(nalm,)` to spin-2 `[E_lm, B_lm]` `(2, nalm)`."""
+    """Convert scalar convergence `kappa_alm` `(nalm,)` to spin-2 `[E_lm, B_lm]` `(2, nalm)`.
+
+    Applies `E_lm = -sqrt((l+2)(l-1) / (l(l+1))) * kappa_lm` for `l >= 2` and `B_lm = 0`,
+    matching `GLASS` and `KaRMMa` in the HEALPix spin-2 convention. Note that `jax-fli`
+    uses the opposite `+` sign in curved-sky Kaiser-Squires (`E_lm = +sqrt(...) * kappa_lm`);
+    account for this sign flip when cross-checking against `jax-fli` or `BornRaytrace`.
+    """
     if lmax is None:
         lmax = sht.alm_size_to_lmax(kappa_alm.shape[-1])
     rdtype = jnp.float32 if kappa_alm.dtype == jnp.complex64 else jnp.float64
