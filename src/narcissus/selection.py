@@ -319,6 +319,14 @@ def _deredden_factor(ebv_map, extinction_coefficients):
     return 10.0 ** (0.4 * jnp.asarray(ebv_map)[..., None] * jnp.asarray(extinction_coefficients))
 
 
+def _band_flux_error(depth, snr, size, psf_fwhm):
+    if size is None:
+        return flux_error(depth, snr=snr)
+    psf = jnp.asarray(psf_fwhm)
+    psf = psf[..., None] if psf.ndim == jnp.ndim(depth) - 1 else psf
+    return flux_error(depth, snr=snr, size=jnp.asarray(size)[..., None], psf_fwhm=psf)
+
+
 def observe_fluxes(
     key: jax.Array,
     mag: jax.Array,
@@ -373,14 +381,6 @@ def observe_fluxes(
         factor = _deredden_factor(ebv_map, extinction_coefficients)
         flux, sigma = flux * factor, sigma * factor
     return flux, jnp.broadcast_to(sigma, flux.shape)
-
-
-def _band_flux_error(depth, snr, size, psf_fwhm):
-    if size is None:
-        return flux_error(depth, snr=snr)
-    psf = jnp.asarray(psf_fwhm)
-    psf = psf[..., None] if psf.ndim == jnp.ndim(depth) - 1 else psf
-    return flux_error(depth, snr=snr, size=jnp.asarray(size)[..., None], psf_fwhm=psf)
 
 
 def selection_function(
