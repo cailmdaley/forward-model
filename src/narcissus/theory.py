@@ -38,6 +38,9 @@ _OMEGA_GAMMA_H2_REF = 2.47282e-5
 _NU_FACTOR = 0.22710731766
 # m_nu [eV] / (Omega_nu * h^2) for a single massive neutrino species
 _MNU_TO_OMEGAH2 = 93.14
+# C_1 rho_crit of the nonlinear-alignment model: C_1 = 5e-14 h^-2 Msun^-1 Mpc^3 (Brown et al.
+# 2002) times rho_crit = 2.77536627e11 h^2 Msun Mpc^-3, dimensionless; CCL's and GLASS's value
+C1_RHO_CRIT = 5e-14 * 2.77536627e11
 
 
 @jax.tree_util.register_pytree_node_class

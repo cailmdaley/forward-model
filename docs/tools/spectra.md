@@ -61,7 +61,7 @@ Above the power spectrum's `z_max` (CMB lensing reaches $z = 1090$) $P$ is extra
 |---|---|---|---|
 | 120 spectra of the N5K challenge, $2 \le \ell \le 2000$ | brute-force non-Limber benchmark | spurious $\Delta\chi^2$ = 0.54 for LSST Y10 (Limber: 80.3; exact only below $\ell = 200$: 5.2) | `results/spectra_validation.json` |
 | Exact projection of density, redshift-space distortions, magnification, shear, alignments and CMB lensing, $\ell$ = 2 to 40 | direct Bessel quadrature | $2\times10^{-3}$ of each spectrum or $10^{-3}$ of $\sqrt{C^{aa}C^{bb}}$; single terms $10^{-4}$ (lensing terms at $\ell = 2$: $10^{-3}$) | `tests/test_spectra.py` |
-| Limber spectra of a 6×2pt set-up (N5K bins with magnification, alignments, CMB lensing), same $P(k,z)$ table | CCL 3.3.0 Limber | within $0.023\sigma$ of Stage-IV Gaussian errors for every block and multipole $2 \le \ell \le 2000$; auto-spectra $1.5\times10^{-5}$ median | same |
+| Limber spectra of a 6×2pt set-up (N5K bins with magnification, alignments, CMB lensing), same $P(k,z)$ table | CCL 3.3.0 Limber | within $0.022\sigma$ of Stage-IV Gaussian errors for every block and multipole $2 \le \ell \le 2000$, spurious $\Delta\chi^2$ = 1.2 over all 1999 multipoles; auto-spectra $1.1\times10^{-5}$ median | same |
 | Same, with redshift-space distortions | CCL 3.3.0 Limber | up to $1\sigma$ below $\ell = 100$: the two codes use different Limber forms of the $j_\ell''$ term, both replaced by the exact projection below `ell_limber` | same |
 | Number counts with redshift-space distortions and magnification, two Gaussian bins and CMB lensing, $\ell \le 300$ | CAMB line-of-sight sources on the same linear $P(k)$ | 0.1% to 0.2% median; at $\ell = 2$, 0.8% and 1.6% (CAMB's general-relativistic terms); Limber off by up to 66% | same |
 | Lognormal mocks (48 skies, `nside` 256, 100-Mpc shells): two lens bins with bias and magnification, two source bins, CMB lensing | the shells' own projection | $\chi^2$ = 123 for 150 band powers | same |
@@ -79,7 +79,7 @@ Above the power spectrum's `z_max` (CMB lensing reaches $z = 1090$) $P$ is extra
 
 ![CCL comparison](../figures/spectra_ccl.png)
 
-*Limber spectra of the 6×2pt set-up against CCL from the same power-spectrum table: the largest deviation in each block, in units of its Stage-IV Gaussian error. Without redshift-space distortions (left) every block agrees to $0.023\sigma$; with them (right) clustering differs by up to $0.65\sigma$ near $\ell = 20$, where the two codes' different Limber forms of the $j_\ell''$ term are both replaced by the exact projection in narcissus. Isolated spikes are single multipoles of CCL's adaptive integration.*
+*Limber spectra of the 6×2pt set-up against CCL from the same power-spectrum table: the largest deviation in each block, in units of its Stage-IV Gaussian error. Without redshift-space distortions (left) every block agrees to $0.022\sigma$; with them (right) clustering differs by up to $0.65\sigma$ near $\ell = 20$, where the two codes' different Limber forms of the $j_\ell''$ term are both replaced by the exact projection in narcissus. Isolated spikes are single multipoles of CCL's adaptive integration.*
 
 ![Real space](../figures/spectra_real.png)
 

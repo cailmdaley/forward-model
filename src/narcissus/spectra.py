@@ -40,7 +40,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
 
-from narcissus.theory import C_KMS, Cosmology, growth_rate, hubble_e, linear_growth
+from narcissus.theory import C1_RHO_CRIT, C_KMS, Cosmology, growth_rate, hubble_e, linear_growth
 
 __all__ = [
     "NumberCounts",
@@ -54,8 +54,6 @@ __all__ = [
 
 PkFn = Callable[[Cosmology, jax.Array, jax.Array], jax.Array]
 
-# C_1 rho_crit of the nonlinear-alignment model (Brown et al. 2002; Bridle & King 2007)
-C1_RHO_CRIT = 0.0134
 # Redshift of the CMB last-scattering surface
 Z_CMB = 1089.9
 
