@@ -77,7 +77,7 @@ On clusters with offline compute nodes, and for running tests and scripts throug
 ## Where to read next
 
 - [`docs/`](docs/index.md) is the map: the design, one page per tool, and the validation.
-- [`docs/validation/`](docs/validation/glass.md) holds the head-to-head against GLASS, the speed and scaling measurements, and the massive-neutrino correction to lensing mocks.
+- [`docs/validation/`](docs/validation/glass.md) holds the head-to-head against GLASS, the speed and scaling measurements (from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096), the benchmarks against the field's other codes, and the massive-neutrino correction to lensing mocks.
 - [`AGENTS.md`](AGENTS.md) says how we work in this repository.
 
 Licence: GPL-3.0-or-later.

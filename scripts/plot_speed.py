@@ -76,7 +76,7 @@ def plot_modes(rows: list[dict]) -> None:
     axes[0].set_yticks(y)
     axes[0].set_yticklabels([lbl for _, lbl, _ in order])
     handles = [Patch(color="0.35", label="engine, given the latents"),
-               Patch(color="0.35", alpha=0.35, label="drawing the latents (jax.random)"),
+               Patch(color="0.35", alpha=0.35, label="drawing the latents"),
                Line2D([], [], color="0.4", ls="--", lw=0.8, label="GLASS")]
     fig.legend(handles=handles, loc="lower center", ncol=3, bbox_to_anchor=(0.5, 0.0))
     fig.tight_layout(rect=(0, 0.09, 1, 1))

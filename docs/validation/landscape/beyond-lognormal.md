@@ -67,7 +67,7 @@ GLASS 2026.5 cannot make lognormal shells from these N-body shell spectra: its s
 
 - **FlowPM** (TensorFlow 2 with Mesh-TensorFlow): superseded by JaxPM by the same group; not installed.
 - **L-PICOLA, PINOCCHIO**: C/MPI codes producing snapshots, lightcone particles or halo catalogues rather than differentiable shells; not built here. FastPM stands in for the CPU PM codes.
-- **FLASK**: lognormal, benchmarked separately against `narcissus.lognormal`.
+- **FLASK**: lognormal, benchmarked against `narcissus.lognormal` on the [lightcone-engine page](engine.md).
 - **CosmoGridV1 / UFalcon**: UFalcon builds shells from PKDGRAV3 lightcone outputs; without running PKDGRAV3 there is nothing to time. Takahashi et al. (2017) is used as the N-body reference instead.
 
 ## Reproduce

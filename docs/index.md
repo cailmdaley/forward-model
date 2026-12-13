@@ -37,7 +37,7 @@ Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tool
 
 - [Against the field](validation/landscape.md): each stage measured against the established codes for accuracy, wall time, memory and capability.
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
-- [Speed](validation/speed.md) and [scaling](validation/scaling.md): wall time and memory up to `nside = 8192`.
+- [Speed](validation/speed.md) and [scaling](validation/scaling.md): from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; wall time and memory up to `nside = 8192`.
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.
 - [Massive neutrinos](validation/neutrinos.md): why lensing shells need total matter, and what it costs to get it wrong.
 - [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.

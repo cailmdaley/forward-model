@@ -1,0 +1,90 @@
+{
+ "n_shells": 5,
+ "nthreads": 32,
+ "rows": [
+  {
+   "lmax": 2048,
+   "dtype": "float64",
+   "method": "white_noise_latents",
+   "seconds": 0.046301091089844704,
+   "ns_per_number": 2.205653585250418
+  },
+  {
+   "lmax": 2048,
+   "dtype": "float64",
+   "method": "jax.random.normal (threefry)",
+   "seconds": 0.261551131028682,
+   "ns_per_number": 12.459559295488068
+  },
+  {
+   "lmax": 2048,
+   "dtype": "float64",
+   "method": "numpy default_rng, one thread",
+   "seconds": 0.2726260810159147,
+   "ns_per_number": 12.987138723333702
+  },
+  {
+   "lmax": 2048,
+   "dtype": "float32",
+   "method": "white_noise_latents",
+   "seconds": 0.030376307666301727,
+   "ns_per_number": 1.447041750718987
+  },
+  {
+   "lmax": 2048,
+   "dtype": "float32",
+   "method": "jax.random.normal (threefry)",
+   "seconds": 0.23852408304810524,
+   "ns_per_number": 11.36261557903141
+  },
+  {
+   "lmax": 2048,
+   "dtype": "float32",
+   "method": "numpy default_rng, one thread",
+   "seconds": 0.2422230732627213,
+   "ns_per_number": 11.538825055668637
+  },
+  {
+   "lmax": 8192,
+   "dtype": "float64",
+   "method": "white_noise_latents",
+   "seconds": 0.383722853846848,
+   "ns_per_number": 1.1433040757788415
+  },
+  {
+   "lmax": 8192,
+   "dtype": "float64",
+   "method": "jax.random.normal (threefry)",
+   "seconds": 1.2066985052078962,
+   "ns_per_number": 3.59536395971625
+  },
+  {
+   "lmax": 8192,
+   "dtype": "float64",
+   "method": "numpy default_rng, one thread",
+   "seconds": 4.35138401016593,
+   "ns_per_number": 12.964969441427113
+  },
+  {
+   "lmax": 8192,
+   "dtype": "float32",
+   "method": "white_noise_latents",
+   "seconds": 0.23850912367925048,
+   "ns_per_number": 0.7106390731727504
+  },
+  {
+   "lmax": 8192,
+   "dtype": "float32",
+   "method": "jax.random.normal (threefry)",
+   "seconds": 1.5833161980845034,
+   "ns_per_number": 4.717498174448496
+  },
+  {
+   "lmax": 8192,
+   "dtype": "float32",
+   "method": "numpy default_rng, one thread",
+   "seconds": 3.8803174351342022,
+   "ns_per_number": 11.56142433120569
+  }
+ ]
+}

@@ -84,5 +84,6 @@ nav:
       - Massive neutrinos: validation/neutrinos.md
       - DES Y6 source redshifts: validation/des-y6.md
       - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
+      - "Against the field: lightcone engines and transforms": validation/landscape/engine.md
       - "Against the field: particle lightcones": validation/landscape/beyond-lognormal.md
   - Development: development.md

@@ -31,6 +31,36 @@ def _toy_shell_cls(n_shells: int, lmax: int) -> np.ndarray:
     return cls
 
 
+def test_white_noise_latents_moments_determinism_and_transforms():
+    """Fast latents are standard normal, deterministic per key, and work under jit and vmap."""
+    lmax = 255
+    key = jax.random.key(7)
+    z = lognormal.white_noise_latents(key, lmax, shape=(3,))
+    assert z.shape == (3, (lmax + 1) ** 2) and z.dtype == jnp.float64
+    assert z.shape[-1] == 2 * sht.nalm(lmax) - lmax - 1
+    x = np.asarray(z).ravel()
+    n = x.size
+    assert abs(x.mean()) < 5.0 / np.sqrt(n)
+    assert abs(x.var() - 1.0) < 5.0 * np.sqrt(2.0 / n)
+    assert abs(np.mean(x**3)) < 5.0 * np.sqrt(15.0 / n)
+    assert abs(np.mean(x**4) - 3.0) < 5.0 * np.sqrt(96.0 / n)
+    np.testing.assert_array_equal(z, lognormal.white_noise_latents(key, lmax, shape=(3,)))
+    np.testing.assert_array_equal(z, jax.jit(lambda k: lognormal.white_noise_latents(k, lmax, shape=(3,)))(key))
+    # Under vmap the draws differ from unbatched ones but stay independent across the batch.
+    keys = jax.random.split(key, 4)
+    zb = np.asarray(jax.vmap(lambda k: lognormal.white_noise_latents(k, lmax))(keys))
+    corr = np.corrcoef(zb)
+    assert np.all(np.abs(corr[np.triu_indices(4, 1)]) < 5.0 / np.sqrt(zb.shape[-1]))
+    assert abs(zb.var() - 1.0) < 5.0 * np.sqrt(2.0 / zb.size)
+    z32 = lognormal.white_noise_latents(jax.random.PRNGKey(7), lmax, dtype=jnp.float32)
+    assert z32.dtype == jnp.float32
+    # The threefry choice is jax.random.normal itself, so a key gives the same draw as before.
+    np.testing.assert_array_equal(
+        lognormal.white_noise_latents(key, lmax, shape=(3,), generator="threefry"),
+        jax.random.normal(key, (3, (lmax + 1) ** 2)),
+    )
+
+
 def test_gl_legendre_roundtrip_and_transformcl_agreement():
     n = 128
     pad = 2 * n
@@ -138,7 +168,7 @@ def test_iternorm_weights_match_glass():
     cov_gen = glass.cls2cov(glass_cls, lmax + 1, n_shells, ncorr)
     # glass.cls2cov divides by 2 (for complex Re/Im); undo sqrt(2) factor to compare
     glass_w = [np.sqrt(2.0) * np.array(w) for w in glass.iternorm(cov_gen)]
-    ours_w = [np.asarray(w) for w in lognormal._iternorm_weights(jnp.asarray(cls), ncorr)]
+    ours_w = [np.asarray(w) for w in lognormal.iternorm_weights(jnp.asarray(cls), ncorr)]
 
     for i in range(n_shells):
         n_used = min(i, ncorr) + 1

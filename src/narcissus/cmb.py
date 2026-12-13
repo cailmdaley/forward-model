@@ -12,19 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import sht
-
-
-def white_noise_latents(
-    key: jax.Array,
-    lmax: int,
-    shape: tuple[int, ...] = (),
-    *,
-    dtype=jnp.float64,
-) -> jax.Array:
-    """Draw standard-normal isometric real harmonic latents of shape `(*shape, (lmax + 1)^2)`."""
-    n_real = 2 * sht.nalm(lmax) - lmax - 1
-    return jax.random.normal(key, shape + (n_real,), dtype=dtype)
+from . import lognormal, sht
 
 
 def _resolve_latents(
@@ -37,7 +25,7 @@ def _resolve_latents(
         raise ValueError("Provide exactly one of 'latents' or 'key'")
     if latents is not None:
         return jnp.asarray(latents, dtype=dtype)
-    return white_noise_latents(key, lmax, dtype=dtype)
+    return lognormal.white_noise_latents(key, lmax, dtype=dtype)
 
 
 def _infer_lmax_from_real_latents(latents: jax.Array) -> int:

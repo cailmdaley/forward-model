@@ -1032,7 +1032,7 @@ def run_part_c(
             kappa_cb = np.zeros(npix, dtype=np.float64) if compute_cb else None
 
             for i in range(n_shells):
-                z_i = cmb.white_noise_latents(keys_s[i], lmax)
+                z_i = lognormal.white_noise_latents(keys_s[i], lmax)
                 u_i = sht.real_to_complex_alm(z_i, lmax)
                 u_buf.append(u_i)
                 if len(u_buf) > ncorr + 1:
