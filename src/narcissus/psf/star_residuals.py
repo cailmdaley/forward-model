@@ -94,6 +94,62 @@ def interp_grid(grid: np.ndarray, x1: np.ndarray, y1: np.ndarray, nx: int = 2048
     return np.stack([map_coordinates(g, [gy, gx], order=1, mode="nearest") for g in grid], axis=1)
 
 
+def gp8_residual_grids(
+    uv: np.ndarray,
+    ccd: np.ndarray,
+    resid: np.ndarray,
+    snr: np.ndarray,
+    node_uv: dict,
+    *,
+    ccd_centers: np.ndarray,
+    n_hyper: int = 600,
+    seed: int = 0,
+    gain: float = 1.0,
+) -> tuple[dict, dict]:
+    """Smooth one exposure's star residuals into per-CCD grids with the ``gp8`` kernel.
+
+    ``uv`` are the stars' focal-plane positions [arcmin], ``ccd`` their CCD numbers, ``resid`` their
+    ``(N, 3)`` residuals ``(de1, de2, dT/T)`` and ``snr`` their S/N. Hyperparameters (Matérn-5/6
+    field, per-CCD constant and gradient, S/N-scaled noise) are fitted separately for the ellipticity
+    pair and the size on ``n_hyper`` random stars; the GP posterior mean from all stars, plus the
+    exposure mean, is then evaluated at ``node_uv[ccd_id]`` (``(GRID_NY * GRID_NX, 2)`` arcmin, row
+    major over ``ccd_grid``). Returns ``({ccd_id: (3, GRID_NY, GRID_NX)}, {"e": params, "t": params})``,
+    the grids multiplied by ``gain`` (the inverse of the fraction of a moment change
+    ``apply_moment_residual`` recovers)."""
+    from scipy.linalg import cho_factor, cho_solve
+
+    from narcissus.psf.atmosphere_gp import fit_gp8_hyperparams, gp8_kernel
+
+    resid = np.asarray(resid, float)
+    mean = resid.mean(axis=0)
+    y = resid - mean
+    q = 1.0 / np.maximum(np.asarray(snr, float), 1.0) ** 2
+    q = q / np.median(q)
+    rng = np.random.default_rng(seed)
+    sub = rng.choice(len(y), min(n_hyper, len(y)), replace=False)
+    cids = sorted(node_uv)
+    nodes = np.concatenate([node_uv[c] for c in cids])
+    node_ccd = np.repeat(cids, [len(node_uv[c]) for c in cids])
+    pred = np.zeros((len(nodes), 3))
+    params = {}
+    for field, cols in (("e", [0, 1]), ("t", [2])):
+        yy = y[:, cols] if field == "e" else y[:, 2]
+        p = fit_gp8_hyperparams(uv[sub], ccd[sub], yy[sub], snr[sub], ccd_centers=ccd_centers, field=field)
+        params[field] = p
+        k = gp8_kernel(uv, ccd, uv, ccd, p, ccd_centers=ccd_centers, field=field)
+        k[np.diag_indices_from(k)] += np.tile(p.s_noise0 + p.s_noise_snr * q, len(cols)) + 1e-12
+        alpha = cho_solve(cho_factor(k, lower=True, check_finite=False), y[:, cols].T.ravel(), check_finite=False)
+        kq = gp8_kernel(nodes, node_ccd, uv, ccd, p, ccd_centers=ccd_centers, field=field)
+        pred[:, cols] = (kq @ alpha).reshape(len(cols), len(nodes)).T
+    pred = (pred + mean) * gain
+    out, i = {}, 0
+    for c in cids:
+        n = len(node_uv[c])
+        out[c] = pred[i : i + n].T.reshape(3, GRID_NY, GRID_NX)
+        i += n
+    return out, params
+
+
 def apply_moment_residual(stamp: np.ndarray, de1: float, de2: float, dt_over_t: float) -> np.ndarray:
     """A unit-sum PSF stamp sheared by ``(de1, de2)`` and dilated so its size ``T`` grows by
     ``dt_over_t``, redrawn on the same grid (the stamp already includes the pixel)."""
