@@ -204,16 +204,23 @@ def test_lens_deflection_is_gradient_of_potential():
     def psi(ra_, dec_):
         return galaxies._synthesis_at(psi_alm[None], 0, ra_, dec_, 1)[0]
 
+    # the deflection is grad(psi) at the observed position
     th = np.radians(90.0 - dec)
-    d_theta = (psi(ra, dec - np.degrees(h)) - psi(ra, dec + np.degrees(h))) / (2 * h)
-    d_phi = (psi(ra + np.degrees(h), dec) - psi(ra - np.degrees(h), dec)) / (2 * h * np.sin(th))
+    lr, ld = lensed.ra, lensed.dec
+    d_theta = (psi(lr, ld - np.degrees(h)) - psi(lr, ld + np.degrees(h))) / (2 * h)
+    d_phi = (psi(lr + np.degrees(h), ld) - psi(lr - np.degrees(h), ld)) / (2 * h * np.sin(np.radians(90.0 - ld)))
     # displacement in the local (theta, phi) basis
     th_new = np.radians(90.0 - lensed.dec)
     dphi = np.angle(np.exp(1j * np.radians(lensed.ra - ra)))
     assert np.allclose(th_new - th, d_theta, atol=1e-3 * np.max(np.abs(d_theta)))
     assert np.allclose(dphi * np.sin(th), d_phi, atol=1e-3 * np.max(np.abs(d_phi)))
-    kap = galaxies._synthesis_at(kappa_alm[None], 0, ra, dec, 1)[0]
+    kap = galaxies._synthesis_at(kappa_alm[None], 0, lensed.ra, lensed.dec, 1)[0]
     assert np.allclose(lensed.kappa, kap)
+    # the observed position solves the lens equation beta = exp_theta(-alpha(theta))
+    defl = np.where(ell > 0, -2.0 / np.sqrt(np.maximum(ell * (ell + 1.0), 1.0)), 0.0) * kappa_alm
+    a = galaxies._synthesis_at(np.stack([defl, 0 * defl]), 1, lensed.ra, lensed.dec, 1)
+    back = galaxies._radec_to_xyz(*galaxies._displace(lensed.ra, lensed.dec, -a[0], -a[1]))
+    assert np.max(np.linalg.norm(back - galaxies._radec_to_xyz(ra, dec), axis=0)) < 1e-12
     assert np.allclose(lensed.magnification, 1.0 / ((1 - kap) ** 2 - lensed.gamma1**2 - lensed.gamma2**2))
 
 

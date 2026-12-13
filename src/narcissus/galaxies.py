@@ -1252,6 +1252,17 @@ def observed_redshifts(
     return (1.0 + z) * (1.0 + v) - 1.0
 
 
+def _radec_to_xyz(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
+    r, d = np.radians(ra), np.radians(dec)
+    return np.stack([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
+
+
+def _xyz_to_radec(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    norm = np.sqrt(np.sum(v * v, axis=0))
+    ra = np.degrees(np.mod(np.arctan2(v[1], v[0]), 2.0 * math.pi))
+    return ra, np.degrees(np.arcsin(np.clip(v[2] / norm, -1.0, 1.0)))
+
+
 def _displace(ra: np.ndarray, dec: np.ndarray, a_theta: np.ndarray, a_phi: np.ndarray):
     """Move points along great circles by the angle `|a|` (radians) towards `(a_theta, a_phi)`."""
     th = np.radians(90.0 - dec)
@@ -1276,6 +1287,7 @@ def lens_galaxies(
     shells: Sequence[RadialWindow],
     *,
     deflection_alm: np.ndarray | jax.Array | None = None,
+    n_iter: int = 3,
     nthreads: int = 1,
 ) -> LensedGalaxies:
     """Lens each galaxy by the convergence of its own source redshift.
@@ -1283,23 +1295,26 @@ def lens_galaxies(
     `kappa_alm[i]` is the Born convergence for sources at shell `i`'s effective
     redshift (`lensing.born_convergence` maps, then `lensing.kappa_to_alm`);
     the fields at a galaxy are interpolated between shells with the radial
-    basis of `shell_velocities`. From the lensing potential
-    `psi_lm = -2 kappa_lm / (l (l + 1))`, the deflection `alpha = grad psi` moves
-    the unlensed position `beta` to `theta = beta + alpha(beta)` along a great
-    circle (first order in the deflection, which reproduces the `1 - 2 kappa`
-    dilution of number density). Convergence and shear are evaluated at
-    `beta`; `mu = 1 / ((1 - kappa)^2 - |gamma|^2)`.
+    basis of `shell_velocities`. The deflection `alpha = grad psi`, with
+    `psi_lm = -2 kappa_lm / (l (l + 1))`, is a field on the image plane, so the
+    observed position `theta` of a galaxy at true position `beta` solves the
+    lens equation `beta = exp_theta(-alpha(theta))` (moving along great
+    circles); `n_iter` fixed-point iterations start from
+    `theta = exp_beta(alpha(beta))`. Convergence, shear and the magnification
+    `mu = 1 / ((1 - kappa)^2 - |gamma|^2)` are evaluated at `theta`, where the
+    galaxy is observed.
 
     For a flux-limited sample, draw galaxies deeper than the limit, multiply
     fluxes by `mu` (and sizes by `sqrt(mu)`), and apply the cut: the counts
-    then carry magnification bias with the sample's own slope.
+    then carry magnification bias with the sample's own slope, and the
+    deflection dilutes their density by the remaining `1 / mu`.
 
     `deflection_alm`, shape `(S, 2, nalm)`, replaces the Born gradient by a
-    given deflection field per shell (for example from multi-plane ray
-    tracing): spin-1 `[E, B]` harmonic coefficients in the HEALPix convention,
-    whose synthesis gives `(alpha_theta, alpha_phi)` in radians along the
-    local south and east unit vectors (`E_lm = sqrt(l (l + 1)) psi_lm` for a
-    potential).
+    given deflection field per shell: spin-1 `[E, B]` harmonic coefficients in
+    the HEALPix convention, whose synthesis gives `(alpha_theta, alpha_phi)`
+    in radians along the local south and east unit vectors
+    (`E_lm = sqrt(l (l + 1)) psi_lm = -2 kappa_lm / sqrt(l (l + 1))` for the
+    Born potential; the convention of `narcissus.raytrace`).
 
     Not differentiable (evaluation at discrete positions).
     """
@@ -1312,23 +1327,33 @@ def lens_galaxies(
     ell_idx, _ = sht.alm_ell_m(lmax)
     ell = np.arange(lmax + 1, dtype=np.float64)
     shear_fl = np.asarray(lensing.kappa_to_shear_factor(lmax))[ell_idx]
-    # spin-1 E-mode of grad(psi) is sqrt(l (l + 1)) psi_lm = -2 kappa_lm / sqrt(l (l + 1))
     defl_fl = np.where(ell > 0, -2.0 / np.sqrt(np.maximum(ell * (ell + 1.0), 1.0)), 0.0)[ell_idx]
     zero = np.zeros(k_np.shape[-1], dtype=np.complex128)
+    basis = _radial_basis(shells, z)
 
-    # rows: kappa, gamma1, gamma2, alpha_theta, alpha_phi
-    f = np.zeros((5, ra.shape[0]))
-    for i, (idx, w) in enumerate(_radial_basis(shells, z)):
-        if idx.size == 0:
-            continue
-        r, d = ra[idx], dec[idx]
-        f[0, idx] += w * _synthesis_at(k_np[i][None], 0, r, d, nthreads)[0]
-        f[1:3, idx] += w * _synthesis_at(np.stack([shear_fl * k_np[i], zero]), 2, r, d, nthreads)
-        a_lm = np.stack([defl_fl * k_np[i], zero]) if deflection_alm is None else np.asarray(deflection_alm[i])
-        f[3:5, idx] += w * _synthesis_at(a_lm, 1, r, d, nthreads)
-    ra_obs, dec_obs = _displace(ra, dec, f[3], f[4])
-    mu = 1.0 / ((1.0 - f[0]) ** 2 - f[1] ** 2 - f[2] ** 2)
-    return LensedGalaxies(ra=ra_obs, dec=dec_obs, kappa=f[0], gamma1=f[1], gamma2=f[2], magnification=mu)
+    def field(alm_of, spin, ncomp, r_all, d_all):
+        out = np.zeros((ncomp, r_all.shape[0]))
+        for i, (idx, w) in enumerate(basis):
+            if idx.size:
+                out[:, idx] += w * _synthesis_at(alm_of(i), spin, r_all[idx], d_all[idx], nthreads)
+        return out
+
+    def alpha_at(r_all, d_all):
+        if deflection_alm is None:
+            return field(lambda i: np.stack([defl_fl * k_np[i], zero]), 1, 2, r_all, d_all)
+        return field(lambda i: np.asarray(deflection_alm[i]), 1, 2, r_all, d_all)
+
+    beta = _radec_to_xyz(ra, dec)
+    ra_obs, dec_obs = _displace(ra, dec, *alpha_at(ra, dec))
+    for _ in range(n_iter):
+        a = alpha_at(ra_obs, dec_obs)
+        back = _radec_to_xyz(*_displace(ra_obs, dec_obs, -a[0], -a[1]))
+        theta = _radec_to_xyz(ra_obs, dec_obs) + (beta - back)
+        ra_obs, dec_obs = _xyz_to_radec(theta)
+    kap = field(lambda i: k_np[i][None], 0, 1, ra_obs, dec_obs)[0]
+    gam = field(lambda i: np.stack([shear_fl * k_np[i], zero]), 2, 2, ra_obs, dec_obs)
+    mu = 1.0 / ((1.0 - kap) ** 2 - gam[0] ** 2 - gam[1] ** 2)
+    return LensedGalaxies(ra=ra_obs, dec=dec_obs, kappa=kap, gamma1=gam[0], gamma2=gam[1], magnification=mu)
 
 
 # ---------------------------------------------------------------------------
