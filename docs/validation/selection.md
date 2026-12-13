@@ -76,10 +76,10 @@ Its expectation is $\sum_s \lambda_p \bar q_s(p)\,\gamma_s(p)$, with $\lambda_p$
 |---|---|
 | NaMaster spin-2 and spin-0×2 coupling, one pair of shell windows | EE $3.6\times10^{-6}$, BB $4\times10^{-12}$ of the BB maximum, lens–shear $6.6\times10^{-6}$ relative |
 | 20 mocks, $2 \le \ell \le 512$, EE / BB / lens × shear | $\chi^2/\ell$ = 1.31, 1.39, 1.10 (1.12 expected from 20 mocks); binned within 1.5% at $\ell \ge 50$; EE − BB, free of the noise subtraction, within 2σ in every bin |
-| Varying against footprint-mean source $n(z)$, same angular selection | EE +2 to +6.4%, BB +0.6 to +6%, lens × shear −0.3 to −1.4% |
+| Varying against footprint-mean source $n(z)$, same angular selection | EE +2 to +7%, BB +0.6 to +7%, lens × shear 0 to −1.4% |
 
-The E-to-B leakage of this footprint and weighting is large: the BB pseudo-spectrum is half the EE one at $\ell < 10$ and still 10% of it at $\ell = 500$. It is predicted to the same accuracy as EE.
-Holding the source $n(z)$ at its footprint mean under the same angular selection underestimates EE by 2 to 6%. Deep regions hold more and more distant sources, as for the convergence above. Here, unlike the convergence test, only the source $n(z)$ changes; the lens $n(z)$ varies in both.
+The E-to-B leakage of this footprint and weighting is large: the BB pseudo-spectrum is 60% of the EE one at $\ell < 10$ and still 13% of it at $\ell = 450$. It is predicted to the same accuracy as EE.
+Holding the source $n(z)$ at its footprint mean under the same angular selection underestimates EE by 2 to 7%. Deep regions hold more and more distant sources, as for the convergence above. Here, unlike the convergence test, only the source $n(z)$ changes; the lens $n(z)$ varies in both.
 
 ![Variable-depth shear spectra against mocks](../figures/selection_shear.png)
 
