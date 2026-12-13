@@ -1,9 +1,9 @@
 # Born approximation against ray tracing
 
 The Born sum in [`lensing`](../tools/lensing.md) adds up matter shells along straight lines of sight; [`raytrace`](../tools/raytrace.md) follows the deflected rays.
-Through particle-mesh lightcone shells, the two agree on the convergence power to better than $4 \times 10^{-3}$ for $\ell \le 4096$ and source redshifts 1 and 2, a shift worth $\Delta\chi^2 \le 0.005$ for one Stage-IV tomographic bin.
-The Born errors show up in higher-order statistics instead: on 2-arcmin maps of sources at $z = 2$ with Stage-IV shape noise, the Born skewness is high by __SKEW25__ standard deviations and the convergence PDF moves by $\Delta\chi^2 = $ __PDF25__.
-A larger error than either is painting galaxies with the shear of their true positions after moving them to where they are seen: $\Delta\chi^2 = $ __PAINT25__ for one bin at $z = 2$.
+Through particle-mesh lightcone shells, the two agree on the convergence power to $7 \times 10^{-4}$ or better for $\ell \le 3000$ and source redshifts 1 and 2, a shift worth $\Delta\chi^2 \le 0.007$ for one Stage-IV tomographic bin.
+The Born errors show up in higher-order statistics instead: on 2-arcmin maps of sources at $z = 2$ with Stage-IV shape noise, the Born skewness is high by 1.9 to 2.7 standard deviations and the convergence PDF moves by $\Delta\chi^2 = $ 6 to 11.
+A larger error than either is painting galaxies with the shear of their true positions after moving them to where they are seen: $\Delta\chi^2 = $ 10 to 15 for one bin at $z = 2$.
 
 The Takahashi et al. (2017) full-sky suite, the public reference with both density shells and ray-traced maps, turns out to publish its shells in the image frame: each holds the density the observed rays met, not the density at true positions. Propagating the distortion matrix through them along undeflected rays reproduces the published maps to residual power $2 \times 10^{-8}$, which validates the ray tracer's Jacobian against GRayTrix; full ray tracing through them applies the remapping twice, so the true-frame tests below carry the Born-versus-ray-tracing numbers.
 
@@ -17,18 +17,27 @@ The Takahashi et al. (2017) full-sky suite, the public reference with both densi
 
 ## Born against ray tracing, true-frame shells
 
-__TFTABLE__
+| Shells | $z_s$ | rms deflection | Born / traced power, $\ell \le 3000$ | $\Delta\chi^2$ power | Skewness, 2′ noisy | PDF $\Delta\chi^2$, 2′ noisy | Peaks $\Delta\chi^2$, 2′ noisy | Skewness, 2′ noiseless | PDF $\Delta\chi^2$, 2′ noiseless | Painting mismatch $\Delta\chi^2$ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| PM, seed 100 | 1.03 | 0.99′ | within $7.1 \times 10^{-4}$ | 0.002 | $+0.44\sigma$ | 2.6 | 2.7 | $+1.06\sigma$ | 9.0 | 2.7 |
+| PM, seed 101 | 1.03 | 0.95′ | within $3.9 \times 10^{-4}$ | 0.001 | $+0.42\sigma$ | 3.3 | 1.7 | $+1.19\sigma$ | 7.5 | 2.7 |
+| lognormal | 1.03 | 1.11′ | within $3.4 \times 10^{-4}$ | 0.001 | $+0.69\sigma$ | 1.4 | 2.1 | $+1.67\sigma$ | 11.5 | 2.5 |
+| PM, seed 100 | 2.05 | 1.29′ | within $4.6 \times 10^{-4}$ | 0.005 | $+2.12\sigma$ | 6.4 | 6.5 | $+3.62\sigma$ | 26.0 | 14.7 |
+| PM, seed 101 | 2.05 | 1.25′ | within $5.3 \times 10^{-4}$ | 0.002 | $+1.91\sigma$ | 6.2 | 8.1 | $+3.49\sigma$ | 26.1 | 14.7 |
+| lognormal | 2.05 | 1.50′ | within $6.0 \times 10^{-4}$ | 0.007 | $+2.68\sigma$ | 11.3 | 7.7 | $+4.84\sigma$ | 33.9 | 9.8 |
+
+*Born (plane centres) against full ray tracing through the same true-frame shells at `nside` 2048 (`lmax` 4096). "Born / traced power" is the largest deviation over the logarithmic bands from $\ell = 20$ to 3000 (in the last band below the `lmax = 4096` band limit of the traced planes it reaches $4 \times 10^{-3}$, an edge effect); $\Delta\chi^2$ are for one Stage-IV bin (power to $\ell = 3000$; one-point statistics with the patch covariance); skewness shifts are Born minus ray traced in Stage-IV standard deviations. The painting mismatch paints the Born shear of each galaxy's true position at its observed position. With 5-arcmin smoothing and noise the skewness shift at $z_s = 2.05$ is $+1.2\sigma$ to $+1.4\sigma$ and the PDF $\Delta\chi^2$ 1.9–2.8. Numbers in `results/raytrace_trueframe.json`.*
 
 ![Born against ray tracing through particle-mesh shells](../figures/raytrace_trueframe.png)
 
-*Left: Born over ray-traced convergence power for sources at $z = 1.03$ (blue) and 2.05 (orange), two particle-mesh seeds and lognormal shells. Middle: PDF and peak-count differences at $z = 2.05$, 2-arcmin smoothing with shape noise, per bin in Stage-IV standard deviations (grey $\pm 1$). Right: shear E-mode power when the Born shear of each galaxy's true position is carried to its observed position, over the ray-traced shear power.*
+*Left: Born over ray-traced convergence power for sources at $z = 1.03$ (teal) and 2.05 (orange): particle-mesh seeds 100 (solid) and 101 (dashed), lognormal shells (dotted). Middle: PDF and peak-count differences at $z = 2.05$, 2-arcmin smoothing with shape noise, per bin in Stage-IV standard deviations (grey $\pm 1$). Right: shear E-mode power when the Born shear of each galaxy's true position is carried to its observed position, over the ray-traced shear power.*
 
 The post-Born change in the convergence power is below one hundredth of a Stage-IV error per bin. In the higher-order statistics Born overestimates the skewness, and the bias grows with source redshift and shrinks with smoothing and noise: at $z = 2$ it is a 2σ effect for one bin of a Stage-IV survey analysed on 2-arcmin maps. Petri, Haiman & May (2017) found Born skewness biases of up to $2.5\sigma$ for an LSST-like survey in flat-sky ray tracing; Ferlito et al. (2024) found percent-level higher-order differences in MillenniumTNG.
 The rotation $\omega$ and the shear B modes agree with each other to $4 \times 10^{-3}$ at every multipole, as they must at leading order.
 
 ## Which positions to paint shear at
 
-[`galaxies`](../tools/galaxies.md) draws sources at their true positions $\boldsymbol\beta$ from the shells; an observer sees them at $\boldsymbol\theta$. Born shear evaluated where the galaxy is placed, $\gamma_{\rm Born}(\boldsymbol\theta)$ at $\boldsymbol\theta$, reproduces the ray-traced shear power ($\Delta\chi^2 = 0.002$ and 0.005 per bin at $z = 1$ and 2). Painting the shear of the true position and then moving the galaxy to where it is seen, $\gamma_{\rm Born}(\boldsymbol\beta(\boldsymbol\theta))$ at $\boldsymbol\theta$, raises the E-mode power by about 0.6% at $\ell < 100$ and 1.5–2% at $\ell \approx 1500$, $\Delta\chi^2 = $ __PAINTRANGE__. On the Takahashi shells, whose small-scale power is higher, the same test gives $\Delta\chi^2 = 14$ and 63 (an image-frame measurement, so indicative only). Positions and the field painted at them must refer to the same point: paint first and keep the drawn positions, or deflect the positions and evaluate the field at the observed ones (`catalog.paint_sources` says so).
+[`galaxies`](../tools/galaxies.md) draws sources at their true positions $\boldsymbol\beta$ from the shells; an observer sees them at $\boldsymbol\theta$. Born shear evaluated where the galaxy is placed, $\gamma_{\rm Born}(\boldsymbol\theta)$ at $\boldsymbol\theta$, reproduces the ray-traced shear power ($\Delta\chi^2 \le 0.002$ and $\le 0.007$ per bin at $z = 1$ and 2). Painting the shear of the true position and then moving the galaxy to where it is seen, $\gamma_{\rm Born}(\boldsymbol\beta(\boldsymbol\theta))$ at $\boldsymbol\theta$, raises the E-mode power by up to 0.6% at $\ell < 100$ and 1–2% at $\ell \approx 1000$–3000, $\Delta\chi^2 = $ 2.5–2.7 per bin at $z = 1$ and 10–15 at $z = 2$. On the Takahashi shells, whose small-scale power is higher, the same test gives $\Delta\chi^2 = 14$ and 63 (an image-frame measurement, so indicative only). Positions and the field painted at them must refer to the same point: paint first and keep the drawn positions, or deflect the positions and evaluate the field at the observed ones (`catalog.paint_sources` says so).
 
 ## The Takahashi shells are in the image frame
 
@@ -64,7 +73,7 @@ These were measured on the image-frame shells (Born sum against full tracing thr
 
 ## What this means for `narcissus`
 
-- **Two-point statistics:** the Born sum is accurate to $\Delta\chi^2 \le 0.005$ per Stage-IV bin (true-frame shells) and about 0.05 for a Euclid-like ten-bin vector; it stays the default.
+- **Two-point statistics:** the Born sum is accurate to $\Delta\chi^2 \le 0.007$ per Stage-IV bin (true-frame shells) and about 0.05 for a Euclid-like ten-bin vector; it stays the default.
 - **Higher-order statistics** (PDF, skewness, peaks) of sources at $z \gtrsim 1.5$ on arcminute scales differ from ray tracing by one to a few Stage-IV standard deviations: use `raytrace`.
 - **Source positions:** deflection changes nothing measurable if fields and positions refer to the same point, and a great deal if they do not.
 - **Reference simulations:** know which frame the shells are in before ray tracing or painting through them; compare thin-plane simulations with `quadrature=False`.

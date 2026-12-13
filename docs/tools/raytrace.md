@@ -39,7 +39,7 @@ The shear follows `lensing.kappa_to_shear` (HEALPix spin-2 convention), so the B
 
 **Which positions to paint shear at.** A source drawn at its true position $\boldsymbol\beta$ (as [`galaxies`](galaxies.md) draws them from the shells) and an observer's catalogue at $\boldsymbol\theta$ describe the same galaxy.
 Paint the field at the position you place the galaxy: Born shear at the drawn position, or ray-traced shear at the observed position.
-Painting the shear of $\boldsymbol\beta$ and then moving the galaxy to $\boldsymbol\theta$ (`lens_positions`) raises the shear power by 0.4% at $\ell = 30$ and 3% at $\ell = 2000$–$3000$ for sources at $z \geq 1$, $\Delta\chi^2 = 14$ for one Stage-IV bin at $z = 1$ and 63 at $z = 2$; evaluating the shear where the galaxy sits agrees with the ray-traced spectrum to $10^{-4}$ ([validation](../validation/raytrace.md#which-positions-to-paint-shear-at)).
+Painting the shear of $\boldsymbol\beta$ and then moving the galaxy to $\boldsymbol\theta$ (`lens_positions`) raises the shear power by up to 0.6% on large scales and 1–2% at $\ell \approx 1000$–3000, $\Delta\chi^2 = 2.5$–2.7 for one Stage-IV bin at $z = 1$ and 10–15 at $z = 2$ (true-frame particle-mesh and lognormal shells); evaluating the shear where the galaxy sits matches the ray-traced spectrum to $\Delta\chi^2 \le 0.007$ ([validation](../validation/raytrace.md#which-positions-to-paint-shear-at)).
 
 ## Checked against
 
@@ -47,6 +47,7 @@ Painting the shear of $\boldsymbol\beta$ and then moving the galaxy to $\boldsym
 |---|---|---|---|
 | Position derivatives of spin-0, 1, 2 fields | central finite differences | $< 10^{-6}$ relative | `tests/test_raytrace.py` |
 | Weak-field limit (shells scaled by $10^{-6}$) | Born point weights, `kappa_to_shear` | $< 10^{-4}$ relative; $\omega \to 0$ | same |
+| A dipole plane, $\kappa = A\cos\theta$ | analytic: source at $\theta - \xi A \sin\theta$ | $10^{-6}$ of the deflection; pins the deflection sign |
 | One plane, $\sigma_\kappa > 0.02$ | exact single-plane lensing; `deflect` | $10^{-9}$ in $\kappa$, $\omega$ and source positions | same |
 | Rotating sky and rays together, $\sigma_\kappa > 0.02$ | the unrotated run | $10^{-5}$ of $\sigma_\kappa$, $10^{-4}$ of $\sigma_\omega$; the test fails when the frame is not parallel-transported | same |
 | Gradients through ray positions with respect to $\Omega_m$ and shell amplitude | central finite differences | $10^{-6}$ relative | same |

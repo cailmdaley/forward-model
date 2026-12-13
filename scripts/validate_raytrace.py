@@ -584,6 +584,8 @@ def stage_trueframe(name: str, nthreads: int) -> None:
                     "skewness_shift_sigma": float(dd[2] / err[2]),
                     "pdf_dchi2": _stat_chi2(dd[4:24], ref["patches"][:, 4:24]),
                     "peaks_dchi2": _stat_chi2(dd[24:44], ref["patches"][:, 24:44]),
+                    "pdf_delta_over_sigma": (dd[4:24] / np.where(err[4:24] > 0, err[4:24], np.inf)).tolist(),
+                    "peaks_delta_over_sigma": (dd[24:44] / np.where(err[24:44] > 0, err[24:44], np.inf)).tolist(),
                 }
         report["sources"][f"zs{zs}"] = entry
         print(f"{name} zs{zs}: {json.dumps({k: v for k, v in entry.items() if not isinstance(v, list)})}", flush=True)
