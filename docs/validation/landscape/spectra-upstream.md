@@ -37,3 +37,12 @@ This is an inference from that experience, not from reading CCL's code.
 ## jax-cosmo 0.1.0: does not import without `pkg_resources`
 
 `jax_cosmo/__init__.py` imports `pkg_resources`, which recent environments without `setuptools < 81` lack; installing `setuptools<81` alongside it works around it.
+
+## FAST-PT 4.1.1: `J_k_tensor` cache keyed on `id(X)`
+
+FAST-PT caches `J_k_tensor` results on `id(X)` for the X tuples it has not registered. When X objects are built in a loop, Python reuses freed ids and `J_k_tensor` silently returns the previous X's result. CCL's usage is unaffected (its X objects are registered).
+The Alliance wheelhouse's `fast_pt` 3.1.0 does not run under NumPy 2 (`np.int`, `np.row_stack`, `np.trapz`); the validation uses `fast-pt` 4.1.1 from PyPI.
+
+## CCL 3.3.0: perturbation-theory path resamples P_nl
+
+`EulerianPTCalculator`, at its default 20 points per decade in $k$, resamples the nonlinear power spectrum; that alone moves high-redshift clustering spectra by about 0.5% near $\ell \approx 700$ (0.06σ at Stage IV) relative to CCL's plain tracers.

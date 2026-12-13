@@ -921,6 +921,22 @@
       "median_rel_diff_auto": 7.847865384963404e-05
     }
   },
+  "physics": {
+    "log10_T_AGN": {
+      "max_rel_err_jvp_vs_finite_difference": 2.2428952298633533e-06,
+      "step": 0.3,
+      "max_shift_over_sigma": 26.186497267777256,
+      "shift_chi2_diagonal": 17945.254125449454,
+      "cosmic_shear_bin5_shift_at_ell_1000": -0.046526364454882944
+    },
+    "m_nu": {
+      "max_rel_err_jvp_vs_finite_difference": 2.9997951448044684e-08,
+      "step": 0.09,
+      "max_shift_over_sigma": 1.1607398085338865,
+      "shift_chi2_diagonal": 40.39093155989197,
+      "cosmic_shear_bin5_shift_at_ell_1000": -0.0017513753661682052
+    }
+  },
   "tatt": {
     "parameters": {
       "a1": 0.7,

@@ -111,6 +111,14 @@ Above the power spectrum's `z_max` (CMB lensing reaches $z = 1090$) $P$ is extra
 
 *Real-space statistics against direct sums of their series: Legendre for $w$, associated Legendre for $\gamma_t$, and the flat-sky Bessel sum for $\xi_\pm$, whose own error grows as $\theta^2$ (the reference is used below 1°, grey line). Dotted: CCL's Legendre and Bessel methods, which resample $C_\ell$ and land at $10^{-3}$ to $2.5\times10^{-2}$.*
 
+**Baryons and massive neutrinos** enter only through $P(k,z)$, so they are as differentiable as the power spectrum.
+With `cloelib`'s HMCode-2020 feedback spectrum on the N5K bins, the derivative of the data vector by `jax.jvp` matches central finite differences to $2.2\times10^{-6}$ for $\log_{10} T_{\rm AGN}$ and $3\times10^{-8}$ for $\sum m_\nu$ (at fixed $\sigma_8$).
+Raising $\log_{10} T_{\rm AGN}$ from 7.8 to 8.1 lowers the source-bin-5 shear spectrum by 4.7% at $\ell = 1000$ and moves single spectra by up to $26\sigma$ of Stage-IV errors; raising $\sum m_\nu$ from 0.06 to 0.15 eV moves them by up to $1.2\sigma$ (`python scripts/validate_spectra.py --part physics`).
+
+![Baryons and neutrinos](../figures/spectra_physics.png)
+
+*Logarithmic derivative of three spectra with respect to the AGN heating temperature (left) and the neutrino mass sum at fixed $\sigma_8$ (right): lines by automatic differentiation, points by central finite differences.*
+
 Command: `sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=3:00:00 slurm/run.sh python scripts/validate_spectra.py` with `N5K_DIR` pointing at a clone of the N5K repository and CCL (with FAST-PT, for `--part tatt`) on `PYTHONPATH`; figures from `python scripts/plot_spectra.py`.
 
 ## Speed
