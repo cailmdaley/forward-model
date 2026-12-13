@@ -244,3 +244,44 @@ def test_end_to_end_gradient_depth_to_spectrum():
     dm = jnp.asarray(0.1)
     fd = (float(spectrum(dm + 1e-5)) - float(spectrum(dm - 1e-5))) / 2e-5
     assert np.isclose(float(jax.grad(spectrum)(dm)), fd, rtol=1e-5)
+
+
+def _coupling_spin2(win_cl: np.ndarray, lmax: int, l_in: int, kind: str) -> np.ndarray:
+    """Brute-force spin-2 (EE->EE, EE->BB) and spin-0x2 (TE->TE) coupling matrices from Wigner 3j symbols."""
+    m = np.zeros((lmax + 1, l_in + 1))
+    lw = win_cl.size - 1
+    for l1 in range(2, lmax + 1):
+        for l2 in range(2, l_in + 1):
+            lmin, w22 = ducc0.misc.wigner3j_int(l2, l1, 2, -2)  # (L l2 l1; 0 2 -2) over L
+            ls = lmin + np.arange(w22.size)
+            ok = ls <= lw
+            ls, w22 = ls[ok], w22[ok]
+            parity = (-1.0) ** (l1 + l2 + ls)
+            if kind == "TE":
+                lmin0, w00 = ducc0.misc.wigner3j_int(l2, l1, 0, 0)
+                w00 = np.interp(ls, lmin0 + np.arange(w00.size), w00, left=0, right=0) * (ls >= lmin0)
+                m[l1, l2] = (2 * l2 + 1) / (4 * math.pi) * np.sum((2 * ls + 1) * win_cl[ls] * w00 * w22 * (1 + parity) / 2)
+            else:
+                sign = 1.0 if kind == "EE" else -1.0
+                m[l1, l2] = (2 * l2 + 1) / (8 * math.pi) * np.sum((2 * ls + 1) * win_cl[ls] * w22**2 * (1 + sign * parity))
+    return m
+
+
+def test_expected_cls_spin2_matches_wigner_coupling():
+    nside, lmax, l_in = 16, 30, 40
+    npix = 12 * nside**2
+    rng = np.random.default_rng(7)
+    ell = np.arange(l_in + 1)
+    cl = np.where(ell >= 2, 1.0 / (ell + 5.0) ** 1.5, 0.0)
+    vec = np.asarray(ducc0.healpix.Healpix_Base(nside, "RING").pix2vec(np.arange(npix)))
+    window = 1.0 + 0.3 * vec[:, 2] + 0.2 * vec[:, 0] * vec[:, 1] + 0.05 * rng.normal(size=npix)
+    lw = 3 * nside - 1
+    win_cl = np.asarray(sht.alm2cl(sht.map2alm(jnp.asarray(window), lw)))
+    ee_bb = np.asarray(selection.expected_cls(cl[None, None], window[None], lmax=lmax, spins=(2, 2), window_lmax=lw))
+    te = np.asarray(selection.expected_cls(cl[None, None], window[None], lmax=lmax, spins=(0, 2), window_lmax=lw))
+    for got, kind in [(ee_bb[0], "EE"), (ee_bb[1], "BB"), (te, "TE")]:
+        brute = _coupling_spin2(win_cl, lmax, l_in, kind) @ cl
+        assert np.allclose(got[2:], brute[2:], rtol=1e-8, atol=1e-12 * np.abs(brute).max())
+    # A uniform full-sky window returns the input E-mode spectrum and no B (to the HEALPix quadrature of a constant).
+    full = np.asarray(selection.expected_cls(cl[None, None], np.ones((1, npix)), lmax=lmax, spins=(2, 2), window_lmax=lw))
+    assert np.allclose(full[0, 2:], cl[2 : lmax + 1], rtol=1e-4) and np.all(np.abs(full[1]) < 1e-4 * cl.max())

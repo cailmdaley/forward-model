@@ -36,6 +36,7 @@ in arcsec; densities are per square degree.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from typing import Callable, Literal, Sequence
 
@@ -615,12 +616,51 @@ def overdensity_weights(
     return weights, offset
 
 
+@lru_cache(maxsize=16)
+def _wigner_d(n_gl: int, lmax: int, m1: int, m2: int) -> tuple[np.ndarray, np.ndarray]:
+    """Wigner `d^l_{m1 m2}(theta)` on `n_gl` Gauss-Legendre nodes, `(n_gl, lmax + 1)`, and the node weights.
+
+    Three-term recurrence in `l` from `l0 = max(|m1|, |m2|)`; zero below `l0`.
+    """
+    x, wts = np.polynomial.legendre.leggauss(n_gl)
+    d = np.zeros((n_gl, lmax + 1))
+    l0 = max(abs(m1), abs(m2))
+    if (m1, m2) == (0, 0):
+        d[:, 0] = 1.0
+        d[:, 1] = x
+        start = 1
+    else:
+        d[:, l0] = {
+            (2, 2): ((1 + x) / 2) ** 2,
+            (2, -2): ((1 - x) / 2) ** 2,
+            (2, 0): math.sqrt(3.0 / 8.0) * (1 - x**2),
+        }[(m1, m2)]
+        start = l0
+    for ell in range(start, lmax):
+        a = ell * math.sqrt(((ell + 1) ** 2 - m1**2) * ((ell + 1) ** 2 - m2**2))
+        b = (ell + 1) * math.sqrt(max((ell**2 - m1**2) * (ell**2 - m2**2), 0))
+        d[:, ell + 1] = ((2 * ell + 1) * (ell * (ell + 1) * x - m1 * m2) * d[:, ell] - b * d[:, ell - 1]) / a
+    return d, wts
+
+
+def _to_corr(cls: jax.Array, d: np.ndarray) -> jax.Array:
+    """`xi(x) = sum_l (2l+1)/(4 pi) C_l d^l(x)` for spectra `(..., L + 1)` on the nodes of `d`."""
+    ell = np.arange(cls.shape[-1])
+    return jnp.asarray(cls) @ jnp.asarray(((2 * ell + 1) / (4 * math.pi)) * d[:, : cls.shape[-1]]).T
+
+
+def _to_cl(xi: jax.Array, d: np.ndarray, wts: np.ndarray, lmax: int) -> jax.Array:
+    """`C_l = 2 pi int xi(x) d^l(x) dx` by Gauss-Legendre quadrature, `l <= lmax`."""
+    return 2 * math.pi * (xi * jnp.asarray(wts)) @ jnp.asarray(d[:, : lmax + 1])
+
+
 def expected_cls(
     cls: jax.Array,
     weights_a: jax.Array,
     weights_b: jax.Array | None = None,
     *,
     lmax: int,
+    spins: tuple[int, int] = (0, 0),
     offset_a: jax.Array | None = None,
     offset_b: jax.Array | None = None,
     window_lmax: int | None = None,
@@ -628,35 +668,43 @@ def expected_cls(
 ) -> jax.Array:
     """Exact expected pseudo-spectrum of fields modulated by a selection.
 
-    For observed fields `a(n) = sum_s w^a_s(n) delta_s(n) + c_a(n)` (and
-    likewise `b`) with statistically isotropic `delta_s` of cross-spectra
+    For observed fields `a(n) = sum_s w^a_s(n) f_s(n) + c_a(n)` (and likewise
+    `b`) with statistically isotropic shell fields `f_s` of cross-spectra
     `C^{ss'}_l`, the expected full-sky pseudo-spectrum (the `C_l` of the
-    masked, unnormalised maps, what `healpy.anafast` returns) is
+    weighted, unnormalised maps, what `healpy.anafast` returns) is
 
     `<C~^{ab}_l> = sum_{s s'} sum_l' M_{l l'}[w^a_s, w^b_s'] C^{ss'}_l' + C~^{c_a c_b}_l`,
 
     the mode-coupling of each spectrum by the cross-spectrum of its two
     weight maps, plus the spectrum of the deterministic offsets. The coupling
     is evaluated as a product of correlation functions on Gauss-Legendre
-    nodes, `xi~(theta) = sum_{ss'} xi^{ss'}(theta) xi^{w_s w_s'}(theta)`,
-    which equals the Wigner-3j mode-coupling matrix applied to `C^{ss'}` and
-    costs `O(lmax^2)` per spectrum instead of `O(lmax^3)`. It holds for any
-    isotropic fields, Gaussian or not; for a linear template contamination
-    it contains the multiplicative cross-terms exactly.
+    nodes, `xi~(theta) = sum_{ss'} xi^{ss'}(theta) xi^{w_s w_s'}(theta)`:
+    because a real weight multiplies a field of any spin without rotating it,
+    the pair average of the weighted field factorises into the weights'
+    correlation function times the field's, for densities (`d^l_{00}`),
+    shear (`xi_+` with `d^l_{22}`, `xi_-` with `d^l_{2,-2}`) and their cross
+    (`d^l_{20}`). This equals the Wigner-3j mode-coupling matrices, E-to-B
+    leakage included, and costs `O(lmax^2)` per spectrum instead of
+    `O(lmax^3)`. It holds for any isotropic fields, Gaussian or not.
 
     Parameters
     ----------
     cls
-        Shell cross-spectra `C^{ss'}_l` of shape `(S, S, L + 1)`, `L >= lmax`
-        recommended (power above `L` is treated as zero).
+        Shell cross-spectra `C^{ss'}_l` of shape `(S, S, L + 1)`: density
+        spectra for `spins=(0, 0)`, E-mode shear spectra for `(2, 2)`
+        (B modes zero), density-E cross-spectra for `(0, 2)`. Power above `L`
+        is treated as zero.
     weights_a, weights_b
-        Weight maps `(S, npix)` (`overdensity_weights`, or lensing weights for
-        a convergence field); `weights_b` defaults to `weights_a`.
+        Weight maps `(S, npix)` (`overdensity_weights`, or source-count times
+        lensing weights for a convergence or shear field); `weights_b`
+        defaults to `weights_a`.
     lmax
         Output maximum multipole.
+    spins
+        Spins of fields `a` and `b`: `(0, 0)`, `(2, 2)` or `(0, 2)`.
     offset_a, offset_b
-        Optional deterministic maps `(npix,)`; `offset_b` defaults to
-        `offset_a` when `weights_b` is not given.
+        Optional deterministic maps `(npix,)` of spin-0 fields; `offset_b`
+        defaults to `offset_a` when `weights_b` is not given.
     window_lmax
         Band limit of the weight-map spectra (default
         `min(3 nside - 1, lmax + L)`).
@@ -665,8 +713,9 @@ def expected_cls(
 
     Returns
     -------
-    `(lmax + 1,)` expected pseudo-spectrum. Differentiable in `cls`, the
-    weight maps and the offsets.
+    `(lmax + 1,)` expected pseudo-spectrum for `(0, 0)` and `(0, 2)` (the
+    density-E cross; density-B is zero), `(2, lmax + 1)` pseudo EE and BB for
+    `(2, 2)`. Differentiable in `cls`, the weight maps and the offsets.
     """
     cls = jnp.asarray(cls)
     wa = jnp.asarray(weights_a)
@@ -682,19 +731,34 @@ def expected_cls(
     alm_a = jnp.stack([sht.map2alm(wa[s], lw, nthreads=nthreads) for s in range(n_shell)])
     alm_b = alm_a if same else jnp.stack([sht.map2alm(wb[s], lw, nthreads=nthreads) for s in range(n_shell)])
     win = jnp.stack([sht.alm2cl(alm_a[s][None, :], alm_b, lmax=lw) for s in range(n_shell)])  # (S, S, lw + 1)
-
     n_gl = (lmax + l_in + lw) // 2 + 2
-    pad_c = jnp.zeros((n_shell, n_shell, n_gl), dtype=cls.dtype).at[..., : l_in + 1].set(cls)
-    pad_w = jnp.zeros((n_shell, n_shell, n_gl), dtype=win.dtype).at[..., : lw + 1].set(win)
-    to_corr = jax.vmap(lambda c: lognormal.cl2corr(c, nthreads=nthreads))
-    xi = jnp.sum(to_corr(pad_c.reshape(-1, n_gl)) * to_corr(pad_w.reshape(-1, n_gl)), axis=0)
-    out = lognormal.corr2cl(xi, nthreads=nthreads)[: lmax + 1]
+    c_flat, w_flat = cls.reshape(-1, l_in + 1), win.reshape(-1, lw + 1)
 
-    if offset_a is not None:
-        oa = sht.map2alm(jnp.asarray(offset_a), lmax, nthreads=nthreads)
-        ob = oa if offset_b is offset_a else sht.map2alm(jnp.asarray(offset_b), lmax, nthreads=nthreads)
-        out = out + sht.alm2cl(oa, ob, lmax=lmax)
-    return out
+    if spins == (0, 0):
+        pad_c = jnp.zeros((n_shell**2, n_gl), dtype=cls.dtype).at[:, : l_in + 1].set(c_flat)
+        pad_w = jnp.zeros((n_shell**2, n_gl), dtype=win.dtype).at[:, : lw + 1].set(w_flat)
+        to_corr = jax.vmap(lambda c: lognormal.cl2corr(c, nthreads=nthreads))
+        xi = jnp.sum(to_corr(pad_c) * to_corr(pad_w), axis=0)
+        out = lognormal.corr2cl(xi, nthreads=nthreads)[: lmax + 1]
+        if offset_a is not None:
+            oa = sht.map2alm(jnp.asarray(offset_a), lmax, nthreads=nthreads)
+            ob = oa if offset_b is offset_a else sht.map2alm(jnp.asarray(offset_b), lmax, nthreads=nthreads)
+            out = out + sht.alm2cl(oa, ob, lmax=lmax)
+        return out
+
+    lmax_d = max(l_in, lw, lmax)
+    d00, wts = _wigner_d(n_gl, lmax_d, 0, 0)
+    xi_w = _to_corr(w_flat, d00)
+    if spins == (0, 2):
+        d20, _ = _wigner_d(n_gl, lmax_d, 2, 0)
+        return _to_cl(jnp.sum(_to_corr(c_flat, d20) * xi_w, axis=0), d20, wts, lmax)
+    if spins == (2, 2):
+        dp, _ = _wigner_d(n_gl, lmax_d, 2, 2)
+        dm, _ = _wigner_d(n_gl, lmax_d, 2, -2)
+        plus = _to_cl(jnp.sum(_to_corr(c_flat, dp) * xi_w, axis=0), dp, wts, lmax)
+        minus = _to_cl(jnp.sum(_to_corr(c_flat, dm) * xi_w, axis=0), dm, wts, lmax)
+        return jnp.stack([(plus + minus) / 2, (plus - minus) / 2])
+    raise ValueError(f"spins must be (0, 0), (0, 2) or (2, 2); got {spins!r}")
 
 
 # ---------------------------------------------------------------------------
