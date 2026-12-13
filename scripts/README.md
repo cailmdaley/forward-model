@@ -33,3 +33,4 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_redshift.py` | SOMs, direct & two-SOM calibration, 3sDir, cosmic-shear $C_\ell$ and WL-modes against `sp_validation`, `sompz_y6`, CAMB and closed-form mocks | [`redshift`](../docs/tools/redshift.md) |
 | `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`redshift`](../docs/tools/redshift.md) |
 | `run_desy6_som.py`, `validate_desy6.py` | DES Y6 public-data SOMPZ reproduction, 18 ablations, 3sDir/ZPU/RU uncertainty budget and WL-modes | [DES Y6](../docs/validation/des-y6.md) |
+| `validate_unions_photometry.py` | UNIONS DR6 `ugriz` + CANFAR `zensus/20261122` SOM direct calibration, ZP autodiff, WL-modes, and SDSS/DESI clustering-redshift ablations | [UNIONS photometry](../docs/validation/unions-photometry.md) |
