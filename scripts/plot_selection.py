@@ -39,20 +39,21 @@ def main() -> None:
         ax.set_xlabel("HEALPix nside (lmax = 2 nside)")
         ax.legend(fontsize=7)
 
-    # (c) mitigation closure: worst large-scale bias per method and scenario.
+    # (c) mitigation closure: mean fractional bias of the cleaned spectrum at l < 100, with its error.
     mit = json.loads((ROOT / "results" / "selection_mitigation.json").read_text())
     scenarios = list(mit)
-    methods = ["none", "namaster", "isd", "enet", "rf", "nn", "sysnet", "truth"]
-    labels = ["none", "NaMaster", "ISD", "ENet", "RF", "MLP", "SYSNet", "truth"]
+    methods = ["namaster", "isd", "enet", "rf", "nn", "sysnet", "truth"]
+    labels = ["NaMaster", "ISD", "ENet", "RF", "MLP", "SYSNet", "truth"]
     width = 0.8 / len(scenarios)
     for j, sc in enumerate(scenarios):
-        vals = [mit[sc]["methods"].get(m, {}).get("max_abs_bias_over_sigma_ell_lt_100", np.nan) for m in methods]
-        axes[2].bar(np.arange(len(methods)) + j * width, vals, width, label=sc)
-    axes[2].set_yscale("log")
-    axes[2].axhline(1, color="k", lw=0.5)
+        vals = np.array([100 * mit[sc]["methods"][m]["frac_bias_ell_lt_100"] for m in methods])
+        errs = np.array([100 * mit[sc]["methods"][m]["frac_bias_ell_lt_100_err"] for m in methods])
+        axes[2].bar(np.arange(len(methods)) + j * width, vals, width, yerr=errs, label=sc)
+    axes[2].set_yscale("symlog", linthresh=5)
+    axes[2].axhline(0, color="k", lw=0.5)
     axes[2].set_xticks(np.arange(len(methods)) + 0.4 - width / 2, labels, rotation=30)
-    axes[2].set_ylabel(r"max $|\Delta C_\ell| / \sigma_\ell$, $\ell < 100$")
-    axes[2].legend(fontsize=7, title="contamination", title_fontsize=7)
+    axes[2].set_ylabel(r"bias of cleaned $C_\ell$, $\ell < 100$ [%]")
+    axes[2].legend(fontsize=7, title="contamination", title_fontsize=7, loc="upper right")
 
     # (d) variable n(z) against CARDiAC.
     car = json.loads((ROOT / "results" / "selection_vs_cardiac.json").read_text())

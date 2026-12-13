@@ -6,12 +6,12 @@ For the expected spectrum of a selected sample, `selection.expected_cls` agrees 
 For per-object photometric noise it is 7.4 times faster than `photerr` and closer to DR9's own galaxy depths (8% low, against 24% and 68% high for `photerr`'s GAaP and aperture models).
 For making a contaminated catalogue, it is level with `sys_mapping` (12% slower, from the position sampler) and 1.7 times faster than `regressis`'s mock thinning.
 For the variable-depth effect itself, `narcissus` reproduces CARDiAC's prediction (Baleato Lizancos & White 2023) to 0.07 percentage points of a 1.4% effect, without Limber, for any per-pixel $n(z)$, in 3.3 s against 71 s.
-For removing contamination, the closure with the field's mitigation codes shows that on mocks with real DR9 templates NaMaster deprojection recovers a linear selection to 0.4% and ElasticNet to 4%, but on a nonlinear selection both leave a residual 2.3 to 2.4 times the clean large-scale signal, while the random forest and SYSNet handle nonlinear selections but over-correct by 12–16% when there is nothing to correct; no weighting undoes the dilution by stars.
+For removing contamination, the closure on mocks with real DR9 templates shows NaMaster deprojection recovering a linear selection to 0.4% but leaving 2.5 times the clean signal on a nonlinear one, while on null mocks the random forest and SYSNet, at DESI densities and without feature selection, remove 13 ± 1% and 18 ± 1% of the real large-scale power; no weighting undoes the dilution by stars.
 Every row is in `results/landscape/selection.json`.
 
 ![Expected-spectrum cost, mitigation closure and the variable-n(z) effect](../../figures/landscape_selection.png)
 
-*(a) Wall time and (b) peak memory of the expected pseudo-spectrum of a selected sample against `nside` (`lmax = 2 nside`, window `lmax = 3 nside - 1`), for one tracer and for 20 shells: `narcissus` against NaMaster's coupling matrix (for 20 shells, 3 of the 210 shell-pair workspaces timed and scaled). (c) Worst bias of the cleaned spectrum at $\ell < 100$, in units of the per-bandpower statistical error, for each mitigation code and each injected contamination. (d) Fractional change of the angular galaxy spectrum from a spatially varying mean redshift, CARDiAC against `narcissus`.*
+*(a) Wall time and (b) peak memory of the expected pseudo-spectrum of a selected sample against `nside` (`lmax = 2 nside`, window `lmax = 3 nside - 1`), for one tracer and for 20 shells: `narcissus` against NaMaster's coupling matrix (for 20 shells, 3 of the 210 shell-pair workspaces timed and scaled). (c) Mean fractional bias of the cleaned spectrum against its clean twin at $\ell < 100$, with its error, for each mitigation code and each injected contamination (symmetric-log axis). (d) Fractional change of the angular galaxy spectrum from a spatially varying mean redshift, CARDiAC against `narcissus`.*
 
 ## Expected spectrum of a selected sample
 
@@ -56,24 +56,19 @@ Problem: `nside` 1024, 8 DR9 templates, a linear multiplicative selection, about
 
 ## Mitigation closure
 
-Contamination injected into narcissus lognormal mocks (`nside` 256, DR9 south templates); each mock is generated twice from the same matter field, and the table gives the mean fractional bias of the cleaned spectrum against its clean twin, averaged over $\ell < 100$, and in brackets the worst bandpower bias at $\ell < 100$ in units of one realisation's statistical error. *null*: no contamination. *linear*: $S = 1 + \sum_k a_k t_k$, 7.5% rms. *nonlinear*: product form with quadratic terms, stellar obscuration and a 3% unclustered stellar population. *physical*: the DESI-ELG selection predicted from COSMOS2020 through the DR9 conditions (1.4% rms). NaMaster's deprojection bias is corrected with the true input spectrum.
+Contamination injected into paired narcissus mocks and removed with each code at its published settings; the full account, the comparison with the codes' own null-mock tests, and the figure are on the [validation page](../selection.md#mitigation-closure).
+Bias of the cleaned spectrum against its clean twin, averaged over $\ell < 100$:
 
-| Method | null | linear | nonlinear | physical | time per mock [s] |
-|---|---:|---:|---:|---:|---:|
-| none (30 mocks) | +0.0% (0.0) | +6045.0% (974.1) | +5386.9% (886.7) | +25.6% (3.3) | 0 |
-| true selection (30 mocks) | +0.0% (0.0) | -0.8% (0.2) | -5.6% (1.0) | -1.0% (0.3) | 0 |
-| NaMaster deprojection (30 mocks) | -0.6% (0.1) | +0.4% (0.5) | +240.1% (21.7) | +0.6% (0.2) | 3 |
-| ISD (DES, linear, `sys_mapping`) (30 mocks) | -1.6% (0.2) | +16.9% (1.2) | +245.1% (22.9) | +0.5% (0.3) | 2 |
-| ElasticNet (DES, `sys_mapping`) (30 mocks) | -2.2% (0.3) | -4.3% (0.5) | +232.8% (19.2) | -2.4% (0.4) | 335 |
-| random forest (`regressis`) (4 mocks) | -12.5% (1.0) | -11.8% (1.2) | -15.0% (1.2) | -11.8% (1.0) | 308 |
-| MLP (`regressis`) (4 mocks) | -4.0% (0.7) | -0.7% (0.9) | -7.1% (0.8) | -3.3% (0.7) | 227 |
-| SYSNet (4 mocks) | -16.1% (1.0) | -14.6% (1.0) | -22.3% (1.8) | -16.0% (1.1) | 1010 |
-
-What the closure shows. On a linear selection, NaMaster deprojection and the MLP recover the clean spectrum to better than 1% at $\ell < 100$ and ElasticNet over-corrects by 4%; ISD with linear fits and a threshold of 2 stops early and leaves +17%; the random forest and SYSNet remove 12–16% of the real large-scale power even when there is nothing to remove (null row), the over-correction the DESI papers mitigate with feature selection. On the nonlinear selection every method that is linear in the templates leaves a residual 2.3 to 2.5 times the clean signal at $\ell < 100$, and the flexible ones recover it to 7–22% below the truth. The physical selection is weak (1.4% rms) and nearly linear in the templates, so the linear methods recover it to 0.5–2.4%. No method, the true weight included, undoes additive stars: weighting corrects the mean density but the unclustered stars still dilute the clustering by $(1 - f_\star)^2$, −5.6% for $f_\star$ = 3%. The two DES methods are run through `sys_mapping`'s implementations, since the DES code is not public.
-
-![Bias of each mitigation method against the clean twin](../../figures/selection_mitigation_closure.png)
-
-*Mean bandpower bias of the cleaned spectrum against its clean twin, in units of one realisation's statistical error, for each injected contamination. Grey dashed: no correction; black: weighting by the true selection.*
+| Method (mocks) | null | linear | nonlinear | physical | null-mock $\chi^2$, Rezaie et al. (2020) form | time per mock |
+|---|---:|---:|---:|---:|---:|---:|
+| none (30) | +0.0 ± 0.0% | +6583% ± 37% | +5879% ± 37% | +27.3 ± 2.3% | — | — |
+| true selection (30) | +0.0 ± 0.0% | -0.8 ± 0.6% | -5.7 ± 0.5% | -1.0 ± 0.4% | — | — |
+| NaMaster deprojection (30) | -0.7 ± 0.9% | +0.4 ± 1.2% | +251% ± 4% | +0.6 ± 1.0% | 0.1 | 3 s |
+| ISD (DES Y3, `sys_mapping`) (30) | -1.7 ± 0.7% | +17.2 ± 1.6% | +257% ± 5% | +0.4 ± 0.7% | 0.0 | 2 s |
+| ElasticNet (DES Y3, `sys_mapping`) (30) | -2.4 ± 0.8% | -4.6 ± 1.1% | +242% ± 4% | -2.6 ± 1.0% | 0.1 | 335 s (8–16 cores) |
+| random forest (`regressis`) (23) | -13.4 ± 0.9% | -12.5 ± 1.0% | -16.2 ± 1.0% | -12.6 ± 1.0% | 33.6 | 573 s (8–16 cores) |
+| MLP (`regressis`) (23) | -3.6 ± 0.6% | -1.5 ± 0.8% | -7.5 ± 0.8% | -3.1 ± 0.8% | 23.4 | 211 s (8–16 cores) |
+| SYSNet (DESI Y1 settings) (20) | -18.4 ± 1.0% | -19.4 ± 1.1% | -24.8 ± 1.1% | -18.6 ± 1.1% | 490.7 | 3078 s (A100 MIG slice) |
 
 ## Variable-depth spectra
 

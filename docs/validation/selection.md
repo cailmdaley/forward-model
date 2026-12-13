@@ -104,7 +104,61 @@ Groups of pixels with similar conditions cannot follow a continuous selection ex
 
 ## Mitigation closure
 
-MITIGATION_SECTION
+Known contamination is injected into narcissus lognormal mocks (`nside` 256, DR9 south templates, 0.3 galaxies per arcmin², about 56 per pixel) and removed with each code.
+Each mock is generated twice from the same matter field, without and with the contamination, so the difference between a cleaned spectrum and its clean twin is the method's bias, free of cosmic variance.
+The table gives that bias averaged over $\ell < 100$, with its error over the mocks.
+- *null*: no contamination.
+- *linear*: $S = 1 + \sum_k a_k t_k$, 7.5% rms.
+- *nonlinear*: product form with quadratic terms, stellar obscuration and 3% unclustered stars.
+- *physical*: the DESI-ELG selection predicted above (1.4% rms).
+
+Each code runs with its published settings:
+- **NaMaster:** linear deprojection of the 8 templates, with the deprojection bias corrected from the input spectrum.
+- **ISD:** linear 1D fits, threshold 2, $\Delta\chi^2_{68}$ calibrated on 40 null mocks.
+- **ElasticNet:** 5-fold cross-validation over $\ell_1$ ratios 0.1, 0.5 and 0.9.
+- **regressis** (Chaussidon et al. 2022): 12 folds of 1000-pixel patches; random forest with 200 trees, at least 20 pixels per leaf, weights $1/\sqrt{N}$; MLP (10, 8).
+- **SYSNet:** the DESI Y1 command line (`desihub/LSS`: 4 × 20 network, Poisson likelihood, 5 folds, 5 chains, batch 1024, learning rate 0.003, weights clipped to [0.5, 2]), with Rezaie et al.'s (2024) 70 epochs instead of DESI's 200 (200 cost 2.5 GPU-hours per mock).
+
+None uses feature selection.
+
+| Method (mocks) | null | linear | nonlinear | physical | null-mock $\chi^2$, Rezaie et al. (2020) form | time per mock |
+|---|---:|---:|---:|---:|---:|---:|
+| none (30) | +0.0 ± 0.0% | +6583% ± 37% | +5879% ± 37% | +27.3 ± 2.3% | — | — |
+| true selection (30) | +0.0 ± 0.0% | -0.8 ± 0.6% | -5.7 ± 0.5% | -1.0 ± 0.4% | — | — |
+| NaMaster deprojection (30) | -0.7 ± 0.9% | +0.4 ± 1.2% | +251% ± 4% | +0.6 ± 1.0% | 0.1 | 3 s |
+| ISD (DES Y3, `sys_mapping`) (30) | -1.7 ± 0.7% | +17.2 ± 1.6% | +257% ± 5% | +0.4 ± 0.7% | 0.0 | 2 s |
+| ElasticNet (DES Y3, `sys_mapping`) (30) | -2.4 ± 0.8% | -4.6 ± 1.1% | +242% ± 4% | -2.6 ± 1.0% | 0.1 | 335 s (8–16 cores) |
+| random forest (`regressis`) (23) | -13.4 ± 0.9% | -12.5 ± 1.0% | -16.2 ± 1.0% | -12.6 ± 1.0% | 33.6 | 573 s (8–16 cores) |
+| MLP (`regressis`) (23) | -3.6 ± 0.6% | -1.5 ± 0.8% | -7.5 ± 0.8% | -3.1 ± 0.8% | 23.4 | 211 s (8–16 cores) |
+| SYSNet (DESI Y1 settings) (20) | -18.4 ± 1.0% | -19.4 ± 1.1% | -24.8 ± 1.1% | -18.6 ± 1.1% | 490.7 | 3078 s (A100 MIG slice) |
+
+**What the null row means, and how it compares with the codes' own papers.**
+On mocks with nothing to remove, the linear methods take out at most 2% of the large-scale power, consistent with zero to within 2–3σ. The flexible regressions remove real clustering that happens to correlate with the templates: the random forest 13%, SYSNet 18% and the MLP 4%, each measured to about 1%.
+The column in Rezaie et al.'s (2020) form expresses the same bias as the $\chi^2$ of the mean bias over six bandpowers above $\ell = 12$, in units of the error on a mean of 100 mocks (6 degrees of freedom).
+
+The papers, compared on that footing (values read in the papers):
+- **Rezaie et al. (2020, Fig. 19), SYSNet on DECaLS DR7 ELG mocks, 100 null mocks.** They found 0.74 with feature selection and 28.98 without; their linear fit gave 16.99 and their quadratic fit 54.15. Our 491 for SYSNet without feature selection is far above their 29.
+- **Rezaie et al. (2024, Table B2), DESI LRGs, NN with 9 maps.** It shifts $f_{\rm NL}$ by −27 on clean $f_{\rm NL} = 0$ mocks, with a mean-spectrum $\chi^2$ of 5,481 for 34 degrees of freedom against the error on the mean of 1,000 mocks. That is 548 on our 100-mock normalisation, of the same order as our 491.
+- **Chaussidon et al. (2025, Table 14), random forest on uncontaminated EZmocks.** It shifts $f_{\rm NL}$ by −26 (LRG) and −22 (QSO), 1.9 and 1.5 times the single-survey error; linear weights shift it by +1 and −9. Most of the random-forest shift disappears once they correct for the angular integral constraint (their Table 15). This is the same ordering as ours, at about 1σ per bandpower for the random forest.
+- **Chaussidon et al. (2022).** Their only null test was on a small eBOSS-mock patch and found "tiny" over-fitting.
+
+No setting explains why we see more than Rezaie et al. (2020) did:
+- Our folds, pixel size and network follow the DESI code.
+- We use 8 templates, fewer than DESI's 11 or 12, and more maps raise over-correction.
+- Our footprint (13,000 deg²) is larger than DR7's, which lowers it.
+
+The difference that does (inferred) is density: their mocks had about 7 galaxies per pixel, ours 56, as in DESI LRG and ELG samples. At low shot noise a flexible regression fits the large-scale structure itself, which is the regime in which Rezaie et al. (2024) also found large over-correction.
+The table therefore stands as a statement about these codes at DESI-like densities without feature selection. Feature selection (Rezaie et al. 2020) or a mock-calibrated correction (Rezaie et al. 2024; Chaussidon et al. 2025) is how those papers contain it.
+
+**The other rows.**
+- **Linear contamination.** NaMaster recovers it to 0.4%, the MLP to 1.5% and ElasticNet to −4.6%. ISD with linear fits and a threshold of 2 stops early and leaves +17%.
+- **Nonlinear contamination.** Every method linear in the templates leaves a residual 2.4 to 2.6 times the clean large-scale signal. The flexible ones end 7–25% below the truth.
+- **Physical contamination.** The physical selection is weak and nearly linear in the templates, so the linear methods recover it to 0.4–2.6%.
+- **Additive stars.** No weighting, the true one included, undoes them: weights correct the mean density, but the unclustered stars still dilute the clustering by $(1 - f_\star)^2$, −5.6% for $f_\star$ = 3%.
+
+![Bias of each mitigation method against the clean twin](../figures/selection_mitigation_closure.png)
+
+*Mean bandpower bias of the cleaned spectrum against its clean twin, in units of one realisation's statistical error, for each injected contamination. Grey dashed: no correction; black: weighting by the true selection.*
 
 Reproduce with the commands on the [tool page](../tools/selection.md) and
 

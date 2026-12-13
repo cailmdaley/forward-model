@@ -80,7 +80,7 @@ Depths are 5σ point-source limiting magnitudes, extinctions in magnitudes, size
 | DESI ELG density vs galaxy depth, no fit | 5.2% predicted, 2.9% observed swing (DECaLS); 2.7%, 4.4% (DES) |
 | DESI ELG density vs $E(B-V)$, seeing, stellar density | not reproduced |
 | Randoms from the forward-model selection, $w(\theta)$ vs clean twin | within 2σ (+1.7% / +2.9%); organised randoms +7.5% / +29% |
-| Mitigation closure with NaMaster, DES ISD and ElasticNet, regressis, SYSNet | MITIGATION_LINE |
+| Mitigation closure with NaMaster, DES ISD and ElasticNet, regressis, SYSNet | on null mocks, linear methods remove ≤ 2% of large-scale power, random forest 13 ± 1%, SYSNet 18 ± 1%; on nonlinear contamination linear methods leave 2.4× the signal |
 | Gradients, depth → `selection_function` → `expected_cls` | $10^{-5}$ against finite differences |
 
 The full account, with figures, is on the [validation page](../validation/selection.md); the comparison with the field's codes is on the [landscape page](../validation/landscape/selection.md).
