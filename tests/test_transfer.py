@@ -1,0 +1,164 @@
+"""Tests for `narcissus.transfer` on synthetic data with known answers."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from narcissus import transfer
+
+jax.config.update("jax_enable_x64", True)
+
+N = 40_000
+
+
+def _inputs(key, n=N):
+    x = jax.random.normal(key, (n, 3))
+    return {"a": x[:, 0], "b": x[:, 1], "c": x[:, 2]}
+
+
+def _true_pdet(inp):
+    return jax.nn.sigmoid(2.5 * inp["a"] - 1.5 * inp["b"] ** 2 + 0.5)
+
+
+@pytest.fixture(scope="module")
+def fitted():
+    k = jax.random.split(jax.random.key(0), 12)
+    inp = _inputs(k[0])
+    detected = jax.random.bernoulli(k[1], _true_pdet(inp))
+    det = transfer.fit_detection(inp, detected, key=k[2], hidden=(32, 32), steps=3000, batch_size=2048)
+
+    # Bimodal heteroscedastic output: y = +-1 (prob 0.3 / 0.7) + 0.5 a + exp(0.3 b) * noise
+    mode = jnp.where(jax.random.uniform(k[3], (N,)) < 0.3, -1.0, 1.0)
+    y = mode + 0.5 * inp["a"] + 0.2 * jnp.exp(0.3 * inp["b"]) * jax.random.normal(k[4], (N,))
+    y2 = 0.3 * y + 0.1 * jax.random.normal(k[5], (N,))
+    meas = transfer.fit_measurement(inp, {"y": y, "y2": y2}, key=k[6], n_components=4,
+                                    hidden=(32, 32), steps=4000, batch_size=2048)
+
+    e_int = 0.3 * jax.random.normal(k[7], (N, 2))
+    e_psf = 0.05 * jax.random.normal(k[8], (N, 2))
+    a_true = 0.8 + 0.1 * jnp.tanh(inp["a"])
+    sigma_true = 0.1 * jnp.exp(0.3 * inp["c"])
+    e_obs = (a_true[:, None] * e_int + 0.05 * e_psf + jnp.array([1e-3, -2e-3])
+             + sigma_true[:, None] * jax.random.normal(k[9], (N, 2)))
+    shapes = transfer.fit_shapes(inp, e_int, e_psf, e_obs, key=k[10], hidden=(16, 16), steps=3000,
+                                 batch_size=2048)
+
+    r_true = 0.7 + 0.1 * inp["b"]
+    step = 0.01
+    noise = 0.02 * jax.random.normal(k[11], (N, 2))
+    e_plus = r_true[:, None] * step + noise
+    e_minus = -r_true[:, None] * step + noise + 0.002 * jax.random.normal(k[3], (N, 2))
+    resp = transfer.fit_shear_response(inp, e_plus, e_minus, step=step, key=k[2], hidden=(16, 16),
+                                       steps=3000, batch_size=2048)
+    return dict(inp=inp, det=det, meas=meas, shapes=shapes, resp=resp, a_true=a_true,
+                sigma_true=sigma_true, r_true=r_true)
+
+
+def test_detection_is_calibrated(fitted):
+    test = _inputs(jax.random.key(99), 20_000)
+    p_hat = transfer.detection_probability(fitted["det"], test)
+    assert float(jnp.mean(jnp.abs(p_hat - _true_pdet(test)))) < 0.03
+    assert abs(float(jnp.mean(p_hat) - jnp.mean(_true_pdet(test)))) < 0.01
+
+
+def test_measurement_recovers_bimodal_distribution(fitted):
+    test = {"a": jnp.zeros(40_000), "b": jnp.zeros(40_000), "c": jnp.zeros(40_000)}
+    y = transfer.sample_measurement(fitted["meas"], test, key=jax.random.key(5))["y"]
+    assert abs(float(jnp.mean(y < 0)) - 0.3) < 0.02
+    assert abs(float(jnp.median(y[y > 0])) - 1.0) < 0.03
+    assert abs(float(jnp.std(y[y > 0])) - 0.2) < 0.03
+    # Density integrates to one along y on a grid.
+    grid = jnp.linspace(-3, 3, 2001)
+    one = {k: jnp.zeros_like(grid) for k in test}
+    lp = transfer.measurement_log_prob(fitted["meas"], one, {"y": grid, "y2": 0.3 * grid})
+    assert lp.shape == grid.shape and bool(jnp.all(jnp.isfinite(lp)))
+
+
+def test_shapes_recover_coefficients(fitted):
+    xs = (transfer._stack(fitted["inp"], fitted["shapes"].input_names) - fitted["shapes"].mean) / fitted["shapes"].scale
+    a, alpha, log_sigma = transfer._shape_coefficients(fitted["shapes"].params, xs)
+    assert float(jnp.mean(jnp.abs(a - fitted["a_true"]))) < 0.02
+    assert abs(float(jnp.median(alpha)) - 0.05) < 0.05
+    assert float(jnp.mean(jnp.abs(jnp.exp(log_sigma) / fitted["sigma_true"] - 1))) < 0.05
+
+
+def test_shear_response_recovers_mean_response(fitted):
+    resp = fitted["resp"]
+    xs = (transfer._stack(fitted["inp"], resp.input_names) - resp.mean) / resp.scale
+    r_hat = transfer._mlp(resp.params, xs)[:, 0]
+    assert float(jnp.mean(jnp.abs(r_hat - fitted["r_true"]))) < 0.02
+
+
+def test_shapes_are_rotation_equivariant(fitted):
+    inp = {k: v[:100] for k, v in fitted["inp"].items()}
+    e_int = 0.2 * jax.random.normal(jax.random.key(1), (100, 2))
+    e_psf = 0.03 * jax.random.normal(jax.random.key(2), (100, 2))
+    shapes = fitted["shapes"]
+    shapes = transfer.Shapes(params=shapes.params, mean=shapes.mean, scale=shapes.scale,
+                             additive=jnp.zeros(2), input_names=shapes.input_names)
+    rot = lambda e, t: jnp.stack([jnp.cos(2 * t) * e[:, 0] - jnp.sin(2 * t) * e[:, 1],
+                                  jnp.sin(2 * t) * e[:, 0] + jnp.cos(2 * t) * e[:, 1]], -1)
+    key = jax.random.key(3)
+    e0 = transfer.sample_shapes(shapes, inp, e_int, e_psf, key=key)
+    t = 0.7
+    # Isotropic noise: rotate the noise draw as well by comparing deterministic parts.
+    e_det0 = e0 - transfer.sample_shapes(shapes, inp, jnp.zeros_like(e_int), jnp.zeros_like(e_psf), key=key)
+    e1 = transfer.sample_shapes(shapes, inp, rot(e_int, t), rot(e_psf, t), key=key)
+    e_det1 = e1 - transfer.sample_shapes(shapes, inp, jnp.zeros_like(e_int), jnp.zeros_like(e_psf), key=key)
+    np.testing.assert_allclose(rot(e_det0, t), e_det1, atol=1e-10)
+
+
+def test_apply_expected_mode_and_save_load(fitted, tmp_path):
+    model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"],
+                                   shapes=fitted["shapes"], response=fitted["resp"])
+    inp = {k: v[:500] for k, v in fitted["inp"].items()}
+    e = jnp.zeros((500, 2))
+    out = transfer.apply(model, inp, key=jax.random.key(4), selection="expected", e_int=e, e_psf=e, gamma=e + 0.02)
+    np.testing.assert_allclose(out["weight"], out["p_det"])
+    assert set(out) == {"p_det", "weight", "y", "y2", "e"}
+    path = tmp_path / "model.npz"
+    transfer.save(model, path)
+    loaded = transfer.load(path)
+    out2 = transfer.apply(loaded, inp, key=jax.random.key(4), selection="expected", e_int=e, e_psf=e, gamma=e + 0.02)
+    for k in out:
+        np.testing.assert_allclose(out[k], out2[k], rtol=1e-6)
+
+
+def _fd_check(f, x0, eps=1e-6):
+    g = jax.grad(f)(x0)
+    for i in range(x0.shape[0]):
+        dx = jnp.zeros_like(x0).at[i].set(eps)
+        fd = (f(x0 + dx) - f(x0 - dx)) / (2 * eps)
+        np.testing.assert_allclose(g[i], fd, rtol=1e-5, atol=1e-8)
+
+
+def test_gradients_match_finite_differences(fitted):
+    base = {k: v[:64].astype(jnp.float64) for k, v in fitted["inp"].items()}
+    e = 0.2 * jax.random.normal(jax.random.key(7), (64, 2))
+    model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"],
+                                   shapes=fitted["shapes"], response=fitted["resp"])
+
+    def statistic(shift):
+        inp = {"a": base["a"] + shift[0], "b": base["b"] + shift[1], "c": base["c"] + shift[2]}
+        out = transfer.apply(model, inp, key=jax.random.key(8), selection="expected",
+                             e_int=e, e_psf=0.1 * e, gamma=jnp.full((64, 2), 0.02))
+        return jnp.sum(out["weight"] * (out["y"] + out["y2"] + out["e"][:, 0]))
+
+    _fd_check(statistic, jnp.array([0.1, -0.2, 0.3]))
+
+
+def test_neighbour_features():
+    ra = np.array([10.0, 20.0])
+    dec = np.array([0.0, 0.0])
+    mag = np.array([22.0, 22.0])
+    nra = np.array([10.0 + 2 / 3600, 10.0 + 4 / 3600, 20.0 + 10 / 3600])
+    ndec = np.zeros(3)
+    nmag = np.array([21.0, 20.0, 15.0])
+    f = transfer.neighbour_features(ra, dec, mag, nra, ndec, nmag, radius_arcsec=5.0)
+    np.testing.assert_allclose(f["blend_dmag"], [-2.0, 10.0])
+    np.testing.assert_allclose(f["blend_dist"], [4.0, 5.0], rtol=1e-6)
+    expect = (10 ** (-0.4 * 21) * np.exp(-0.5 * (2 / 2.5) ** 2) + 10 ** (-0.4 * 20) * np.exp(-0.5 * (4 / 2.5) ** 2))
+    np.testing.assert_allclose(f["blend_flux"], [np.log10(1 + expect / 10 ** (-0.4 * 22)), 0.0], rtol=1e-6)

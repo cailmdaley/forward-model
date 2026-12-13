@@ -1,0 +1,877 @@
+"""Transfer-function emulator: from a truth catalogue and survey conditions to a measured catalogue.
+
+A survey pipeline turns every true object into a detection or a non-detection
+and, when detected, into measured fluxes, sizes and shapes. Synthetic-source
+injection (Balrog, SKiLLS, `narcissus.pixel`) samples that mapping object by
+object; this module learns it from such a matched truth-to-measurement table
+and then applies it to any truth catalogue without rendering pixels.
+
+The emulator has three fitted layers, each a pure-JAX function of a table of
+named per-object *inputs* (true properties, the local survey conditions at the
+object's position and its local-blending features, in whatever units the user
+chooses):
+
+- `fit_detection` / `detection_probability`: a calibrated probability
+  ``P_det(inputs)`` that the object enters the measured catalogue (detection
+  together with any quality cuts folded into the label).
+- `fit_measurement` / `sample_measurement`: a conditional density
+  ``p(outputs | inputs, detected)`` over named scalar measured quantities, a
+  mixture of full-covariance Gaussians whose weights, means and covariances are
+  neural-network functions of the inputs (a mixture density network).
+- `fit_shapes` / `fit_shear_response` / `sample_shapes`: an explicit spin-2
+  layer ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n`` whose spin-0
+  coefficients are functions of the inputs, with the shear response ``R``
+  fitted from paired sheared measurement arms.
+
+`apply` chains the three. `neighbour_features` computes local-blending inputs
+from a catalogue of neighbours. `save` and `load` write and read a fitted
+`TransferModel` as a pickle-free ``.npz`` file.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import partial
+import json
+import math
+from pathlib import Path
+from typing import Literal
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+__all__ = [
+    "Detection",
+    "Measurement",
+    "Shapes",
+    "ShearResponse",
+    "TransferModel",
+    "fit_detection",
+    "detection_probability",
+    "fit_measurement",
+    "measurement_log_prob",
+    "measurement_marginal_cdf",
+    "sample_measurement",
+    "fit_shapes",
+    "fit_shear_response",
+    "sample_shapes",
+    "apply",
+    "neighbour_features",
+    "save",
+    "load",
+]
+
+Params = list[tuple[jax.Array, jax.Array]]
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class Detection:
+    """Calibrated detection probability ``P_det(inputs)``.
+
+    Attributes
+    ----------
+    params
+        Multilayer-perceptron weights ``[(W, b), ...]`` mapping standardised
+        inputs to one logit.
+    mean, scale
+        Input standardisation, shape ``(D,)``.
+    calibration
+        Platt recalibration ``(a, b)`` of the logit, ``logit' = a * logit + b``,
+        fitted on held-out rows.
+    input_names
+        Names of the ``D`` input columns, in order.
+    """
+
+    params: Params
+    mean: jax.Array
+    scale: jax.Array
+    calibration: jax.Array
+    input_names: tuple[str, ...] = field(metadata=dict(static=True))
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class Measurement:
+    """Mixture-density model of measured quantities given inputs and detection.
+
+    Attributes
+    ----------
+    params
+        Network weights mapping standardised inputs to the mixture parameters.
+    mean, scale
+        Input standardisation, shape ``(D,)``.
+    out_mean, out_scale
+        Output standardisation, shape ``(K,)``.
+    n_components
+        Number of Gaussian components.
+    input_names, output_names
+        Names of the ``D`` input and ``K`` output columns.
+    """
+
+    params: Params
+    mean: jax.Array
+    scale: jax.Array
+    out_mean: jax.Array
+    out_scale: jax.Array
+    n_components: int = field(metadata=dict(static=True))
+    input_names: tuple[str, ...] = field(metadata=dict(static=True))
+    output_names: tuple[str, ...] = field(metadata=dict(static=True))
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class Shapes:
+    """Spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + sigma n``.
+
+    Attributes
+    ----------
+    params
+        Network weights mapping standardised inputs to ``(A, alpha, log sigma)``.
+    mean, scale
+        Input standardisation, shape ``(D,)``.
+    additive
+        Constant additive term ``c = (c1, c2)``.
+    input_names
+        Names of the ``D`` input columns.
+    """
+
+    params: Params
+    mean: jax.Array
+    scale: jax.Array
+    additive: jax.Array
+    input_names: tuple[str, ...] = field(metadata=dict(static=True))
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class ShearResponse:
+    """Shear response ``R(inputs)`` of the measured ellipticity to a true shear.
+
+    Attributes
+    ----------
+    params
+        Network weights mapping standardised inputs to ``R``.
+    mean, scale
+        Input standardisation, shape ``(D,)``.
+    selection
+        Constant selection response ``R_sel`` of the catalogue mean shear, added
+        to the per-object response when the catalogue-level shear is formed.
+    input_names
+        Names of the ``D`` input columns.
+    """
+
+    params: Params
+    mean: jax.Array
+    scale: jax.Array
+    selection: jax.Array
+    input_names: tuple[str, ...] = field(metadata=dict(static=True))
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class TransferModel:
+    """A fitted emulator: detection, and optionally measured quantities, shapes and shear response.
+
+    A model with only a detection layer is a selection-function emulator.
+    """
+
+    detection: Detection
+    measurement: Measurement | None = None
+    shapes: Shapes | None = None
+    response: ShearResponse | None = None
+
+
+# ---------------------------------------------------------------------------
+# Detection
+# ---------------------------------------------------------------------------
+
+
+def fit_detection(
+    inputs: Mapping[str, jax.Array],
+    detected: jax.Array,
+    *,
+    key: jax.Array,
+    weight: jax.Array | None = None,
+    hidden: Sequence[int] = (128, 128, 128),
+    steps: int = 20_000,
+    batch_size: int = 8192,
+    learning_rate: float = 2e-3,
+    calibration_fraction: float = 0.1,
+) -> Detection:
+    """Fit a calibrated detection probability by weighted logistic regression.
+
+    A multilayer perceptron is trained on a random ``1 - calibration_fraction``
+    of the rows by minimising the binary cross-entropy; a two-parameter Platt
+    recalibration of its logit is then fitted on the remaining rows so that
+    predicted probabilities match observed frequencies on data the network
+    never saw.
+
+    Parameters
+    ----------
+    inputs
+        Mapping from input name to a length-``N`` array (true properties,
+        conditions, blending features).
+    detected
+        Length-``N`` boolean label: the object is in the measured catalogue.
+    key
+        JAX PRNG key for initialisation, the split and minibatches.
+    weight
+        Optional length-``N`` sample weights (for example inverse-density
+        weights that balance crowding regimes).
+    hidden
+        Hidden-layer widths of the network.
+    steps, batch_size, learning_rate
+        Adam optimisation settings (cosine-decayed learning rate).
+    calibration_fraction
+        Fraction of rows held out for the recalibration.
+
+    Returns
+    -------
+    Detection
+        The fitted model; `detection_probability` evaluates it.
+    """
+    names = tuple(inputs)
+    x = _stack(inputs, names)
+    y = jnp.asarray(detected, dtype=jnp.float32)
+    w = jnp.ones_like(y) if weight is None else jnp.asarray(weight, dtype=jnp.float32)
+    mean, scale = _moments(x)
+    xs = (x - mean) / scale
+
+    k_split, k_init, k_fit = jax.random.split(key, 3)
+    hold = jax.random.uniform(k_split, (x.shape[0],)) < calibration_fraction
+    fit_idx = jnp.nonzero(~hold)[0]
+    cal_idx = jnp.nonzero(hold)[0]
+
+    params = _init_mlp(k_init, (x.shape[1], *hidden, 1))
+    params = _adam(_detection_loss, params, (xs[fit_idx], y[fit_idx], w[fit_idx]),
+                   key=k_fit, steps=steps, batch_size=batch_size, learning_rate=learning_rate)
+
+    logit = _mlp(params, xs[cal_idx])[:, 0]
+    ab = jnp.array([1.0, 0.0], logit.dtype)
+    for _ in range(30):
+        ab = _platt_step(ab, logit, y[cal_idx], w[cal_idx])
+    return Detection(params=params, mean=mean, scale=scale, calibration=ab, input_names=names)
+
+
+def detection_probability(model: Detection, inputs: Mapping[str, jax.Array]) -> jax.Array:
+    """Calibrated detection probability, shape ``(N,)``, in ``(0, 1)``.
+
+    Differentiable with respect to every input column.
+    """
+    xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
+    logit = _mlp(model.params, xs)[:, 0]
+    return jax.nn.sigmoid(model.calibration[0] * logit + model.calibration[1])
+
+
+# ---------------------------------------------------------------------------
+# Measured quantities
+# ---------------------------------------------------------------------------
+
+
+def fit_measurement(
+    inputs: Mapping[str, jax.Array],
+    outputs: Mapping[str, jax.Array],
+    *,
+    key: jax.Array,
+    weight: jax.Array | None = None,
+    n_components: int = 8,
+    hidden: Sequence[int] = (128, 128, 128),
+    steps: int = 30_000,
+    batch_size: int = 8192,
+    learning_rate: float = 2e-3,
+) -> Measurement:
+    """Fit a mixture density network ``p(outputs | inputs)`` on detected objects.
+
+    The network maps the standardised inputs to the weights, means and
+    Cholesky factors of ``n_components`` full-covariance Gaussians over the
+    standardised outputs, and is trained by minimising the weighted negative
+    log-likelihood. Outputs should be transformed by the caller to an
+    unbounded, roughly symmetric scale (for example magnitude differences, or
+    ``log(s/n - threshold)`` for a quantity cut at a threshold).
+
+    Parameters
+    ----------
+    inputs
+        Mapping from input name to a length-``N`` array, detected objects only.
+    outputs
+        Mapping from output name to a length-``N`` array of measured quantities.
+    key
+        JAX PRNG key for initialisation and minibatches.
+    weight
+        Optional length-``N`` sample weights.
+    n_components, hidden
+        Mixture size and hidden-layer widths.
+    steps, batch_size, learning_rate
+        Adam optimisation settings.
+
+    Returns
+    -------
+    Measurement
+        The fitted model; `sample_measurement` and `measurement_log_prob` evaluate it.
+    """
+    names = tuple(inputs)
+    out_names = tuple(outputs)
+    x = _stack(inputs, names)
+    y = _stack(outputs, out_names)
+    w = jnp.ones(x.shape[0], jnp.float32) if weight is None else jnp.asarray(weight, jnp.float32)
+    mean, scale = _moments(x)
+    out_mean, out_scale = _moments(y)
+    xs = (x - mean) / scale
+    ys = (y - out_mean) / out_scale
+    n_out = y.shape[1]
+    n_head = n_components * (1 + n_out + n_out * (n_out + 1) // 2)
+
+    k_init, k_fit = jax.random.split(key)
+    params = _init_mlp(k_init, (x.shape[1], *hidden, n_head))
+    params = _adam(_measurement_loss, params, (xs, ys, w), key=k_fit, steps=steps,
+                   batch_size=batch_size, learning_rate=learning_rate)
+    return Measurement(params=params, mean=mean, scale=scale, out_mean=out_mean, out_scale=out_scale,
+                       n_components=n_components, input_names=names, output_names=out_names)
+
+
+def measurement_log_prob(
+    model: Measurement, inputs: Mapping[str, jax.Array], outputs: Mapping[str, jax.Array]
+) -> jax.Array:
+    """Log density of the measured outputs given the inputs, shape ``(N,)``.
+
+    In the units of the outputs as given (the Jacobian of the output
+    standardisation is included). Differentiable with respect to inputs and outputs.
+    """
+    xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
+    ys = (_stack(outputs, model.output_names) - model.out_mean) / model.out_scale
+    return _mixture_log_prob(model.params, xs, ys, model.n_components) - jnp.sum(jnp.log(model.out_scale))
+
+
+def measurement_marginal_cdf(
+    model: Measurement, inputs: Mapping[str, jax.Array], outputs: Mapping[str, jax.Array]
+) -> dict[str, jax.Array]:
+    """Marginal predictive CDF of each measured output at its observed value.
+
+    For a well-calibrated model the returned values (the probability integral
+    transform) are uniform on ``[0, 1]`` for each output. Differentiable.
+
+    Returns
+    -------
+    dict
+        Output name to length-``N`` array in ``[0, 1]``.
+    """
+    xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
+    ys = (_stack(outputs, model.output_names) - model.out_mean) / model.out_scale
+    logits, mu, chol = _mixture_params(model.params, xs, model.n_components, ys.shape[1])
+    sd = jnp.sqrt(jnp.sum(chol**2, axis=-1))
+    cdf = jax.scipy.stats.norm.cdf((ys[:, None, :] - mu) / sd)
+    pit = jnp.sum(jax.nn.softmax(logits, axis=-1)[..., None] * cdf, axis=1)
+    return {name: pit[:, i] for i, name in enumerate(model.output_names)}
+
+
+def sample_measurement(
+    model: Measurement, inputs: Mapping[str, jax.Array], *, key: jax.Array
+) -> dict[str, jax.Array]:
+    """Draw one set of measured quantities per object.
+
+    The mixture component is drawn from its categorical weights and the
+    outputs by reparameterisation, so for a fixed key the draw is
+    differentiable with respect to the inputs through the chosen component's
+    mean and covariance (not through the discrete component choice).
+
+    Returns
+    -------
+    dict
+        Output name to length-``N`` array.
+    """
+    xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
+    logits, mu, chol = _mixture_params(model.params, xs, model.n_components, model.out_mean.shape[0])
+    k_c, k_z = jax.random.split(key)
+    comp = jax.random.categorical(k_c, logits, axis=-1)
+    mu_c = jnp.take_along_axis(mu, comp[:, None, None], axis=1)[:, 0]
+    chol_c = jnp.take_along_axis(chol, comp[:, None, None, None], axis=1)[:, 0]
+    z = jax.random.normal(k_z, mu_c.shape, mu_c.dtype)
+    y = (mu_c + jnp.einsum("nij,nj->ni", chol_c, z)) * model.out_scale + model.out_mean
+    return {name: y[:, i] for i, name in enumerate(model.output_names)}
+
+
+# ---------------------------------------------------------------------------
+# Shapes and shear response
+# ---------------------------------------------------------------------------
+
+
+def fit_shapes(
+    inputs: Mapping[str, jax.Array],
+    e_int: jax.Array,
+    e_psf: jax.Array,
+    e_obs: jax.Array,
+    *,
+    key: jax.Array,
+    weight: jax.Array | None = None,
+    hidden: Sequence[int] = (64, 64),
+    steps: int = 20_000,
+    batch_size: int = 8192,
+    learning_rate: float = 2e-3,
+) -> Shapes:
+    """Fit the spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + sigma n``.
+
+    ``A``, ``alpha`` and ``sigma`` are spin-0 functions of the inputs (a small
+    network), ``c`` is a constant spin-2 offset and ``n`` a unit isotropic
+    Gaussian, so the layer is rotation-equivariant by construction: rotating
+    ``e_int`` and ``e_psf`` by an angle rotates the predicted ``e_obs`` by the
+    same angle. Fitted by maximum likelihood on detected objects.
+
+    Parameters
+    ----------
+    inputs
+        Mapping from input name to a length-``N`` array.
+    e_int, e_psf, e_obs
+        Intrinsic, PSF and measured ellipticities, shape ``(N, 2)``, all in one
+        spin-2 convention and ellipticity definition.
+    key, weight, hidden, steps, batch_size, learning_rate
+        As in `fit_measurement`.
+
+    Returns
+    -------
+    Shapes
+    """
+    names = tuple(inputs)
+    x = _stack(inputs, names)
+    w = jnp.ones(x.shape[0], jnp.float32) if weight is None else jnp.asarray(weight, jnp.float32)
+    mean, scale = _moments(x)
+    xs = (x - mean) / scale
+    e_int, e_psf, e_obs = (jnp.asarray(a) for a in (e_int, e_psf, e_obs))
+
+    k_init, k_fit = jax.random.split(key)
+    theta = (_init_mlp(k_init, (x.shape[1], *hidden, 3)), jnp.zeros(2))
+    params, c = _adam(_shape_loss, theta, (xs, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
+                      batch_size=batch_size, learning_rate=learning_rate)
+    return Shapes(params=params, mean=mean, scale=scale, additive=c, input_names=names)
+
+
+def fit_shear_response(
+    inputs: Mapping[str, jax.Array],
+    e_plus: jax.Array,
+    e_minus: jax.Array,
+    *,
+    step: float,
+    key: jax.Array,
+    selection: float = 0.0,
+    weight: jax.Array | None = None,
+    hidden: Sequence[int] = (64, 64),
+    steps: int = 20_000,
+    batch_size: int = 8192,
+    learning_rate: float = 2e-3,
+) -> ShearResponse:
+    """Fit the per-object shear response ``R(inputs)`` from paired sheared arms.
+
+    The finite-difference response of each object,
+    ``r = [(e1(+) - e1(-)) + (e2(+) - e2(-))] / (2 * 2 * step)`` (the mean of
+    the diagonal elements ``R11`` and ``R22``), is noisy; a network regression
+    of ``r`` on the inputs returns its conditional mean.
+
+    Parameters
+    ----------
+    inputs
+        Mapping from input name to a length-``N`` array, objects measured in all arms.
+    e_plus, e_minus
+        Shape ``(N, 2)``: column 0 from the arms sheared by ``(+step, 0)`` and
+        ``(-step, 0)``, column 1 from the arms sheared by ``(0, +step)`` and
+        ``(0, -step)``.
+    step
+        Applied shear in each arm (``0.01`` for metadetect).
+    selection
+        Constant selection response ``R_sel`` of the catalogue mean shear,
+        measured by the caller from the arms' catalogue-level means.
+    key, weight, hidden, steps, batch_size, learning_rate
+        As in `fit_measurement`.
+
+    Returns
+    -------
+    ShearResponse
+    """
+    names = tuple(inputs)
+    x = _stack(inputs, names)
+    r = jnp.sum(jnp.asarray(e_plus) - jnp.asarray(e_minus), axis=1) / (4.0 * step)
+    w = jnp.ones(x.shape[0], jnp.float32) if weight is None else jnp.asarray(weight, jnp.float32)
+    mean, scale = _moments(x)
+    xs = (x - mean) / scale
+
+    k_init, k_fit = jax.random.split(key)
+    params = _init_mlp(k_init, (x.shape[1], *hidden, 1))
+    w_last, b_last = params[-1]
+    params = [*params[:-1], (w_last, b_last + jnp.mean(r))]
+    params = _adam(_response_loss, params, (xs, r, w), key=k_fit, steps=steps,
+                   batch_size=batch_size, learning_rate=learning_rate)
+    return ShearResponse(params=params, mean=mean, scale=scale,
+                         selection=jnp.asarray(selection, jnp.float32), input_names=names)
+
+
+def sample_shapes(
+    shapes: Shapes,
+    inputs: Mapping[str, jax.Array],
+    e_int: jax.Array,
+    e_psf: jax.Array,
+    *,
+    key: jax.Array,
+    response: ShearResponse | None = None,
+    gamma: jax.Array | None = None,
+) -> jax.Array:
+    """Draw measured ellipticities ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n``.
+
+    Parameters
+    ----------
+    shapes
+        Fitted `Shapes`.
+    inputs
+        Mapping from input name to a length-``N`` array.
+    e_int, e_psf
+        Intrinsic and PSF ellipticities, shape ``(N, 2)``.
+    key
+        JAX PRNG key for the noise ``n``.
+    response, gamma
+        Fitted `ShearResponse` and the true reduced shear at each object, shape
+        ``(N, 2)``; both or neither.
+
+    Returns
+    -------
+    jax.Array
+        Measured ellipticities, shape ``(N, 2)``, in the convention of the inputs.
+        Differentiable with respect to inputs, ellipticities and shear for a fixed key.
+    """
+    xs = (_stack(inputs, shapes.input_names) - shapes.mean) / shapes.scale
+    a, alpha, log_sigma = _shape_coefficients(shapes.params, xs)
+    e = a[:, None] * e_int + alpha[:, None] * e_psf + shapes.additive
+    e = e + jnp.exp(log_sigma)[:, None] * jax.random.normal(key, e.shape, e.dtype)
+    if response is not None:
+        xr = (_stack(inputs, response.input_names) - response.mean) / response.scale
+        e = e + _mlp(response.params, xr)[:, :1] * gamma
+    return e
+
+
+# ---------------------------------------------------------------------------
+# Composition
+# ---------------------------------------------------------------------------
+
+
+def apply(
+    model: TransferModel,
+    inputs: Mapping[str, jax.Array],
+    *,
+    key: jax.Array,
+    selection: Literal["sample", "expected"] = "sample",
+    e_int: jax.Array | None = None,
+    e_psf: jax.Array | None = None,
+    gamma: jax.Array | None = None,
+) -> dict[str, jax.Array]:
+    """Transfer a truth catalogue to a measured one.
+
+    Parameters
+    ----------
+    model
+        Fitted `TransferModel`.
+    inputs
+        Mapping from input name to a length-``N`` array; must contain every
+        column the fitted layers use.
+    key
+        JAX PRNG key.
+    selection
+        ``"sample"`` draws a Bernoulli detection per object (``weight`` is 0 or 1);
+        ``"expected"`` keeps every object with ``weight = P_det``, so weighted
+        catalogue statistics are smooth and differentiable.
+    e_int, e_psf, gamma
+        Intrinsic and PSF ellipticities and true reduced shear, shape ``(N, 2)``,
+        needed when the model has a shape layer.
+
+    Returns
+    -------
+    dict
+        ``p_det`` and ``weight`` (length ``N``), every measured output by name,
+        and ``e`` (shape ``(N, 2)``) when the model has a shape layer.
+        Measured quantities are drawn for every object; undetected rows carry
+        ``weight = 0`` under ``"sample"``.
+    """
+    k_det, k_meas, k_shape = jax.random.split(key, 3)
+    p_det = detection_probability(model.detection, inputs)
+    if selection == "sample":
+        weight = jax.random.bernoulli(k_det, p_det).astype(p_det.dtype)
+    else:
+        weight = p_det
+    out = {"p_det": p_det, "weight": weight}
+    if model.measurement is not None:
+        out.update(sample_measurement(model.measurement, inputs, key=k_meas))
+    if model.shapes is not None:
+        out["e"] = sample_shapes(model.shapes, inputs, e_int, e_psf, key=k_shape,
+                                 response=model.response, gamma=gamma)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Local blending features
+# ---------------------------------------------------------------------------
+
+
+def neighbour_features(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    mag: np.ndarray,
+    neighbour_ra: np.ndarray,
+    neighbour_dec: np.ndarray,
+    neighbour_mag: np.ndarray,
+    *,
+    radius_arcsec: float = 5.0,
+    exclude_arcsec: float = 0.0,
+) -> dict[str, np.ndarray]:
+    """Local-blending features of each object from a catalogue of neighbours.
+
+    For every object, neighbours within ``radius_arcsec`` (and beyond
+    ``exclude_arcsec``, to skip the object itself when it is in the
+    neighbour catalogue) are summarised by:
+
+    - ``blend_flux``: ``log10(1 + F_nb / F)``, with ``F_nb`` the summed flux of
+      the neighbours weighted by ``exp(-d^2 / (2 (radius/2)^2))`` and ``F`` the
+      object's own flux (fluxes from magnitudes, ``10^(-0.4 m)``).
+    - ``blend_dmag``: magnitude of the brightest neighbour minus the object's
+      magnitude (``+10`` when there is none).
+    - ``blend_dist``: distance to that brightest neighbour in arcsec
+      (``radius_arcsec`` when there is none).
+
+    Parameters
+    ----------
+    ra, dec, mag
+        Objects: positions in degrees and a magnitude, length ``N``.
+    neighbour_ra, neighbour_dec, neighbour_mag
+        Neighbour catalogue in the same band.
+    radius_arcsec, exclude_arcsec
+        Search radius and self-exclusion radius.
+
+    Returns
+    -------
+    dict
+        ``blend_flux``, ``blend_dmag``, ``blend_dist``, each length ``N``.
+        Not differentiable (the neighbour search is discrete).
+    """
+    from scipy.spatial import cKDTree
+
+    def unit(r, d):
+        r, d = np.radians(r), np.radians(d)
+        return np.column_stack([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
+
+    tree = cKDTree(unit(neighbour_ra, neighbour_dec))
+    chord = 2 * np.sin(np.radians(radius_arcsec / 3600) / 2)
+    pairs = tree.query_ball_point(unit(ra, dec), chord, return_sorted=False)
+    counts = np.fromiter((len(p) for p in pairs), np.int64, len(pairs))
+    obj = np.repeat(np.arange(len(pairs)), counts)
+    nb = np.concatenate([np.asarray(p, np.int64) for p in pairs]) if counts.sum() else np.zeros(0, np.int64)
+    v_obj = unit(ra[obj], dec[obj])
+    v_nb = unit(neighbour_ra[nb], neighbour_dec[nb])
+    dist = np.degrees(2 * np.arcsin(np.clip(np.linalg.norm(v_obj - v_nb, axis=1) / 2, 0, 1))) * 3600
+    keep = dist > exclude_arcsec
+    obj, nb, dist = obj[keep], nb[keep], dist[keep]
+
+    sigma = radius_arcsec / 2
+    flux_nb = 10 ** (-0.4 * neighbour_mag[nb]) * np.exp(-0.5 * (dist / sigma) ** 2)
+    total = np.bincount(obj, flux_nb, minlength=len(ra))
+    blend_flux = np.log10(1 + total / 10 ** (-0.4 * np.asarray(mag)))
+
+    blend_dmag = np.full(len(ra), 10.0)
+    blend_dist = np.full(len(ra), float(radius_arcsec))
+    order = np.lexsort((neighbour_mag[nb], obj))
+    first = np.ones(len(order), bool)
+    first[1:] = obj[order][1:] != obj[order][:-1]
+    sel = order[first]
+    blend_dmag[obj[sel]] = neighbour_mag[nb[sel]] - np.asarray(mag)[obj[sel]]
+    blend_dist[obj[sel]] = dist[sel]
+    return {"blend_flux": blend_flux, "blend_dmag": blend_dmag, "blend_dist": blend_dist}
+
+
+# ---------------------------------------------------------------------------
+# Serialisation
+# ---------------------------------------------------------------------------
+
+
+def save(model: TransferModel, path: str | Path) -> None:
+    """Write a fitted model to a pickle-free ``.npz`` file (arrays plus JSON metadata)."""
+    leaves, _ = jax.tree_util.tree_flatten(model)
+    meta = {
+        "layers": {
+            name: _layer_meta(getattr(model, name)) for name in ("detection", "measurement", "shapes", "response")
+            if getattr(model, name) is not None
+        }
+    }
+    np.savez(path, meta=np.array(json.dumps(meta)), **{f"leaf_{i:04d}": np.asarray(a) for i, a in enumerate(leaves)})
+
+
+def load(path: str | Path) -> TransferModel:
+    """Read a model written by `save`."""
+    data = np.load(path)
+    meta = json.loads(str(data["meta"]))
+    leaves = [jnp.asarray(data[f"leaf_{i:04d}"]) for i in range(len(data.files) - 1)]
+    skeleton = TransferModel(**{name: _layer_skeleton(name, m) for name, m in meta["layers"].items()})
+    _, treedef = jax.tree_util.tree_flatten(skeleton)
+    return jax.tree_util.tree_unflatten(treedef, leaves)
+
+
+# ---------------------------------------------------------------------------
+# Private helpers
+# ---------------------------------------------------------------------------
+
+
+def _stack(columns: Mapping[str, jax.Array], names: Sequence[str]) -> jax.Array:
+    x = jnp.stack([jnp.asarray(columns[n]) for n in names], axis=-1)
+    return x if jnp.issubdtype(x.dtype, jnp.floating) else x.astype(jnp.float32)
+
+
+def _moments(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    mean = jnp.mean(x, axis=0)
+    return mean, jnp.maximum(jnp.std(x, axis=0), 1e-6)
+
+
+def _init_mlp(key: jax.Array, sizes: Sequence[int]) -> Params:
+    keys = jax.random.split(key, len(sizes) - 1)
+    return [
+        (jax.random.normal(k, (m, n), jnp.float32) * math.sqrt(1.0 / m), jnp.zeros(n, jnp.float32))
+        for k, m, n in zip(keys, sizes[:-1], sizes[1:])
+    ]
+
+
+def _mlp(params: Params, x: jax.Array) -> jax.Array:
+    for w, b in params[:-1]:
+        x = jax.nn.silu(x @ w + b)
+    w, b = params[-1]
+    return x @ w + b
+
+
+def _bce(logit: jax.Array, y: jax.Array) -> jax.Array:
+    return jax.nn.softplus(logit) - y * logit
+
+
+@jax.jit
+def _platt_step(ab, logit, y, w):
+    """One Newton step of the weighted Platt recalibration ``logit' = a logit + b``."""
+
+    def cal_loss(ab):
+        return jnp.sum(w * _bce(ab[0] * logit + ab[1], y)) / jnp.sum(w)
+
+    return ab - jnp.linalg.solve(jax.hessian(cal_loss)(ab) + 1e-9 * jnp.eye(2), jax.grad(cal_loss)(ab))
+
+
+def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int):
+    """Mixture logits ``(N, C)``, means ``(N, C, K)`` and lower Cholesky factors ``(N, C, K, K)``."""
+    head = _mlp(params, xs)
+    n = xs.shape[0]
+    n_tri = n_out * (n_out + 1) // 2
+    logits = head[:, :n_components]
+    mu = head[:, n_components: n_components * (1 + n_out)].reshape(n, n_components, n_out)
+    tri = head[:, n_components * (1 + n_out):].reshape(n, n_components, n_tri)
+    rows, cols = np.tril_indices(n_out)
+    index = np.full((n_out, n_out), n_tri)
+    index[rows, cols] = np.arange(n_tri)
+    padded = jnp.concatenate([tri, jnp.zeros((n, n_components, 1), tri.dtype)], axis=-1)
+    chol = padded[..., index]
+    eye = np.eye(n_out, dtype=bool)
+    chol = jnp.where(eye, jax.nn.softplus(chol) + 1e-3, chol)
+    return logits, mu, chol
+
+
+def _mixture_log_prob(params: Params, xs: jax.Array, ys: jax.Array, n_components: int) -> jax.Array:
+    n_out = ys.shape[1]
+    logits, mu, chol = _mixture_params(params, xs, n_components, n_out)
+    r = ys[:, None, :] - mu
+    z = []
+    for i in range(n_out):
+        acc = r[..., i]
+        for j in range(i):
+            acc = acc - chol[..., i, j] * z[j]
+        z.append(acc / chol[..., i, i])
+    z = jnp.stack(z, axis=-1)
+    log_det = jnp.sum(jnp.log(jnp.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
+    comp = -0.5 * jnp.sum(z**2, axis=-1) - log_det - 0.5 * n_out * math.log(2 * math.pi)
+    return jax.nn.logsumexp(jax.nn.log_softmax(logits, axis=-1) + comp, axis=-1)
+
+
+def _shape_coefficients(params: Params, xs: jax.Array):
+    out = _mlp(params, xs)
+    return out[:, 0], out[:, 1], out[:, 2]
+
+
+def _detection_loss(params, xb, yb, wb):
+    return jnp.sum(wb * _bce(_mlp(params, xb)[:, 0], yb)) / jnp.sum(wb)
+
+
+def _measurement_loss(params, xb, yb, wb):
+    n_out = yb.shape[1]
+    n_components = params[-1][1].shape[0] // (1 + n_out + n_out * (n_out + 1) // 2)
+    return -jnp.sum(wb * _mixture_log_prob(params, xb, yb, n_components)) / jnp.sum(wb)
+
+
+def _shape_loss(theta, xb, ei, ep, eo, wb):
+    params, c = theta
+    a, alpha, log_sigma = _shape_coefficients(params, xb)
+    r = eo - a[:, None] * ei - alpha[:, None] * ep - c
+    nll = 0.5 * jnp.sum(r**2, axis=1) * jnp.exp(-2 * log_sigma) + 2 * log_sigma
+    return jnp.sum(wb * nll) / jnp.sum(wb)
+
+
+def _response_loss(params, xb, rb, wb):
+    return jnp.sum(wb * (_mlp(params, xb)[:, 0] - rb) ** 2) / jnp.sum(wb)
+
+
+def _adam(loss, params, data, *, key, steps, batch_size, learning_rate, chunk=500):
+    """Minibatch Adam with a cosine-decayed learning rate; returns the final parameters."""
+    batch_size = min(batch_size, data[0].shape[0])
+    zeros = jax.tree_util.tree_map(jnp.zeros_like, params)
+    state = (params, zeros, zeros)
+    data = tuple(jnp.asarray(d) for d in data)
+    for start in range(0, steps, chunk):
+        size = min(chunk, steps - start)
+        keys = jax.random.split(jax.random.fold_in(key, start), size)
+        state = _adam_chunk(state, data, keys, start, loss=loss, steps=steps, batch_size=batch_size,
+                            learning_rate=learning_rate)
+    return state[0]
+
+
+@partial(jax.jit, static_argnames=("loss", "steps", "batch_size", "learning_rate"))
+def _adam_chunk(state, data, keys, t0, *, loss, steps, batch_size, learning_rate):
+    n = data[0].shape[0]
+    grad = jax.grad(loss)
+
+    def body(state, inp):
+        k, t = inp
+        p, m, v = state
+        idx = jax.random.randint(k, (batch_size,), 0, n)
+        g = grad(p, *(d[idx] for d in data))
+        lr = learning_rate * 0.5 * (1 + jnp.cos(jnp.pi * t / steps))
+        m = jax.tree_util.tree_map(lambda a, b: (0.9 * a + 0.1 * b).astype(a.dtype), m, g)
+        v = jax.tree_util.tree_map(lambda a, b: (0.999 * a + 0.001 * b * b).astype(a.dtype), v, g)
+        c1, c2 = 1 - 0.9 ** (t + 1), 1 - 0.999 ** (t + 1)
+        p = jax.tree_util.tree_map(
+            lambda a, b, c: (a - lr * (b / c1) / (jnp.sqrt(c / c2) + 1e-8)).astype(a.dtype), p, m, v
+        )
+        return (p, m, v), None
+
+    return jax.lax.scan(body, state, (keys, t0 + jnp.arange(keys.shape[0])))[0]
+
+
+def _layer_meta(layer) -> dict:
+    meta = {"sizes": [int(layer.params[0][0].shape[0])] + [int(w.shape[1]) for w, _ in layer.params],
+            "input_names": list(layer.input_names)}
+    if isinstance(layer, Measurement):
+        meta["n_components"] = layer.n_components
+        meta["output_names"] = list(layer.output_names)
+    return meta
+
+
+def _layer_skeleton(name: str, meta: dict):
+    sizes = meta["sizes"]
+    params = [(jnp.zeros((m, n)), jnp.zeros(n)) for m, n in zip(sizes[:-1], sizes[1:])]
+    d = jnp.zeros(sizes[0])
+    names = tuple(meta["input_names"])
+    if name == "detection":
+        return Detection(params=params, mean=d, scale=d, calibration=jnp.zeros(2), input_names=names)
+    if name == "measurement":
+        k = jnp.zeros(len(meta["output_names"]))
+        return Measurement(params=params, mean=d, scale=d, out_mean=k, out_scale=k,
+                           n_components=meta["n_components"], input_names=names,
+                           output_names=tuple(meta["output_names"]))
+    if name == "shapes":
+        return Shapes(params=params, mean=d, scale=d, additive=jnp.zeros(2), input_names=names)
+    return ShearResponse(params=params, mean=d, scale=d, selection=jnp.zeros(()), input_names=names)
