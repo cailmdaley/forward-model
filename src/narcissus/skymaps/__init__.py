@@ -40,11 +40,20 @@ from .geometry import (
     bright_star_mask,
     covering_rows,
     in_pixels,
+    sky_to_tangent_plane,
     tangent_plane_to_sky,
     tile_corners,
     uniform_randoms,
 )
-from .synthetic import Camera, SyntheticSurvey, Weather, camera_grid, dither_pointings, observe
+from .synthetic import (
+    Camera,
+    SyntheticSurvey,
+    Weather,
+    camera_grid,
+    dither_pointings,
+    observe,
+    project_camera,
+)
 
 __all__ = [
     "Camera",
@@ -70,9 +79,11 @@ __all__ = [
     "in_pixels",
     "observe",
     "pixel_average",
+    "project_camera",
     "property_maps",
     "read_healpix_template",
     "sfd_ebv",
+    "sky_to_tangent_plane",
     "star_density",
     "tangent_plane_to_sky",
     "tile_corners",

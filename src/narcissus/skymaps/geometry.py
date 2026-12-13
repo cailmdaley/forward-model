@@ -5,8 +5,8 @@ Masks are sparse sets of NEST HEALPix pixels (sorted index arrays), the form
 in proportion to its area, not the sphere's. `to_healsparse` in
 `narcissus.skymaps.coverage` writes any of them as a HealSparse map.
 
-- `tangent_plane_to_sky`: gnomonic projection, the geometry of a tile or a
-  focal plane.
+- `tangent_plane_to_sky`, `sky_to_tangent_plane`: the gnomonic projection
+  and its inverse, the geometry of a tile or a focal plane.
 - `tile_corners`: corners of square tiles (survey tiles, coadd footprints)
   to rasterise with `ccd_coverage`.
 - `covering_rows`: which polygons (tiles, CCDs) touch a set of pixels.
@@ -27,6 +27,7 @@ from .coverage import Coverage
 
 __all__ = [
     "tangent_plane_to_sky",
+    "sky_to_tangent_plane",
     "tile_corners",
     "covering_rows",
     "bright_star_mask",
@@ -65,6 +66,25 @@ def tangent_plane_to_sky(
     ra = np.degrees(a0 + np.arctan2(x, denom)) % 360.0
     dec = np.degrees(np.arctan2(np.sin(d0) + y * np.cos(d0), np.hypot(x, denom)))
     return ra, dec
+
+
+def sky_to_tangent_plane(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    ra0: np.ndarray | float,
+    dec0: np.ndarray | float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Gnomonic (TAN) projection onto the tangent plane at `(ra0, dec0)`; inverse of `tangent_plane_to_sky`.
+
+    Returns standard coordinates `xi, eta` in degrees (`xi` towards increasing RA, `eta` north).
+    """
+    a = np.radians(np.asarray(ra) - ra0)
+    d = np.radians(dec)
+    d0 = np.radians(dec0)
+    cos_c = np.sin(d0) * np.sin(d) + np.cos(d0) * np.cos(d) * np.cos(a)
+    xi = np.cos(d) * np.sin(a) / cos_c
+    eta = (np.cos(d0) * np.sin(d) - np.sin(d0) * np.cos(d) * np.cos(a)) / cos_c
+    return np.degrees(xi), np.degrees(eta)
 
 
 def tile_corners(

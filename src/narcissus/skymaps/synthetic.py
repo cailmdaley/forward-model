@@ -6,6 +6,8 @@ mock survey's depth pattern (CCD gaps, dither overlaps, seeing and
 transparency varying from exposure to exposure) can be made realistic.
 
 - `camera_grid`: a focal plane tiled by a rectangular grid of CCDs.
+- `project_camera`: a camera's CCD corners and WCS at given boresights,
+  shared with the real-survey loaders.
 - `dither_pointings`: fields covering an RA/Dec rectangle, repeated in
   offset passes.
 - `Weather`: the statistics of seeing, sky brightness and transparency.
@@ -35,6 +37,7 @@ from .geometry import tangent_plane_to_sky
 __all__ = [
     "Camera",
     "camera_grid",
+    "project_camera",
     "dither_pointings",
     "Weather",
     "SyntheticSurvey",
@@ -44,37 +47,30 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Camera:
-    """A focal plane of identical rectangular CCDs.
+    """A focal plane of CCDs, fixed relative to the boresight.
 
     Attributes
     ----------
-    origin
-        Tangent-plane offset `(xi, eta)` of each CCD's pixel `(0.5, 0.5)`
-        corner from the boresight, degrees, shape `(C, 2)`.
+    corners
+        Tangent-plane offsets `(xi, eta)` from the boresight, degrees, of each
+        CCD's corners at pixel coordinates `(0.5, 0.5)`, `(naxis1 + 0.5, 0.5)`,
+        `(naxis1 + 0.5, naxis2 + 0.5)`, `(0.5, naxis2 + 0.5)`; shape `(C, 4, 2)`.
+        `xi` points to increasing RA and `eta` to the north.
     naxis1, naxis2
-        CCD size in pixels along `xi` and `eta`.
+        CCD size in pixels.
     pixel_scale
         Arcsec per pixel.
     """
 
-    origin: np.ndarray
+    corners: np.ndarray
     naxis1: int
     naxis2: int
     pixel_scale: float
 
     @property
-    def corners(self) -> np.ndarray:
-        """Tangent-plane corners of each CCD, degrees, shape `(C, 4, 2)`."""
-        w = self.naxis1 * self.pixel_scale / 3600.0
-        h = self.naxis2 * self.pixel_scale / 3600.0
-        box = np.array([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]])
-        return self.origin[:, None, :] + box[None, :, :]
-
-    @property
     def size(self) -> tuple[float, float]:
         """Extent of the focal plane along `xi` and `eta`, degrees."""
-        c = self.corners
-        return float(np.ptp(c[..., 0])), float(np.ptp(c[..., 1]))
+        return float(np.ptp(self.corners[..., 0])), float(np.ptp(self.corners[..., 1]))
 
 
 def camera_grid(
@@ -114,7 +110,52 @@ def camera_grid(
     ix, iy = np.meshgrid(np.arange(n_x), np.arange(n_y), indexing="xy")
     x0 = (ix.ravel() - 0.5 * (n_x - 1)) * step_x - 0.5 * w
     y0 = (iy.ravel() - 0.5 * (n_y - 1)) * step_y - 0.5 * h
-    return Camera(np.stack([x0, y0], axis=1), int(naxis1), int(naxis2), float(pixel_scale))
+    box = np.array([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]])
+    corners = np.stack([x0, y0], axis=1)[:, None, :] + box[None, :, :]
+    return Camera(corners, int(naxis1), int(naxis2), float(pixel_scale))
+
+
+def project_camera(
+    camera: Camera,
+    ra: np.ndarray,
+    dec: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Place a camera at boresights `(ra, dec)`: sky corners and a TAN WCS header for every CCD.
+
+    Each CCD's WCS is the affine map through its corners (its own pixel
+    scale, rotation and shear, no higher-order distortion), tangent at the
+    boresight.
+
+    Parameters
+    ----------
+    camera
+        Focal-plane layout.
+    ra, dec
+        Boresight positions in degrees, shape `(E,)`.
+
+    Returns
+    -------
+    ra, dec
+        CCD corners in degrees, shape `(E * C, 4)`, exposure-major.
+    headers
+        FITS header text per CCD, length `E * C`.
+    """
+    ra = np.asarray(ra, dtype=np.float64)
+    dec = np.asarray(dec, dtype=np.float64)
+    n_exp, n_ccd = ra.size, camera.corners.shape[0]
+    xi = np.broadcast_to(camera.corners[None, :, :, 0], (n_exp, n_ccd, 4))
+    eta = np.broadcast_to(camera.corners[None, :, :, 1], (n_exp, n_ccd, 4))
+    c_ra, c_dec = tangent_plane_to_sky(xi, eta, ra[:, None, None], dec[:, None, None])
+    # Affine pixel -> tangent-plane map of each CCD: columns are d(xi, eta)/d(x, y).
+    c = camera.corners
+    cd = np.stack([(c[:, 1] - c[:, 0]) / camera.naxis1, (c[:, 3] - c[:, 0]) / camera.naxis2], axis=-1)
+    crpix = 0.5 - np.einsum("cij,cj->ci", np.linalg.inv(cd), c[:, 0])
+    headers = [
+        _tan_header(ra[e], dec[e], crpix[k], cd[k], camera.naxis1, camera.naxis2)
+        for e in range(n_exp)
+        for k in range(n_ccd)
+    ]
+    return c_ra.reshape(-1, 4), c_dec.reshape(-1, 4), headers
 
 
 def dither_pointings(
@@ -296,21 +337,8 @@ def observe(
     noise_var = sky_adu / gain + (read_noise / gain) ** 2
     mjd = mjd_start + night + (np.arange(n_exp) % exposures_per_night) * (exptime + overhead) / 86400.0
 
-    corners = camera.corners
-    n_ccd = corners.shape[0]
-    xi = np.broadcast_to(corners[None, :, :, 0], (n_exp, n_ccd, 4))
-    eta = np.broadcast_to(corners[None, :, :, 1], (n_exp, n_ccd, 4))
-    c_ra, c_dec = tangent_plane_to_sky(xi, eta, ra[:, None, None], dec[:, None, None])
-    c_ra = c_ra.reshape(-1, 4)
-    c_dec = c_dec.reshape(-1, 4)
-
-    s = camera.pixel_scale / 3600.0
-    crpix = 0.5 - camera.origin / s
-    headers = [
-        _tan_header(ra[e], dec[e], crpix[c], s, camera.naxis1, camera.naxis2)
-        for e in range(n_exp)
-        for c in range(n_ccd)
-    ]
+    c_ra, c_dec, headers = project_camera(camera, ra, dec)
+    n_ccd = camera.corners.shape[0]
     per_ccd = lambda v: np.repeat(np.asarray(v), n_ccd)  # noqa: E731
     n_rows = n_exp * n_ccd
     ra_min, ra_max = _ra_bounds(c_ra)
@@ -349,9 +377,9 @@ def observe(
 
 
 def _tan_header(
-    ra0: float, dec0: float, crpix: np.ndarray, scale: float, naxis1: int, naxis2: int
+    ra0: float, dec0: float, crpix: np.ndarray, cd: np.ndarray, naxis1: int, naxis2: int
 ) -> str:
-    """FITS header text of a TAN WCS with `x` along increasing RA and `y` towards north."""
+    """FITS header text of a TAN WCS tangent at `(ra0, dec0)` with CD matrix `cd` (degrees per pixel)."""
     cards = {
         "NAXIS": 2,
         "NAXIS1": naxis1,
@@ -362,10 +390,10 @@ def _tan_header(
         "CRVAL2": f"{dec0:.12f}",
         "CRPIX1": f"{crpix[0]:.6f}",
         "CRPIX2": f"{crpix[1]:.6f}",
-        "CD1_1": f"{scale:.12e}",
-        "CD1_2": "0.0",
-        "CD2_1": "0.0",
-        "CD2_2": f"{scale:.12e}",
+        "CD1_1": f"{cd[0, 0]:.12e}",
+        "CD1_2": f"{cd[0, 1]:.12e}",
+        "CD2_1": f"{cd[1, 0]:.12e}",
+        "CD2_2": f"{cd[1, 1]:.12e}",
     }
     return "".join(f"{k:<8}= {v:>20}".ljust(80) for k, v in cards.items()) + "END".ljust(80)
 
