@@ -1,0 +1,34 @@
+{
+ "problem": "40 shells, nside 1024, lmax 2047, 4 bins, 8 threads",
+ "bench_narcissus": {
+  "wall_s": 2.083337263048937,
+  "peak_rss_gb": 9.82424545288086
+ },
+ "bench_glass": {
+  "wall_s": 13.549986063037068,
+  "peak_rss_gb": 7.626518249511719
+ },
+ "bench_bornraytrace": {
+  "wall_s": 24.564958757255226,
+  "peak_rss_gb": 7.617908477783203
+ },
+ "bench_ufalcon": {
+  "wall_s": {
+   "maps_s": 3.0368187790736556,
+   "weight_s_each": 0.10239262215327471,
+   "total_s": 19.427555001806468
+  },
+  "peak_rss_gb": 7.6259765625
+ },
+ "bench_stream_marginal": {
+  "wall_s": {
+   "lensing_only": 8.044712087139487,
+   "lensing_plus_ia": 8.223402955569327
+  },
+  "peak_rss_gb": 3.907482147216797
+ },
+ "bench_tatt": {
+  "wall_s": 7.738645403335492,
+  "peak_rss_gb": 17.806503295898438
+ }
+}

@@ -365,25 +365,27 @@ def _psd_factor(cov: jax.Array) -> jax.Array:
     return vec * root[:, None, :]
 
 
-def _correlated_alm(factor: jax.Array, key: jax.Array, lmax: int, dtype) -> jax.Array:
+def _correlated_alm(factor: jax.Array, key: jax.Array, lmax: int, dtype, *, chunk: int = 256) -> jax.Array:
     """Gaussian `alm` `(S, nalm)` with cross-spectra `F_l F_l^T` from a per-multipole factor `(nl, S, S)`.
 
-    Gathers the coefficients onto an `(S, l, m)` grid, applies the factors as one batched
-    matrix product over `l`, and gathers back: `O(lmax^2 S^2)` operations and
-    `O(lmax^2 S)` memory.
+    For each block of `chunk` multipoles, gathers the coefficients onto an `(S, l, m)` grid,
+    applies the factors as one batched matrix product over `l`, and scatters back:
+    `O(lmax^2 S^2)` operations and `O(chunk lmax S)` working memory.
     """
     n_shells = factor.shape[-1]
     nl = lmax + 1
     n_alm = sht.nalm(lmax)
     latents = jax.random.normal(key, (n_shells, nl * nl), dtype=dtype)
     u = jnp.pad(sht.real_to_complex_alm(latents, lmax), ((0, 0), (0, 1)))  # last column: zero padding
+    f = factor.astype(dtype)
+    out = jnp.zeros_like(u)
     m = np.arange(nl)[None, :]
-    ell = np.arange(nl)[:, None]
-    grid = np.where(m <= ell, m * (2 * lmax + 1 - m) // 2 + ell, n_alm)  # (l, m) -> alm index
-    u_grid = u[:, grid]  # (S, l, m)
-    out_grid = jnp.einsum("lsj,jlm->slm", factor.astype(dtype), u_grid)
-    ell_alm, m_alm = sht.alm_ell_m(lmax)
-    return out_grid[:, ell_alm, m_alm]
+    for l0 in range(0, nl, chunk):
+        ell = np.arange(l0, min(l0 + chunk, nl))[:, None]
+        grid = np.where(m <= ell, m * (2 * lmax + 1 - m) // 2 + ell, n_alm)  # (l, m) -> alm index
+        block = jnp.einsum("lsj,jlm->slm", f[l0 : l0 + ell.shape[0]], u[:, grid])
+        out = out.at[:, grid].set(block)
+    return out[:, :n_alm]
 
 
 def _tatt_split(

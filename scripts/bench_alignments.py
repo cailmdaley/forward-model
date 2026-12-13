@@ -209,6 +209,7 @@ def _child(name, q):
     if name in ("bench_narcissus", "bench_stream_marginal", "bench_tatt"):
         # JAX's LAPACK calls under jit stall when OpenMP spawns a full team per call; ducc0 takes nthreads
         os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["DUCC0_NUM_THREADS"] = str(NTHREADS)  # ducc0 otherwise sizes its pool from OMP_NUM_THREADS
     try:
         out = globals()[name]()
     except Exception as err:  # report the failure instead of leaving the parent waiting
