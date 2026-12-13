@@ -416,7 +416,7 @@ def _field_jvp(spin, lmax, epsilon, nthreads, primals, tangents):
         d_out = d_out + _synth(d_alm, loc, spin, lmax, epsilon, nthreads)
     if not isinstance(d_loc, jax.custom_derivatives.SymbolicZero):
         d_theta, d_phi = _field_gradient(alm2, loc, spin, lmax, epsilon, nthreads, out)
-        d_out = d_out + d_theta * d_loc[:, 0] + d_phi * d_loc[:, 1]
+        d_out = d_out + (d_theta * d_loc[:, 0] + d_phi * d_loc[:, 1]).astype(out.dtype)
     return out, d_out
 
 
