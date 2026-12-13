@@ -1,0 +1,145 @@
+"""Figures for the `spectra` tool page and its landscape benchmark.
+
+Reads `results/spectra_<part>.npz`, `results/spectra_validation.json` and
+`results/landscape/spectra.json` (from `validate_spectra.py` and `bench_spectra.py`) and
+writes `docs/figures/spectra_*.png`.
+
+    python scripts/plot_spectra.py
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULTS = ROOT / "results"
+FIGURES = ROOT / "docs" / "figures"
+plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
+
+
+def _sigma(ref: np.ndarray, noise: np.ndarray, nmodes: np.ndarray) -> np.ndarray:
+    tot = ref + np.diag(noise)[..., None]
+    return np.sqrt((np.einsum("iil,jjl->ijl", tot, tot) + ref**2) / nmodes)
+
+
+def _chi2_per_ell(cl, ref, noise, nmodes):
+    cov = np.moveaxis(ref, -1, 0) + np.diag(noise)[None]
+    x = np.einsum("lij,ljk->lik", np.moveaxis(cl - ref, -1, 0), np.linalg.inv(cov))
+    return nmodes * np.einsum("lij,lji->l", x, x)
+
+
+def plot_n5k() -> None:
+    d = np.load(RESULTS / "spectra_n5k.npz")
+    ells, bench, noise = d["n5k_ells"], d["n5k_bench"], d["n5k_noise"]
+    nmodes = list(ells[1:] ** 2 - ells[:-1] ** 2)
+    nmodes.append((ells[-1] ** 2 / ells[-2]) ** 2 - ells[-1] ** 2)
+    nmodes = 0.4 * 0.5 * np.asarray(nmodes, dtype=float)
+    sigma = _sigma(bench, noise, nmodes)
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(10, 3.8))
+    blocks = {"clustering": np.s_[:10, :10], "galaxy-galaxy lensing": np.s_[:10, 10:], "cosmic shear": np.s_[10:, 10:]}
+    for label, key, ls in [("Limber", "n5k_cl_ell_limber_0", "--"), ("narcissus, exact below $\\ell = 1000$", "n5k_cl_ell_limber_1000", "-")]:
+        dev = np.abs(d[key] - bench) / sigma
+        for c, (name, sl) in enumerate(blocks.items()):
+            ax0.plot(ells, dev[sl].reshape(-1, ells.size).max(axis=0), ls, color=f"C{c}", label=f"{name}" if ls == "-" else None)
+    ax0.plot([], [], "k--", label="Limber")
+    ax0.plot([], [], "k-", label="narcissus")
+    ax0.set(xscale="log", yscale="log", xlabel=r"multipole $\ell$", ylabel=r"max $|\Delta C_\ell| / \sigma(C_\ell)$ over the block")
+    ax0.axhline(0.1, color="0.6", lw=0.8)
+    ax0.legend(loc="upper right", ncol=1)
+    for c, (label, key) in enumerate([("Limber", "n5k_cl_ell_limber_0"), ("exact below $\\ell$ = 200", "n5k_cl_ell_limber_200"), ("exact below $\\ell$ = 1000 (default)", "n5k_cl_ell_limber_1000")]):
+        ax1.plot(ells, np.cumsum(_chi2_per_ell(d[key], bench, noise, nmodes)), color=f"C{c}", label=label)
+    ax1.axhline(1.0, color="0.6", lw=0.8)
+    ax1.set(xscale="log", yscale="log", xlabel=r"multipole $\ell$", ylabel=r"cumulative spurious $\Delta\chi^2$", ylim=(1e-3, 200))
+    ax1.legend(loc="lower right")
+    fig.savefig(FIGURES / "spectra_n5k.png")
+    plt.close(fig)
+
+
+def plot_landscape() -> None:
+    rows = json.loads((RESULTS / "landscape" / "spectra.json").read_text())
+    n5k = [r for r in rows if r["problem"].startswith("N5K")]
+    codes = sorted({r["code"] for r in n5k})
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    for c, code in enumerate(codes):
+        rr = [r for r in n5k if r["code"] == code]
+        for hw in sorted({r["hardware"] for r in rr}):
+            t = [r["value"] for r in rr if r["hardware"] == hw and r["metric"] == "wall_time_data_vector"]
+            x = [r["value"] for r in rr if r["hardware"] == hw and r["metric"] == "n5k_spurious_chi2"]
+            if t and x:
+                marker = "s" if "GPU" in hw else ("o" if hw.endswith(" 1 cores") else "^")
+                ax.scatter(x[0], t[0], color=f"C{c % 6}", marker=marker, s=40, label=f"{code} ({'GPU' if 'GPU' in hw else hw.split(', ')[-1]})")
+    ax.axvline(1.0, color="0.6", lw=0.8)
+    ax.set(xscale="log", yscale="log", xlabel=r"N5K spurious $\Delta\chi^2$ (LSST Y10)", ylabel="wall time per data vector [s]")
+    ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1.0))
+    fig.savefig(FIGURES / "spectra_landscape.png")
+    plt.close(fig)
+
+
+def plot_mocks() -> None:
+    d = np.load(RESULTS / "spectra_mocks.npz")
+    mean, err, th, lim, sh, edges = d["mocks_mean"], d["mocks_err"], d["mocks_theory"], d["mocks_limber"], d["mocks_shells"], d["mocks_edges"]
+    centres = np.sqrt(edges[:-1] * edges[1:])
+    band = lambda c: np.array([c[lo:hi].mean() for lo, hi in zip(edges[:-1], edges[1:])])
+    band_err = lambda e: np.array([np.sqrt(np.sum(e[lo:hi] ** 2)) / (hi - lo) for lo, hi in zip(edges[:-1], edges[1:])])
+    panels = [((0, 0), "clustering, bin 1"), ((0, 1), "bin 1 x bin 2 (magnification)"), ((1, 2), "galaxy-galaxy lensing"), ((3, 4), "source 2 x CMB lensing")]
+    fig, axes = plt.subplots(2, 2, figsize=(9, 6), sharex=True)
+    for ax, ((i, j), title) in zip(axes.ravel(), panels):
+        ref = band(th[i, j])
+        ax.errorbar(centres, band(mean[i, j]) / ref, band_err(err[i, j]) / np.abs(ref), fmt="o", ms=3, color="C0", label="mocks")
+        ax.plot(centres, band(lim[i, j]) / ref, color="C1", label="Limber")
+        if j < 4:
+            ax.plot(centres, band(sh[i, j]) / ref, color="C2", ls="--", label="shells' own projection")
+        ax.axhline(1.0, color="0.4", lw=0.8)
+        ax.set(xscale="log", title=title)
+        ax.set_ylim(*np.clip(ax.get_ylim(), 0.5, 1.5))
+    for ax in axes[1]:
+        ax.set_xlabel(r"multipole $\ell$")
+    for ax in axes[:, 0]:
+        ax.set_ylabel(r"$C_\ell$ / theory (non-Limber)")
+    axes[0, 0].legend(loc="lower left")
+    fig.savefig(FIGURES / "spectra_mocks.png")
+    plt.close(fig)
+
+
+def plot_ccl() -> None:
+    d = np.load(RESULTS / "spectra_ccl.npz")
+    ells = d["ccl_ells"]
+    names = ["clustering", "galaxy-galaxy lensing", "cosmic shear", "galaxy x CMB lensing", "shear x CMB lensing", "CMB lensing"]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
+    for ax, key, title in zip(axes, ["ccl_limber_max_dev_over_sigma", "ccl_nonlimber_max_dev_over_sigma"], ["Limber", "exact below $\\ell$ = 200"]):
+        for c, (name, dev) in enumerate(zip(names, d[key])):
+            ax.plot(ells, dev, color=f"C{c}", label=name)
+        ax.axhline(0.1, color="0.6", lw=0.8)
+        ax.set(xscale="log", yscale="log", xlabel=r"multipole $\ell$", title=f"narcissus against CCL, {title}")
+    axes[0].set_ylabel(r"max $|\Delta C_\ell| / \sigma(C_\ell)$ over the block")
+    axes[1].legend(loc="upper right", fontsize=7)
+    fig.savefig(FIGURES / "spectra_ccl.png")
+    plt.close(fig)
+
+
+def plot_real() -> None:
+    d = np.load(RESULTS / "spectra_real.npz")
+    theta = d["real_theta_deg"] * 60
+    fig, ax = plt.subplots(figsize=(6.4, 3.6))
+    for c, (kind, label) in enumerate([("w", r"$w(\theta)$"), ("gamma_t", r"$\gamma_t(\theta)$"), ("xi_plus", r"$\xi_+(\theta)$"), ("xi_minus", r"$\xi_-(\theta)$")]):
+        ax.plot(theta, np.abs(d[f"real_{kind}_ours"] / d[f"real_{kind}_ccl"] - 1), color=f"C{c}", label=f"{label}, narcissus")
+        ax.plot(theta, np.abs(d[f"real_{kind}_flat"] / d[f"real_{kind}_ccl"] - 1), color=f"C{c}", ls=":", label=f"{label}, flat-sky FFTLog")
+    ax.set(xscale="log", yscale="log", xlabel=r"$\theta$ [arcmin]", ylabel="|relative difference| to CCL Legendre sum")
+    ax.legend(fontsize=7, ncol=2)
+    fig.savefig(FIGURES / "spectra_real.png")
+    plt.close(fig)
+
+
+if __name__ == "__main__":
+    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real):
+        try:
+            fn()
+        except FileNotFoundError as exc:
+            print(f"{fn.__name__}: skipped, {exc.filename} missing")

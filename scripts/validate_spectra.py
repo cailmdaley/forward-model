@@ -1,0 +1,504 @@
+"""Validate `narcissus.spectra` against the N5K benchmark, CCL, CAMB, and narcissus mocks.
+
+Parts (``--part``, default all):
+
+- ``n5k``: the LSST DESC N5K non-Limber challenge (10 lens and 5 source bins, LSST Y10),
+  narcissus against the brute-force benchmark spectra, as the challenge's spurious chi^2.
+- ``ccl``: a Stage-IV 6x2pt set-up (N5K redshift distributions plus redshift-space
+  distortions, magnification, NLA intrinsic alignments and CMB lensing) against CCL's
+  Limber and FKEM spectra computed from the same tabulated power spectrum.
+- ``camb``: non-Limber number counts with redshift-space distortions and magnification
+  against CAMB's line-of-sight source spectra, both on CAMB's linear power spectrum.
+- ``real``: w(theta), gamma_t(theta) and xi_+/-(theta) against CCL's Legendre sums.
+- ``grad``: the Jacobian of the data vector against central finite differences.
+- ``mocks``: spectra measured on narcissus lognormal mocks (number counts with bias and
+  magnification, convergence of two source bins, CMB lensing) against the theory vector.
+
+N5K inputs are read from ``$N5K_DIR`` (a clone of github.com/LSSTDESC/N5K); CCL is needed
+for ``ccl`` and ``real``. Numbers go to ``results/spectra_validation.json``, arrays for the
+figures to ``results/spectra_<part>.npz``.
+
+    sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=1:00:00 \\
+        slurm/run.sh python scripts/validate_spectra.py --part n5k ccl camb real grad
+    sbatch --account=<account> --cpus-per-task=16 --mem=64G --time=2:00:00 \\
+        slurm/run.sh python scripts/validate_spectra.py --part mocks
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from narcissus import spectra, theory
+
+jax.config.update("jax_enable_x64", True)
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULTS = ROOT / "results" / "spectra_validation.json"
+
+N5K_COSMO = dict(omega_m=0.3156, omega_b=0.0492, h=0.6727, n_s=0.9645, A_s=2.12107e-9, sigma_8=None, w0=-1.0, m_nu=0.0)
+N5K_BIAS = np.array([1.376695, 1.451179, 1.528404, 1.607983, 1.689579, 1.772899, 1.857700, 1.943754, 2.030887, 2.118943])
+FSKY = 0.4
+# Stage-IV CMB-lensing reconstruction noise, flat in L (roughly CMB-S4 deep), for the 6x2pt covariance
+NOISE_KK = 2e-9
+
+
+# ---------------------------------------------------------------------------
+# N5K inputs and the challenge metric
+# ---------------------------------------------------------------------------
+
+
+def n5k_inputs(n5k_dir: Path | None = None) -> dict:
+    """Load the N5K power spectra, redshift distributions, multipoles and benchmark."""
+    d = Path(n5k_dir or os.environ["N5K_DIR"])
+    pk = np.load(d / "input" / "pk.npz")
+    dn = np.load(d / "input" / "dNdzs_fullwidth.npz")
+    ells = np.unique(np.geomspace(2, 2000, 128).astype(int))
+    bench = _n5k_matrix(d / "tests" / "benchmarks_nl_full")
+    ndens = np.array([np.trapezoid(n, dn["z_cl"]) for n in dn["dNdz_cl"].T])
+    sdens = np.array([np.trapezoid(n, dn["z_sh"]) for n in dn["dNdz_sh"].T])
+    to_sr = (180 * 60 / np.pi) ** 2
+    noise = np.concatenate([1.0 / (ndens * 40.0 / ndens.sum() * to_sr), 0.28**2 / (sdens * 27.0 / sdens.sum() * to_sr)])
+    nmodes = list(ells[1:] ** 2 - ells[:-1] ** 2)
+    nmodes.append((ells[-1] ** 2 / ells[-2]) ** 2 - ells[-1] ** 2)
+    return dict(
+        pk_nl=theory.TabulatedPowerSpectrum(pk["k"], pk["z"], pk["pk_nl"]),
+        pk_lin=theory.TabulatedPowerSpectrum(pk["k"], pk["z"], pk["pk_lin"]),
+        pk_table=pk,
+        z_cl=dn["z_cl"], nz_cl=dn["dNdz_cl"].T, z_sh=dn["z_sh"], nz_sh=dn["dNdz_sh"].T,
+        ells=ells, bench=bench, noise=noise, nmodes=FSKY * 0.5 * np.asarray(nmodes, dtype=float),
+        cosmo=theory.Cosmology(**N5K_COSMO),
+    )
+
+
+def _n5k_matrix(prefix: Path) -> np.ndarray:
+    """Benchmark spectra as a `(15, 15, n_ell)` matrix: 10 lens bins then 5 source bins."""
+    gg, gs, ss = (np.load(f"{prefix}_cl{t}.npz")["cls"] for t in ("gg", "gs", "ss"))
+    out = np.zeros((15, 15, gg.shape[1]))
+    pairs = [(a, b) for a in range(10) for b in range(a, 10)]
+    pairs += [(a, 10 + b) for a in range(10) for b in range(5)]
+    pairs += [(10 + a, 10 + b) for a in range(5) for b in range(a, 5)]
+    for (a, b), cl in zip(pairs, np.concatenate([gg, gs, ss])):
+        out[a, b] = out[b, a] = cl
+    return out
+
+
+def spurious_chi2(cl: np.ndarray, ref: np.ndarray, noise: np.ndarray, nmodes: np.ndarray) -> np.ndarray:
+    """Per-multipole `nmodes Tr[(dC C^-1)^2]`, the Gaussian-likelihood chi^2 of `cl - ref` (N5K's metric)."""
+    cov = np.moveaxis(ref, -1, 0) + np.diag(noise)[None]
+    x = np.einsum("lij,ljk->lik", np.moveaxis(cl - ref, -1, 0), np.linalg.inv(cov))
+    return nmodes * np.einsum("lij,lji->l", x, x)
+
+
+def _chi2_summary(per_ell: np.ndarray, ells: np.ndarray) -> dict:
+    ranges = [(2, 20), (20, 100), (100, 200), (200, 500), (500, 1000), (1000, 2001)]
+    out = {"total": float(per_ell.sum())}
+    out.update({f"{a}-{b - 1}": float(per_ell[(ells >= a) & (ells < b)].sum()) for a, b in ranges})
+    return out
+
+
+def n5k_tracers(inp: dict) -> list:
+    return [
+        spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS),
+        spectra.WeakLensing(inp["z_sh"], inp["nz_sh"]),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Parts
+# ---------------------------------------------------------------------------
+
+
+def part_n5k(store: dict, arrays: dict) -> None:
+    inp = n5k_inputs()
+    tracers = n5k_tracers(inp)
+    out = {}
+    for ell_limber in (0, 200, 1000, 2000):
+        f = jax.jit(lambda c, t: spectra.angular_cls(c, t, inp["ells"], inp["pk_nl"], pk_lin_fn=inp["pk_lin"], ell_limber=ell_limber))
+        cl = np.asarray(f(inp["cosmo"], tracers))
+        per = spurious_chi2(cl, inp["bench"], inp["noise"], inp["nmodes"])
+        rel = np.abs(cl / inp["bench"] - 1)
+        auto = np.arange(15)
+        out[f"ell_limber={ell_limber}"] = {
+            "chi2": _chi2_summary(per, inp["ells"]),
+            "max_rel_auto": float(rel[auto, auto].max()),
+            "max_rel_auto_ell_ge_10": float(rel[auto, auto][:, inp["ells"] >= 10].max()),
+        }
+        arrays[f"n5k_cl_ell_limber_{ell_limber}"] = cl
+        print(f"N5K ell_limber={ell_limber}: {out[f'ell_limber={ell_limber}']}", flush=True)
+    arrays["n5k_ells"] = inp["ells"]
+    arrays["n5k_bench"] = inp["bench"]
+    arrays["n5k_noise"] = inp["noise"]
+    store["n5k"] = out
+
+
+def _stage4_tracers(inp: dict, *, ia: float = 0.5, mag: float = 0.4) -> list:
+    return [
+        spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS, magnification_slope=mag, rsd=True),
+        spectra.WeakLensing(inp["z_sh"], inp["nz_sh"], ia_amplitude=ia),
+        spectra.CMBLensing(),
+    ]
+
+
+def _ccl_cosmology(inp: dict):
+    import pyccl as ccl
+
+    pk = inp["pk_table"]
+    a = 1.0 / (1.0 + pk["z"][::-1])
+    c = inp["cosmo"]
+    return ccl.CosmologyCalculator(
+        Omega_c=c.omega_m - c.omega_b, Omega_b=c.omega_b, h=c.h, n_s=c.n_s, A_s=c.A_s, w0=c.w0,
+        pk_linear={"a": a, "k": pk["k"], "delta_matter:delta_matter": pk["pk_lin"][::-1]},
+        pk_nonlin={"a": a, "k": pk["k"], "delta_matter:delta_matter": pk["pk_nl"][::-1]},
+    )
+
+
+def _ccl_tracers(cosmo_ccl, inp: dict, *, ia: float = 0.5, mag: float = 0.4) -> list[list]:
+    """CCL tracers of the 6x2pt fields, each split into its single-component tracers.
+
+    CCL 3.3's FKEM fails on tracers with more than one component (see
+    `docs/validation/landscape/spectra-upstream.md`), so every field is a list of
+    one-component tracers whose spectra are summed.
+    """
+    import pyccl as ccl
+
+    out = []
+    z = inp["z_cl"]
+    for n, b in zip(inp["nz_cl"], N5K_BIAS):
+        out.append([
+            ccl.NumberCountsTracer(cosmo_ccl, has_rsd=False, dndz=(z, n), bias=(z, np.full(z.size, b))),
+            ccl.NumberCountsTracer(cosmo_ccl, has_rsd=True, dndz=(z, n), bias=None),
+            ccl.NumberCountsTracer(cosmo_ccl, has_rsd=False, dndz=(z, n), bias=None, mag_bias=(z, np.full(z.size, mag))),
+        ])
+    z = inp["z_sh"]
+    for n in inp["nz_sh"]:
+        out.append([
+            ccl.WeakLensingTracer(cosmo_ccl, dndz=(z, n)),
+            ccl.WeakLensingTracer(cosmo_ccl, dndz=(z, n), has_shear=False, ia_bias=(z, np.full(z.size, ia))),
+        ])
+    out.append([ccl.CMBLensingTracer(cosmo_ccl, z_source=spectra.Z_CMB)])
+    return out
+
+
+def _ccl_cls(cosmo_ccl, fields: list[list], ells: np.ndarray, **kw) -> np.ndarray:
+    import pyccl as ccl
+
+    n = len(fields)
+    cl = np.zeros((n, n, ells.size))
+    for i in range(n):
+        for j in range(i, n):
+            cl[i, j] = cl[j, i] = sum(ccl.angular_cl(cosmo_ccl, a, b, ells, **kw) for a in fields[i] for b in fields[j])
+    return cl
+
+
+def stage4_covariance_terms(inp: dict, ells: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Noise vector and mode counts for the 6x2pt set-up at integer multipoles."""
+    noise = np.concatenate([inp["noise"], [NOISE_KK]])
+    return noise, FSKY * (2 * ells + 1) / 2.0
+
+
+def part_ccl(store: dict, arrays: dict) -> None:
+    inp = n5k_inputs()
+    ells = np.arange(2, 2001)
+    tracers = _stage4_tracers(inp)
+    cosmo_ccl = _ccl_cosmology(inp)
+    t_ccl = _ccl_tracers(cosmo_ccl, inp)
+    noise, nmodes = stage4_covariance_terms(inp, ells)
+    out = {}
+    for label, ell_limber, ccl_kw in [
+        ("limber", 0, dict(limber_integration_method="qag_quad")),
+        ("nonlimber", 200, dict(l_limber=200, non_limber_integration_method="FKEM")),
+    ]:
+        ours = np.asarray(spectra.angular_cls(inp["cosmo"], tracers, ells, inp["pk_nl"], pk_lin_fn=inp["pk_lin"], ell_limber=ell_limber))
+        ref = _ccl_cls(cosmo_ccl, t_ccl, ells, **ccl_kw)
+        per = spurious_chi2(ours, ref, noise, nmodes)
+        sigma = np.sqrt(
+            (np.einsum("iil,jjl->ijl", ref + np.diag(noise)[..., None], ref + np.diag(noise)[..., None]) + ref**2) / nmodes
+        )
+        frac = np.abs(ours - ref) / sigma
+        blocks = {"gg": np.s_[:10, :10], "gs": np.s_[:10, 10:15], "ss": np.s_[10:15, 10:15], "gk": np.s_[:10, 15:], "sk": np.s_[10:15, 15:], "kk": np.s_[15:, 15:]}
+        out[label] = {
+            "chi2": _chi2_summary(per, ells),
+            "max_abs_diff_over_sigma": {name: float(frac[sl].max()) for name, sl in blocks.items()},
+            "median_rel_diff_auto": float(np.median(np.abs(np.diagonal(ours / ref - 1, axis1=0, axis2=1)))),
+        }
+        # per multipole, the largest |difference| / sigma over the pairs of each block
+        arrays[f"ccl_{label}_max_dev_over_sigma"] = np.stack([frac[sl].reshape(-1, ells.size).max(axis=0) for sl in blocks.values()])
+        print(f"CCL {label}: {out[label]}", flush=True)
+    arrays["ccl_ells"] = ells
+    arrays["ccl_noise"] = noise
+    store["ccl"] = out
+
+
+def part_camb(store: dict, arrays: dict) -> None:
+    """Number counts (density + RSD + magnification) and CMB lensing on CAMB's linear power."""
+    import camb
+    from camb.sources import GaussianSourceWindow
+
+    cosmo = theory.Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, sigma_8=None, w0=-1.0, m_nu=0.0)
+    pars = camb.CAMBparams()
+    pars.set_cosmology(H0=100 * cosmo.h, ombh2=cosmo.omega_b * cosmo.h**2, omch2=(cosmo.omega_m - cosmo.omega_b) * cosmo.h**2, mnu=0.0, omk=0.0)
+    pars.InitPower.set_params(As=cosmo.A_s, ns=cosmo.n_s)
+    pars.set_for_lmax(400, lens_potential_accuracy=4)
+    pars.Want_CMB = False
+    pars.NonLinear = camb.model.NonLinear_none
+    pars.SourceTerms.counts_density = True
+    pars.SourceTerms.counts_redshift = True
+    pars.SourceTerms.counts_lensing = True
+    pars.SourceTerms.counts_velocity = False
+    pars.SourceTerms.counts_radial = False
+    pars.SourceTerms.counts_timedelay = False
+    pars.SourceTerms.counts_ISW = False
+    pars.SourceTerms.counts_potential = False
+    pars.SourceTerms.limber_windows = False
+    pars.SourceTerms.use_21cm_mK = False
+    zc, sig, b, s = [0.3, 0.8], [0.05, 0.08], [1.4, 1.8], [0.4, 0.6]
+    pars.SourceWindows = [
+        GaussianSourceWindow(redshift=zz, source_type="counts", bias=bb, sigma=ss, dlog10Ndm=mm)
+        for zz, bb, ss, mm in zip(zc, b, sig, s)
+    ]
+    pars.Accuracy.AccuracyBoost = 2.0
+    pars.Accuracy.lSampleBoost = 2.0
+    pars.Accuracy.lAccuracyBoost = 2.0
+    pars.set_matter_power(redshifts=np.linspace(0, 4, 41)[::-1], kmax=50.0, nonlinear=False)
+    res = camb.get_results(pars)
+    cls = res.get_source_cls_dict(raw_cl=True)
+    lmax = 300
+    ells = np.arange(2, lmax + 1)
+    ref = np.zeros((3, 3, ells.size))
+    names = ["W1", "W2", "P"]
+    for i, a in enumerate(names):
+        for j, bname in enumerate(names):
+            ref[i, j] = cls[f"{a}x{bname}"][2 : lmax + 1]
+    kfac = (ells * (ells + 1.0)) / 2.0  # CAMB's lensing potential to convergence
+    ref[2, :] *= kfac
+    ref[:, 2] *= kfac
+
+    kh, zs, p = res.get_linear_matter_power_spectrum(hubble_units=False, k_hunit=False)
+    pk = theory.TabulatedPowerSpectrum(kh, zs, p)
+    z = np.linspace(0, 2, 2001)
+    nz = np.stack([np.exp(-0.5 * ((z - zz) / ss) ** 2) for zz, ss in zip(zc, sig)])
+    tracers = [spectra.NumberCounts(z, nz, bias=np.array(b), magnification_slope=np.array(s), rsd=True), spectra.CMBLensing()]
+    ours = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk, ell_limber=1000))
+    limber = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk))
+    rel = ours / ref - 1
+    rel_limber = limber / ref - 1
+    pairs = {"g1g1": (0, 0), "g2g2": (1, 1), "g1g2": (0, 1), "g1k": (0, 2), "g2k": (1, 2), "kk": (2, 2)}
+    out = {}
+    for name, (i, j) in pairs.items():
+        norm = np.sqrt(ref[i, i] * ref[j, j])
+        out[name] = {
+            "max_abs_diff_over_sqrt_auto": float(np.max(np.abs(ours[i, j] - ref[i, j]) / norm)),
+            "median_rel_diff": float(np.median(np.abs(rel[i, j]))),
+            "limber_max_abs_diff_over_sqrt_auto": float(np.max(np.abs(limber[i, j] - ref[i, j]) / norm)),
+        }
+    print(f"CAMB: {out}", flush=True)
+    arrays.update(camb_ells=ells, camb_ref=ref, camb_ours=ours, camb_limber=limber)
+    store["camb"] = out
+
+
+def part_real(store: dict, arrays: dict) -> None:
+    import pyccl as ccl
+
+    inp = n5k_inputs()
+    lmax = 30000
+    ells = np.arange(lmax + 1)
+    tracers = [
+        spectra.NumberCounts(inp["z_cl"], inp["nz_cl"][2:3], bias=N5K_BIAS[2]),
+        spectra.WeakLensing(inp["z_sh"], inp["nz_sh"][3:4]),
+    ]
+    cl = np.asarray(spectra.angular_cls(inp["cosmo"], tracers, ells, inp["pk_nl"], pk_lin_fn=inp["pk_lin"]))
+    theta = np.geomspace(2.5 / 60, 250 / 60, 20)  # degrees
+    edges = np.sort(np.concatenate([theta * (1 - 5e-5), theta * (1 + 5e-5)]))
+    cosmo_ccl = _ccl_cosmology(inp)
+    out = {}
+    for kind, (i, j), ccl_type in [("w", (0, 0), "NN"), ("gamma_t", (0, 1), "NG"), ("xi_plus", (1, 1), "GG+"), ("xi_minus", (1, 1), "GG-")]:
+        ours = np.asarray(spectra.correlation(jnp.asarray(cl[i, j]), edges, kind))[::2]
+        ref = ccl.correlation(cosmo_ccl, ell=ells, C_ell=cl[i, j], theta=theta, type=ccl_type, method="Legendre")
+        flat = ccl.correlation(cosmo_ccl, ell=ells, C_ell=cl[i, j], theta=theta, type=ccl_type, method="fftlog")
+        out[kind] = {
+            "max_rel_diff_legendre": float(np.max(np.abs(ours / ref - 1))),
+            "max_rel_diff_flat_sky_fftlog": float(np.max(np.abs(flat / ref - 1))),
+        }
+        arrays[f"real_{kind}_ours"], arrays[f"real_{kind}_ccl"], arrays[f"real_{kind}_flat"] = ours, ref, flat
+        print(f"real {kind}: {out[kind]}", flush=True)
+    arrays["real_theta_deg"] = theta
+    store["real"] = out
+
+
+def part_grad(store: dict, arrays: dict) -> None:
+    """Jacobian of a 6x2pt data vector with `cloelib` power spectra against finite differences."""
+    inp = n5k_inputs()
+    ells = np.unique(np.geomspace(2, 2000, 40).astype(int))
+    pk = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="mead2020_feedback")
+    pk_lin = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="linear")
+    names = ["omega_m", "omega_b", "h", "n_s", "sigma_8", "w0", "m_nu", "log10_T_AGN", "bias_0", "magnification", "ia_amplitude", "dz_source_0"]
+    x0 = np.array([0.3153, 0.0493, 0.6736, 0.9649, 0.811, -1.0, 0.06, 7.8, N5K_BIAS[0], 0.4, 0.5, 0.0])
+
+    def model(x):
+        cosmo = theory.Cosmology(omega_m=x[0], omega_b=x[1], h=x[2], n_s=x[3], sigma_8=x[4], A_s=None, w0=x[5], m_nu=x[6], log10_T_AGN=x[7])
+        bias = jnp.asarray(N5K_BIAS).at[0].set(x[8])
+        tracers = [
+            spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=bias, magnification_slope=x[9], rsd=True),
+            spectra.WeakLensing(jnp.asarray(inp["z_sh"]) + x[11], inp["nz_sh"][:1], ia_amplitude=x[10]),
+            spectra.WeakLensing(inp["z_sh"], inp["nz_sh"][1:], ia_amplitude=x[10]),
+            spectra.CMBLensing(),
+        ]
+        return spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk_lin)
+
+    f = jax.jit(model)
+    jac_fn = jax.jit(jax.jacfwd(model))
+    y0 = np.asarray(f(jnp.asarray(x0)))
+    t0 = time.perf_counter()
+    jac = np.asarray(jac_fn(jnp.asarray(x0)))
+    t_first = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    jac = np.asarray(jac_fn(jnp.asarray(x0)).block_until_ready())
+    t_jac = time.perf_counter() - t0
+    scale = np.sqrt(np.abs(np.einsum("iil,jjl->ijl", y0, y0)))
+    out = {}
+    for p, name in enumerate(names):
+        step = 1e-4 * max(abs(x0[p]), 0.1)
+        up, dn = x0.copy(), x0.copy()
+        up[p] += step
+        dn[p] -= step
+        fd = (np.asarray(f(jnp.asarray(up))) - np.asarray(f(jnp.asarray(dn)))) / (2 * step)
+        err = np.abs(jac[..., p] - fd) / (np.abs(fd).max(axis=-1, keepdims=True) + 1e-3 * scale.max(axis=-1, keepdims=True))
+        out[name] = float(np.max(err))
+    print(f"grad: {out}; jacobian {t_jac:.2f} s ({t_first:.1f} s with compilation)", flush=True)
+    store["grad"] = {"max_rel_err": out, "n_params": len(names), "jacobian_seconds": t_jac}
+
+
+def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 512) -> None:
+    """Closure of the theory vector on narcissus lognormal mocks."""
+    from narcissus import lensing, lognormal, sht
+
+    cosmo = theory.Cosmology(sigma_8=0.811, A_s=None, m_nu=0.06)
+    pk = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="mead2020")
+    pk_lin = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="linear")
+    zb = theory.distance_grid(cosmo, 0.0, 3.0, dx=100.0)
+    shells = theory.linear_windows(zb)
+    cls_shells = theory.shell_cls_from_pk(cosmo, shells, lmax, pk)
+
+    z = np.linspace(0.0, 3.0, 3001)
+    lens = np.stack([np.exp(-0.5 * ((z - zc) / 0.08) ** 2) for zc in (0.4, 0.8)])
+    src = np.stack([np.exp(-0.5 * ((z - zc) / 0.3) ** 2) for zc in (0.9, 1.4)])
+    bias, mag = np.array([1.5, 1.8]), 0.6
+
+    def shell_weights(nz):
+        w = np.array([[np.trapezoid(np.interp(z, s.za, s.wa, left=0, right=0) * n, z) for s in shells] for n in nz])
+        return w / w.sum(axis=1, keepdims=True)
+
+    w_lens, w_src = shell_weights(lens), shell_weights(src)
+    z_eff = jnp.array([s.zeff for s in shells])
+    w_l = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
+    d_h = theory.C_KMS / (100.0 * cosmo.h)
+    chi = theory.comoving_distance(cosmo, z_eff) / d_h
+    h_over_h0 = theory.hubble_e(cosmo, z_eff)
+    chi_cmb = float(theory.comoving_distance(cosmo, jnp.asarray(spectra.Z_CMB), n_quad=512)) / d_h
+
+    ells = np.arange(lmax + 1)
+    theory_tracers = [
+        spectra.NumberCounts(z, lens, bias=bias, magnification_slope=mag),
+        spectra.WeakLensing(z, src),
+        spectra.CMBLensing(),
+    ]
+    cl_th = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk, pk_lin_fn=pk_lin, ell_limber=1000))
+    cl_lim = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk))
+    # Convergence instead of E-mode shear for the two source bins
+    conv = np.ones((5, ells.size))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        conv[2:4] = np.where(ells >= 2, np.sqrt(ells * (ells + 1.0) / ((ells + 2.0) * (ells - 1.0))), 0.0)
+    cl_th = cl_th * conv[:, None] * conv[None]
+    cl_lim = cl_lim * conv[:, None] * conv[None]
+    cl_kk_full = jnp.asarray(cl_th[4, 4])
+
+    # The spectra the mocks realise: the shell spectra projected with the mocks' own linear
+    # weights (number counts and source convergence; the CMB plane carries a separate tail)
+    a_src = np.asarray(lensing.born_source_weights(jnp.asarray(np.concatenate([w_lens, w_src])), z_eff, w_l, chi, h_over_h0, cosmo.omega_m))
+    m_fields = np.concatenate([w_lens * bias[:, None] + (5 * mag - 2) * a_src[:2], a_src[2:]])
+    cl_shell = np.einsum("as,stl,bt->abl", m_fields, np.asarray(cls_shells), m_fields)
+
+    gls = lognormal.solve_gaussian_spectra(cls_shells, ncorr=3, ncorr_full_below_ell=50, nthreads=8)
+    gls, _ = lognormal.ensure_positive_definite(gls)
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+    n_sh = len(shells)
+    n_alm_real = 2 * sht.nalm(lmax) - lmax - 1
+    measured = []
+    t0 = time.perf_counter()
+    for r in range(n_real):
+        key = jax.random.key(1000 + r)
+        k1, k2 = jax.random.split(key)
+        latents = jax.random.normal(k1, (n_sh, n_alm_real))
+        alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=3, ncorr_full_below_ell=50)
+        delta = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, nside, lmax=lmax)
+        res = lensing.born_lensing(
+            delta, z_eff, w_l, chi, h_over_h0, cosmo.omega_m,
+            nz_weights=jnp.asarray(np.concatenate([w_lens, w_src])), chi_cmb=chi_cmb,
+            cl_cmb_full=cl_kk_full, shell_cls=cls_shells, ncorr=3, ncorr_full_below_ell=50,
+            tail_key=k2, lmax=lmax, return_shells=False,
+        )
+        kappa = np.asarray(res.kappa_sources)
+        dg = np.einsum("bs,sp->bp", w_lens * bias[:, None], np.asarray(delta)) + (5 * mag - 2) * kappa[:2]
+        maps = np.concatenate([dg, kappa[2:], np.asarray(res.kappa_cmb)[None]])
+        alm = jnp.stack([lensing.kappa_to_alm(jnp.asarray(m), lmax=lmax) for m in maps])
+        measured.append(np.asarray(sht.alm2cl(alm[:, None], alm[None], lmax)))
+        if r == 0:
+            print(f"mock 0 done in {time.perf_counter() - t0:.1f} s", flush=True)
+    measured = np.array(measured)
+    mean = measured.mean(axis=0)
+    err = measured.std(axis=0, ddof=1) / np.sqrt(n_real)
+
+    edges = np.unique(np.round(np.geomspace(2, 0.75 * lmax, 16)).astype(int))
+    out = {"n_realisations": n_real, "nside": nside, "lmax": lmax, "n_shells": n_sh, "bands": edges.tolist()}
+    names = ["g1", "g2", "k1", "k2", "kcmb"]
+    band = lambda c: np.array([c[lo:hi].mean() for lo, hi in zip(edges[:-1], edges[1:])])
+    pulls = {"nonlimber": {}, "limber": {}, "shells": {}}
+    for i in range(5):
+        for j in range(i, 5):
+            m = band(mean[i, j])
+            e = np.array([np.sqrt(np.sum(err[i, j, lo:hi] ** 2)) / (hi - lo) for lo, hi in zip(edges[:-1], edges[1:])])
+            pair = f"{names[i]}x{names[j]}"
+            pulls["nonlimber"][pair] = ((m - band(cl_th[i, j])) / e).tolist()
+            pulls["limber"][pair] = ((m - band(cl_lim[i, j])) / e).tolist()
+            if j < 4:
+                pulls["shells"][pair] = ((m - band(cl_shell[i, j])) / e).tolist()
+    for name, p in pulls.items():
+        out[f"pulls_{name}"] = p
+        out[f"chi2_{name}"] = float(sum(np.sum(np.square(v)) for v in p.values()))
+        out[f"n_points_{name}"] = int(sum(len(v) for v in p.values()))
+    # How much the 100-Mpc shells smooth the number-count auto-spectra relative to the continuous theory
+    out["shell_over_continuous_gg"] = {
+        f"{names[i]}x{names[i]}": (band(cl_shell[i, i]) / band(cl_th[i, i])).tolist() for i in range(2)
+    }
+    print(f"mocks: chi2 non-Limber {out['chi2_nonlimber']:.1f}, Limber {out['chi2_limber']:.1f} ({out['n_points_nonlimber']} band powers); "
+          f"against the shells' own projection {out['chi2_shells']:.1f} ({out['n_points_shells']})", flush=True)
+    arrays.update(mocks_mean=mean, mocks_err=err, mocks_theory=cl_th, mocks_limber=cl_lim, mocks_shells=cl_shell, mocks_edges=edges)
+    store["mocks"] = out
+
+
+PARTS = {"n5k": part_n5k, "ccl": part_ccl, "camb": part_camb, "real": part_real, "grad": part_grad, "mocks": part_mocks}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--part", nargs="+", default=list(PARTS), choices=list(PARTS))
+    args = parser.parse_args()
+    for name in args.part:
+        part, arrays = {}, {}
+        PARTS[name](part, arrays)
+        store = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+        store.update(part)
+        RESULTS.write_text(json.dumps(store, indent=2) + "\n")
+        np.savez_compressed(ROOT / "results" / f"spectra_{name}.npz", **arrays)
+
+
+if __name__ == "__main__":
+    main()
