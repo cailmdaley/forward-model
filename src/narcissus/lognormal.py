@@ -167,22 +167,39 @@ def white_noise_latents(
     shape: tuple[int, ...] = (),
     *,
     dtype=jnp.float64,
+    generator: str = "philox",
 ) -> jax.Array:
     """Draw standard-normal harmonic latents of shape `(*shape, (lmax + 1)**2)`.
 
     The latents are packed in the isometric real ordering of `sht.real_to_complex_alm`
     and are the white noise `lognormal_shells` and `correlate_latents` expect.
+    Not differentiable (the output does not depend continuously on anything).
 
-    `key` may be any JAX PRNG key. Four words drawn from it seed XLA's counter-based
-    `RngBitGenerator` (Philox on CPU and GPU, `impl="rbg"`), which fills the array 3 to 8
-    times faster than the default threefry generator on a 32-core CPU, directly in `dtype`
-    so `float32` latents never pass through a `float64` buffer. The draw is deterministic
-    for a given key, platform and JAX version; under `jax.vmap` over keys the draws are
-    independent but differ from unbatched ones. Not differentiable (the output does not
-    depend continuously on anything).
+    Parameters
+    ----------
+    key
+        Any JAX PRNG key.
+    lmax
+        Band limit.
+    shape
+        Leading shape, e.g. `(n_shells,)`.
+    dtype
+        Real dtype of the draw, which is made directly in it.
+    generator
+        `"philox"` (default): four words drawn from `key` seed XLA's counter-based
+        `RngBitGenerator` (`impl="rbg"`), one call per row, 3 to 8 times faster than
+        threefry on a 32-core CPU; under `jax.vmap` over keys it differs from unbatched
+        draws. `"threefry"`: `jax.random.normal(key, ...)`, JAX's default generator, whose
+        bits JAX keeps stable for a key; it reproduces skies drawn with `jax.random.normal`.
+        Both give the same draws on a CPU and an A100 up to rounding in the normal
+        transform (3e-15 in `float64`), and across JAX 0.10.2 and 0.12.1 up to 1e-12.
     """
     n_real = (int(lmax) + 1) ** 2
     shape = tuple(shape)
+    if generator == "threefry":
+        return jax.random.normal(key, shape + (n_real,), dtype=dtype)
+    if generator != "philox":
+        raise ValueError(f"generator must be 'philox' or 'threefry', got {generator!r}")
     fast_key = jax.random.wrap_key_data(jax.random.bits(key, (4,), jnp.uint32), impl="rbg")
     n_rows = math.prod(shape)
     if n_rows == 1 or n_rows > 64:

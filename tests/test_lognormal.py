@@ -54,6 +54,11 @@ def test_white_noise_latents_moments_determinism_and_transforms():
     assert abs(zb.var() - 1.0) < 5.0 * np.sqrt(2.0 / zb.size)
     z32 = lognormal.white_noise_latents(jax.random.PRNGKey(7), lmax, dtype=jnp.float32)
     assert z32.dtype == jnp.float32
+    # The threefry choice is jax.random.normal itself, so a key gives the same draw as before.
+    np.testing.assert_array_equal(
+        lognormal.white_noise_latents(key, lmax, shape=(3,), generator="threefry"),
+        jax.random.normal(key, (3, (lmax + 1) ** 2)),
+    )
 
 
 def test_gl_legendre_roundtrip_and_transformcl_agreement():

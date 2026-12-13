@@ -1,0 +1,10 @@
+{
+  "key": "jax.random.key(12345), five rows at lmax 255; stream_born_lensing_from_key(key(2024)) at nside 64",
+  "philox_a100_vs_cpu_jax0.10.2_max_abs": {"float64": 3.3e-15, "float32": 7.2e-7},
+  "threefry_a100_vs_cpu_jax0.10.2_max_abs": {"float64": 3.3e-15, "float32": 7.2e-7},
+  "philox_cpu_jax0.10.2_vs_jax0.12.1_max_abs": {"float64": 8.5e-13, "float32": 2.2e-5},
+  "threefry_cpu_jax0.10.2_vs_jax0.12.1_max_abs": {"float64": 1.3e-12, "float32": 2.1e-5},
+  "stream_born_lensing_from_key_threefry_vs_main_01fbde3": "bitwise identical (max abs difference 0.0)",
+  "stream_born_lensing_from_key_philox_vs_main_01fbde3_rel_rms": 1.41,
+  "note": "A100 rows: Narval a100_1g.5gb slice, jax 0.10.2 with jax_cuda12_plugin; scripts in /scratch/cdaley/narcissus-campaign/engine/repro"
+}
