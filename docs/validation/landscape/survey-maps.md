@@ -1,6 +1,6 @@
 # Survey-property maps: narcissus against decasu, HealSparse and dustmaps
 
-**Headline.** On the same 990 Legacy Surveys BASS r-band CCDs, mapped at nside 32768, [`skymaps`](../../tools/skymaps.md) reproduces `decasu`'s exposure-count, exposure-time, aperture-depth and seeing maps exactly on all 21.5 million pixels (largest difference $4\times10^{-15}$ mag) in 19 s on one core, where `decasu` takes 1,970 s with eight worker processes. For the whole band (66,741 CCDs) at nside 4096, narcissus needs 107 s on one core against 594 s for `decasu` on eight. Its one loss is memory: it holds the whole CCD-by-pixel table in RAM (6.6 GB for the whole band, against 0.3 GB for `decasu`'s largest process), where `decasu` streams one sky region at a time to disk.
+**Headline.** On the same 990 Legacy Surveys BASS r-band CCDs, mapped at nside 32768, [`skymaps`](../../tools/skymaps.md) reproduces `decasu`'s exposure-count, exposure-time, aperture-depth and seeing maps exactly on all 21.5 million pixels (largest difference $4\times10^{-15}$ mag) in 19 s on one core, where `decasu` takes 1,970 s with eight worker processes. For the whole band (66,741 CCDs) at nside 4096, streaming one 54 deg² sky region at a time and writing each region's maps to disk as `decasu` does, narcissus needs 171 s and 1.2 GB on one core against 1,681 s and 0.32 GB per process for `decasu` on eight in the same run. Both codes are now bounded in memory by a sky region; narcissus's one process peaks at 1.2 GB, which includes the Python and JAX runtime (not measured separately), against 0.32 GB for each of `decasu`'s eight.
 
 ## The codes
 
@@ -12,14 +12,15 @@
 
 ## Results
 
-Narval CPU node (AMD EPYC 7532), 8 cores allocated; `decasu` runs 8 worker processes, narcissus 1. Wall times include reading the table and writing nothing for narcissus, and reading, rendering, accumulating and writing the HealSparse files for `decasu`. Peak memory is the resident set of the largest single process. The node is shared, so wall times vary between runs: over three runs of the whole-band problem `decasu` took 446–952 s and narcissus 78–107 s; the table gives the last run. Rows in `results/landscape/survey-maps.json`; produced by `sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py`.
+Narval CPU node (AMD EPYC 7532), 8 cores allocated; `decasu` runs 8 worker processes, narcissus 1. Wall times include reading the table, rendering, accumulating and writing each region's maps to disk for both codes (NumPy files for narcissus, HealSparse files for `decasu`), and `decasu`'s final consolidation. Peak memory is the resident set of the largest single process. The node is shared, so wall times vary between runs: over four runs of the whole-band problem `decasu` took 446–1,681 s and narcissus 78–107 s (whole table) or 166–171 s (streamed); the table gives the streamed run and its `decasu` partner, and the whole-table row from an earlier run. Rows in `results/landscape/survey-maps.json`; produced by `sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py`.
 
 | Problem | Code | Wall time | Peak memory | Accuracy |
 |---|---|---:|---:|---|
 | 990 CCDs, nside 32768 (69 deg², 21.5 M pixels) | decasu, 8 processes | 1,970 s | 9.5 GB | reference |
 | | narcissus, 1 process | 19 s | 6.3 GB | identical on every pixel for all six maps |
-| 66,741 CCDs, nside 4096 | decasu, 8 processes | 594 s | 0.32 GB | pixel-centre membership at 4096 |
-| | narcissus, 1 process | 107 s | 6.6 GB | coverage fractions rendered at 32768 |
+| 66,741 CCDs, nside 4096 | decasu, 8 processes | 1,681 s | 0.32 GB | pixel-centre membership at 4096 |
+| | narcissus, 1 process, streamed by region (`ccd_coverage_by_region`) | 171 s | 1.2 GB | coverage fractions rendered at 32768 |
+| | narcissus, 1 process, whole table (`ccd_coverage`) | 107 s | 6.6 GB | same maps |
 | $10^7$ randoms in 839 deg² (nside-4096 footprint) | HealSparse `make_uniform_randoms_fast` | 1.00 s | | sub-pixel centres at nside $2^{23}$ |
 | | HealSparse `make_uniform_randoms` | 2.19 s | | exact (rejection), timed on $10^6$ ×10 |
 | | narcissus `uniform_randoms` | 0.90 s | | sub-pixel centres at nside $2^{29}$; Poisson counts |
@@ -34,7 +35,7 @@ Narval CPU node (AMD EPYC 7532), 8 cores allocated; `decasu` runs 8 worker proce
 
 **At nside 4096 the two codes define the maps differently**, so the comparison there is of cost, not agreement: `decasu` counts a coarse pixel as covered by a CCD when its centre is inside, narcissus records the covered fraction from a finer rendering. They agree exactly on 69% of pixels (the interiors); along CCD edges and gaps the binary rule changes the exposure count by up to 3.8 and the aperture depth by up to 2.6 mag (99th percentile 0.13 mag). Mapping at nside 32768 and degrading, which `decasu` users do to avoid this, costs about the patch time for each of the 136 nside-8 regions the band touches.
 
-**Where narcissus loses: memory.** The coverage table of the whole band is 91 million (CCD, pixel) triples, held in memory with the temporary arrays of the reductions; `decasu` keeps only one region in a worker at a time and writes results to disk. For a survey ten times larger, build the coverage per region (split the CCD rows by sky position) or per band. We have not built that splitting into `ccd_coverage`, because one band of a Legacy-Surveys-sized table fits in a 16 GB allocation.
+**Memory, and what streaming costs.** The whole band's coverage table is 91 million (CCD, pixel) triples; held at once with the temporaries of the reductions it peaks at 6.6 GB. `ccd_coverage_by_region` builds it one nside-8 region at a time (138 regions, the largest 1.1 million triples), bounding memory by a region as `decasu` does. The price is 60% more time (171 s against 107 s): CCDs that straddle region boundaries are rasterised once per region, and the JAX reductions are dispatched, and compiled for each new shape, per region. That is still ten times less than `decasu` on eight cores.
 
 ## Capabilities
 

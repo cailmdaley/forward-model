@@ -5,7 +5,12 @@
 `narcissus.surveys` reads a real survey's observing conditions into the [`contracts`](contracts.md) formats, so the injection and measurement tools never parse survey files themselves.
 It implements UNIONS: the $r$-band CFIS MegaCam data, organised in 0.5 deg tiles (10,000 × 10,000 pixel coadds), each built from a handful of single exposures of 40 CCDs.
 
-It has two parts.
+It has two parts for UNIONS pixel work, plus two loaders of exposure metadata for sky-level maps:
+
+- `surveys.unions_exposures`: every CFIS (UNIONS u and r) exposure from the public CADC archive, as an `ExposureTable` with CCD corners; see [`skymaps`](skymaps.md) for what it contains and lacks.
+- `surveys.legacy_surveys`: the DESI Legacy Surveys `ccds-annotated` tables, for [`skymaps`](skymaps.md) property maps.
+
+The two UNIONS pixel-level parts are:
 
 - **Tile geometry and parent populations** (`surveys.unions_tiles`): the tile's TAN WCS, sky bounds and contributing exposures (`TileGeometry`); a coverage check that picks a clean interior tile with all its exposures and PSF models present (`TileCoverage`); and the two populations [`sampling`](sampling.md) draws from, SKiLLS galaxies and TRILEGAL stars.
 - **Exposure conditions and PSF** (`surveys.unions_conditions`): for one tile, an [`ExposureTable`](contracts.md) row for every CCD that overlaps it, read from the raw MegaCam headers with the overscan trimmed (TPV WCS, zeropoint, per-amplifier gains, saturation at 32,600 ADU, sky level and 3σ-clipped noise variance measured from the pixels, image paths), and a `PsfExField` that evaluates the survey's PSFEx model of each CCD at any position. The result is a `UnionsTileConditions`, which satisfies the `SurveyConditions` protocol that [`pixel.inject`](pixel.md) consumes.
