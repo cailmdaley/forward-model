@@ -1045,8 +1045,8 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
     rng = np.random.default_rng(777)
 
     def prep_ref_set(name: str, mask_hp: np.ndarray, ra_r, dec_r, z_r, ra_rr, dec_rr, z_edges: np.ndarray):
-        # Cap unknown randoms to 1.2M and ref randoms to 1.2M for fast, ultra-low-shot-noise LS
-        max_rr = min(len(ra_rr), 1_200_000)
+        # 200k uniform randoms give 15x-100x density per redshift slice while keeping LS RR fast
+        max_rr = min(len(ra_rr), 200_000)
         sel_rr = rng.choice(len(ra_rr), size=max_rr, replace=False)
         ra_rr_s = ra_rr[sel_rr]
         dec_rr_s = dec_rr[sel_rr]
@@ -1118,7 +1118,7 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
                 patch_ref=pack["p_r"],
                 patch_rand_ref=pack["p_rr"],
                 patch_rand_unk=pack["p_rr"] if estimator == "LS" else None,
-                bin_slop=0.01,
+                bin_slop=0.05,
                 num_threads=num_threads,
                 nonlinear_wmm=True,
             )
