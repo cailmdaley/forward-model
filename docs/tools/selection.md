@@ -11,7 +11,7 @@ The observed density is therefore the true density modulated by a *selection fun
 
 **Physically derived selection.** `selection_function` takes a galaxy population (true magnitudes, sizes, redshifts) and the conditions in each pixel. It averages a user-defined cut over realisations of the observation and returns the selected fraction $S(\hat n)$ and the selected $n(z\,|\,\hat n)$. The selection is then a consequence of the conditions, with no fitted coefficient, as in the Euclid visibility mask.
 - The default observation, `observe_photometry`, models sky-limited Gaussian photometry: bands dimmed by extinction, noise from the depth grown with the galaxy's size relative to the seeing, and an optional dereddening with a possibly wrong dust map.
-- Any other observation model with the signature `observe(key, truth, conditions) -> measured`, such as a transfer function learned from image injections (`transfer`), replaces it without changing anything downstream.
+- Any other observation model with the signature `observe(key, truth, conditions) -> measured`, such as a transfer function learned from image injections (`transfer.observer(model, features)`, `transfer`), replaces it without changing anything downstream. Blending inputs enter as per-pixel neighbour summaries among the conditions.
 
 **Spectra, mocks and randoms.**
 - `shell_visibility` turns $n(z\,|\,\hat n)$ into per-shell visibilities for [`galaxies.sample_galaxies`](galaxies.md).
@@ -45,14 +45,16 @@ frac, nz_pix = selection.selection_function(
     cut, {"mag": mag, "size": hlr}, z_pop, jax.random.key(0), z_edges=z_edges, conditions=conditions,
 )                                                # (P,), (P, Z); observe=selection.observe_photometry by default
 
-# A learned observation model instead (a fitted `transfer` emulator; input names are the model's).
-def observe_learned(key, truth, cond):
-    n = next(iter(truth.values())).shape[0]
-    inputs = {**truth, **{k: jnp.broadcast_to(v, (n,)) for k, v in cond.items()}}
-    return transfer.apply(model, inputs, key=key, selection="expected")   # p_det, weight, measured outputs
+# A learned observation model instead: a fitted `transfer` emulator (e.g. the DES Y6 MagLim++ detection
+# models). `features` maps truth and one pixel's conditions to the model's named per-object inputs, in JAX.
+def features(truth, cond):
+    a = cond["ebv"] * R                                     # per-band extinction
+    return {f"margin_{b}": cond[f"depth_{b}"] - (truth[f"mag_{b}"] + a[i]) for i, b in enumerate("griz")}
 
-frac, nz_pix = selection.selection_function(lambda m: m["weight"], truth, z_pop, key, z_edges=z_edges,
-                                            conditions=conditions, observe=observe_learned)
+frac, nz_pix = selection.selection_function(
+    lambda m: m["weight"], truth, z_pop, key, z_edges=z_edges, conditions=conditions,
+    observe=transfer.observer(model, features),             # p_det, weight and measured outputs per object
+)
 
 # Variable depth in a mock, and the expected spectra of the selected samples.
 vis = selection.shell_visibility(nz_pix, nz_parent, z_edges, shells)          # (S, npix)
@@ -76,7 +78,7 @@ Depths are 5σ point-source limiting magnitudes, extinctions in magnitudes, size
 | Coupling vs NaMaster: shear EE / BB / density–shear | $3.6\times10^{-6}$ / $4\times10^{-12}$ (of max) / $6.6\times10^{-6}$ relative |
 | Coupling vs brute-force Wigner 3j (spin 0, 2, 0×2) | $10^{-8}$ relative (`tests/test_selection.py`) |
 | Variable-depth lens, lens × convergence, convergence vs 40 shell mocks | $\chi^2/\ell$ = 1.14, 1.12, 1.15; within 1.5% at $\ell \ge 50$ |
-| Variable-depth shear EE, BB, lens × shear vs 20 mocks with shear at source positions | $\chi^2/\ell$ = 1.31, 1.39, 1.10; within 1.5% at $\ell \ge 50$; EE − BB within 2σ everywhere |
+| Variable-depth shear EE, BB, lens × shear vs 20 mocks with shear at source positions | within 0.7% at $30 \le \ell \le 512$ (`nside` 512); at `nside` 256, BB +0.8% above $\ell = 300$ from pixelisation |
 | Varying-$n(z)$ clustering bias vs CARDiAC 1.1.6 | 1.35–1.43% vs 1.37–1.48% of $C_\ell$ |
 | Extended-source noise vs DR9 galaxy depths | 8% low; exact with noise radius 1.26 $r_{1/2}$ (photerr 24–68% high) |
 | DESI ELG density vs galaxy depth, no fit | 5.2% predicted, 2.9% observed swing (DECaLS); 2.7%, 4.4% (DES) |
@@ -95,5 +97,6 @@ The inputs are downloaded into `$SELECTION_SCRATCH/data`: the DR9 `pixweight-1-d
 - **Population.** The validation's population is one 1.6 deg² field (COSMOS2020), with HSC photometry used as DECam. Its predicted $n(z)$ carries that field's large-scale-structure spikes, and its ELG density is 27% above DESI's.
 - **Smooth cuts for gradients.** With hard cuts the Monte Carlo average is piecewise constant in the parameters; gradients need sigmoids, which bias the selection by the cut width squared.
 - **Isotropic fields independent of the selection.** `expected_cls` assumes the selection does not correlate with the fields it modulates, so magnification and obscuration by the galaxies themselves are outside it. Shear B modes in the input are assumed zero.
+- **Pixel scale.** `expected_cls` describes the continuous product of weights and fields; on a HEALPix grid the two differ above $\ell \approx$ `nside` (shear BB +0.8% at $\ell > 300$ for `nside` 256, gone at `nside` 512). Use `nside` ≥ the largest multipole compared.
 - **Shell resolution.** Within a shell, galaxies keep the parent $n(z)$; shells must be narrower than the $n(z)$ features that vary.
 - **Sampling is not differentiable.** `apply_selection`, `sample_randoms` and `organised_visibility` are discrete.
