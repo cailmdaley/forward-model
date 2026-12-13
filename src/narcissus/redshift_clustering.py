@@ -1014,26 +1014,42 @@ def _linear_gaussian_marginal_loglik(
     prior_prec: jax.Array,
     logdet_prior_prec: jax.Array,
     offset: jax.Array | None = None,
+    n_eff: float | jax.Array | None = None,
 ) -> jax.Array:
     """Exact log marginal likelihood integrating `eta ~ N(mu, prec^-1)` out of `d = offset + X eta + eps`.
 
-    Uses the Schur complement / Woodbury identity so only the tiny `(P, P)`
-    nuisance precision matrix is inverted.
+    Uses closed-form Schur complement for 1x1 and 2x2 nuisance systems (zero
+    LAPACK FFI overhead inside `vmap`/`hessian`) and Cholesky for P >= 3.
     """
     y = data if offset is None else data - offset
-    # Posterior precision of eta: Lambda = P_0 + X^T C^-1 X
     XtCinv = design.T @ cov_inv
     post_prec = prior_prec + XtCinv @ design
     rhs = prior_prec @ prior_mean + XtCinv @ y
 
-    chol = jnp.linalg.cholesky(post_prec)
-    eta_hat = jax.scipy.linalg.cho_solve((chol, True), rhs)
-    logdet_post_prec = 2.0 * jnp.sum(jnp.log(jnp.diag(chol)))
+    n_p = design.shape[1]
+    if n_p == 1:
+        a = post_prec[0, 0]
+        eta_hat = (rhs[0] / a)[None]
+        logdet_post_prec = jnp.log(a)
+    elif n_p == 2:
+        a, b = post_prec[0, 0], post_prec[0, 1]
+        d = post_prec[1, 1]
+        det = a * d - b * b
+        inv_det = 1.0 / det
+        eta_hat = jnp.array(
+            [(d * rhs[0] - b * rhs[1]) * inv_det, (-b * rhs[0] + a * rhs[1]) * inv_det],
+            dtype=data.dtype,
+        )
+        logdet_post_prec = jnp.log(det)
+    else:
+        chol = jnp.linalg.cholesky(post_prec)
+        eta_hat = jax.scipy.linalg.cho_solve((chol, True), rhs)
+        logdet_post_prec = 2.0 * jnp.sum(jnp.log(jnp.diag(chol)))
 
     resid = y - design @ eta_hat
     d_eta = eta_hat - prior_mean
     chi2 = resid @ (cov_inv @ resid) + d_eta @ (prior_prec @ d_eta)
-    n_d = data.shape[0]
+    n_d = data.shape[0] if n_eff is None else n_eff
     return -0.5 * (
         chi2 + logdet_cov + logdet_post_prec - logdet_prior_prec + n_d * math.log(2.0 * math.pi)
     )
@@ -1114,7 +1130,7 @@ def wz_log_likelihood_nz(
     n_quad: int = 15,
     _use_alpha_quad: bool | None = None,
     _use_c_mag_u_marg: bool | None = None,
-    _precomputed_cov: tuple[jax.Array, jax.Array] | None = None,
+    _precomputed_cov: tuple[jax.Array, jax.Array, jax.Array] | None = None,
 ) -> jax.Array:
     """Marginalised log-likelihood `ln P(data | n_u)` for a candidate `n_u(z)` on `ops.z_grid`.
 
@@ -1157,8 +1173,9 @@ def wz_log_likelihood_nz(
             (chol_c, True), jnp.eye(C.shape[0], dtype=jnp.float64)
         )
         logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_c)))
+        n_eff = float(C.shape[0])
     else:
-        cov_inv, logdet_cov = _precomputed_cov
+        cov_inv, logdet_cov, n_eff = _precomputed_cov
 
     b_r_arr = jnp.ones_like(ops.z_mid) if b_r is None else jnp.asarray(b_r, dtype=jnp.float64)
     c_mr = jnp.broadcast_to(jnp.asarray(c_mag_r, dtype=jnp.float64), ops.z_mid.shape)
@@ -1220,7 +1237,7 @@ def wz_log_likelihood_nz(
         prec = jnp.diag(1.0 / (stds * stds))
         logdet_prec = jnp.sum(-2.0 * jnp.log(stds))
         return _linear_gaussian_marginal_loglik(
-            y, cov_inv, logdet_cov, X, mu, prec, logdet_prec, offset=offset
+            y, cov_inv, logdet_cov, X, mu, prec, logdet_prec, offset=offset, n_eff=n_eff
         )
 
     def _marg_b0_and_mag(shape_g: jax.Array) -> jax.Array:
@@ -1238,7 +1255,7 @@ def wz_log_likelihood_nz(
         prec = jnp.diag(1.0 / (stds * stds))
         logdet_prec = jnp.sum(-2.0 * jnp.log(stds))
         return _linear_gaussian_marginal_loglik(
-            y, cov_inv, logdet_cov, X, mu, prec, logdet_prec, offset=offset
+            y, cov_inv, logdet_cov, X, mu, prec, logdet_prec, offset=offset, n_eff=n_eff
         )
 
     if bias_model == "powerlaw":
@@ -1334,10 +1351,12 @@ def _eval_shift_stretch_grid_jit(
     ls_grid: jax.Array,
     n_f: jax.Array,
     z_mean_fid: jax.Array,
-    d_use: jax.Array,
-    c_use_j: jax.Array,
-    ops_use: WZForwardOperators,
-    b_r_use: jax.Array,
+    d_full: jax.Array,
+    cov_inv_full: jax.Array,
+    logdet_cov: jax.Array,
+    n_eff: jax.Array,
+    ops_full: WZForwardOperators,
+    b_r_full: jax.Array,
     z_piv: jax.Array,
     b0_mu: jax.Array,
     b0_sig: jax.Array,
@@ -1361,22 +1380,17 @@ def _eval_shift_stretch_grid_jit(
     use_c_mag_u_marg: bool,
     use_ls_prior: bool,
 ):
-    z_g = ops_use.z_grid
-    chol_c = jnp.linalg.cholesky(c_use_j)
-    cov_inv = jax.scipy.linalg.cho_solve(
-        (chol_c, True), jnp.eye(c_use_j.shape[0], dtype=jnp.float64)
-    )
-    logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_c)))
-    pre_cov = (cov_inv, logdet_cov)
+    z_g = ops_full.z_grid
+    pre_cov = (cov_inv_full, logdet_cov, n_eff)
 
     def eval_one(dz_val, ls_val):
         nz_c = shift_stretch_nz(z_g, n_f, dz_val, jnp.exp(ls_val), z_pivot=z_mean_fid)
         ll = wz_log_likelihood_nz(
             nz_c,
-            d_use,
-            c_use_j,
-            ops_use,
-            b_r=b_r_use,
+            d_full,
+            cov_inv_full,
+            ops_full,
+            b_r=b_r_full,
             observable=observable,
             bias_model=bias_model,
             z_pivot=z_piv,
@@ -1400,6 +1414,32 @@ def _eval_shift_stretch_grid_jit(
 
     # Use lax.map over outer dz_grid to keep intermediate working set inside L2/L3 cache
     return jax.lax.map(lambda d: jax.vmap(lambda s: eval_one(d, s))(ls_grid), dz_grid)
+
+
+def _masked_precision(
+    raw_d: np.ndarray,
+    raw_c: np.ndarray,
+    valid: np.ndarray,
+    diagonal_cov: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Embed `C_valid^{-1}` into a fixed-shape `(Nz, Nz)` precision matrix (zeros on masked slices)."""
+    n_tot = len(raw_d)
+    idx = np.flatnonzero(valid)
+    d_full = np.where(valid, raw_d, 0.0)
+    c_sub = raw_c[np.ix_(idx, idx)].copy()
+    if diagonal_cov:
+        c_sub = np.diag(np.diag(c_sub))
+    chol = np.linalg.cholesky(c_sub)
+    c_sub_inv = np.linalg.inv(c_sub)
+    logdet = float(2.0 * np.sum(np.log(np.diag(chol))))
+    cov_inv_full = np.zeros((n_tot, n_tot), dtype=np.float64)
+    cov_inv_full[np.ix_(idx, idx)] = c_sub_inv
+    return (
+        jnp.asarray(d_full, dtype=jnp.float64),
+        jnp.asarray(cov_inv_full, dtype=jnp.float64),
+        jnp.asarray(logdet, dtype=jnp.float64),
+        jnp.asarray(float(len(idx)), dtype=jnp.float64),
+    )
 
 
 def fit_nz_shift_stretch(
@@ -1433,17 +1473,14 @@ def fit_nz_shift_stretch(
     if slice_mask is not None:
         valid &= np.asarray(slice_mask, dtype=bool)
 
-    d_use = jnp.asarray(raw_d[valid], dtype=jnp.float64)
-    c_use = raw_c[np.ix_(valid, valid)].copy()
-    if diagonal_cov:
-        c_use = np.diag(np.diag(c_use))
-    c_use_j = jnp.asarray(c_use, dtype=jnp.float64)
-    ops_use = _slice_operators(ops, valid)
-    b_r_use = (
-        jnp.ones(int(np.sum(valid)), dtype=jnp.float64)
-        if measurement.b_r is None
-        else jnp.asarray(measurement.b_r[valid], dtype=jnp.float64)
-    )
+    # Keep fixed full slice shape Nz so slice_mask variations never trigger XLA recompilation
+    d_full, cov_inv_full, logdet_cov, n_eff = _masked_precision(raw_d, raw_c, valid, diagonal_cov)
+    n_tot = len(raw_d)
+    if measurement.b_r is None:
+        b_r_full = jnp.ones(n_tot, dtype=jnp.float64)
+    else:
+        b_r_safe = np.where(valid, measurement.b_r, 1.0)
+        b_r_full = jnp.asarray(b_r_safe, dtype=jnp.float64)
 
     z_g = ops.z_grid
     n_f = jnp.asarray(nz_fid, dtype=jnp.float64)
@@ -1455,7 +1492,7 @@ def fit_nz_shift_stretch(
 
     bias_model = lik_kwargs.get("bias_model", "powerlaw")
     z_piv_in = lik_kwargs.get("z_pivot", None)
-    z_piv_val = float(0.5 * (ops_use.z_edges[0] + ops_use.z_edges[-1])) if z_piv_in is None else float(z_piv_in)
+    z_piv_val = float(0.5 * (ops.z_edges[0] + ops.z_edges[-1])) if z_piv_in is None else float(z_piv_in)
     b0_pr = lik_kwargs.get("b0_prior", (1.5, 5.0))
     alpha_pr = lik_kwargs.get("alpha_prior", (1.0, 1.0))
     poly_order = int(lik_kwargs.get("poly_order", 2))
@@ -1466,9 +1503,9 @@ def fit_nz_shift_stretch(
     c_mag_u_pr = lik_kwargs.get("c_mag_u_prior", (0.0, 3.0))
     c_mag_r_in = lik_kwargs.get("c_mag_r", 0.0)
     if np.ndim(c_mag_r_in) == 1:
-        c_mag_r_arr = jnp.asarray(np.asarray(c_mag_r_in, dtype=np.float64)[valid], dtype=jnp.float64)
+        c_mag_r_arr = jnp.asarray(np.where(valid, np.asarray(c_mag_r_in, dtype=np.float64), 0.0), dtype=jnp.float64)
     else:
-        c_mag_r_arr = jnp.full(int(np.sum(valid)), float(c_mag_r_in), dtype=jnp.float64)
+        c_mag_r_arr = jnp.full(n_tot, float(c_mag_r_in), dtype=jnp.float64)
     n_quad = int(lik_kwargs.get("n_quad", 15))
 
     log_post, z_means = _eval_shift_stretch_grid_jit(
@@ -1476,10 +1513,12 @@ def fit_nz_shift_stretch(
         ls_grid,
         n_f,
         jnp.asarray(z_mean_fid, dtype=jnp.float64),
-        d_use,
-        c_use_j,
-        ops_use,
-        b_r_use,
+        d_full,
+        cov_inv_full,
+        logdet_cov,
+        n_eff,
+        ops,
+        b_r_full,
         jnp.asarray(z_piv_val, dtype=jnp.float64),
         jnp.asarray(b0_pr[0], dtype=jnp.float64),
         jnp.asarray(b0_pr[1], dtype=jnp.float64),
@@ -1542,6 +1581,79 @@ def fit_nz_shift_stretch(
     )
 
 
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "observable",
+        "bias_model",
+        "poly_order",
+        "poly_prior_stds",
+        "include_magnification",
+        "n_quad",
+        "use_alpha_quad",
+        "use_c_mag_u_marg",
+    ),
+)
+def _mode_neg_log_post_val_grad(
+    u: jax.Array,
+    n_m: jax.Array,
+    m_arr: jax.Array,
+    u_sig: jax.Array,
+    d_full: jax.Array,
+    cov_inv_full: jax.Array,
+    logdet_cov: jax.Array,
+    n_eff: jax.Array,
+    ops_full: WZForwardOperators,
+    b_r_full: jax.Array,
+    z_piv: jax.Array,
+    b0_mu: jax.Array,
+    b0_sig: jax.Array,
+    alpha_mu: jax.Array,
+    alpha_sig: jax.Array,
+    c_mag_u_mu: jax.Array,
+    c_mag_u_sig: jax.Array,
+    c_mag_r_arr: jax.Array,
+    *,
+    observable: str,
+    bias_model: str,
+    poly_order: int,
+    poly_prior_stds: tuple[float, ...] | None,
+    include_magnification: bool,
+    n_quad: int,
+    use_alpha_quad: bool,
+    use_c_mag_u_marg: bool,
+):
+    pre_cov = (cov_inv_full, logdet_cov, n_eff)
+
+    def _nlp(u_in):
+        nz_c = mode_amplitude_nz(ops_full.z_grid, n_m, m_arr, u_in)
+        ll = wz_log_likelihood_nz(
+            nz_c,
+            d_full,
+            cov_inv_full,
+            ops_full,
+            b_r=b_r_full,
+            observable=observable,
+            bias_model=bias_model,
+            z_pivot=z_piv,
+            b0_prior=(b0_mu, b0_sig),
+            alpha_prior=(alpha_mu, alpha_sig),
+            poly_order=poly_order,
+            poly_prior_stds=poly_prior_stds,
+            include_magnification=include_magnification,
+            c_mag_u_prior=(c_mag_u_mu, c_mag_u_sig),
+            c_mag_r=c_mag_r_arr,
+            n_quad=n_quad,
+            _use_alpha_quad=use_alpha_quad,
+            _use_c_mag_u_marg=use_c_mag_u_marg,
+            _precomputed_cov=pre_cov,
+        )
+        lp = -0.5 * jnp.sum((u_in / u_sig) ** 2)
+        return -(ll + lp)
+
+    return jax.value_and_grad(_nlp)(u)
+
+
 def fit_nz_modes(
     measurement: ClusteringMeasurement,
     ops: WZForwardOperators,
@@ -1554,7 +1666,7 @@ def fit_nz_modes(
     diagonal_cov: bool = False,
     **lik_kwargs,
 ) -> ModeFit:
-    """MAP and Laplace posterior over mode amplitudes `u` using exact JAX gradients and Hessian."""
+    """MAP and Laplace posterior over mode amplitudes `u` using exact JAX gradients."""
     if observable == "nz_bias":
         assert measurement.nz_bias is not None and measurement.nz_bias_cov is not None
         raw_d = measurement.nz_bias
@@ -1569,17 +1681,12 @@ def fit_nz_modes(
     if slice_mask is not None:
         valid &= np.asarray(slice_mask, dtype=bool)
 
-    d_use = jnp.asarray(raw_d[valid], dtype=jnp.float64)
-    c_use = raw_c[np.ix_(valid, valid)].copy()
-    if diagonal_cov:
-        c_use = np.diag(np.diag(c_use))
-    c_use_j = jnp.asarray(c_use, dtype=jnp.float64)
-    ops_use = _slice_operators(ops, valid)
-    b_r_use = None if measurement.b_r is None else jnp.asarray(measurement.b_r[valid], dtype=jnp.float64)
-
-    kw = dict(lik_kwargs)
-    if "c_mag_r" in kw and np.ndim(kw["c_mag_r"]) == 1:
-        kw["c_mag_r"] = jnp.asarray(np.asarray(kw["c_mag_r"])[valid], dtype=jnp.float64)
+    d_full, cov_inv_full, logdet_cov, n_eff = _masked_precision(raw_d, raw_c, valid, diagonal_cov)
+    n_tot = len(raw_d)
+    if measurement.b_r is None:
+        b_r_full = jnp.ones(n_tot, dtype=jnp.float64)
+    else:
+        b_r_full = jnp.asarray(np.where(valid, measurement.b_r, 1.0), dtype=jnp.float64)
 
     z_g = ops.z_grid
     n_m = jnp.asarray(nz_mean, dtype=jnp.float64)
@@ -1587,36 +1694,86 @@ def fit_nz_modes(
     k_dim = m_arr.shape[0]
     u_sig = jnp.broadcast_to(jnp.asarray(u_prior_std, dtype=jnp.float64), (k_dim,))
 
-    @jax.jit
-    def neg_log_post(u):
-        nz_c = mode_amplitude_nz(z_g, n_m, m_arr, u)
-        ll = wz_log_likelihood_nz(
-            nz_c, d_use, c_use_j, ops_use, b_r=b_r_use, observable=observable, **kw
-        )
-        lp = -0.5 * jnp.sum((u / u_sig) ** 2)
-        return -(ll + lp)
+    bias_model = lik_kwargs.get("bias_model", "powerlaw")
+    z_piv_in = lik_kwargs.get("z_pivot", None)
+    z_piv_val = float(0.5 * (ops.z_edges[0] + ops.z_edges[-1])) if z_piv_in is None else float(z_piv_in)
+    b0_pr = lik_kwargs.get("b0_prior", (1.5, 5.0))
+    alpha_pr = lik_kwargs.get("alpha_prior", (1.0, 1.0))
+    poly_order = int(lik_kwargs.get("poly_order", 2))
+    poly_stds = lik_kwargs.get("poly_prior_stds", None)
+    if poly_stds is not None:
+        poly_stds = tuple(float(x) for x in poly_stds)
+    include_mag = bool(lik_kwargs.get("include_magnification", True))
+    c_mag_u_pr = lik_kwargs.get("c_mag_u_prior", (0.0, 3.0))
+    c_mag_r_in = lik_kwargs.get("c_mag_r", 0.0)
+    if np.ndim(c_mag_r_in) == 1:
+        c_mag_r_arr = jnp.asarray(np.where(valid, np.asarray(c_mag_r_in, dtype=np.float64), 0.0), dtype=jnp.float64)
+    else:
+        c_mag_r_arr = jnp.full(n_tot, float(c_mag_r_in), dtype=jnp.float64)
+    n_quad = int(lik_kwargs.get("n_quad", 15))
 
-    vg = jax.jit(jax.value_and_grad(neg_log_post))
-    hess_fn = jax.jit(jax.hessian(neg_log_post))
+    static_kw = dict(
+        observable=observable,
+        bias_model=bias_model,
+        poly_order=poly_order,
+        poly_prior_stds=poly_stds,
+        include_magnification=include_mag,
+        n_quad=n_quad,
+        use_alpha_quad=(float(alpha_pr[1]) > 0.0),
+        use_c_mag_u_marg=(float(c_mag_u_pr[1]) > 0.0),
+    )
+    arr_args = (
+        n_m,
+        m_arr,
+        u_sig,
+        d_full,
+        cov_inv_full,
+        logdet_cov,
+        n_eff,
+        ops,
+        b_r_full,
+        jnp.asarray(z_piv_val, dtype=jnp.float64),
+        jnp.asarray(b0_pr[0], dtype=jnp.float64),
+        jnp.asarray(b0_pr[1], dtype=jnp.float64),
+        jnp.asarray(alpha_pr[0], dtype=jnp.float64),
+        jnp.asarray(alpha_pr[1], dtype=jnp.float64),
+        jnp.asarray(c_mag_u_pr[0], dtype=jnp.float64),
+        jnp.asarray(c_mag_u_pr[1], dtype=jnp.float64),
+        c_mag_r_arr,
+    )
 
     def obj(u_np):
-        val, grad = vg(jnp.asarray(u_np, dtype=jnp.float64))
+        val, grad = _mode_neg_log_post_val_grad(jnp.asarray(u_np, dtype=jnp.float64), *arr_args, **static_kw)
         return float(val), np.asarray(grad, dtype=np.float64)
 
     res = minimize(obj, np.zeros(k_dim, dtype=np.float64), method="BFGS", jac=True)
     u_map = np.asarray(res.x, dtype=np.float64)
-    H = np.asarray(hess_fn(jnp.asarray(u_map, dtype=jnp.float64)), dtype=np.float64)
-    u_cov = np.linalg.inv(0.5 * (H + H.T))
 
-    @jax.jit
-    def z_mean_of_u(u):
-        nz_c = mode_amplitude_nz(z_g, n_m, m_arr, u)
-        return jnp.trapezoid(z_g * nz_c, z_g)
+    # Central finite-difference Hessian of exact JAX gradient (fast, zero 2nd-order recompile)
+    eps = 1e-4
+    H = np.zeros((k_dim, k_dim), dtype=np.float64)
+    for k in range(k_dim):
+        du = np.zeros(k_dim, dtype=np.float64)
+        du[k] = eps
+        _, gp = obj(u_map + du)
+        _, gm = obj(u_map - du)
+        H[:, k] = (gp - gm) / (2.0 * eps)
+    H = 0.5 * (H + H.T)
+    u_cov = np.linalg.inv(H)
 
-    zm_val = float(z_mean_of_u(jnp.asarray(u_map, dtype=jnp.float64)))
-    dzm_du = np.asarray(jax.grad(z_mean_of_u)(jnp.asarray(u_map, dtype=jnp.float64)), dtype=np.float64)
-    zm_std = float(np.sqrt(max(float(dzm_du @ u_cov @ dzm_du), 0.0)))
     nz_map = np.asarray(mode_amplitude_nz(z_g, n_m, m_arr, jnp.asarray(u_map)), dtype=np.float64)
+    zm_val = float(np.trapezoid(np.asarray(z_g) * nz_map, np.asarray(z_g)))
+    dzm_du = np.zeros(k_dim, dtype=np.float64)
+    for k in range(k_dim):
+        du = np.zeros(k_dim, dtype=np.float64)
+        du[k] = eps
+        nz_p = np.asarray(mode_amplitude_nz(z_g, n_m, m_arr, jnp.asarray(u_map + du)), dtype=np.float64)
+        nz_m = np.asarray(mode_amplitude_nz(z_g, n_m, m_arr, jnp.asarray(u_map - du)), dtype=np.float64)
+        dzm_du[k] = (
+            float(np.trapezoid(np.asarray(z_g) * nz_p, np.asarray(z_g)))
+            - float(np.trapezoid(np.asarray(z_g) * nz_m, np.asarray(z_g)))
+        ) / (2.0 * eps)
+    zm_std = float(np.sqrt(max(float(dzm_du @ u_cov @ dzm_du), 0.0)))
 
     return ModeFit(
         u_map=u_map,

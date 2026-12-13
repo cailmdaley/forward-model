@@ -244,6 +244,8 @@ def test_shift_stretch_and_modes_recovery_noiseless():
         r_power=-1.0,
         n_patch=2,
     )
+    # Note: for a Gaussian n(z), a linear bias slope c_1*(z - z0) is exactly degenerate with
+    # the first-derivative shift mode m_1 = -d(n_fid)/dz; constrain the linear bias slope so u is identifiable.
     mfit = wz.fit_nz_modes(
         meas_m,
         ops,
@@ -251,6 +253,7 @@ def test_shift_stretch_and_modes_recovery_noiseless():
         modes,
         bias_model="poly",
         poly_order=1,
+        poly_prior_stds=(3.0, 0.05),
         include_magnification=False,
         u_prior_std=3.0,
     )
