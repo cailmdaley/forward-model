@@ -48,13 +48,13 @@ The Boltzmann codes include their Boltzmann solve, so their times are not a proj
 | Non-Limber | FFTLog, linear part, $\ell \le 800$ | FKEM (single-term tracers only) | no | no | any integrand (engine, no tracers) | exact line of sight |
 | Redshift-space distortions | yes | yes | flag accepted, not applied | no | — | yes |
 | Magnification | yes | yes | no | no | — | yes |
-| Intrinsic alignments | NLA | NLA, TATT | NLA | NLA | — | no |
+| Intrinsic alignments | NLA, TATT (one-loop terms in JAX) | NLA, TATT (FAST-PT) | NLA | NLA | — | no |
 | CMB lensing | yes | yes | no | yes | — | yes |
 | Real space | curved-sky $w$, $\gamma_t$, $\xi_\pm$, bin-averaged | Legendre ($w$, $\gamma_t$), flat-sky $\xi_\pm$ | no | no | Hankel transforms | no |
 | Gradients | JAX: cosmology, bias, magnification, alignments, $n(z)$ | no | JAX | ForwardDiff | JAX export of quadrature rules | no |
 | GPU | yes | no | yes | no | via JAX export | no |
 
-TATT intrinsic alignments are the capability narcissus lacks that CCL has; the relativistic number-count terms are the one CAMB and CLASS have.
+narcissus now matches CCL's TATT alignments and one-loop galaxy bias ($b_2$, $b_s$) to 0.06σ or better, with the one-loop templates computed in JAX (FAST-PT's algorithm), so they are differentiable in cosmology; the relativistic number-count terms are the capability CAMB and CLASS have that narcissus lacks.
 Codes not run: BLAST.jl, and the JAX Boltzmann solvers (DISCO-EB) and emulators (CosmoPower-JAX), which provide $P(k)$ rather than projections; narcissus takes CosmoPower-JAX spectra through `cloelib`.
 
 ![landscape](../../figures/spectra_landscape.png)
