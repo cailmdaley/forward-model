@@ -105,6 +105,9 @@ class Measurement:
         Input standardisation, shape ``(D,)``.
     out_mean, out_scale
         Output standardisation, shape ``(K,)``.
+    out_min, out_max
+        Range of each output in the training set, shape ``(K,)``; draws are
+        clipped to it.
     n_components
         Number of Gaussian components.
     input_names, output_names
@@ -116,6 +119,8 @@ class Measurement:
     scale: jax.Array
     out_mean: jax.Array
     out_scale: jax.Array
+    out_min: jax.Array
+    out_max: jax.Array
     n_components: int = field(metadata=dict(static=True))
     input_names: tuple[str, ...] = field(metadata=dict(static=True))
     output_names: tuple[str, ...] = field(metadata=dict(static=True))
@@ -329,6 +334,7 @@ def fit_measurement(
     params = _adam(_measurement_loss, params, (xs, ys, w), key=k_fit, steps=steps,
                    batch_size=batch_size, learning_rate=learning_rate)
     return Measurement(params=params, mean=mean, scale=scale, out_mean=out_mean, out_scale=out_scale,
+                       out_min=jnp.min(y, axis=0), out_max=jnp.max(y, axis=0),
                        n_components=n_components, input_names=names, output_names=out_names)
 
 
@@ -375,7 +381,10 @@ def sample_measurement(
     The mixture component is drawn from its categorical weights and the
     outputs by reparameterisation, so for a fixed key the draw is
     differentiable with respect to the inputs through the chosen component's
-    mean and covariance (not through the discrete component choice).
+    mean and covariance (not through the discrete component choice). Draws
+    are clipped to the range of the training outputs: a mixture component of
+    negligible weight but near-singular precision otherwise produces, about
+    once per million draws, values far beyond anything measured.
 
     Returns
     -------
@@ -391,6 +400,7 @@ def sample_measurement(
     prec_c = _precision(jnp.take_along_axis(tri, comp[:, None, None], axis=1)[:, 0], n_out)
     z = jax.random.normal(k_z, mu_c.shape, mu_c.dtype)
     y = (mu_c + _solve_upper(prec_c, z)) * model.out_scale + model.out_mean
+    y = jnp.clip(y, model.out_min, model.out_max)
     return {name: y[:, i] for i, name in enumerate(model.output_names)}
 
 
@@ -882,7 +892,7 @@ def _layer_skeleton(name: str, meta: dict):
         return Detection(params=params, mean=d, scale=d, calibration=jnp.zeros(2), input_names=names)
     if name == "measurement":
         k = jnp.zeros(len(meta["output_names"]))
-        return Measurement(params=params, mean=d, scale=d, out_mean=k, out_scale=k,
+        return Measurement(params=params, mean=d, scale=d, out_mean=k, out_scale=k, out_min=k, out_max=k,
                            n_components=meta["n_components"], input_names=names,
                            output_names=tuple(meta["output_names"]))
     if name == "shapes":

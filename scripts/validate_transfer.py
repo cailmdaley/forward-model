@@ -522,9 +522,20 @@ def check(blend: bool) -> None:
             "observed": conditional_quantiles(mag_i_det, outputs[k], q_edges).tolist(),
             "emulated": conditional_quantiles(mag_i_det, samp[k], q_edges).tolist(),
         }
-    obs_mat = np.stack([outputs[k] for k in OUTPUTS])
-    emu_mat = np.stack([samp[k] for k in OUTPUTS])
-    res["output_correlation"] = {"observed": np.corrcoef(obs_mat).tolist(), "emulated": np.corrcoef(emu_mat).tolist()}
+    def ranks(x):
+        r = np.empty(len(x))
+        r[np.argsort(x)] = np.arange(len(x))
+        return r
+
+    obs_mat = np.stack([ranks(outputs[k]) for k in OUTPUTS])
+    emu_mat = np.stack([ranks(samp[k]) for k in OUTPUTS])
+    res["output_rank_correlation"] = {"observed": np.corrcoef(obs_mat).tolist(), "emulated": np.corrcoef(emu_mat).tolist()}
+    tail_q = [1e-5, 1e-4, 1e-3, 0.999, 0.9999, 0.99999]
+    res["tails"] = {k: {"q": tail_q, "observed": np.quantile(outputs[k], tail_q).tolist(),
+                        "emulated": np.quantile(samp[k], tail_q).tolist(),
+                        "max_abs_standardised_emulated": float(np.max(np.abs(samp[k] - outputs[k].mean())) / outputs[k].std()),
+                        "max_abs_standardised_observed": float(np.max(np.abs(outputs[k] - outputs[k].mean())) / outputs[k].std())}
+                    for k in OUTPUTS}
 
     # Shapes and response.
     e_int, e_psf, e_obs = d["e_int"], d["e_psf"], d["e_obs"]
@@ -613,7 +624,7 @@ def _uniform_randoms(n, rng):
     import healsparse as hsp
 
     mask = hsp.HealSparseMap.read(str(STAGED / "maglim_data" / MASK_FILE))
-    ra, dec = hsp.make_uniform_randoms_fast(mask, n, rng=rng)
+    ra, dec = hsp.make_uniform_randoms_fast(mask, n, rng=np.random.RandomState(int(rng.integers(2**31))))
     frac = mask.get_values_pos(ra, dec, lonlat=True)
     keep = rng.random(len(ra)) < frac
     return ra[keep], dec[keep], mask
@@ -792,7 +803,14 @@ def magnification() -> None:
     tier0 = np.asarray(mag["tier"])[rows] == 0
     print(f"{len(rows):,} paired held-out injections ({time.time()-t0:.0f} s)", flush=True)
 
-    cols, T = _features(mag, rows, maps, _gold_index())
+    cache = WORK / "magnification_pairs.npz"
+    if cache.exists():
+        c = np.load(cache)
+        cols, T = {k: c[k] for k in INPUTS}, c["T"]
+    else:
+        cols, T = _features(mag, rows, maps, _gold_index())
+        np.savez(cache, T=T, tier0=tier0, **{k: np.asarray(cols[k], np.float32) for k in INPUTS},
+                 **{f"label_{k}_{i}": v[i] for k, v in labels.items() for i in (0, 1)})
     print(f"features ({time.time()-t0:.0f} s)", flush=True)
 
     jax = _jax()
@@ -803,13 +821,16 @@ def magnification() -> None:
     T = jnp.asarray(T, jnp.float32)
 
     def magnified(inp, kappa, T):
-        """Inputs after magnifying flux and area by 1 + 2 kappa."""
-        dm = -2.5 * jnp.log10(1 + 2 * kappa)
+        """Inputs after magnifying the object's flux and area by 1 + 2 kappa (its real-sky neighbours unchanged)."""
+        mu = 1 + 2 * kappa
+        dm = -2.5 * jnp.log10(mu)
         out = dict(inp)
         for b in BANDS:
             out[f"mag_{b}"] = inp[f"mag_{b}"] + dm
             out[f"margin_{b}"] = inp[f"margin_{b}"] - dm
-        out["size"] = jnp.arcsinh(T * (1 + 2 * kappa) / 0.1)
+        out["size"] = jnp.arcsinh(T * mu / 0.1)
+        out["blend_flux"] = jnp.log10(1 + (10 ** inp["blend_flux"] - 1) / mu)
+        out["blend_dmag"] = jnp.where(inp["blend_dmag"] < 10, inp["blend_dmag"] - dm, inp["blend_dmag"])
         return out
 
     models = {"metadetect": transfer.load(model_path(True)).detection}
