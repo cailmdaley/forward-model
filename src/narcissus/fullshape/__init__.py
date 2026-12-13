@@ -11,7 +11,9 @@ import importlib
 
 _SUBMODULES = frozenset(
     {
+        "covariance",
         "eft",
+        "estimators",
         "window",
     }
 )
