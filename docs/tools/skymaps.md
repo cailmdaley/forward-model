@@ -16,7 +16,7 @@ Every property map is then a weighted sum over that table, written in JAX and di
 
 **Foreground templates** (`skymaps.foregrounds`): the Fitzpatrick (1999) extinction curve in JAX, differentiable in $R_V$, and its average through any bandpass, $R_b = A_b / E(B-V)_{\rm SFD}$ (`fitzpatrick99`, `extinction_coefficient`); SFD (Schlegel, Finkbeiner & Davis 1998) reddening interpolated from the original polar maps at any position (`sfd_ebv`); any HEALPix template (the corrected SFD map CSFD, Planck dust, HI4PI neutral hydrogen) rotated to equatorial coordinates and brought to a requested `nside` (`read_healpix_template`); point-evaluated templates averaged over pixels rather than sampled at their centres (`pixel_average`); and stellar density from positions or from Gaia counts binned on the Gaia archive (`star_density`, `gaia_star_density`).
 
-**Geometry** (`skymaps.geometry`): footprints are sorted NEST pixel sets. `tile_corners` gives square survey tiles (pass them to `ccd_coverage` to map a tile list), `covering_rows` the tiles or CCDs touching a pixel set, `bright_star_mask` the pixels within a magnitude-dependent radius of stars, `in_pixels` membership of positions, and `uniform_randoms` a Poisson process of a given density inside a pixel set (optionally weighted by `fracarea`), each point placed uniformly in solid angle within its pixel by the exact HEALPix equal-area mapping.
+**Geometry** (`skymaps.geometry`): footprints are sorted NEST pixel sets. `tile_corners` gives square survey tiles (pass them to `ccd_coverage` to map a tile list), `covering_rows` the tiles or CCDs touching a pixel set, `bright_star_mask` the pixels within a magnitude-dependent radius of stars, `in_pixels` membership of positions, and `uniform_randoms` a Poisson process of a given density inside a pixel set (optionally weighted by `fracarea`), each point the centre of a uniformly drawn equal-area sub-pixel at nside $2^{29}$ (0.4 milliarcseconds).
 
 **Synthetic survey** (`skymaps.synthetic`): `camera_grid` lays out a focal plane of CCDs, `dither_pointings` tiles an RA–Dec rectangle in offset passes, and `observe` schedules the exposures into nights under `Weather`: log-normal seeing correlated from exposure to exposure within a night and growing as airmass$^{0.6}$, extinction $kX$, cloudy nights with exponential extra losses, and a per-night sky brightening. It returns an [`ExposureTable`](contracts.md) with a TAN WCS header and `psf_fwhm` for every CCD, plus the CCD corners, so every downstream tool can run without survey data.
 
@@ -88,6 +88,7 @@ All numbers are from `scripts/validate_skymaps.py` (`results/skymaps_validation.
 | `fitzpatrick99`, 1150–30,000 Å | `extinction` 0.4.10 / `dust_extinction` 1.6 F99 | $5\times10^{-15}$ / $1.4\times10^{-3}$ relative, maximum |
 | `extinction_coefficient`, 15 SDSS, DECam and Pan-STARRS bands, 7000 K blackbody | Schlafly & Finkbeiner (2011) Table 6 | 0.68% rms, 1.5% maximum (PS1 y) with the default normalisation 0.88 |
 | BASS g, r, MzLS z coefficients | Legacy Surveys DR9 (3.214, 2.165, 1.211) | +0.7%, +0.2%, −1.0% |
+| Landolt V (Bessell curve) | SF11 Table 6 (2.742) | −2.1% |
 | Gaia DR3 stellar density, $12 \le G < 17$ | `pixweight` `STARDENS` (Gaia DR2) | ratio 0.95 median; 0.90–1.00 |
 | `uniform_randoms`, 62,277 points | Poisson counts per pixel; uniformity inside pixels | variance/mean 1.03; children fractions 0.248–0.252 |
 | Gradient of a depth map with respect to per-CCD noise | central finite differences | $10^{-6}$ relative (`tests/test_skymaps.py`) |
@@ -100,7 +101,7 @@ All numbers are from `scripts/validate_skymaps.py` (`results/skymaps_validation.
 
 *Left and centre: r-band 5σ depth in a 920 deg² window of the BASS footprint at nside 256, from the whole band's 66,741 CCDs (56 s on one core), and the DESI pixweight map built from randoms on the coadds. Right: a synthetic three-pass MegaCam-like survey at nside 4096, with CCD gaps, dither overlaps and nights of different weather.*
 
-The head-to-head benchmark against `decasu`, HealSparse and `dustmaps` is on the [landscape page](../validation/landscape/survey-maps.md).
+Against `decasu`, the DES and Rubin survey-property code, on the same 990 BASS CCDs at nside 32768 the maps are identical on all 21.5 million pixels and narcissus is about 100 times faster (19 s on one core against 1,970 s on eight), at a higher memory cost; the full benchmark, with HealSparse randoms and `dustmaps`, is on the [landscape page](../validation/landscape/survey-maps.md).
 
 ## Limits
 

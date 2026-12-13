@@ -108,23 +108,23 @@ def landscape_figure():
         return
     b = json.loads(path.read_text())
     labels, ours, theirs, names = [], [], [], []
-    for key, label, other in (("patch", "patch, nside 32768", "decasu"), ("full", "BASS r, nside 4096", "decasu")):
+    for key, label, other in (("patch", "990 CCDs\nnside 32768", "decasu"), ("full", "66,741 CCDs\nnside 4096", "decasu")):
         labels.append(label)
         ours.append(b[key]["narcissus_wall_s"])
         theirs.append(b[key]["decasu_wall_s"] + b[key].get("decasu_degrade_s", 0.0))
         names.append(other)
-    labels.append("1e7 randoms")
+    labels.append("$10^7$ randoms")
     ours.append(b["randoms"]["narcissus_s"])
     theirs.append(b["randoms"]["healsparse_fast_s"])
     names.append("healsparse")
-    labels.append("SFD nside 1024")
+    labels.append("SFD map\nnside 1024")
     ours.append(b["dust"]["narcissus_s"])
     theirs.append(b["dust"]["dustmaps_s"])
     names.append("dustmaps")
     x = np.arange(len(labels))
     fig, ax = plt.subplots(figsize=(7, 3.6))
-    ax.bar(x - 0.2, ours, 0.4, label="narcissus.skymaps")
-    ax.bar(x + 0.2, theirs, 0.4, label="competitor")
+    ax.bar(x - 0.2, ours, 0.4, label="narcissus.skymaps (1 process)")
+    ax.bar(x + 0.2, theirs, 0.4, label="competitor (decasu: 8 processes)")
     for xi, n, t in zip(x, names, theirs):
         ax.annotate(n, (xi + 0.2, t), ha="center", va="bottom")
     ax.set_xticks(x, labels)

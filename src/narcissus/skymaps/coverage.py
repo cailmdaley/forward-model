@@ -173,8 +173,11 @@ def ccd_coverage(
         parents.append(parent)
         counts.append(count)
         unions.append(union)
-    pixels, index = np.unique(np.concatenate(parents), return_inverse=True)
+    parent = np.concatenate(parents)
     del parents
+    pixels = np.unique(parent)
+    index = np.searchsorted(pixels, parent).astype(np.int32 if pixels.size < 2**31 else np.int64)
+    del parent
     scale = 2.0**shift  # fine pixels per output pixel
     _, union_parent, union_count = _parent_counts(hpg.pixel_ranges_union(unions), shift)
     fracarea = np.zeros(pixels.size)
@@ -185,7 +188,7 @@ def ccd_coverage(
         nside_render=int(nside_render),
         pixels=pixels,
         row=np.concatenate(rows),
-        index=index.astype(np.int32 if pixels.size < 2**31 else np.int64),
+        index=index,
         area=(np.concatenate(counts) / scale).astype(np.float32),
         fracarea=fracarea,
     )

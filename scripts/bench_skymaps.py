@@ -2,8 +2,8 @@
 
 Problems (Legacy Surveys DR9 BASS r band, 66,741 CCDs passing `ccd_cuts`):
 
-- `patch`: the CCDs touching one nside-8 HEALPix pixel (about 54 deg^2),
-  mapped at nside 32768 by both codes; pixel-by-pixel accuracy of exposure
+- `patch`: the 990 CCDs touching the densest nside-8 HEALPix pixel, mapped
+  at nside 32768 by both codes over everything they cover (69 deg^2); pixel-by-pixel accuracy of exposure
   count, total exposure time, 10-sigma 2-arcsec aperture depth and
   inverse-variance-weighted, minimum and maximum seeing.
 - `full`: the whole band at nside 4096. decasu assigns each nside-4096 pixel
@@ -303,7 +303,8 @@ def landscape_rows(summary):
     out = []
     p, f = summary["patch"], summary["full"]
     problems = (
-        (p, f"{p['n_ccd']} BASS r CCDs in one nside-8 pixel (54 deg2), maps at nside 32768"),
+        (p, f"{p['n_ccd']} BASS r CCDs touching one nside-8 pixel, maps at nside 32768 over all "
+            f"{p['accuracy']['nexp_sum']['n_common']} pixels they cover"),
         (f, f"{f['n_ccd']} BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; "
             "narcissus: coverage fractions rendered at 32768)"),
     )
