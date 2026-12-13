@@ -1424,7 +1424,7 @@ def _build_case(name: str) -> GradCase:
             out = transfer.apply(model, dict(zip(names, p[:3])), key=key, selection="expected",
                                  e_int=p[3], e_psf=p[4], gamma=p[5])
             return (out["p_det"], out["y1"], out["y2"], out["e"])
-        return GradCase(fn, p0, dp, step=3e-4)
+        return GradCase(fn, p0, dp, step=1e-4)
 
     # -----------------------------------------------------------------------
     # 9. pixel.render (JAX-GalSim backend)

@@ -77,7 +77,35 @@ def _write(code, version, p_det, emulated, timing, note=""):
 # ---------------------------------------------------------------------------
 
 
-def run_narcissus(gpu: bool, full: bool, steps: int) -> None:
+def _apply_memory(model_file: Path, chunk_size: int) -> float:
+    """Resident memory added by one `apply` call on the test set, measured in a fresh process (GB)."""
+    import subprocess
+
+    out = subprocess.run([sys.executable, __file__, "apply-memory", "--model", str(model_file),
+                          "--chunk-size", str(chunk_size)], capture_output=True, text=True, check=True)
+    return float(out.stdout.strip().splitlines()[-1])
+
+
+def apply_memory(model_file: str, chunk_size: int) -> None:
+    import jax
+
+    from narcissus import transfer
+
+    def status(field):
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(field):
+                return float(line.split()[1]) / 1e6
+
+    _, xte, _, _ = _load("test")
+    model = transfer.load(model_file)
+    Path("/proc/self/clear_refs").write_text("5")   # reset the peak-resident-memory counter (VmHWM)
+    base = status("VmRSS:")
+    out = transfer.apply(model, xte, key=jax.random.key(0), selection="expected", chunk_size=chunk_size)
+    jax.block_until_ready(out)
+    print(status("VmHWM:") - base)
+
+
+def run_narcissus(gpu: bool, full: bool, steps: int, chunk_size: int) -> None:
     import jax
 
     from narcissus import transfer
@@ -107,10 +135,9 @@ def run_narcissus(gpu: bool, full: bool, steps: int) -> None:
         t_meas = time.time() - t
         model = transfer.TransferModel(det, meas)
 
-    apply = jax.jit(lambda inp, key: transfer.apply(model, inp, key=key, selection="expected"))
+    apply = jax.jit(lambda inp, key: transfer.apply(model, inp, key=key, selection="expected", chunk_size=chunk_size))
     xj = {k: jax.device_put(v) for k, v in xte.items()}
     jax.block_until_ready(apply(xj, keys[2]))
-    rss1 = _rss_gb()
     times = []
     for i in range(3):
         t = time.time()
@@ -118,11 +145,14 @@ def run_narcissus(gpu: bool, full: bool, steps: int) -> None:
         times.append(time.time() - t)
     res = {k: np.asarray(v) for k, v in res.items()}
     emulated = {k: res[k][yte] for k in OUTPUTS}
+    model_file = BENCH / f"model_{code}.npz"
+    transfer.save(model, model_file)
     timing = {"train_detection_s": t_det, "train_measurement_s": t_meas, "apply_s": min(times),
-              "objects_per_s": N_TEST / min(times), "peak_rss_gb": _rss_gb(), "rss_after_load_gb": rss0,
-              "rss_apply_delta_gb": _rss_gb() - rss0, "devices": str(jax.devices()), "steps": steps,
-              "training_device": "A100 GPU" if (gpu or full) else "CPU",
+              "objects_per_s": N_TEST / min(times), "peak_rss_gb": _rss_gb(), "devices": str(jax.devices()),
+              "steps": steps, "chunk_size": chunk_size, "training_device": "A100 GPU" if (gpu or full) else "CPU",
               "n_train_detection": int(len(ytr)), "n_train_measurement": int(ytr.sum())}
+    if not gpu:
+        timing["rss_apply_delta_gb"] = _apply_memory(model_file, chunk_size)
     _write(code, transfer.__name__, res["p_det"], emulated, timing)
 
 
@@ -370,6 +400,7 @@ def merge() -> None:
             ("throughput", timing["objects_per_s"], "objects/s"), ("apply_time_1M", timing["apply_s"], "s"),
             ("train_time", timing["train_detection_s"] + timing["train_measurement_s"], "s"),
             ("peak_rss", timing["peak_rss_gb"], "GB"),
+            ("apply_memory_1M", timing.get("rss_apply_delta_gb"), "GB"),
         ):
             if value is None:
                 continue
@@ -414,7 +445,9 @@ def merge() -> None:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("code", choices=["data", "narcissus", "edelweiss", "photerr", "lookup", "merge"])
+    p.add_argument("code", choices=["data", "narcissus", "edelweiss", "photerr", "lookup", "merge", "apply-memory"])
+    p.add_argument("--chunk-size", type=int, default=65_536)
+    p.add_argument("--model", help="model file for apply-memory")
     p.add_argument("--gpu", action="store_true")
     p.add_argument("--full", action="store_true", help="evaluate the model fitted by validate_transfer.py fit")
     p.add_argument("--steps", type=int, default=20_000)
@@ -423,7 +456,9 @@ if __name__ == "__main__":
     if a.code == "data":
         data()
     elif a.code == "narcissus":
-        run_narcissus(a.gpu, a.full, a.steps)
+        run_narcissus(a.gpu, a.full, a.steps, a.chunk_size)
+    elif a.code == "apply-memory":
+        apply_memory(a.model, a.chunk_size)
     elif a.code == "edelweiss":
         run_edelweiss(a.epochs)
     elif a.code == "photerr":

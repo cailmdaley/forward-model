@@ -1,6 +1,6 @@
 # Transfer-function emulators compared on DES Y6 Balrog
 
-On 1 million held-out DES Y6 Balrog injections, `narcissus.transfer` gives the best-calibrated detection probability of the four codes run (expected calibration error 0.0015 against 0.020 for edelweiss, the ETH GalSBI emulator) and the smallest conditional errors on the measured quantities, and transfers 1.1 million objects per second on 16 CPU cores (36 times edelweiss) and 33 million per second on an A100 slice. It loses on CPU training time of the detection layer (XGBoost is 3.6 times faster), on CPU throughput against the analytic photerr model (1.3 times faster, but it cannot model this measurement) and on memory per call (5 GB for a million objects at once against 0.3 GB for a lookup table).
+On 1 million held-out DES Y6 Balrog injections, `narcissus.transfer` gives the best-calibrated detection probability of the four codes run (expected calibration error 0.0015 against 0.020 for edelweiss, the ETH GalSBI emulator) and the smallest conditional errors on the measured quantities. It transfers 0.72 million objects per second on 16 CPU cores (24 times edelweiss) in 0.57 GB, and 31 million per second on an A100 slice. It loses on CPU training time of the detection layer (XGBoost is 5 times faster), on CPU throughput against the analytic photerr model (1.9 times faster, but it cannot model this measurement) and on memory against a lookup table (0.29 GB).
 
 ## The problem
 
@@ -24,13 +24,13 @@ The codes:
 | Detection Brier score | 0.0625 | 0.0625 | **0.0621** | 0.0663 | 0.242 | 0.0955 |
 | Expected calibration error | 0.0015 | 0.0015 | **0.0012** | 0.0198 | 0.242 | 0.0015 |
 | Mean $P_{\rm det}$ (Balrog: 0.4926) | 0.4934 | 0.4934 | 0.4935 | 0.5107 | 0.4907 | 0.4927 |
-| Largest KS distance, 8 photometric outputs | 0.0052 | 0.0055 | **0.0049** | 0.0072 | 0.93 | 0.032 |
-| KS distance of $\log(S/N-10)$, $\log(T/T_{\rm PSF}-0.5)$ | 0.0014, 0.0027 | 0.0015, 0.0027 | 0.0015, **0.0022** | 0.0025, 0.0072 | — | 0.0040, 0.0019 |
-| RMS of the median $\Delta m_i$ in 0.5 mag bins of true $i$ (in units of its scatter) | 0.072 | 0.068 | **0.026** | 0.23 | 1.75 | 0.039 |
-| Energy distance, all ten outputs (noise about $\pm 0.0003$) | 0.0009 | 0.0006 | 0.0006 | 0.0005 | — | 0.0031 |
-| Objects per second, 1 M objects | 1.07 M | **32.8 M** | 0.45 M | 0.030 M | 1.37 M | 0.68 M |
-| Training time (detection + measurement) | 198 + 1970 s | **17 + 65 s** | 20 + 290 s (A100) | 55 + 2033 s | 5 s | 1 s |
-| Extra resident memory to transfer 1 M objects | 5.0 GB | 1.7 GB (host) | 6.3 GB | 6.3 GB | 1.8 GB | **0.3 GB** |
+| Largest KS distance, 8 photometric outputs | 0.0051 | 0.0059 | **0.0048** | 0.0067 | 0.93 | 0.032 |
+| KS distance of $\log(S/N-10)$, $\log(T/T_{\rm PSF}-0.5)$ | 0.0015, 0.0028 | 0.0015, 0.0030 | **0.0014, 0.0021** | 0.0025, 0.0072 | — | 0.0040, 0.0019 |
+| RMS of the median $\Delta m_i$ in 0.5 mag bins of true $i$ (in units of its scatter) | 0.055 | 0.072 | **0.014** | 0.23 | 1.75 | 0.039 |
+| Energy distance, all ten outputs (noise about $\pm 0.0003$) | 0.0008 | 0.0005 | 0.0005 | 0.0005 | — | 0.0031 |
+| Objects per second, 1 M objects | 0.72 M | **30.7 M** | 0.40 M | 0.030 M | 1.37 M | 0.68 M |
+| Training time (detection + measurement) | 282 + 2725 s | **17 + 65 s** | 20 + 290 s (A100) | 55 + 2033 s | 5 s | 1 s |
+| Peak resident memory added by transferring 1 M objects | 0.57 GB | — | 0.71 GB | 6.3 GB (with training) | 1.8 GB | **0.29 GB** |
 
 KS distances compare the marginal distribution of each emulated quantity with Balrog's; the median-$\Delta m_i$ row is conditional on true magnitude, which marginal tests miss.
 The energy distance is a multivariate two-sample statistic on 20,000 standardised objects; two fits of the same `narcissus` model (CPU and GPU) differ by 0.0003, so it does not separate `narcissus` from edelweiss.
@@ -52,17 +52,17 @@ The full fit uses the larger mixture of the [`transfer`](../../tools/transfer.md
 | Differentiable | yes (detection, shapes; measurements per component) | no | no | no | no |
 | GPU | yes | flow only (JAX) | no | no | no |
 | Serialisation | `.npz` + JSON | pickle | none needed | arrays | catalogues |
-| Cost per million objects | 0.9 s (16 CPUs), 0.03 s (A100) | 33 s | 0.7 s | 1.5 s | ~670 CPU-h per 0.5 deg² tile (Anbajagane et al. 2025) |
+| Cost per million objects | 1.4 s (16 CPUs), 0.03 s (A100) | 33 s | 0.7 s | 1.5 s | ~670 CPU-h per 0.5 deg² tile (Anbajagane et al. 2025) |
 
 Codes found but not run: **Gandalf** (Gebhardt et al. 2026, arXiv:2612.00497), a calibrated MLP plus 8-block MAF trained on DES Y3 Balrog without blending inputs, has no public code; **pop-cosmos** (Leistedt et al. 2026) conditions detection on depth alone; the **blending emulator** of Zhang et al. (2026, arXiv:2507.19130) emulates detection and blending response with XGBoost on SKiLLS-like simulations, not survey conditions; **Obiwan** (Kong et al. 2020) and Rubin's `source_injection` inject pixels and are what an emulator replaces, not competitors to it. No public HSC or LSST DC2 synthetic-source-injection catalogue with non-detections was found; DES Y6 Balrog is the only full-footprint public one.
 
 ## Where narcissus loses, and why
 
-- **CPU training of the detection layer: XGBoost is 3.6 times faster** (55 s against 198 s for 4 million objects). A boosted-tree classifier is cheaper to fit than 20,000 Adam steps of a three-layer network on CPU. Not closed, and not worth closing: on one GPU the same fit takes 17 s, the measured-quantity layer dominates either way (and `narcissus` trains it in 65 s on a GPU against edelweiss's 34 minutes on CPU), and a tree is neither differentiable nor JAX-native.
-- **CPU throughput: photerr is 1.3 times faster** (1.37 against 1.07 million objects per second). An analytic error formula has nothing to evaluate but a few logarithms; it also cannot represent this pipeline (AUC 0.758, magnitude offsets of 0.3–0.8 mag because metadetect measures aperture fluxes). The larger, more accurate mixture halves `narcissus` throughput (0.45 million per second). On a GPU `narcissus` is 24 times faster than photerr on 16 cores.
-- **Memory per call: a lookup table needs 0.3 GB, `narcissus` 5 GB** for a million objects in one call, because the network's hidden layers and mixture parameters are materialised for all objects at once. Calling `apply` on chunks bounds it (the GPU row holds 1.7 GB on the host); sampling builds the covariance only of the mixture component drawn for each object, not of all of them.
-- **Conditional medians: the lookup beats the 4-million-object `narcissus` fit** (0.039 against 0.072), because it bins in exactly the variable of this test. The full fit with the larger mixture closes it (0.026). The lookup loses everywhere else: detection (Brier 0.096 against 0.062, because three binned inputs cannot carry seeing, sky and blending) and flux errors (KS up to 0.032).
+- **CPU training of the detection layer: XGBoost is 5 times faster** (55 s against 282 s for 4 million objects; the same `narcissus` fit took 198 s on another node). A boosted-tree classifier is cheaper to fit than 20,000 Adam steps of a three-layer network on CPU. Not closed, and not worth closing: on one GPU the same fit takes 17 s, the measured-quantity layer dominates either way (and `narcissus` trains it in 65 s on a GPU against edelweiss's 34 minutes on CPU), and a tree is neither differentiable nor JAX-native.
+- **CPU throughput: photerr is 1.9 times faster** (1.37 against 0.72 million objects per second). An analytic error formula has nothing to evaluate but a few logarithms; it also cannot represent this pipeline (AUC 0.758, magnitude offsets of 0.3–0.8 mag because metadetect measures aperture fluxes). `apply` evaluates objects in chunks of 65,536 to bound memory, which costs about a third of the throughput of evaluating all million objects as one chunk (1.07 million per second, measured without chunking on another node); the larger, more accurate mixture runs at 0.40 million per second. On a GPU `narcissus` is 22 times faster than photerr on 16 cores.
+- **Memory: a lookup table adds 0.29 GB, `narcissus` 0.57 GB** (0.71 GB for the larger mixture) to transfer a million objects, measured in a fresh process as the rise in peak resident memory, compilation included. Evaluated as one chunk of a million objects, the same call materialises the network's activations for every object at once and needs 3.4 GB (5.9 GB for the larger mixture); `chunk_size` trades memory for speed (0.48 GB at 16,384 objects per chunk, 1.9 GB at 262,144; `results/transfer_apply_memory.json`).
+- **Conditional medians: the lookup beats the 4-million-object `narcissus` fit** (0.039 against 0.055 on CPU, 0.072 on GPU), because it bins in exactly the variable of this test. The full fit with the larger mixture closes it (0.014). The lookup loses everywhere else: detection (Brier 0.096 against 0.062, because three binned inputs cannot carry seeing, sky and blending) and flux errors (KS up to 0.032).
 
-Where `narcissus` wins: calibration on unseen sky (edelweiss's isotonic calibration, fitted on the training sky, over-predicts the held-out detected fraction by 1.8 percentage points); conditional accuracy of the measured quantities (edelweiss's median $\Delta m_r$ in bins of true magnitude is off by 1.7 standard deviations RMS, `narcissus`'s by 0.06); speed (36 times edelweiss on CPU, 1,100 times on a GPU); and capability (spin-2 shapes, shear response, gradients, and a model file that is arrays plus JSON rather than pickles; edelweiss needed a manually unpacked binary `catboost` wheel to import at all on this cluster).
+Where `narcissus` wins: calibration on unseen sky (edelweiss's isotonic calibration, fitted on the training sky, over-predicts the held-out detected fraction by 1.8 percentage points); conditional accuracy of the measured quantities (edelweiss's median $\Delta m_r$ in bins of true magnitude is off by 1.7 standard deviations RMS, `narcissus`'s by 0.06); speed (24 times edelweiss on CPU, 1,000 times on a GPU); and capability (spin-2 shapes, shear response, gradients, and a model file that is arrays plus JSON rather than pickles; edelweiss needed a manually unpacked binary `catboost` wheel to import at all on this cluster).
 
 Reproduce: `python scripts/bench_transfer.py data`, then one job per code (`narcissus`, `narcissus --gpu`, `narcissus --full`, `edelweiss`, `photerr`, `lookup`), then `merge`; rows in `results/landscape/transfer.json`, full metrics in `results/transfer_bench_summary.json`.

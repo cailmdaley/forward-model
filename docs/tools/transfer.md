@@ -4,7 +4,7 @@
 
 A survey pipeline turns every true object into either nothing or a row of measured quantities, and the mapping depends on the object (brightness, size, shape), on how the sky was observed where it fell (depth, seeing, sky noise, airmass, extinction, stellar density) and on what lies next to it.
 Synthetic-source injection (DES Balrog, SKiLLS, [`pixel`](pixel.md)) samples that mapping object by object at a cost of hundreds of CPU-hours per square degree.
-`transfer` learns it from such a matched truth-to-measurement table and then applies it to any truth catalogue in pure JAX, with gradients: about a million objects per second on 16 CPU cores and 33 million per second on an A100 slice ([landscape comparison](../validation/landscape/transfer.md)).
+`transfer` learns it from such a matched truth-to-measurement table and then applies it to any truth catalogue in pure JAX, with gradients: 0.7 million objects per second on 16 CPU cores in under 0.6 GB, and 31 million per second on an A100 slice ([landscape comparison](../validation/landscape/transfer.md)).
 
 The emulator is three fitted layers, each a function of a table of named per-object *inputs* (true properties, the survey conditions at the object's position, and local-blending features):
 

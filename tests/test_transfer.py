@@ -180,3 +180,14 @@ def test_observer_is_jit_and_vmap_safe(fitted):
     direct = transfer.detection_probability(model.detection, features(truth, {"shift": 0.5, "c": 0.2})).mean()
     np.testing.assert_allclose(frac[1], direct, rtol=1e-6)
     assert frac[2] > frac[0]   # P_det rises with input "a"
+
+
+def test_apply_chunking(fitted):
+    model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"])
+    inp = {k: v[:1001] for k, v in fitted["inp"].items()}
+    whole = transfer.apply(model, inp, key=jax.random.key(2), selection="expected", chunk_size=4096)
+    parts = transfer.apply(model, inp, key=jax.random.key(2), selection="expected", chunk_size=100)
+    np.testing.assert_allclose(parts["p_det"], whole["p_det"], rtol=1e-12)
+    assert parts["y"].shape == (1001,) and bool(jnp.all(jnp.isfinite(parts["y"])))
+    # Different chunks draw independently.
+    assert float(jnp.abs(parts["y"][:100] - parts["y"][100:200]).max()) > 0

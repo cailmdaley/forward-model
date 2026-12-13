@@ -16,7 +16,7 @@ Each case passes three checks:
 | `cmb` | 5 | 1.0e-14 | 4.6e-11 | 9.0e-11 |
 | `catalog` (`paint_sources`, `inject_systematics`) | 4 | 7.6e-15 | 8.6e-12 | 8.1e-11 |
 | `theory` (analytic, `PowerSpectrumCorrection`, `cloelib`) | 7 | 4.6e-15 | 7.5e-11 | 1.8e-10 |
-| `transfer` (`apply`, expected-weight mode, all four layers) | 1 | 2.4e-16 | 9.4e-12 | 1.3e-10 |
+| `transfer` (`apply`, expected-weight mode, all four layers) | 1 | 8.7e-16 | 7.4e-11 | 4.3e-10 |
 | `pixel.render` (`backend="jax"`, Gaussian & interpolated PSFs) | 3 | 2.2e-15 | 2.8e-11 | 5.8e-11 |
 
 Numbers are the maximum relative error in each module; the medians over all cases are 4.5e-16, 3.1e-12 and 2.2e-11.
