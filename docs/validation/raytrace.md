@@ -63,6 +63,18 @@ At $z_s \le 0.71$ every Born skewness shift is below $0.25\sigma$ and every $\De
 The Born approximation overestimates the skewness, lens-lens coupling alone overcorrects it, and the Born correction brings it back: the two post-Born pieces partly cancel. Petri, Haiman & May (2017) likewise found Born skewness biases up to $2.5\sigma$ for an LSST-like survey in flat-sky ray tracing, and a cancellation among the higher-order post-Born terms.
 Peak counts move less than the PDF; at $z_s = 2.05$ no single peak-height bin moves by more than $1.4\sigma$.
 
+**A second realisation.** The same comparison in realisation r001 (independent shells, ray traced the same way; `scripts/validate_raytrace.py scatter`, errors from the ray-traced map's own patches):
+
+| $z_s$ | Map | Born skewness r000 / r001 | Born PDF $\Delta\chi^2$ r000 / r001 | Born peaks $\Delta\chi^2$ r000 / r001 |
+|---:|---|---:|---:|---:|
+| 1.03 | 2′, noisy | +0.32$\sigma$ / +0.31$\sigma$ | 3.1 / 4.0 | 0.8 / 2.6 |
+| 1.03 | 2′, noiseless | +0.59$\sigma$ / +0.67$\sigma$ | 5.6 / 8.0 | 4.0 / 4.6 |
+| 2.05 | 2′, noisy | +1.67$\sigma$ / +1.69$\sigma$ | 7.4 / 6.1 | 4.3 / 4.5 |
+| 2.05 | 5′, noisy | +1.10$\sigma$ / +1.10$\sigma$ | 2.0 / 1.9 | 3.1 / 2.8 |
+| 2.05 | 2′, noiseless | +2.53$\sigma$ / +2.86$\sigma$ | 22.2 / 24.9 | 6.8 / 11.0 |
+
+The skewness shift repeats to 0.02$\sigma$ with shape noise and to about 10% without; the PDF and peak $\Delta\chi^2$ move by 20–60% between realisations, the peaks most. The power-spectrum shift for one bin to $\ell = 3000$ is 0.002 / 0.001 at $z_s = 1.03$ and 0.010 / 0.009 at 2.05.
+
 ![PDF and peak-count differences from ray tracing at z = 2.05](../figures/raytrace_one_point.png)
 
 *Convergence PDF (top) and peak counts (bottom) of sources at $z_s = 2.05$ smoothed over 2 arcmin, Born and lens-lens-only minus full ray tracing, per bin in units of the Stage-IV error (grey $\pm 1\sigma$). Born skews the PDF towards high $\nu$ and lacks low-$\nu$ pixels.*
@@ -108,7 +120,7 @@ Positions and the field painted at them must refer to the same point: paint firs
 - **Higher-order statistics** (PDF, skewness, peaks) of sources at $z \gtrsim 1.5$ on arcminute scales differ from ray tracing by 1–2.6 Stage-IV standard deviations: use `raytrace`.
 - **Source positions:** deflection changes nothing measurable if fields and positions refer to the same point, and changes a great deal if they do not.
 - **Thin-plane simulations as references:** compare with `quadrature=False`; the default 16-node weights differ from thin planes by the shell-thickness effect, which matters for Euclid at 150 $h^{-1}$Mpc.
-- **Not tested here:** other suites. CosmoGridV1 (UFalcon) and the AbacusSummit lensing maps are, to our knowledge, Born integrations of their own shells, so they cannot test the Born approximation; HalfDome, MassiveNuS and DEMNUni were not downloaded or checked. One Takahashi realisation was used: the comparisons are paired on the same shells, so cosmic variance largely cancels, but the realisation-to-realisation scatter of the post-Born shifts is not measured.
+- **Not tested here:** other suites. CosmoGridV1 (UFalcon) and the AbacusSummit lensing maps are, to our knowledge, Born integrations of their own shells, so they cannot test the Born approximation; HalfDome, MassiveNuS and DEMNUni were not downloaded or checked. Two Takahashi realisations were used for the higher-order statistics at $z_s = 1.03$ and 2.05 and one for everything else; the comparisons are paired on the same shells, so cosmic variance largely cancels.
 
 ## Reproduce
 
@@ -118,6 +130,7 @@ sbatch --account=<account> --cpus-per-task=4  --mem=48G  --time=01:00:00 slurm/r
 sbatch --account=<account> --cpus-per-task=32 --mem=230G --time=03:00:00 slurm/run.sh python scripts/validate_raytrace.py trace
 sbatch --account=<account> --cpus-per-task=32 --mem=230G --time=03:00:00 slurm/run.sh python scripts/validate_raytrace.py trace --lens-lens-only
 sbatch --account=<account> --cpus-per-task=32 --mem=200G --time=10:00:00 slurm/run.sh python scripts/validate_raytrace.py compare
+sbatch --account=<account> --cpus-per-task=16 --mem=64G  --time=04:00:00 slurm/run.sh python scripts/validate_raytrace.py scatter --realisations 0 1   # after born and trace with --realisation 1
 sbatch --account=<account> --cpus-per-task=8  --mem=24G  --time=01:00:00 slurm/run.sh python scripts/validate_raytrace.py theory
 sbatch --account=<account> --cpus-per-task=32 --mem=120G --time=03:00:00 slurm/run.sh python scripts/validate_raytrace.py cmb
 sbatch --account=<account> --cpus-per-task=32 --mem=230G --time=04:00:00 slurm/run.sh python scripts/validate_raytrace.py tracebins
@@ -125,4 +138,4 @@ sbatch --account=<account> --cpus-per-task=32 --mem=200G --time=08:00:00 slurm/r
 sbatch --account=<account> slurm/run.sh python scripts/plot_raytrace.py
 ```
 
-The realisation (one shell file of 32 GB and 31 lensing-map files of 3.2 GB) is public at `http://cosmo.phys.hirosaki-u.ac.jp/takahasi/allsky_raytracing/` (`nres12`, `r000`). Numbers are in `results/raytrace_takahashi.json`, `results/raytrace_tomography.json`, `results/raytrace_cmb.json` and `results/raytrace_theory.json`.
+The realisation (one shell file of 32 GB and 31 lensing-map files of 3.2 GB) is public at `http://cosmo.phys.hirosaki-u.ac.jp/takahasi/allsky_raytracing/` (`nres12`, `r000`). Numbers are in `results/raytrace_takahashi.json`, `results/raytrace_scatter.json`, `results/raytrace_tomography.json`, `results/raytrace_cmb.json` and `results/raytrace_theory.json`.

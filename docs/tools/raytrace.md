@@ -55,7 +55,7 @@ Painting the shear of $\boldsymbol\beta$ and then moving the galaxy to $\boldsym
 | Rotation spectrum $C_\ell^{\omega\omega}$, $z_s = 0.5$–$2.05$ | Pratten & Lewis (2016) leading order | within 5% for $\ell = 50$–$1500$ | [validation](../validation/raytrace.md) |
 | Shear B modes | $C_\ell^{BB} = C_\ell^{\omega\omega}$ at leading order | ratio 0.997–1.000 | same |
 
-At `nside` 4096 with `lmax = 8192`, tracing 25 shells to six source planes takes 648 s on 32 cores with 131 GB peak memory, the shells streamed from a memmap (`scripts/validate_raytrace.py trace`); 16 shells to one source plane at `nside` 2048 take 64 s and 26 GB, against 281 s and 23 GB for Dorian's exact (`nufft`) mode ([landscape](../validation/landscape/raytrace.md)).
+At `nside` 4096 with `lmax = 8192`, tracing 25 shells to six source planes takes 564 s on 32 cores with 118 GB peak memory, the shells streamed from a memmap (`scripts/validate_raytrace.py trace`); 16 shells to one source plane at `nside` 2048 take 64 s and 26 GB, against 281 s and 23 GB for Dorian's exact (`nufft`) mode ([landscape](../validation/landscape/raytrace.md)).
 
 ## Limits
 
