@@ -73,7 +73,7 @@ def measurement(v):
         edges = np.linspace(0, 1, len(h) + 1)
         ax.step(edges, np.append(h, h[-1]), where="post", color="C0", label="emulator PIT")
         ax.axhline(1, color="0.5", lw=1)
-        ax.set(xlabel=f"PIT of {LABELS[k]}", ylabel="density", ylim=(0, 2),
+        ax.set(xlabel=f"PIT of {LABELS[k]}", ylabel="density", ylim=(0.85, 1.15),
                title=f"KS = {v['pit'][k]['ks']:.3f}")
     fig.tight_layout()
     fig.savefig(FIG / "transfer_measurement.png", dpi=150)
