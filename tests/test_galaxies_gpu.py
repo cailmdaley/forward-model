@@ -28,7 +28,9 @@ def test_gpu_draw_follows_expected_counts():
     pix = ducc0.healpix.Healpix_Base(nside, "RING").ang2pix(np.column_stack([np.radians(90.0 - cat.dec), np.radians(cat.ra)]))
     counts = np.bincount(pix + cat.shell * npix, minlength=lam.size)
     # Poisson: the residual variance per pixel equals the expectation
-    chi2 = np.mean((counts - lam.ravel()) ** 2 / lam.ravel())
+    pos = lam.ravel() > 0
+    assert np.all(counts[~pos] == 0)
+    chi2 = np.mean((counts[pos] - lam.ravel()[pos]) ** 2 / lam.ravel()[pos])
     assert abs(chi2 - 1.0) < 0.05
     for s, sh in enumerate(shells):
         z_s = cat.z[cat.shell == s]

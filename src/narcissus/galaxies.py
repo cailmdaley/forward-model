@@ -947,6 +947,12 @@ def _draw_shell_jax(key, lam, nside: int, capacity: int, table):
     return csum[-1], ra, dec, _invert_piecewise_linear_jax(u[2], *table)
 
 
+def _bucket(n: float) -> int:
+    """Smallest `m 2^k >= n` with `2 < m <= 4`, so shells of similar size share one compiled draw."""
+    k = max(int(math.ceil(math.log2(max(n, 4.0)))) - 2, 0)
+    return int(math.ceil(n / 2**k)) * 2**k
+
+
 def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias, bias_model, tidal, kappa_shells,
                             mag_alpha, visibility, remove_monopole) -> GalaxyCatalog:
     """`sample_galaxies` on a JAX device, one shell at a time: same expected counts, JAX random numbers."""
@@ -962,6 +968,16 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
     width = max(t[0].size for t in tables)
     out = {"ra": [], "dec": [], "z": []}
     shell_counts = np.zeros(n_shells, dtype=np.int64)
+
+    def collect(s, capacity, drawn):
+        n = int(drawn[0])
+        if n > capacity:
+            raise RuntimeError(f"shell {s}: drew {n} galaxies, above the capacity {capacity}")
+        for name, arr in zip(("ra", "dec", "z"), drawn[1:]):
+            out[name].append(np.asarray(arr)[:n])
+        shell_counts[s] = n
+
+    pending = None
     for s in range(n_shells):
         if float(nbar[s]) <= 0.0:
             continue
@@ -980,19 +996,20 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
             vis=None if vis is None else (vis[s] if vis.ndim == 2 else vis),
         )
         total = float(jnp.sum(lam))
-        capacity = int(math.ceil((total + 8.0 * math.sqrt(total) + 64.0) / 2**16)) * 2**16
+        capacity = _bucket(total + 8.0 * math.sqrt(total) + 64.0)
         pad = width - tables[s][0].size
         table = tuple(
             put(np.concatenate([t, np.full(pad, fill)]))
             for t, fill in zip(tables[s], (tables[s][0][-1], 0.0, 0.0, 1.0))
         )
         table = (table[0], table[1], table[2][: width - 1], table[3])
-        n, ra, dec, z = _draw_shell_jax(jax.random.fold_in(key, s), lam, nside, capacity, table)
-        n = int(n)
-        if n > capacity:
-            raise RuntimeError(f"shell {s}: drew {n} galaxies, above the capacity {capacity}")
-        out["ra"].append(np.asarray(ra[:n])), out["dec"].append(np.asarray(dec[:n])), out["z"].append(np.asarray(z[:n]))
-        shell_counts[s] = n
+        drawn = _draw_shell_jax(jax.random.fold_in(key, s), lam, nside, capacity, table)
+        # copy the previous shell to the host while this one is drawn
+        if pending is not None:
+            collect(*pending)
+        pending = (s, capacity, drawn)
+    if pending is not None:
+        collect(*pending)
     cat = {k: np.concatenate(v) if v else np.empty(0) for k, v in out.items()}
     return GalaxyCatalog(shell=np.repeat(np.arange(n_shells, dtype=np.int32), shell_counts), shell_counts=shell_counts, **cat)
 
@@ -1064,7 +1081,7 @@ def _synthesis_at(alm: np.ndarray, spin: int, ra: np.ndarray, dec: np.ndarray, n
         spin=spin,
         lmax=_alm_lmax(alm.shape[-1]),
         loc=loc,
-        epsilon=1e-8,
+        epsilon=1e-7,
         nthreads=nthreads,
     )
 
@@ -1258,6 +1275,7 @@ def lens_galaxies(
     kappa_alm: np.ndarray | jax.Array,
     shells: Sequence[RadialWindow],
     *,
+    deflection_alm: np.ndarray | jax.Array | None = None,
     nthreads: int = 1,
 ) -> LensedGalaxies:
     """Lens each galaxy by the convergence of its own source redshift.
@@ -1276,6 +1294,13 @@ def lens_galaxies(
     fluxes by `mu` (and sizes by `sqrt(mu)`), and apply the cut: the counts
     then carry magnification bias with the sample's own slope.
 
+    `deflection_alm`, shape `(S, 2, nalm)`, replaces the Born gradient by a
+    given deflection field per shell (for example from multi-plane ray
+    tracing): spin-1 `[E, B]` harmonic coefficients in the HEALPix convention,
+    whose synthesis gives `(alpha_theta, alpha_phi)` in radians along the
+    local south and east unit vectors (`E_lm = sqrt(l (l + 1)) psi_lm` for a
+    potential).
+
     Not differentiable (evaluation at discrete positions).
     """
     from . import lensing, sht
@@ -1291,16 +1316,19 @@ def lens_galaxies(
     defl_fl = np.where(ell > 0, -2.0 / np.sqrt(np.maximum(ell * (ell + 1.0), 1.0)), 0.0)[ell_idx]
     zero = np.zeros(k_np.shape[-1], dtype=np.complex128)
 
-    kap = _interpolate_shells(lambda i: (0, k_np[i][None]), shells, ra, dec, z, 1, nthreads)[0]
-    gam = _interpolate_shells(
-        lambda i: (2, np.stack([shear_fl * k_np[i], zero])), shells, ra, dec, z, 2, nthreads
-    )
-    alpha = _interpolate_shells(
-        lambda i: (1, np.stack([defl_fl * k_np[i], zero])), shells, ra, dec, z, 2, nthreads
-    )
-    ra_obs, dec_obs = _displace(ra, dec, alpha[0], alpha[1])
-    mu = 1.0 / ((1.0 - kap) ** 2 - gam[0] ** 2 - gam[1] ** 2)
-    return LensedGalaxies(ra=ra_obs, dec=dec_obs, kappa=kap, gamma1=gam[0], gamma2=gam[1], magnification=mu)
+    # rows: kappa, gamma1, gamma2, alpha_theta, alpha_phi
+    f = np.zeros((5, ra.shape[0]))
+    for i, (idx, w) in enumerate(_radial_basis(shells, z)):
+        if idx.size == 0:
+            continue
+        r, d = ra[idx], dec[idx]
+        f[0, idx] += w * _synthesis_at(k_np[i][None], 0, r, d, nthreads)[0]
+        f[1:3, idx] += w * _synthesis_at(np.stack([shear_fl * k_np[i], zero]), 2, r, d, nthreads)
+        a_lm = np.stack([defl_fl * k_np[i], zero]) if deflection_alm is None else np.asarray(deflection_alm[i])
+        f[3:5, idx] += w * _synthesis_at(a_lm, 1, r, d, nthreads)
+    ra_obs, dec_obs = _displace(ra, dec, f[3], f[4])
+    mu = 1.0 / ((1.0 - f[0]) ** 2 - f[1] ** 2 - f[2] ** 2)
+    return LensedGalaxies(ra=ra_obs, dec=dec_obs, kappa=f[0], gamma1=f[1], gamma2=f[2], magnification=mu)
 
 
 # ---------------------------------------------------------------------------

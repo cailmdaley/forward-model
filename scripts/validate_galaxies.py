@@ -258,6 +258,7 @@ def plot_clustering():
     ax.set_xscale("log")
     ax.set_xlabel(r"multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{g\delta} / (b\,C_\ell^{\delta\delta})$")
+    ax.set_xlim(7, 560)
     ax.set_title("transfer of the matter field to galaxy positions")
     ax.legend(fontsize=8)
     ax = axes[1]
@@ -269,6 +270,7 @@ def plot_clustering():
     ax.set_xscale("log")
     ax.set_xlabel(r"multipole $\ell$")
     ax.set_ylabel(r"$(C_\ell^{gg} - 1/\bar n) / (b^2 C_\ell^{\delta\delta})$")
+    ax.set_xlim(7, 560)
     ax.set_title("galaxy auto-spectrum")
     ax.legend(fontsize=8)
     fig.tight_layout()
@@ -328,115 +330,121 @@ class Quadrature:
 
 
 def section_bias():
-    nside, lmax, n_real = 512, 768, 8
+    nside, lmax, n_field, n_gal = 512, 768, 24, 6
     ell = np.arange(lmax + 1)
     lmeas = 600
-    shell = theory.linear_windows(theory.distance_grid(COSMO, 0.3, 0.7, num=2))
-    c_mat = np.asarray(theory.shell_cls(COSMO, shell, lmax=lmax), dtype=np.float64)[0, 0]
-    beam = np.exp(-(ell / 400.0) ** 2)
-    c_g = c_mat * beam * 3.0  # Gaussian field spectrum; rms ~ 0.3
+    lm = np.arange(lmeas + 1)
+    shells = theory.linear_windows(theory.distance_grid(COSMO, 0.3, 0.7, num=2))
+    c_mat = np.asarray(theory.shell_cls(COSMO, shells, lmax=lmax), dtype=np.float64)[0, 0]
+    c_g = c_mat * np.exp(-((ell / 150.0) ** 2))
+    c_g *= 0.3**2 / np.sum((2 * ell + 1) / (4 * math.pi) * c_g)  # Gaussian field with rms 0.3
     quad = Quadrature(lmax, lmeas)
     f_l = np.asarray(lensing.kappa_to_shear_factor(lmax))
     xi = quad.xi(c_g)
-    xi_p = quad.xi(f_l**2 * c_g, 2, 2)
-    xi_m = quad.xi(f_l**2 * c_g, 2, -2)
-    xi_x = quad.xi(f_l * c_g, 2, 0)
-    b1, b2, bs2 = 1.4, 0.8, -1.2
-    xi_q = b1**2 * xi + 0.5 * b2**2 * xi**2 + bs2**2 / 16.0 * (xi_p**2 + xi_m**2) + 0.5 * b2 * bs2 * xi_x**2
-    terms = {
-        "linear": b1**2 * quad.cl(xi),
-        "b2^2": quad.cl(0.5 * b2**2 * xi**2),
-        "bs2^2": quad.cl(bs2**2 / 16.0 * (xi_p**2 + xi_m**2)),
-        "b2_bs2": quad.cl(0.5 * b2 * bs2 * xi_x**2),
-    }
-    cl_quad_theory = quad.cl(xi_q)
+    xi_pm = quad.xi(f_l**2 * c_g, 2, 2) ** 2 + quad.xi(f_l**2 * c_g, 2, -2) ** 2
+    xi_x2 = quad.xi(f_l * c_g, 2, 0) ** 2
+    b1 = 1.4
+    configs = {"b2": (1.0, 0.0), "bs2": (0.0, -1.5), "b2+bs2": (1.0, -1.5)}
+
+    def predict(b2, bs2):
+        return quad.cl(b1**2 * xi + 0.5 * b2**2 * xi**2 + bs2**2 / 16.0 * xi_pm + 0.5 * b2 * bs2 * xi_x2)
+
+    theory_q = {k: predict(*v) for k, v in configs.items()}
+    linear = b1**2 * c_g[: lmeas + 1]
     b_ll = 1.8
     cl_ll_theory = quad.cl(np.expm1(b_ll**2 * xi))
-
-    shells = shell
     z_grid = np.linspace(0.2, 0.8, 200)
     nz = np.ones_like(z_grid)
-    ngal = 1.0
-    field_q = np.zeros((n_real, lmeas + 1))
-    gal_q = np.zeros((n_real, lmeas + 1))
-    gal_ll = np.zeros((n_real, lmeas + 1))
-    for r in range(n_real):
+    l_idx, m_idx = sht.alm_ell_m(lmax)
+    field = {k: np.zeros((n_field, lmeas + 1)) for k in configs}
+    gal_q = np.zeros((n_gal, lmeas + 1))
+    gal_ll = np.zeros((n_gal, lmeas + 1))
+    for r in range(n_field):
         rng = np.random.default_rng(50 + r)
-        re = rng.standard_normal(sht.nalm(lmax))
-        im = rng.standard_normal(sht.nalm(lmax))
-        l_idx, m_idx = sht.alm_ell_m(lmax)
+        re, im = rng.standard_normal((2, sht.nalm(lmax)))
         alm = np.sqrt(c_g[l_idx] / 2.0) * (re + 1j * im)
         alm[m_idx == 0] = np.sqrt(c_g[l_idx[m_idx == 0]]) * re[m_idx == 0]
         g = np.asarray(sht.alm2map(jnp.asarray(alm), nside, lmax=lmax, nthreads=NTHREADS))
         s2 = np.asarray(galaxies.tidal_field(jnp.asarray(alm), nside, nthreads=NTHREADS))
-        dg = galaxies.quadratic_bias(g, b1, b2, bs2, s2=s2)
-        field_q[r] = hp.anafast(dg, lmax=lmeas, iter=3)
+        for k, (b2, bs2) in configs.items():
+            field[k][r] = hp.anafast(galaxies.quadratic_bias(g, b1, b2, bs2, s2=s2), lmax=lmeas, iter=3)
+        if r >= n_gal:
+            continue
         cat = galaxies.sample_galaxies(
-            g[None], shells, z_grid, nz, ngal, jax.random.key(r), bias=(b1, b2, bs2),
+            g[None], shells, z_grid, nz, 1.0, jax.random.key(r), bias=(b1, *configs["b2+bs2"]),
             bias_model="quadratic", tidal=s2[None], nthreads=NTHREADS,
         )
         counts = np.bincount(hp.ang2pix(nside, cat.ra, cat.dec, lonlat=True), minlength=g.size)
         gal_q[r] = hp.anafast(counts / counts.mean() - 1.0, lmax=lmeas, iter=3) - 4 * math.pi / cat.size
-        # log-linear bias on the lognormal field built from the same Gaussian
-        var = float(np.sum((2 * ell + 1) / (4 * math.pi) * c_g))
-        d_ln = np.expm1(g - 0.5 * var)
+        d_ln = np.expm1(g - 0.5 * 0.3**2)  # lognormal field from the same Gaussian
         cat = galaxies.sample_galaxies(
-            d_ln[None], shells, z_grid, nz, ngal, jax.random.key(100 + r), bias=b_ll,
+            d_ln[None], shells, z_grid, nz, 1.0, jax.random.key(100 + r), bias=b_ll,
             bias_model="loglinear", nthreads=NTHREADS,
         )
         counts = np.bincount(hp.ang2pix(nside, cat.ra, cat.dec, lonlat=True), minlength=g.size)
         gal_ll[r] = hp.anafast(counts / counts.mean() - 1.0, lmax=lmeas, iter=3) - 4 * math.pi / cat.size
         print("realisation", r, flush=True)
-    lm = np.arange(lmeas + 1)
-    res = {
-        "config": dict(nside=nside, lmax_field=lmax, n_real=n_real, b1=b1, b2=b2, bs2=bs2, b_loglinear=b_ll,
-                       sigma_gaussian=float(math.sqrt(np.sum((2 * ell + 1) / (4 * math.pi) * c_g)))),
-        "quadratic_field_over_theory_ell_10_100": band(field_q.mean(0) / cl_quad_theory, lm, 10, 100),
-        "quadratic_field_over_theory_ell_100_600": band(field_q.mean(0) / cl_quad_theory, lm, 100, 600),
-        "quadratic_galaxies_over_theory_ell_10_100": band(gal_q.mean(0) / cl_quad_theory, lm, 10, 100),
-        "quadratic_galaxies_over_theory_ell_100_600": band(gal_q.mean(0) / cl_quad_theory, lm, 100, 600),
-        "quadratic_galaxies_over_theory_ell_100_600_se": band(gal_q.std(0, ddof=1) / np.sqrt(n_real) / cl_quad_theory, lm, 100, 600) / np.sqrt(500),
-        "nonlinear_terms_fraction_ell_100_600": band((cl_quad_theory - terms["linear"][: lmeas + 1]) / cl_quad_theory, lm, 100, 600),
-        "loglinear_galaxies_over_theory_ell_10_100": band(gal_ll.mean(0) / cl_ll_theory, lm, 10, 100),
-        "loglinear_galaxies_over_theory_ell_100_600": band(gal_ll.mean(0) / cl_ll_theory, lm, 100, 600),
-        "loglinear_over_linear_b2_ell_100_600": band(cl_ll_theory / (b_ll**2 * quad.cl(xi)), lm, 100, 600),
-    }
+    bands = ((10, 100), (100, 300), (300, 600))
+    res = {"config": dict(nside=nside, lmax_field=lmax, n_field=n_field, n_galaxies=n_gal, b1=b1, configs=configs,
+                          b_loglinear=b_ll, sigma_gaussian=0.3, ngal_arcmin2=1.0)}
+    for k in configs:
+        res[f"field_{k}"] = {
+            f"ell_{lo}_{hi}": dict(
+                measured_over_theory=band(field[k].mean(0) / theory_q[k], lm, lo, hi),
+                se=band(field[k].std(0, ddof=1) / np.sqrt(n_field) / theory_q[k], lm, lo, hi) / np.sqrt(hi - lo),
+                nonlinear_fraction=band(1 - linear / theory_q[k], lm, lo, hi),
+            )
+            for lo, hi in bands
+        }
+    for name, meas, th in (("galaxies_b2+bs2", gal_q, theory_q["b2+bs2"]), ("galaxies_loglinear", gal_ll, cl_ll_theory)):
+        res[name] = {
+            f"ell_{lo}_{hi}": dict(
+                measured_over_theory=band(meas.mean(0) / th, lm, lo, hi),
+                se=band(meas.std(0, ddof=1) / np.sqrt(n_gal) / th, lm, lo, hi) / np.sqrt(hi - lo),
+            )
+            for lo, hi in bands
+        }
+    res["loglinear_theory_over_b2C_ell_300_600"] = band(cl_ll_theory / (b_ll**2 * quad.cl(xi)), lm, 300, 600)
     write("bias", res)
-    np.savez(RESULTS / "galaxies_bias.npz", field_q=field_q.mean(0), gal_q=gal_q.mean(0), gal_q_se=gal_q.std(0, ddof=1) / np.sqrt(n_real),
-             gal_ll=gal_ll.mean(0), gal_ll_se=gal_ll.std(0, ddof=1) / np.sqrt(n_real), cl_quad=cl_quad_theory, cl_ll=cl_ll_theory,
-             **{f"term_{k}": v for k, v in terms.items()}, cl_lin_ll=b_ll**2 * quad.cl(xi))
+    np.savez(RESULTS / "galaxies_bias.npz", gal_q=gal_q.mean(0), gal_q_se=gal_q.std(0, ddof=1) / np.sqrt(n_gal),
+             gal_ll=gal_ll.mean(0), gal_ll_se=gal_ll.std(0, ddof=1) / np.sqrt(n_gal), cl_ll=cl_ll_theory,
+             cl_lin_ll=b_ll**2 * quad.cl(xi), linear=linear,
+             **{f"theory_{k}": v for k, v in theory_q.items()}, **{f"field_{k}": v.mean(0) for k, v in field.items()},
+             **{f"field_se_{k}": v.std(0, ddof=1) / np.sqrt(n_field) for k, v in field.items()})
     plot_bias()
 
 
 def plot_bias():
     d = np.load(RESULTS / "galaxies_bias.npz")
-    lm = np.arange(d["cl_quad"].size)
+    lm = np.arange(d["linear"].size)
     edges = np.unique(np.round(np.geomspace(4, lm[-1] + 1, 24)).astype(int))
     c = 0.5 * (edges[1:] + edges[:-1])
+    w = np.sqrt(np.diff(edges))
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
     ax = axes[0]
     pref = lm * (lm + 1) / (2 * math.pi)
-    ax.plot(lm, pref * d["cl_quad"], color="k", lw=1.2, label="theory, total")
-    for i, (k, lab) in enumerate((("term_linear", r"$b_1^2$"), ("term_b2^2", r"$b_2^2$"), ("term_bs2^2", r"$b_{s^2}^2$"))):
-        ax.plot(lm, pref * np.abs(d[k][: lm.size]), lw=0.8, ls="--", color=f"C{i + 3}", label=f"theory, {lab} term")
-    ax.plot(lm, pref * np.abs(d["term_b2_bs2"][: lm.size]), lw=0.8, ls=":", color="0.4", label=r"theory, $|b_2 b_{s^2}|$ term")
-    ax.errorbar(c, binned(pref * d["gal_q"], edges), yerr=binned(pref * d["gal_q_se"], edges) / np.sqrt(np.diff(edges)), fmt="o", ms=4, color="C0", label="galaxies (quadratic + tidal)")
+    ax.plot(lm, pref * d["linear"], color="0.5", ls="--", lw=1, label=r"linear term $b_1^2 C_\ell$")
+    for i, (k, lab) in enumerate((("b2", r"$b_2 = 1$"), ("bs2", r"$b_{s^2} = -1.5$"), ("b2+bs2", "both"))):
+        ax.plot(lm, pref * d[f"theory_{k}"], color=f"C{i}", lw=1.2, label=f"exact prediction, {lab}")
+        ax.errorbar(c, binned(pref * d[f"field_{k}"], edges), yerr=binned(pref * d[f"field_se_{k}"], edges) / w, fmt="o", ms=3, color=f"C{i}")
+    ax.errorbar(c * 1.04, binned(pref * d["gal_q"], edges), yerr=binned(pref * d["gal_q_se"], edges) / w, fmt="s", ms=4, mfc="none", color="C2", label="galaxies, both (shot noise subtracted)")
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$\ell(\ell+1)C_\ell/2\pi$")
-    ax.set_title("second-order bias on a Gaussian shell")
+    ax.set_title(r"second-order bias on a Gaussian shell ($b_1 = 1.4$)")
     ax.legend(fontsize=7)
     ax = axes[1]
-    ax.errorbar(c, binned(d["gal_q"] / d["cl_quad"], edges), yerr=binned(d["gal_q_se"] / d["cl_quad"], edges) / np.sqrt(np.diff(edges)), fmt="o-", ms=4, label="quadratic + tidal (Gaussian field)")
-    ax.errorbar(c * 1.04, binned(d["gal_ll"] / d["cl_ll"], edges), yerr=binned(d["gal_ll_se"] / d["cl_ll"], edges) / np.sqrt(np.diff(edges)), fmt="s-", ms=4, label="log-linear (lognormal field)")
-    ax.plot(c, binned(d["cl_lin_ll"] / d["cl_ll"], edges), ls="--", color="0.5", label=r"log-linear theory if $b^2 C_\ell$")
+    for i, k in enumerate(("b2", "bs2", "b2+bs2")):
+        ax.errorbar(c * (1 + 0.02 * i), binned(d[f"field_{k}"] / d[f"theory_{k}"], edges), yerr=binned(d[f"field_se_{k}"] / d[f"theory_{k}"], edges) / w, fmt="o-", ms=3, color=f"C{i}", label=f"biased field, {k}")
+    ax.errorbar(c * 1.06, binned(d["gal_q"] / d["theory_b2+bs2"], edges), yerr=binned(d["gal_q_se"] / d["theory_b2+bs2"], edges) / w, fmt="s-", ms=4, mfc="none", color="C2", label="galaxies, both")
+    ax.errorbar(c * 1.08, binned(d["gal_ll"] / d["cl_ll"], edges), yerr=binned(d["gal_ll_se"] / d["cl_ll"], edges) / w, fmt="D-", ms=4, color="C3", label=r"galaxies, log-linear $b = 1.8$ on lognormal")
+    ax.plot(c, binned(d["cl_lin_ll"] / d["cl_ll"], edges), ls="--", color="C3", lw=0.8, label=r"log-linear if it were $b^2 C_\ell$")
     ax.axhline(1, color="k", lw=0.6)
     ax.set_xscale("log")
     ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel("measured / exact prediction")
-    ax.set_title("galaxy spectra against exact predictions")
-    ax.legend(fontsize=8)
+    ax.set_title("against the exact correlation-function predictions")
+    ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(FIGURES / "galaxies_bias.png", dpi=150)
-
 
 # ---------------------------------------------------------------------------
 # hod
@@ -568,6 +576,7 @@ def plot_hod():
     ax.axhline(float(d["shot"]), color="0.5", ls="--", lw=0.8, label=r"shot noise $1/\bar n$")
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$C_\ell$")
+    ax.set_xlim(15, 3500)
     ax.set_title("satellites around unclustered haloes")
     ax.legend(fontsize=8)
     fig.tight_layout()
@@ -737,7 +746,87 @@ def section_magnification():
 
 
 
-SECTIONS = {"clustering": section_clustering, "bias": section_bias, "hod": section_hod, "rsd": section_rsd, "magnification": section_magnification}
+# ---------------------------------------------------------------------------
+# wtheta
+# ---------------------------------------------------------------------------
+
+
+def section_wtheta():
+    import treecorr
+
+    nside, lmax = 256, 512
+    shells = theory.linear_windows(theory.distance_grid(COSMO, 0.4, 0.8, num=2))[:1]
+    z_grid = np.linspace(0.3, 0.9, 300)
+    nz = np.ones_like(z_grid)
+    b = 1.5
+    alm, d_band = next(lognormal_skies(shells, nside, lmax, 1, 4242, ncorr=None))
+    ngal = 0.02
+    theta = np.geomspace(1.0, 200.0, 21)  # arcmin bin edges
+    centres = np.sqrt(theta[1:] * theta[:-1])
+    ell = np.arange(lmax + 1)
+    c_field = cl(alm[0])
+    c_field[0] = 0.0  # the estimator normalises by the realised mean density
+    # theory averaged over each bin with the pair-count weight sin(theta)
+    sub = np.geomspace(theta[:-1], theta[1:], 16, axis=1)
+    p_sub = wigner_d(lmax, 0, 0, np.cos(np.radians(sub.ravel() / 60.0)))
+    w_sub = (((2 * ell + 1) / (4 * math.pi) * b**2 * c_field) @ p_sub).reshape(sub.shape)
+    wt = np.sin(np.radians(sub / 60.0)) * np.gradient(sub, axis=1)
+    w_theory = np.sum(w_sub * wt, axis=1) / np.sum(wt, axis=1)
+    out = {}
+    rand_ra, rand_dec, _ = galaxies.sample_uniform_randoms(5 * ngal, jax.random.key(9), nthreads=NTHREADS)
+    corr = dict(min_sep=1.0, max_sep=200.0, nbins=20, sep_units="arcmin", bin_slop=0.02, num_threads=NTHREADS)
+    rr = treecorr.NNCorrelation(**corr)
+    rcat = treecorr.Catalog(ra=rand_ra, dec=rand_dec, ra_units="deg", dec_units="deg")
+    rr.process(rcat)
+    for name, kw in (("uniform", {}), ("exact", dict(delta_alm=alm))):
+        ws = []
+        for r in range(4):
+            cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, ngal, jax.random.key(70 + r), bias=b, nthreads=NTHREADS, **kw)
+            dcat = treecorr.Catalog(ra=cat.ra, dec=cat.dec, ra_units="deg", dec_units="deg")
+            dd = treecorr.NNCorrelation(**corr)
+            dr = treecorr.NNCorrelation(**corr)
+            dd.process(dcat)
+            dr.process(dcat, rcat)
+            ws.append(dd.calculateXi(rr=rr, dr=dr)[0])
+        out[name] = np.array(ws)
+        print(name, flush=True)
+    pix_arcmin = math.degrees(math.sqrt(4 * math.pi / (12 * nside**2))) * 60
+    res = {"config": dict(nside=nside, lmax=lmax, bias=b, ngal=ngal, pixel_size_arcmin=pix_arcmin, n_real=4, estimator="Landy-Szalay (TreeCorr, bin_slop 0.02)"),
+           "theta_arcmin": centres.tolist(), "w_theory": w_theory.tolist()}
+    for name, ws in out.items():
+        res[f"w_{name}"] = ws.mean(0).tolist()
+        res[f"w_{name}_se"] = (ws.std(0, ddof=1) / 2).tolist()
+        small = centres < pix_arcmin
+        res[f"{name}_over_theory_below_pixel"] = float(np.mean(ws.mean(0)[small] / w_theory[small]))
+        res[f"{name}_over_theory_20_100_arcmin"] = float(np.mean((ws.mean(0) / w_theory)[(centres > 20) & (centres < 100)]))
+    write("wtheta", res)
+    plot_wtheta()
+
+
+def plot_wtheta():
+    d = json.loads((RESULTS / "galaxies_wtheta.json").read_text())
+    t = np.array(d["theta_arcmin"])
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    axes[0].plot(t, d["w_theory"], color="k", lw=1.2, label=r"input field, $\sum_\ell (2\ell+1)/4\pi\, b^2 C_\ell P_\ell$")
+    for i, (name, lab) in enumerate((("exact", "narcissus, exact positions"), ("uniform", "narcissus, uniform in pixel"))):
+        axes[0].errorbar(t * (1 + 0.02 * i), d[f"w_{name}"], yerr=d[f"w_{name}_se"], fmt="o", ms=4, color=f"C{i}", label=lab)
+        axes[1].errorbar(t * (1 + 0.02 * i), np.array(d[f"w_{name}"]) / d["w_theory"], yerr=np.array(d[f"w_{name}_se"]) / d["w_theory"], fmt="o-", ms=4, color=f"C{i}", label=lab)
+    for ax in axes:
+        ax.axvline(d["config"]["pixel_size_arcmin"], color="0.5", ls="--", lw=0.8, label="HEALPix pixel size")
+        ax.set_xscale("log")
+        ax.set_xlabel(r"separation $\theta$ [arcmin]")
+    axes[0].set_yscale("log")
+    axes[0].set_ylabel(r"$w(\theta)$")
+    axes[1].axhline(1, color="k", lw=0.6)
+    axes[1].set_ylabel("measured / input field")
+    axes[0].set_title("angular correlation function (TreeCorr)")
+    axes[0].legend(fontsize=7)
+    axes[1].legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "galaxies_wtheta.png", dpi=150)
+
+
+SECTIONS = {"clustering": section_clustering, "bias": section_bias, "hod": section_hod, "rsd": section_rsd, "magnification": section_magnification, "wtheta": section_wtheta}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
