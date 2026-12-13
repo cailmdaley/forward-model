@@ -48,11 +48,11 @@ def _memmaps(out_dir: Path, n: int, spec: dict[str, tuple]) -> dict[str, np.ndar
     }
 
 
-def _stream(url: str, out_dir: Path, spec: dict[str, tuple], read, group: str | None = None) -> None:
+def _stream(url: str, out_dir: Path, spec: dict[str, tuple], read, group: str | None = None, length: str = "ra") -> None:
     t0 = time.time()
     with _open(url) as f, h5py.File(f, "r") as h5:
         g = h5[group] if group else h5
-        n = g["ra"].shape[0]
+        n = g[length].shape[0]
         mm = _memmaps(out_dir, n, spec)
         for s in range(0, n, CHUNK):
             e = min(s + CHUNK, n)
@@ -196,7 +196,7 @@ def stage_gold() -> None:
         return {"ra": g["RA"][s:e], "dec": g["DEC"][s:e], "mag_i": g["BDF_MAG_I_CORRECTED"][s:e],
                 "ext": g["EXT_MASH"][s:e]}
 
-    _stream(f"{OSN}/y6_psf/final_version/gold_2024-11-07.hdf5", OUT / "gold", spec, read, group="gold")
+    _stream(f"{OSN}/y6_psf/final_version/gold_2024-11-07.hdf5", OUT / "gold", spec, read, group="gold", length="RA")
 
 
 if __name__ == "__main__":

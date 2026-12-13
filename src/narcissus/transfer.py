@@ -360,8 +360,8 @@ def measurement_marginal_cdf(
     """
     xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
     ys = (_stack(outputs, model.output_names) - model.out_mean) / model.out_scale
-    logits, mu, chol = _mixture_params(model.params, xs, model.n_components, ys.shape[1])
-    sd = jnp.sqrt(jnp.sum(chol**2, axis=-1))
+    logits, mu, prec = _mixture_params(model.params, xs, model.n_components, ys.shape[1])
+    sd = jnp.sqrt(jnp.sum(jnp.linalg.inv(prec) ** 2, axis=-2))
     cdf = jax.scipy.stats.norm.cdf((ys[:, None, :] - mu) / sd)
     pit = jnp.sum(jax.nn.softmax(logits, axis=-1)[..., None] * cdf, axis=1)
     return {name: pit[:, i] for i, name in enumerate(model.output_names)}
@@ -383,13 +383,13 @@ def sample_measurement(
         Output name to length-``N`` array.
     """
     xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
-    logits, mu, chol = _mixture_params(model.params, xs, model.n_components, model.out_mean.shape[0])
+    logits, mu, prec = _mixture_params(model.params, xs, model.n_components, model.out_mean.shape[0])
     k_c, k_z = jax.random.split(key)
     comp = jax.random.categorical(k_c, logits, axis=-1)
     mu_c = jnp.take_along_axis(mu, comp[:, None, None], axis=1)[:, 0]
-    chol_c = jnp.take_along_axis(chol, comp[:, None, None, None], axis=1)[:, 0]
+    prec_c = jnp.take_along_axis(prec, comp[:, None, None, None], axis=1)[:, 0]
     z = jax.random.normal(k_z, mu_c.shape, mu_c.dtype)
-    y = (mu_c + jnp.einsum("nij,nj->ni", chol_c, z)) * model.out_scale + model.out_mean
+    y = (mu_c + _solve_upper(prec_c, z)) * model.out_scale + model.out_mean
     return {name: y[:, i] for i, name in enumerate(model.output_names)}
 
 
@@ -755,7 +755,12 @@ def _platt_step(ab, logit, y, w):
 
 
 def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int):
-    """Mixture logits ``(N, C)``, means ``(N, C, K)`` and lower Cholesky factors ``(N, C, K, K)``."""
+    """Mixture logits ``(N, C)``, means ``(N, C, K)`` and precision Cholesky factors ``(N, C, K, K)``.
+
+    Each component's precision (inverse covariance) is ``L L^T`` with ``L``
+    lower triangular and positive on the diagonal, so the log density needs
+    only a matrix-vector product.
+    """
     head = _mlp(params, xs)
     n = xs.shape[0]
     n_tri = n_out * (n_out + 1) // 2
@@ -763,29 +768,33 @@ def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int
     mu = head[:, n_components: n_components * (1 + n_out)].reshape(n, n_components, n_out)
     tri = head[:, n_components * (1 + n_out):].reshape(n, n_components, n_tri)
     rows, cols = np.tril_indices(n_out)
-    index = np.full((n_out, n_out), n_tri)
-    index[rows, cols] = np.arange(n_tri)
-    padded = jnp.concatenate([tri, jnp.zeros((n, n_components, 1), tri.dtype)], axis=-1)
-    chol = padded[..., index]
+    place = np.zeros((n_tri, n_out * n_out), np.float32)
+    place[np.arange(n_tri), rows * n_out + cols] = 1.0
+    prec = (tri @ place.astype(tri.dtype)).reshape(n, n_components, n_out, n_out)
     eye = np.eye(n_out, dtype=bool)
-    chol = jnp.where(eye, jax.nn.softplus(chol) + 1e-3, chol)
-    return logits, mu, chol
+    prec = jnp.where(eye, jax.nn.softplus(prec) + 1e-3, prec)
+    return logits, mu, prec
 
 
 def _mixture_log_prob(params: Params, xs: jax.Array, ys: jax.Array, n_components: int) -> jax.Array:
     n_out = ys.shape[1]
-    logits, mu, chol = _mixture_params(params, xs, n_components, n_out)
-    r = ys[:, None, :] - mu
-    z = []
-    for i in range(n_out):
-        acc = r[..., i]
-        for j in range(i):
-            acc = acc - chol[..., i, j] * z[j]
-        z.append(acc / chol[..., i, i])
-    z = jnp.stack(z, axis=-1)
-    log_det = jnp.sum(jnp.log(jnp.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
-    comp = -0.5 * jnp.sum(z**2, axis=-1) - log_det - 0.5 * n_out * math.log(2 * math.pi)
+    logits, mu, prec = _mixture_params(params, xs, n_components, n_out)
+    z = jnp.sum(prec * (ys[:, None, :] - mu)[..., :, None], axis=-2)
+    log_det = jnp.sum(jnp.log(jnp.diagonal(prec, axis1=-2, axis2=-1)), axis=-1)
+    comp = -0.5 * jnp.sum(z**2, axis=-1) + log_det - 0.5 * n_out * math.log(2 * math.pi)
     return jax.nn.logsumexp(jax.nn.log_softmax(logits, axis=-1) + comp, axis=-1)
+
+
+def _solve_upper(prec: jax.Array, z: jax.Array) -> jax.Array:
+    """Solve ``L^T x = z`` by back substitution, for ``L`` lower triangular ``(N, K, K)``."""
+    n_out = z.shape[-1]
+    x = [None] * n_out
+    for i in reversed(range(n_out)):
+        acc = z[..., i]
+        for j in range(i + 1, n_out):
+            acc = acc - prec[..., j, i] * x[j]
+        x[i] = acc / prec[..., i, i]
+    return jnp.stack(x, axis=-1)
 
 
 def _shape_coefficients(params: Params, xs: jax.Array):
