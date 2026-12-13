@@ -668,27 +668,36 @@ def _pm_force_fwd(x, n_mesh, box_size):
 
 
 def _pm_force_bwd(n_mesh, box_size, x, force_bar):
+    return (_pm_force_and_vjp(x, force_bar, n_mesh, box_size)[1],)
+
+
+def _pm_force_and_vjp(x: jax.Array, cotangent: jax.Array, n_mesh: int, box_size: float) -> tuple[jax.Array, jax.Array]:
+    """`_pm_force(x)` and its vector-Jacobian product with `cotangent` `(N, 3)`, sharing the mesh work."""
     shape = (n_mesh,) * 3
     cell = box_size / n_mesh
     delta_k = _density_k(x, n_mesh, box_size)
 
-    def component(axis, x_bar):
+    def component(axis, carry):
+        force, x_bar = carry
         g = _force_kernel(axis, n_mesh, box_size, x.dtype)
-        f_bar = force_bar[:, axis]
+        c = cotangent[:, axis]
         mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
-        for idx, _, grad in _cic_corners(x, n_mesh, cell):
-            x_bar = x_bar + (f_bar * mesh[idx])[:, None] * grad
-        x_bar, mesh = jax.lax.optimization_barrier((x_bar, mesh))
+        f_axis = jnp.zeros_like(c)
+        for idx, w, grad in _cic_corners(x, n_mesh, cell):
+            f_axis = f_axis + mesh[idx] * w
+            x_bar = x_bar + (c * mesh[idx])[:, None] * grad
+        force = jax.lax.dynamic_update_index_in_dim(force, f_axis, axis, axis=1)
+        force, x_bar, mesh = jax.lax.optimization_barrier((force, x_bar, mesh))
         mesh_bar = jnp.zeros_like(mesh)
         for idx, w, _ in _cic_corners(x, n_mesh, cell):
-            mesh_bar = mesh_bar.at[idx].add(f_bar * w)
+            mesh_bar = mesh_bar.at[idx].add(c * w)
         counts_bar = jnp.fft.irfftn(jnp.conj(g) * jnp.fft.rfftn(mesh_bar.reshape(shape)), s=shape).ravel()
         counts_bar = counts_bar * (n_mesh**3 / x.shape[0])
         for idx, _, grad in _cic_corners(x, n_mesh, cell):
             x_bar = x_bar + counts_bar[idx][:, None] * grad
-        return x_bar
+        return force, x_bar
 
-    return (jax.lax.fori_loop(0, 3, component, jnp.zeros_like(x)),)
+    return jax.lax.fori_loop(0, 3, component, (jnp.zeros_like(x), jnp.zeros_like(x)))
 
 
 _pm_force.defvjp(_pm_force_fwd, _pm_force_bwd)
@@ -722,9 +731,6 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
     def force(x):
         return _pm_force(x, n_mesh, box_size)
 
-    def force_vjp(x, cotangent):
-        return _pm_force_bwd(n_mesh, box_size, x, cotangent)[0]
-
     def blocks(v):
         return v.reshape(n_blocks**3, -1, 3)
 
@@ -755,46 +761,61 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
         return forward(x, p, a_steps, bg)[:3]
 
     def evolve_fwd(x, p, a_steps, bg):
-        x, p, counts, f = forward(x, p, a_steps, bg)
-        return (x, p, counts), (x, p, f, a_steps, bg)
+        x, p, counts, _ = forward(x, p, a_steps, bg)
+        return (x, p, counts), (x, p, a_steps, bg)
 
     def evolve_bwd(res, cot):
-        x, p, f, a_steps, bg = res
+        # The forward pass is K0 D0 K1 D1 ... D(n-1) Kn: kicks K at positions x_i (the end
+        # kick of one step merged with the start kick of the next), drifts D, and painting
+        # between each kick and the drift after it. The adjoint runs it backwards,
+        # reconstructing every earlier state from the later one, with one force and its
+        # vector-Jacobian product per kick.
+        x, p, a_steps, bg = res
         x_bar, p_bar, counts_bar = cot
+        n = len(painters)
+        zero = jnp.zeros((), dtype=a_steps.dtype)
+        factor_vjps, kick0, drift, kick1 = [], [], [], []
+        for i in range(n):
+            (k0, d, k1), vjp = jax.vjp(lambda a0, a1, bg: _step_factors(bg, a0, a1), a_steps[i], a_steps[i + 1], bg)
+            factor_vjps.append(vjp)
+            kick0.append(k0.astype(x.dtype))
+            drift.append(d.astype(x.dtype))
+            kick1.append(k1.astype(x.dtype))
+        factor_bars = [[zero, zero, zero] for _ in range(n)]
         a_bar = jnp.zeros_like(a_steps)
         bg_bar = jax.tree_util.tree_map(jnp.zeros_like, bg)
+
+        f, x_add = _pm_force_and_vjp(x, kick1[-1] * p_bar, n_mesh, box_size)
+        factor_bars[-1][2] = factor_bars[-1][2] + dot(p_bar, f)
+        x_bar = x_bar + x_add
+        p = p - kick1[-1] * f
         j = len(counts_bar)
-        for i in reversed(range(len(painters))):
-            a0, a1 = a_steps[i], a_steps[i + 1]
-            (kick0, drift, kick1), factors_vjp = jax.vjp(lambda a0, a1, bg: _step_factors(bg, a0, a1), a0, a1, bg)
-            kick0, drift, kick1 = (v.astype(x.dtype) for v in (kick0, drift, kick1))
-            # Reconstruct the state at the start of the step by running it backwards.
-            p_half = p - kick1 * f
-            x_prev = x - drift * p_half
-            f_prev = force(x_prev)
-            p_prev = p_half - kick0 * f_prev
-            # Adjoint of p_next = p_half + kick1 F(x_next) and x_next = x + drift p_half.
-            kick1_bar = dot(p_bar, f)
-            x_bar = x_bar + force_vjp(x, kick1 * p_bar)
-            half_bar = p_bar + drift * x_bar
-            drift_bar = dot(x_bar, p_half)
+        for i in reversed(range(n)):
+            factor_bars[i][1] = factor_bars[i][1] + dot(x_bar, p)
+            p_bar = p_bar + drift[i] * x_bar
+            x = x - drift[i] * p
             if painters[i] is not None:
                 j -= 1
-                (bx, bp), (b0, b1, bbg) = painters[i].backward((blocks(x_prev), blocks(p_half)), (a0, a1, bg), counts_bar[j])
+                (bx, bp), (b0, b1, bbg) = painters[i].backward((blocks(x), blocks(p)), (a_steps[i], a_steps[i + 1], bg), counts_bar[j])
                 x_bar = x_bar + bx.reshape(x.shape)
-                half_bar = half_bar + bp.reshape(x.shape)
+                p_bar = p_bar + bp.reshape(x.shape)
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
                 bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
-            # Adjoint of p_half = p + kick0 F(x).
-            kick0_bar = dot(half_bar, f_prev)
-            x_bar = x_bar + force_vjp(x_prev, kick0 * half_bar)
-            p_bar = half_bar
-            b0, b1, bbg = factors_vjp((kick0_bar, drift_bar, kick1_bar))
+            kick = kick0[i] + kick1[i - 1] if i > 0 else kick0[i]
+            f, x_add = _pm_force_and_vjp(x, kick * p_bar, n_mesh, box_size)
+            kick_bar = dot(p_bar, f)
+            factor_bars[i][0] = factor_bars[i][0] + kick_bar
+            if i > 0:
+                factor_bars[i - 1][2] = factor_bars[i - 1][2] + kick_bar
+            x_bar = x_bar + x_add
+            p = p - kick * f
+            # Finish this kick's adjoint before reconstructing further back, so the
+            # scheduler cannot hold every reconstructed state at once.
+            x, p, x_bar, p_bar = jax.lax.optimization_barrier((x, p, x_bar, p_bar))
+        for i in range(n):
+            b0, b1, bbg = factor_vjps[i](tuple(factor_bars[i]))
             a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
             bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
-            # Finish this step's adjoint before reconstructing the previous state, so the
-            # scheduler cannot hold every reconstructed state at once.
-            x, p, f, x_bar, p_bar = jax.lax.optimization_barrier((x_prev, p_prev, f_prev, x_bar, p_bar))
         return x_bar, p_bar, a_bar, bg_bar
 
     evolve.defvjp(evolve_fwd, evolve_bwd)

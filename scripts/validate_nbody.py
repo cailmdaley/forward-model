@@ -117,11 +117,11 @@ def stage_simulate(args) -> None:
     out = WORK / "models"
     out.mkdir(exist_ok=True)
     timings = []
-    for seed in (args.seed, args.seed + 1):
+    for seed in range(args.seed, args.seed + args.n_seeds):
         latents = jax.random.normal(jax.random.key(seed), (args.n,) * 3, dtype=jnp.float32)
         jax.block_until_ready(latents)
         t0 = time.perf_counter()
-        shells = jax.block_until_ready(run(latents))
+        shells = jax.block_until_ready(run(jax.random.key(seed) if args.model == "jaxfli" else latents))
         timings.append(time.perf_counter() - t0)
         shells = np.asarray(shells)
         print(f"seed {seed}: {timings[-1]:.1f} s; shell means {shells.mean(axis=1).round(4)}", flush=True)
@@ -138,7 +138,7 @@ def stage_simulate(args) -> None:
         shells_per_step=args.shells_per_step,
         mesh_factor=args.mesh_factor,
         first_call_s=timings[0],
-        steady_s=timings[1],
+        steady_s=float(np.median(timings[1:])),
         peak_bytes=stats.get("peak_bytes_in_use"),
         device=str(jax.devices()[0].device_kind),
     )
@@ -148,7 +148,7 @@ def stage_simulate(args) -> None:
 
 
 def _jaxfli_lightcone(args):
-    """`latents -> shells` for jax-fli: 2LPT, double-kick-drift PM and 27-tile spherical painting.
+    """`key -> shells` for jax-fli: 2LPT, double-kick-drift PM and 27-tile spherical painting.
 
     jax-fli draws its own white noise, so the realisation differs from narcissus'; the
     shells are its painted maps on the reference shell edges, normalised by their means.
@@ -173,8 +173,7 @@ def _jaxfli_lightcone(args):
         t0=a_init, t1=1.0, n_steps=args.steps_init + N_SHELLS // args.shells_per_step,
     )
 
-    def run(latents):
-        key = jax.random.key(int(jnp.sum(jnp.abs(latents[:2, :2, :2])) * 1e6) % 2**31)
+    def run(key):
         field = jfli.gaussian_initial_conditions(
             key, (args.n,) * 3, (args.box,) * 3, pk_fn=pk_fn, nside=args.nside_paint
         )
@@ -201,7 +200,7 @@ def stage_lognormal(args) -> None:
     cls[:, :, :2] = 0.0
     out = WORK / "models"
     out.mkdir(exist_ok=True)
-    for seed in (args.seed, args.seed + 1):
+    for seed in range(args.seed, args.seed + args.n_seeds):
         n_real = 2 * sht.nalm(LMAX) - LMAX - 1
         latents = jax.random.normal(jax.random.key(seed), (N_SHELLS, n_real))
         t0 = time.perf_counter()
@@ -281,31 +280,63 @@ def _map_statistics(m: np.ndarray, sigma_ref: float, neighbours: np.ndarray, pat
     return out
 
 
-def stage_compare(args) -> None:
+def _kappa_statistics(kappa: np.ndarray, survey: str, setup: dict) -> dict:
+    """Convergence spectrum and smoothed-map statistics, noise-free and with survey shape noise."""
     import healpy as hp
 
-    models = ["truth"] + args.models
-    seeds = (args.seed, args.seed + 1)
-    nside, npix = NSIDE, 12 * NSIDE**2
-    neighbours = hp.get_all_neighbours(nside, np.arange(npix)).astype(np.int32)
-    patch = (hp.ring2nest(nside, np.arange(npix)) // nside**2).astype(np.int8)
-    pix_area_arcmin2 = 4.0 * np.pi * (180.0 * 60.0 / np.pi) ** 2 / npix
-    chi_src = np.array([CHI_EDGES[s["edge"]] for s in SURVEYS.values()])
-    weights = _born_weights(chi_src)
-    rng = np.random.default_rng(7)
-    noise_alm = {
-        name: hp.map2alm(rng.normal(0.0, s["sigma_e"] / np.sqrt(s["n_gal"] * pix_area_arcmin2), npix), lmax=LMAX, iter=0)
-        for name, s in SURVEYS.items()
-    }
-    beams = {th: hp.gauss_beam(np.radians(th / 60.0), lmax=LMAX) for th in SMOOTHING_ARCMIN}
+    alm = hp.map2alm(kappa, lmax=LMAX, iter=1)
+    out = {"cl": _binned_cl(hp.alm2cl(alm)).tolist()}
+    for th, b in setup["beams"].items():
+        for noisy in (False, True):
+            key = f"{th:g}arcmin" + ("+noise" if noisy else "")
+            m = hp.alm2map(hp.almxfl(alm + setup["noise_alm"][survey] if noisy else alm, b), NSIDE, lmax=LMAX)
+            sigma = setup["sigma_ref"].setdefault(f"{survey}|{key}", float(np.std(m)))
+            out[key] = _map_statistics(m, sigma, setup["neighbours"], setup["patch"])
+    return out
 
-    results = {"ell_edges": ELL_EDGES.tolist(), "peak_nu": PEAK_NU.tolist(), "pdf_nu": PDF_NU.tolist(), "models": {}}
-    sigma_ref = {}
-    for model in models:
-        files = [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"] if model == "truth" else [
-            WORK / "models" / f"{model}_seed{seed}_nside{NSIDE}.npy" for seed in seeds
+
+def _compare_setup() -> dict:
+    import healpy as hp
+
+    npix = 12 * NSIDE**2
+    rng = np.random.default_rng(7)
+    pix_area_arcmin2 = 4.0 * np.pi * (180.0 * 60.0 / np.pi) ** 2 / npix
+    reference = WORK / "compare" / "sigma_ref.json"
+    return dict(
+        neighbours=hp.get_all_neighbours(NSIDE, np.arange(npix)).astype(np.int32),
+        patch=(hp.ring2nest(NSIDE, np.arange(npix)) // NSIDE**2).astype(np.int8),
+        weights=_born_weights(np.array([CHI_EDGES[s["edge"]] for s in SURVEYS.values()])),
+        noise_alm={
+            name: hp.map2alm(rng.normal(0.0, s["sigma_e"] / np.sqrt(s["n_gal"] * pix_area_arcmin2), npix), lmax=LMAX, iter=0)
+            for name, s in SURVEYS.items()
+        },
+        beams={th: hp.gauss_beam(np.radians(th / 60.0), lmax=LMAX) for th in SMOOTHING_ARCMIN},
+        sigma_ref=json.loads(reference.read_text()) if reference.exists() else {},
+    )
+
+
+def stage_compare(args) -> None:
+    """Statistics of one model (`--name`; `truth` for the reference shells, `raytrace` for
+    the reference ray-traced convergence), written to `compare/<name>.json`."""
+    import healpy as hp
+
+    out_dir = WORK / "compare"
+    out_dir.mkdir(exist_ok=True)
+    setup = _compare_setup()
+    records = []
+    if args.name == "raytrace":
+        for r in range(10):
+            rec = {"kappa": {}}
+            for (sname, survey) in SURVEYS.items():
+                f = WORK / "takahashi" / "kappa" / f"allskymap_nres12r{r:03d}.zs{survey['edge']}.kappa.dat"
+                kappa = hp.ud_grade(np.fromfile(f, dtype=np.float32, count=NPIX_RAW, offset=24), NSIDE).astype(np.float64)
+                rec["kappa"][sname] = _kappa_statistics(kappa, sname, setup)
+            records.append(rec)
+            print(f"raytrace r{r:03d} done", flush=True)
+    else:
+        files = [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"] if args.name == "truth" else [
+            WORK / "models" / f"{args.name}_seed{seed}_nside{NSIDE}.npy" for seed in range(args.seed, args.seed + args.n_seeds)
         ]
-        per_seed = []
         for f in files:
             shells = np.load(f, mmap_mode="r")
             rec = {"shell_cl": {}, "shell_s3": {}, "kappa": {}}
@@ -314,32 +345,22 @@ def stage_compare(args) -> None:
                 rec["shell_cl"][s] = _binned_cl(hp.anafast(d, lmax=LMAX, iter=1)).tolist()
                 sm = hp.smoothing(d, fwhm=np.radians(10.0 / 60.0), iter=1)
                 rec["shell_s3"][s] = [float(np.mean(d**3) / np.var(d) ** 2), float(np.mean((sm - sm.mean()) ** 3) / np.var(sm) ** 2)]
-            for (sname, survey), w in zip(SURVEYS.items(), weights):
+            for sname, w in zip(SURVEYS, setup["weights"]):
                 kappa = np.tensordot(w, np.asarray(shells, dtype=np.float64), axes=(0, 0))
-                alm = hp.map2alm(kappa, lmax=LMAX, iter=1)
-                srec = {"cl": _binned_cl(hp.alm2cl(alm)).tolist()}
-                for th, b in beams.items():
-                    for noisy in (False, True):
-                        key = f"{th:g}arcmin" + ("+noise" if noisy else "")
-                        m = hp.alm2map(hp.almxfl(alm + noise_alm[sname] if noisy else alm, b), nside, lmax=LMAX)
-                        ref_key = (sname, key)
-                        if ref_key not in sigma_ref:
-                            sigma_ref[ref_key] = float(np.std(m))
-                        srec[key] = _map_statistics(m, sigma_ref[ref_key], neighbours, patch)
-                rec["kappa"][sname] = srec
-            per_seed.append(rec)
-            print(f"{model} {f.name} done", flush=True)
-        results["models"][model] = per_seed
-    timing = {}
-    for model in args.models:
-        f = WORK / "models" / f"{model}_timing.json"
-        if f.exists():
-            timing[model] = json.loads(f.read_text())
-    results["timing"] = timing
-    results["sigma_ref"] = {f"{a}|{b}": v for (a, b), v in sigma_ref.items()}
-    out = WORK / "compare.json"
-    out.write_text(json.dumps(results))
-    print(f"wrote {out}")
+                rec["kappa"][sname] = _kappa_statistics(kappa, sname, setup)
+            records.append(rec)
+            print(f"{args.name} {f.name} done", flush=True)
+    if args.name == "truth":
+        (out_dir / "sigma_ref.json").write_text(json.dumps(setup["sigma_ref"]))
+    timing = WORK / "models" / f"{args.name}_timing.json"
+    result = {
+        "ell_edges": ELL_EDGES.tolist(),
+        "peak_nu": PEAK_NU.tolist(),
+        "pdf_nu": PDF_NU.tolist(),
+        "records": records,
+        "timing": json.loads(timing.read_text()) if timing.exists() else None,
+    }
+    (out_dir / f"{args.name}.json").write_text(json.dumps(result))
 
 
 def main() -> None:
@@ -357,7 +378,7 @@ def main() -> None:
     parser.add_argument("--margin", type=float, default=64.0)
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--models", nargs="*", default=[], help="model names to compare with the reference")
+    parser.add_argument("--n-seeds", type=int, default=2, help="realisations per model to compare")
     args = parser.parse_args()
     stages = {"truth": stage_truth, "simulate": stage_simulate, "lognormal": stage_lognormal, "compare": stage_compare}
     stages[args.stage](args)
