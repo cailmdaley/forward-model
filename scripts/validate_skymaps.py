@@ -47,6 +47,7 @@ plt.style.use("docs/assets/narcissus.mplstyle")
 DATA = Path("/scratch/cdaley/narcissus-campaign/survey-maps/data")
 LS = DATA / "ls"
 DUST = DATA / "dust"
+REFS = DATA / "refs"
 TABLES = {"g": "ccds-annotated-90prime-dr9.fits.gz", "r": "ccds-annotated-90prime-dr9.fits.gz",
           "z": "ccds-annotated-mosaic-dr9.fits.gz"}
 NSIDE_PW = 256
@@ -188,60 +189,87 @@ def dust():
     return res, (ours_map, lam)
 
 
+def _ck_sed(name, logg):
+    t = fitsio.read(REFS / name, ext=1)
+    return np.asarray(t["WAVELENGTH"], dtype=float), np.asarray(t[logg], dtype=float)
+
+
+def _svo_filter(name):
+    t = np.loadtxt(REFS / "filters" / f"{name.replace('/', '_')}.dat")
+    return t[:, 0], t[:, 1]
+
+
 def extinction():
-    """4. F99 curve and band coefficients."""
+    """4. F99 curve, the SF11 recipe and the UNIONS bands."""
+    import astropy.units as u
     import extinction as ext_pkg
     import speclite.filters
     from dust_extinction.parameter_averages import F99
 
     wave = np.geomspace(1150.0, 30000.0, 2000)
     ours = np.asarray(skymaps.fitzpatrick99(wave, r_v=3.1))
-    ref = ext_pkg.fitzpatrick99(wave, 3.1, 3.1)
-    import astropy.units as u
-    ref2 = F99(Rv=3.1)(wave * u.AA) * 3.1
-    res = {"vs_extinction_max_abs": float(np.max(np.abs(ours - ref))),
-           "vs_extinction_max_rel": float(np.max(np.abs(ours / ref - 1))),
-           "vs_dust_extinction_max_rel": float(np.max(np.abs(ours / ref2 - 1)))}
+    res = {"vs_extinction_max_rel": float(np.max(np.abs(ours / ext_pkg.fitzpatrick99(wave, 3.1, 3.1) - 1))),
+           "vs_dust_extinction_max_rel": float(np.max(np.abs(ours / (F99(Rv=3.1)(wave * u.AA) * 3.1) - 1)))}
+    # The normalisation SF11 imply for true reddening: N x A_1um(SFD's law) / A_1um(F99).
+    k1 = float(skymaps.fitzpatrick99(np.array([1.0e4]), r_v=3.1)[0])
+    res["f99_a1um_per_ebv"] = k1
+    res["sfd_a1um_per_ebv"] = (0.574 - 0.527 / 3.1) * 3.315 / 1.015
+    res["implied_true_to_sfd"] = 0.78 * res["sfd_a1um_per_ebv"] / k1
 
     sf11 = {"sdss2010-u": 4.239, "sdss2010-g": 3.303, "sdss2010-r": 2.285, "sdss2010-i": 1.698, "sdss2010-z": 1.263,
             "decam2014-g": 3.237, "decam2014-r": 2.176, "decam2014-i": 1.595, "decam2014-z": 1.217, "decam2014-Y": 1.058,
-            "panstarrs-g": 3.172, "panstarrs-r": 2.271, "panstarrs-i": 1.682, "panstarrs-z": 1.322, "panstarrs-y": 1.087}
-    sf11["bessell-V"] = 2.742
+            "panstarrs-g": 3.172, "panstarrs-r": 2.271, "panstarrs-i": 1.682, "panstarrs-z": 1.322, "panstarrs-y": 1.087,
+            "bessell-V": 2.742}
     ls_dr9 = {"BASS-g": 3.214, "BASS-r": 2.165, "MzLS-z": 1.211}
-    rows = {}
+    ck_lam, ck_flux = _ck_sed("ckm10_7000.fits", "g45")
     h, c, k = 6.62607015e-27, 2.99792458e10, 1.380649e-16
-    for name in [*sf11, *ls_dr9, "cfht_megacam-u", "cfht_megacam-g", "cfht_megacam-r", "cfht_megacam-i", "cfht_megacam-z",
-                 "hsc2017-z", "Euclid-VIS"]:
+    rows = {}
+    for name, ref in {**sf11, **ls_dr9}.items():
         f = speclite.filters.load_filter(name)
         lam = np.asarray(f.wavelength)
         bb = lam**-5 / np.expm1(h * c / (lam * 1e-8 * k * 7000.0))
-        r_true = float(skymaps.extinction_coefficient(lam, f.response, sed=bb, sfd_scale=1.0))
-        r_true_1 = float(skymaps.extinction_coefficient(lam, f.response, sed=bb, ebv=1.0, sfd_scale=1.0))
-        rows[name] = {"A_over_ebv_true": r_true, "A_over_ebv_true_at_ebv1": r_true_1,
-                      "reference": sf11.get(name, ls_dr9.get(name))}
-    # SF11 normalisation: the scale that maps true-reddening coefficients to theirs in Landolt V.
-    scale = sf11["bessell-V"] / rows["bessell-V"]["A_over_ebv_true"]
-    res["sf11_landolt_v_scale"] = scale
-    for name, r in rows.items():
-        r["R_scaled"] = scale * r["A_over_ebv_true"]
-        r["rel_diff_scaled"] = None if r["reference"] is None else r["R_scaled"] / r["reference"] - 1.0
-        r["rel_diff_0p86"] = None if r["reference"] is None else 0.86 * r["A_over_ebv_true"] / r["reference"] - 1.0
+        ck = np.interp(lam, ck_lam, ck_flux)
+        r_ck = float(skymaps.extinction_coefficient(lam, f.response, sed=ck))
+        r_bb = float(skymaps.extinction_coefficient(lam, f.response, sed=bb))
+        rows[name] = {"reference": ref, "R_ck7000": r_ck, "R_bb7000": r_bb,
+                      "rel_diff_ck7000": r_ck / ref - 1.0, "rel_diff_bb7000": r_bb / ref - 1.0}
     table6 = [n for n in sf11 if n != "bessell-V"]
-    ratios = np.array([rows[n]["reference"] / rows[n]["A_over_ebv_true"] for n in table6])
-    res["sf11_best_scale"] = float(np.exp(np.mean(np.log(ratios))))
-    for name, r in rows.items():
+    for key in ("ck7000", "bb7000"):
+        d = np.array([rows[n][f"rel_diff_{key}"] for n in table6])
+        res[f"table6_rel_diff_{key}_mean"] = float(d.mean())
+        res[f"table6_rel_diff_{key}_rms"] = float(np.sqrt(np.mean(d**2)))
+        res[f"table6_rel_diff_{key}_max"] = float(np.max(np.abs(d)))
+    res["sf11_bands"] = rows
+    # Broad-band E(B-V) of the 7000 K model through Bessell B and V per unit F99 (monochromatic) E(B-V).
+    true = {}
+    for name in ("bessell-B", "bessell-V"):
         f = speclite.filters.load_filter(name)
         lam = np.asarray(f.wavelength)
-        bb = lam**-5 / np.expm1(h * c / (lam * 1e-8 * k * 7000.0))
-        r["R_default"] = float(skymaps.extinction_coefficient(lam, f.response, sed=bb))
-        r["rel_diff_default"] = None if r["reference"] is None else r["R_default"] / r["reference"] - 1.0
-    d = np.array([rows[n]["rel_diff_default"] for n in table6])
-    res["sf11_rel_diff_default_rms"] = float(np.sqrt(np.mean(d**2)))
-    res["sf11_rel_diff_default_max"] = float(np.max(np.abs(d)))
-    sf = [r["rel_diff_scaled"] for n, r in rows.items() if n in sf11 and n != "bessell-V"]
-    res["sf11_rel_diff_scaled_rms"] = float(np.sqrt(np.mean(np.square(sf))))
-    res["sf11_rel_diff_scaled_max"] = float(np.max(np.abs(sf)))
-    res["bands"] = rows
+        true[name] = float(skymaps.extinction_coefficient(
+            lam, f.response, sed=np.interp(lam, ck_lam, ck_flux), normalization=k1 / res["sfd_a1um_per_ebv"]))
+    res["broadband_ebv_per_f99_ebv_7000k"] = true["bessell-B"] - true["bessell-V"]
+
+    # UNIONS bands (SVO total-throughput curves), SF11 recipe with the 7000 K model.
+    unions = {}
+    for name in ("CFHT/MegaCam.u", "CFHT/MegaCam.r", "PAN-STARRS/PS1.i", "PAN-STARRS/PS1.z", "Subaru/HSC.g", "Subaru/HSC.z"):
+        lam, thr = _svo_filter(name)
+        unions[name] = float(skymaps.extinction_coefficient(lam, thr, sed=np.interp(lam, ck_lam, ck_flux)))
+    res["unions_bands_sf11_recipe"] = unions
+    # Cross-check against a published HSC calculation that uses a different recipe:
+    # F99 A/E(B-V) at E(B-V) = 1 for a 5500 K, log g = 4 model (Draco/Bootes I paper, arXiv:2609.16476);
+    # "ours" here is the plain F99 coefficient of that recipe, without any SFD rescaling.
+    ck55_lam, ck55_flux = _ck_sed("ckp00_5500.fits", "g40")
+    published = {"Subaru/HSC.g": 3.111, "Subaru/HSC.r": 2.238, "Subaru/HSC.i": 1.603}
+    hsc = {}
+    for name, ref in published.items():
+        if not (REFS / "filters" / f"{name.replace('/', '_')}.dat").exists():
+            continue
+        lam, thr = _svo_filter(name)
+        sed = np.interp(lam, ck55_lam, ck55_flux)
+        r = float(skymaps.extinction_coefficient(lam, thr, sed=sed, ebv_sfd=1.0,
+                                                 normalization=k1 / res["sfd_a1um_per_ebv"]))  # true F99 A/E(B-V)
+        hsc[name] = {"ours": r, "published": ref, "rel_diff": r / ref - 1.0}
+    res["hsc_true_reddening_recipe"] = hsc
     return res
 
 
@@ -261,14 +289,39 @@ def randoms():
 
 
 def stars():
-    """7. Gaia DR3 stellar density (12 <= G < 17, binned by the Gaia archive) against pixweight STARDENS."""
-    counts = np.loadtxt(DATA / "gaia" / "gaia_dr3_g12_17_hpx8.csv", delimiter=",", skiprows=1)
-    dens = skymaps.gaia_star_density(counts[:, 0].astype(np.int64), counts[:, 1], level=8, nside=NSIDE_PW, nest=True)
+    """7. Gaia stellar density (12 <= G < 17, DESI point-source cut, binned by the Gaia archive) against pixweight STARDENS.
+
+    The same ADQL query was run on Gaia DR2 and DR3; DESI's DR9 targeting used DR2.
+    """
     pw = fitsio.read(LS / "pixweight-1-dark.fits", ext=1, columns=["HPXPIXEL", "STARDENS", "FRACAREA"])
     pw = pw[pw["FRACAREA"] > 0.95]
-    ratio = dens[pw["HPXPIXEL"]] / pw["STARDENS"]
-    return {"n_stars": float(counts[:, 1].sum()), "ratio_to_pixweight_stardens": pct(ratio),
-            "pixweight_stardens_percentiles": pct(pw["STARDENS"])}
+    res = {"pixweight_stardens_percentiles": pct(pw["STARDENS"]), "n_pixels": int(pw.size)}
+    dens = {}
+    for release in ("dr2", "dr3"):
+        counts = np.loadtxt(DATA / "gaia" / f"gaia_{release}_g12_17_hpx8.csv", delimiter=",", skiprows=1)
+        dens[release] = skymaps.gaia_star_density(counts[:, 0].astype(np.int64), counts[:, 1], level=8,
+                                                  nside=NSIDE_PW, nest=True)
+        ratio = dens[release][pw["HPXPIXEL"]] / pw["STARDENS"]
+        res[release] = {"n_stars": float(counts[:, 1].sum()), "ratio_to_pixweight": pct(ratio),
+                        "fraction_identical": float(np.mean(np.isclose(ratio, 1.0, rtol=1e-6)))}
+    # The same G range without the point-source cut separates the cut from the photometry.
+    for release in ("dr2", "dr3"):
+        counts = np.loadtxt(DATA / "gaia" / f"gaia_{release}_g12_17_nocut_hpx8.csv", delimiter=",", skiprows=1)
+        dens[f"{release}_nocut"] = skymaps.gaia_star_density(counts[:, 0].astype(np.int64), counts[:, 1], level=8,
+                                                             nside=NSIDE_PW, nest=True)
+    sel = pw["HPXPIXEL"]
+    res["dr3_over_dr2_in_footprint"] = {
+        "with_point_source_cut": float(dens["dr3"][sel].sum() / dens["dr2"][sel].sum()),
+        "without_cut": float(dens["dr3_nocut"][sel].sum() / dens["dr2_nocut"][sel].sum()),
+        "fraction_passing_cut_dr2": float(dens["dr2"][sel].sum() / dens["dr2_nocut"][sel].sum()),
+        "fraction_passing_cut_dr3": float(dens["dr3"][sel].sum() / dens["dr3_nocut"][sel].sum()),
+    }
+    # How DR3 differs from DR2 as a function of density.
+    r32 = dens["dr3"][sel] / dens["dr2"][sel]
+    edges = np.percentile(pw["STARDENS"], [0, 25, 50, 75, 100])
+    res["dr3_over_dr2_by_density_quartile"] = [
+        float(np.median(r32[(pw["STARDENS"] >= lo) & (pw["STARDENS"] <= hi)])) for lo, hi in zip(edges[:-1], edges[1:])]
+    return res
 
 
 def synthetic():
