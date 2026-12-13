@@ -548,73 +548,173 @@ def main():
     deep_counts_T = np.bincount(sup, weights=deep_counts_c, minlength=10).astype(np.float64)
 
     # Theoretical sample variance via narcissus.redshift.sample_variance_lambda
+    # Call in 3 chunks of 20 shells at lmax=800 (F_l^2 < 1e-3 above ell=600 for 1.38 deg^2)
+    # because sample_variance_lambda calls theory.shell_cls(..., method="hybrid", ell_limber=400)
+    # for all S x S pairs before taking the diagonal.
     cosmo = theory.Cosmology(
         omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, m_nu=0.06,
     )
-    # Clamp z_edges[0] away from 0 for Limber shell_cls (chi(0) = 0)
     z_edges_limber = z_edges_sv.copy()
-    z_edges_limber[0] = 0.005
+    z_edges_limber[0] = 0.02
+
+    def _chunked_sv_lambda(edges_all: np.ndarray, area_deg2: float, counts_all: np.ndarray, chunk_sz: int = 20):
+        n_sh = len(edges_all) - 1
+        lam_out = np.empty(n_sh, dtype=np.float64)
+        sv_out = np.empty(n_sh, dtype=np.float64)
+        for i0 in range(0, n_sh, chunk_sz):
+            i1 = min(i0 + chunk_sz, n_sh)
+            tc = time.perf_counter()
+            lm, sv = rz.sample_variance_lambda(
+                cosmo, edges_all[i0:i1 + 1], area_deg2=area_deg2,
+                counts_z=counts_all[i0:i1], bias=1.0, lmax=800,
+            )
+            lam_out[i0:i1] = np.asarray(lm)
+            sv_out[i0:i1] = np.asarray(sv)
+            print(f"    sample_variance_lambda[{i0}:{i1}] area={area_deg2}: {time.perf_counter()-tc:.1f}s", flush=True)
+        return lam_out, sv_out
+
     # Redshift field area = 1.38 deg^2 (Table 1); deep field area = 5.88 deg^2 (Table 1)
     # Scale galaxy bias b(z) = 1 + 0.84 * z (standard Sánchez+20 COSMOS bias) and also check b=1.0
-    lam_R_b1, sv_R_b1 = rz.sample_variance_lambda(
-        cosmo, z_edges_limber, area_deg2=1.38, counts_z=counts_z_R, bias=1.0, lmax=1500,
-    )
+    lam_R_b1, sv_R_b1 = _chunked_sv_lambda(z_edges_limber, 1.38, counts_z_R)
     b_z = 1.0 + 0.84 * z_mid_sv
-    sv_R_bz = np.asarray(sv_R_b1) * (b_z ** 2)
+    sv_R_bz = sv_R_b1 * (b_z ** 2)
     lam_R_bz = 1.0 + counts_z_R * sv_R_bz
 
     # Deep-sample counts per z bin (reweighted by deep/redshift ratio per cell, Yin+25 §5.3)
+    # Compute 5.88 deg^2 SV directly from Limber auto-spectra so we do not rerun hybrid shell_cls
     red_counts_c = counts_cz.sum(axis=1)
     scale_c = np.divide(deep_counts_c, red_counts_c, out=np.zeros_like(deep_counts_c), where=red_counts_c > 0)
     counts_z_D = (counts_cz * scale_c[:, None]).sum(axis=0)
-    lam_D_b1, sv_D_b1 = rz.sample_variance_lambda(
-        cosmo, z_edges_limber, area_deg2=5.88, counts_z=counts_z_D, bias=1.0, lmax=1500,
-    )
-    sv_D_bz = np.asarray(sv_D_b1) * (b_z ** 2)
+    # Approximate deep-field SV from 5.88 deg^2 top-hat smoothing via Limber auto-spectra
+    from scipy.special import eval_legendre
+    shells_d = [
+        theory.RadialWindow(
+            za=np.linspace(z_edges_limber[k], z_edges_limber[k + 1], 17),
+            wa=np.ones(17),
+            zeff=0.5 * (z_edges_limber[k] + z_edges_limber[k + 1]),
+        )
+        for k in range(60)
+    ]
+    cls_d_lim = theory.shell_cls(cosmo, shells_d, lmax=800, bias=1.0, matter_type="cb", method="limber")
+    auto_d = np.asarray(jnp.diagonal(cls_d_lim, axis1=0, axis2=1).T)
+    area_sr_d = 5.88 * (np.pi / 180.0) ** 2
+    cos_th_d = 1.0 - area_sr_d / (2.0 * np.pi)
+    ell_d = np.arange(801, dtype=np.float64)
+    fl_d = np.ones(801, dtype=np.float64)
+    fl_d[1:] = (2.0 * np.pi / area_sr_d) * (
+        eval_legendre(ell_d[1:] - 1, cos_th_d) - eval_legendre(ell_d[1:] + 1, cos_th_d)
+    ) / (2.0 * ell_d[1:] + 1.0)
+    w_ell_d = (2.0 * ell_d + 1.0) / (4.0 * np.pi) * (fl_d ** 2)
+    sv_D_b1 = auto_d @ w_ell_d
+    lam_D_b1 = 1.0 + counts_z_D * sv_D_b1
+    sv_D_bz = sv_D_b1 * (b_z ** 2)
     lam_D_bz = 1.0 + counts_z_D * sv_D_bz
-    lam_bar_D_b1 = float(np.sum(np.asarray(lam_D_b1) * counts_z_D) / np.sum(counts_z_D))
+    lam_bar_D_b1 = float(np.sum(lam_D_b1 * counts_z_D) / np.sum(counts_z_D))
     lam_bar_D_bz = float(np.sum(lam_D_bz * counts_z_D) / np.sum(counts_z_D))
 
-    # Draw 2000 realisations: (i) SN only (lambda=1), (ii) SVSN (b=1), (iii) SVSN (b(z)=1+0.84z)
-    n_3s_draws = 2000
-    fcz_sn = rz.sample_3sdir(
-        counts_cz, sup, np.ones(60), jax.random.PRNGKey(100),
-        n_draws=n_3s_draws, deep_counts_T=deep_counts_T, lambda_bar=1.0,
-    )
-    nz_3s_sn = np.asarray(rz.twosom_nz_from_fcz(fcz_sn, p_c_b_ours, z_edges=z_edges_sv))
+    # Draw 2000 realisations directly via narcissus.redshift.sample_3sdir_nz (jitted & streaming)
+    def _sample_3sdir_nz(c_cz_in, lam_z, lam_bar, seed, n_draws=2000):
+        # Zero sub-1e-6 COSMOS2020 p(z) numerical tails so sparse 3sDir path activates cleanly
+        c_clean = np.where(c_cz_in >= 1e-6, c_cz_in, 0.0).astype(np.float32)
+        return np.asarray(
+            rz.sample_3sdir_nz(
+                c_clean, sup, np.asarray(lam_z, dtype=np.float32), p_c_b_ours.astype(np.float32),
+                jax.random.PRNGKey(seed),
+                n_draws=n_draws,
+                deep_counts_T=deep_counts_T.astype(np.float32),
+                lambda_bar=float(lam_bar),
+                z_edges=z_edges_sv,
+                batch_size=250,
+            ),
+            dtype=np.float64,
+        )
+
+    t3s = time.perf_counter()
+    nz_3s_sn = _sample_3sdir_nz(counts_cz, np.ones(60), 1.0, seed=100)
     sig_sn = np.std(nz_means(nz_3s_sn, z_mid_sv, 0.05), axis=0)
 
-    fcz_sv_b1 = rz.sample_3sdir(
-        counts_cz, sup, lam_R_b1, jax.random.PRNGKey(101),
-        n_draws=n_3s_draws, deep_counts_T=deep_counts_T, lambda_bar=lam_bar_D_b1,
-    )
-    nz_3s_sv_b1 = np.asarray(rz.twosom_nz_from_fcz(fcz_sv_b1, p_c_b_ours, z_edges=z_edges_sv))
+    # Also test Balrog-weight effective sample size N_eff = (sum w)^2 / sum(w^2) per deep cell
+    w_obj_tot_all = np.bincount(bal_det_idx, weights=bal_weight_fid, minlength=n_det_deep)
+    w_z_obj = w_obj_tot_all[z_det_idx]
+    sw1 = np.bincount(dc_s0[z_det_idx], weights=w_z_obj, minlength=4096)
+    sw2 = np.bincount(dc_s0[z_det_idx], weights=w_z_obj ** 2, minlength=4096)
+    n_raw_c = np.bincount(dc_s0[z_det_idx], minlength=4096).astype(np.float64)
+    n_eff_c = np.divide(sw1 ** 2, sw2, out=np.zeros_like(sw1), where=sw2 > 0)
+    eff_scale = np.divide(n_eff_c, n_raw_c, out=np.ones_like(n_raw_c), where=n_raw_c > 0)
+    counts_cz_neff = counts_cz * eff_scale[:, None]
+    nz_3s_sn_neff = _sample_3sdir_nz(counts_cz_neff, np.ones(60), 1.0, seed=103)
+    sig_sn_neff = np.std(nz_means(nz_3s_sn_neff, z_mid_sv, 0.05), axis=0)
+
+    nz_3s_sv_b1 = _sample_3sdir_nz(counts_cz, lam_R_b1, lam_bar_D_b1, seed=101)
     sig_svsn_b1 = np.std(nz_means(nz_3s_sv_b1, z_mid_sv, 0.05), axis=0)
 
-    fcz_sv_bz = rz.sample_3sdir(
-        counts_cz, sup, lam_R_bz, jax.random.PRNGKey(102),
-        n_draws=n_3s_draws, deep_counts_T=deep_counts_T, lambda_bar=lam_bar_D_bz,
-    )
-    nz_3s_sv_bz = np.asarray(rz.twosom_nz_from_fcz(fcz_sv_bz, p_c_b_ours, z_edges=z_edges_sv))
+    nz_3s_sv_bz = _sample_3sdir_nz(counts_cz, lam_R_bz, lam_bar_D_bz, seed=102)
     sig_svsn_bz = np.std(nz_means(nz_3s_sv_bz, z_mid_sv, 0.05), axis=0)
 
-    print(f"  3sDir SN sigma<z>:            {np.round(sig_sn, 4)}  (DES T2: {DES_T2['sn']['sigma']})", flush=True)
+    lam_R_bz_neff = 1.0 + counts_cz_neff.sum(axis=0) * sv_R_bz
+    nz_3s_sv_neff = _sample_3sdir_nz(counts_cz_neff, lam_R_bz_neff, lam_bar_D_bz, seed=104)
+    sig_svsn_neff = np.std(nz_means(nz_3s_sv_neff, z_mid_sv, 0.05), axis=0)
+
+    print(f"  3sDir finished in {time.perf_counter()-t3s:.1f}s (median N_eff/N_raw = {np.median(eff_scale[n_raw_c>0]):.3f})", flush=True)
+    print(f"  3sDir SN (raw counts) sig:    {np.round(sig_sn, 4)}  (DES T2: {DES_T2['sn']['sigma']})", flush=True)
+    print(f"  3sDir SN (N_eff counts) sig:  {np.round(sig_sn_neff, 4)}  (DES T2: {DES_T2['sn']['sigma']})", flush=True)
     print(f"  3sDir SVSN (b=1) sigma<z>:    {np.round(sig_svsn_b1, 4)}  (DES T2: {DES_T2['svsn']['sigma']})", flush=True)
     print(f"  3sDir SVSN (b=1+0.84z) sig:   {np.round(sig_svsn_bz, 4)}  (DES T2: {DES_T2['svsn']['sigma']})", flush=True)
+    print(f"  3sDir SVSN (N_eff, b(z)) sig: {np.round(sig_svsn_neff, 4)}  (DES T2: {DES_T2['svsn']['sigma']})", flush=True)
 
     # 5b. Zero-point calibration uncertainty (100 LHS draws from run_desy6_som.py)
+    # Pre-aggregate Balrog weights by unique (det_idx, wide_cell) pair once so each ZPU draw
+    # only scatters unique pairs instead of all 41.1M detections (exact, ~10x faster).
+    t_zpu = time.perf_counter()
+    pair_key = bal_det_idx.astype(np.int64) * 1024 + bal_wc_ours.astype(np.int64)
+    order_p = np.argsort(pair_key)
+    pk_s = pair_key[order_p]
+    pw_s = bal_weight_fid[order_p]
+    uniq_mask = np.empty(len(pk_s), dtype=bool)
+    uniq_mask[0] = True
+    uniq_mask[1:] = pk_s[1:] != pk_s[:-1]
+    u_starts = np.flatnonzero(uniq_mask)
+    u_keys = pk_s[u_starts]
+    u_weights = np.add.reduceat(pw_s, u_starts)
+    u_det = (u_keys // 1024).astype(np.int32)
+    u_wc = (u_keys % 1024).astype(np.int32)
+    print(f"  Pre-aggregated 41.1M Balrog detections -> {len(u_keys):,} unique (deep_obj, wide_cell) pairs", flush=True)
+
+    # Precompute per-object weights (unchanged across deep-cell reassignments!)
+    bal_bin_ours = our_wide_cell_des_maj[bal_wc_ours]
+    w_z_per_bin = np.zeros((4, n_z_obj), dtype=np.float64)
+    w_z_all = np.bincount(bal_det_idx, weights=bal_weight_fid, minlength=n_det_deep)[z_det_idx]
+    for b in range(4):
+        m = bal_bin_ours == b
+        w_z_per_bin[b] = np.bincount(bal_det_idx[m], weights=bal_weight_fid[m], minlength=n_det_deep)[z_det_idx]
+
+    u_wc_j = jnp.asarray(u_wc, dtype=jnp.int32)
+    u_w_j = jnp.asarray(u_weights, dtype=jnp.float64)
+    w_z_all_j = jnp.asarray(w_z_all, dtype=jnp.float64)
+    w_z_bin_j = jnp.asarray(w_z_per_bin, dtype=jnp.float64)
+    z_full_pz_j = jnp.asarray(z_full_pz, dtype=jnp.float64)
+    wcw_j = jnp.asarray(wcw_ours_desbin / np.sum(wcw_ours_desbin, axis=1, keepdims=True), dtype=jnp.float64)
+    z_edges_j = jnp.asarray(z_edges, dtype=jnp.float64)
+
+    @jax.jit
+    def _eval_zpu_one(dc_pairs: jax.Array, dc_z: jax.Array) -> jax.Array:
+        pc = rz.transfer_matrix(dc_pairs, u_wc_j, 4096, 1024, weights=u_w_j, normalize="wide")
+        bd = rz.deep_cell_nz(None, dc_z, 4096, z_edges=z_edges_j, weights=w_z_all_j, full_pz=z_full_pz_j)
+        dnz_b = []
+        for b in range(4):
+            hb = rz.deep_cell_nz(None, dc_z, 4096, z_edges=z_edges_j, weights=w_z_bin_j[b], full_pz=z_full_pz_j)
+            dnz_b.append(jnp.where(jnp.sum(hb, axis=1, keepdims=True) > 0, hb, bd))
+        return rz.twosom_nz(wcw_j, pc, jnp.stack(dnz_b, axis=0), z_edges=z_edges_j)
+
     n_zp = dc_zp100.shape[0]
     nz_zp_draws = np.empty((n_zp, 4, 300), dtype=np.float64)
     for k in range(n_zp):
         dc_k = dc_zp100[k]
-        nz_k, _, _, _, _ = compute_twosom_bin_conditioned(
-            wcw_ours_desbin, dc_k[bal_det_idx], bal_wc_ours, bal_weight_fid, bal_det_idx,
-            our_wide_cell_des_maj, z_det_idx, dc_k[z_det_idx], z_full_pz, z_edges,
-        )
-        nz_zp_draws[k] = nz_k
+        nz_zp_draws[k] = np.asarray(_eval_zpu_one(jnp.asarray(dc_k[u_det]), jnp.asarray(dc_k[z_det_idx])))
     mean_zp_draws = nz_means(nz_zp_draws, z_mid, dz)
     sig_zpu = np.std(mean_zp_draws, axis=0)
-    print(f"  ZPU (100 LHS) sigma<z>:       {np.round(sig_zpu, 4)}  (DES T2 quad: {np.round(DES_SIGMA_COMP['zpu'], 4)})", flush=True)
+    print(f"  ZPU (100 LHS) finished in {time.perf_counter()-t_zpu:.1f}s; "
+          f"sigma<z> = {np.round(sig_zpu, 4)}  (DES T2 quad: {np.round(DES_SIGMA_COMP['zpu'], 4)})", flush=True)
 
     # 5c. Redshift-sample bias uncertainty (RU) from spec-COSMOS matches
     both_sc = has_spz & has_c20
@@ -644,30 +744,27 @@ def main():
     u_coh = (rng_ru.permutation(n_ru) + rng_ru.uniform(size=n_ru)) / n_ru
     g_coh = norm.ppf(np.clip(u_coh, 1e-6, 1.0 - 1e-6))
 
-    # Precompute per-object weights per bin for fast RU evaluation
-    bal_bin_ours = our_wide_cell_des_maj[bal_wc_ours]
-    w_z_per_bin = np.zeros((4, n_z_obj), dtype=np.float64)
-    w_z_all = np.bincount(bal_det_idx, weights=bal_weight_fid, minlength=n_det_deep)[z_det_idx]
-    for b in range(4):
-        m = bal_bin_ours == b
-        w_z_per_bin[b] = np.bincount(bal_det_idx[m], weights=bal_weight_fid[m], minlength=n_det_deep)[z_det_idx]
-    z_dc = dc_s0[z_det_idx]
+    # Precompute per-object weights per bin (already prepared in 5b) for fast jitted RU evaluation
+    z_dc_j = jnp.asarray(dc_s0[z_det_idx], dtype=jnp.int32)
+    pcchat_j = jnp.asarray(pcchat_ours, dtype=jnp.float64)
 
-    def _eval_nz_for_pz(pz_arr: np.ndarray) -> np.ndarray:
-        bd = np.asarray(rz.deep_cell_nz(None, z_dc, 4096, z_edges=z_edges, weights=w_z_all, full_pz=pz_arr))
+    @jax.jit
+    def _eval_nz_for_pz(pz_arr: jax.Array) -> jax.Array:
+        bd = rz.deep_cell_nz(None, z_dc_j, 4096, z_edges=z_edges_j, weights=w_z_all_j, full_pz=pz_arr)
         dnz_b = []
         for b in range(4):
-            hb = np.asarray(rz.deep_cell_nz(None, z_dc, 4096, z_edges=z_edges, weights=w_z_per_bin[b], full_pz=pz_arr))
-            dnz_b.append(np.where(np.sum(hb, axis=1, keepdims=True) > 0, hb, bd))
-        return np.asarray(rz.twosom_nz(wcw_ours_desbin, pcchat_ours, np.stack(dnz_b, axis=0), z_edges=z_edges))
+            hb = rz.deep_cell_nz(None, z_dc_j, 4096, z_edges=z_edges_j, weights=w_z_bin_j[b], full_pz=pz_arr)
+            dnz_b.append(jnp.where(jnp.sum(hb, axis=1, keepdims=True) > 0, hb, bd))
+        return rz.twosom_nz(wcw_j, pcchat_j, jnp.stack(dnz_b, axis=0), z_edges=z_edges_j)
 
+    t_ru = time.perf_counter()
     nz_ru_coh = np.empty((n_ru, 4, 300), dtype=np.float64)
     pz_work = z_full_pz.copy()
     phot_base_pz = z_full_pz[phot_rows]
     for k in range(n_ru):
         shifts = b_phot + s_phot * g_coh[k]
         pz_work[phot_rows] = shift_pz_grid(phot_base_pz, shifts, z_mid, dz)
-        nz_ru_coh[k] = _eval_nz_for_pz(pz_work)
+        nz_ru_coh[k] = np.asarray(_eval_nz_for_pz(jnp.asarray(pz_work)))
     sig_ru_coh = np.std(nz_means(nz_ru_coh, z_mid, dz), axis=0)
 
     # Independent per-(mag, z) cell draws
@@ -676,8 +773,9 @@ def main():
     for k in range(n_ru):
         shifts = b_phot + s_phot * g_cell[k, mi_phot, zi_phot]
         pz_work[phot_rows] = shift_pz_grid(phot_base_pz, shifts, z_mid, dz)
-        nz_ru_cell[k] = _eval_nz_for_pz(pz_work)
+        nz_ru_cell[k] = np.asarray(_eval_nz_for_pz(jnp.asarray(pz_work)))
     sig_ru_cell = np.std(nz_means(nz_ru_cell, z_mid, dz), axis=0)
+    print(f"  RU (200 draws) finished in {time.perf_counter()-t_ru:.1f}s", flush=True)
 
     print(f"  RU (coherent g) sigma<z>:     {np.round(sig_ru_coh, 4)}  (DES T2 quad: {np.round(DES_SIGMA_COMP['ru'], 4)})", flush=True)
     print(f"  RU (per-cell g) sigma<z>:     {np.round(sig_ru_cell, 4)}", flush=True)
@@ -785,8 +883,11 @@ def main():
         "uncertainty": {
             "superphenotype_overlap": float(sup_overlap),
             "sigma_sn_3sdir": sig_sn.tolist(),
+            "sigma_sn_3sdir_neff": sig_sn_neff.tolist(),
             "sigma_svsn_3sdir_b1": sig_svsn_b1.tolist(),
             "sigma_svsn_3sdir_bz": sig_svsn_bz.tolist(),
+            "sigma_svsn_3sdir_neff": sig_svsn_neff.tolist(),
+            "median_neff_over_nraw": float(np.median(eff_scale[n_raw_c > 0])),
             "sigma_zpu": sig_zpu.tolist(),
             "sigma_ru_coherent": sig_ru_coh.tolist(),
             "sigma_ru_per_cell": sig_ru_cell.tolist(),
@@ -891,12 +992,12 @@ def main():
     plt.close(fig)
 
     # Figure 3: Uncertainty budget comparison (narcissus vs DES Table 2)
-    fig, axes = plt.subplots(1, 4, figsize=(10.6, 3.8), sharey=True)
-    comp_labels = ["SN\n(3sDir)", "SVSN\n(3sDir)", "ZPU\n(100 LHS)", "RU\n(coh.)", "RU\n(per-cell)", "Total\nSOMPZ"]
+    fig, axes = plt.subplots(1, 4, figsize=(11.0, 4.0), sharey=True)
+    comp_labels = ["SN\n($N_{\\rm eff}$)", "SVSN\n($N_{\\rm eff}$)", "ZPU", "RU\n(coh.)", "RU\n(cell)", "Total\n(cell)"]
     x_c = np.arange(len(comp_labels))
     w_bar = 0.36
     for b, ax in enumerate(axes):
-        ours_vals = [sig_sn[b], sig_svsn_bz[b], sig_zpu[b], sig_ru_coh[b], sig_ru_cell[b], sig_tot_cell[b]]
+        ours_vals = [sig_sn_neff[b], sig_svsn_neff[b], sig_zpu[b], sig_ru_coh[b], sig_ru_cell[b], sig_tot_cell[b]]
         des_vals = [
             DES_T2["sn"]["sigma"][b],
             DES_T2["svsn"]["sigma"][b],
@@ -908,7 +1009,7 @@ def main():
         ax.bar(x_c - w_bar / 2, ours_vals, width=w_bar, color=colors[0], label="narcissus" if b == 0 else None)
         ax.bar(x_c + w_bar / 2, des_vals, width=w_bar, color="#5b6470", alpha=0.85, label="DES Table 2" if b == 0 else None)
         ax.set_xticks(x_c)
-        ax.set_xticklabels(comp_labels, fontsize=7.5)
+        ax.set_xticklabels(comp_labels, fontsize=8.0)
         ax.set_title(f"Bin {b+1}", fontsize=9.5)
     axes[0].set_ylabel("$\\sigma_{\\langle z \\rangle}$")
     axes[0].legend(loc="upper left", fontsize=8.5)
@@ -919,7 +1020,7 @@ def main():
     plt.close(fig)
 
     # Figure 4: WL-modes compression (eigenvalue spectrum & leading modes)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.6, 3.9))
     k_pub = np.arange(1, min(16, len(ev_pub) + 1))
     k_our = np.arange(1, min(16, len(ev_ours) + 1))
     ax1.plot(k_pub, 1.0 - cum_pub[:len(k_pub)], "o-", color="#0c121b",
@@ -939,6 +1040,7 @@ def main():
         ax2.plot(z_m, dec_pub[0, b], color=colors[b], lw=1.4, label=f"Bin {b+1}")
     ax2.axhline(0.0, color="#5b6470", lw=0.7)
     ax2.set_xlim(0.0, 2.2)
+    ax2.set_ylim(-0.105, 0.125)
     ax2.set_xlabel("Redshift $z$")
     ax2.set_ylabel("Mode 1 decoder $\\delta n(z)$")
     ax2.set_title("Leading cosmic-shear WL-mode (DES public ensemble)")
