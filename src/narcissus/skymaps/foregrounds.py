@@ -106,7 +106,7 @@ def extinction_coefficient(
     sed: np.ndarray | jax.Array | None = None,
     r_v: float | jax.Array = 3.1,
     ebv: float = 0.0,
-    sfd_scale: float = 0.86,
+    sfd_scale: float = 0.88,
 ) -> jax.Array:
     """Band extinction coefficient `R_b = A_b / E(B-V)_SFD` for a photon-counting bandpass.
 
@@ -114,9 +114,13 @@ def extinction_coefficient(
     for a source spectrum `S` (per unit wavelength) seen through throughput
     `T`, with `k = fitzpatrick99` and `E = ebv`. At `ebv = 0` this is the
     small-reddening limit, the transmission-weighted mean of `k`.
-    `sfd_scale` converts SFD reddening to true reddening,
-    `E(B-V) = 0.86 E(B-V)_SFD` (Schlafly & Finkbeiner 2011), so the returned
+    `sfd_scale` converts true reddening to SFD reddening, so the returned
     coefficient multiplies an SFD (or SFD-calibrated) reddening map directly.
+    Schlafly & Finkbeiner (2011, SF11) found `E(B-V) = 0.86 E(B-V)_SFD`; the
+    default 0.88 is instead the normalisation at which this function, with a
+    7000 K blackbody source, best reproduces the 15 SDSS, DECam and Pan-STARRS
+    coefficients of their Table 6 (the values most surveys use), which differ
+    from `0.86 x` this curve by 1.5 to 3.6 per cent.
     Differentiable in all array arguments.
 
     Parameters
@@ -133,7 +137,7 @@ def extinction_coefficient(
     ebv
         True reddening at which the coefficient is evaluated, mag.
     sfd_scale
-        True reddening per unit SFD reddening.
+        SFD-calibrated coefficient per unit true-reddening coefficient.
 
     Returns
     -------
