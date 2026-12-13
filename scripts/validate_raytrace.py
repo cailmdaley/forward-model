@@ -16,6 +16,8 @@ calculation from the matter model:
   cmb      ray tracing to the last-scattering surface (z = 1100) through all 42 shells at
            nside 2048: CMB-lensing convergence, rotation and curl against Born and against
            the published rotation map;
+  scatter  Born against ray tracing in several realisations (power, skewness, PDF and peaks at
+           z_s = 1.03 and 2.05), from the `born` and `trace` outputs of each;
   theory   the leading-order rotation spectrum (Pratten & Lewis 2016, Eq. 3.8) for the galaxy
            source planes, in the Limber approximation with CAMB's nonlinear matter power for the
            simulation cosmology;
@@ -29,6 +31,7 @@ Usage (one stage per Slurm job; see docs/validation/raytrace.md):
     python scripts/validate_raytrace.py trace   --realisation 0
     python scripts/validate_raytrace.py compare --realisation 0
     python scripts/validate_raytrace.py cmb     --realisation 0
+    python scripts/validate_raytrace.py scatter --realisations 0 1
     python scripts/validate_raytrace.py theory
     python scripts/validate_raytrace.py tracebins --realisation 0
     python scripts/validate_raytrace.py bins    --realisation 0
@@ -431,6 +434,43 @@ def stage_compare(realisation: int) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Realisation scatter
+# ---------------------------------------------------------------------------
+
+
+def stage_scatter(realisations: list[int]) -> None:
+    """Born (plane centres) against narcissus ray tracing, per realisation, for z_s = 1.03 and 2.05."""
+    ell = np.arange(LMAX_SPEC + 1)
+    ell_edges = np.unique(np.round(np.geomspace(20, LMAX_SPEC, 25)).astype(int))
+    out = {"sources": [16, 25], "realisations": {}}
+    for r in realisations:
+        rdir = WORK / f"r{r:03d}"
+        entry = {}
+        for zs in (16, 25):
+            maps = {"narcissus_rt": np.load(rdir / f"trace_zs{zs}.npz")["kappa"],
+                    "born_point": np.load(rdir / f"born_point_zs{zs}.npy")}
+            cls = {k: _cl(_alm(v)) for k, v in maps.items()}
+            res = {"dchi2_cl_lmax3000": _band_dchi2(cls["born_point"], cls["narcissus_rt"], cls["narcissus_rt"],
+                                                    ell_edges, ell, 3000)}
+            for noise in (False, True):
+                for smooth in (2.0, 5.0):
+                    stats, _, _ = _one_point(maps, smooth, noise, rng_seed=r)
+                    ref = stats["narcissus_rt"]
+                    err = np.sqrt(np.diag(np.cov(ref["patches"].T) / (FSKY * 192)))
+                    d = stats["born_point"]["full"] - ref["full"]
+                    res[f"{'noisy' if noise else 'noiseless'}_{smooth:g}arcmin"] = {
+                        "skewness_rt": float(ref["full"][2]), "skewness_born": float(stats["born_point"]["full"][2]),
+                        "skewness_shift_sigma": float(d[2] / err[2]),
+                        "pdf_dchi2": _stat_chi2(d[4:24], ref["patches"][:, 4:24]),
+                        "peaks_dchi2": _stat_chi2(d[24:44], ref["patches"][:, 24:44]),
+                    }
+            entry[f"zs{zs}"] = res
+            print(f"r{r:03d} zs{zs}: {json.dumps(res)}", flush=True)
+        out["realisations"][str(r)] = entry
+        (ROOT / "results" / "raytrace_scatter.json").write_text(json.dumps(out, indent=1))
+
+
+# ---------------------------------------------------------------------------
 # Leading-order post-Born theory
 # ---------------------------------------------------------------------------
 
@@ -697,8 +737,9 @@ def stage_bins(realisation: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["born", "trace", "compare", "theory", "cmb", "tracebins", "bins"])
+    parser.add_argument("stage", choices=["born", "trace", "compare", "scatter", "theory", "cmb", "tracebins", "bins"])
     parser.add_argument("--realisation", type=int, default=0)
+    parser.add_argument("--realisations", type=int, nargs="+", default=[0, 1])
     parser.add_argument("--lens-lens-only", action="store_true", help="trace with deflect_rays=False")
     parser.add_argument("--nthreads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "1")))
     args = parser.parse_args()
@@ -708,6 +749,8 @@ def main() -> None:
         stage_trace(args.realisation, args.nthreads, not args.lens_lens_only)
     elif args.stage == "compare":
         stage_compare(args.realisation)
+    elif args.stage == "scatter":
+        stage_scatter(args.realisations)
     elif args.stage == "theory":
         stage_theory()
     elif args.stage == "cmb":

@@ -6,7 +6,7 @@ Accuracy is the convergence power against the published ray-traced map of the sa
 
 | Code | What it computes | Wall time | Peak memory | $C_\ell / C_\ell^{\rm narcissus\ RT}$, $\ell \in [100, 1000)$ / $[2000, 3000)$ | Gradients |
 |---|---|---:|---:|---|---|
-| `narcissus` `raytrace` | multi-plane ray tracing, exact off-grid fields | 70.7 s | 30.3 GB | (reference) | yes, through ray positions |
+| `narcissus` `raytrace` | multi-plane ray tracing, exact off-grid fields | 63.9 s | 25.6 GB | (reference) | yes, through ray positions |
 | Dorian (`dorian-raytrace-mpi` 0.2.1), `nufft` | multi-plane ray tracing, exact off-grid fields | 280.9 s | 23.3 GB | 0.9999 / 1.0000; residual power $3 \times 10^{-4}$ / $5 \times 10^{-3}$ | no |
 | Dorian, `bilinear` | same, bilinear interpolation of HEALPix maps | 566.1 s | 26.4 GB | 0.986 / 0.797 | no |
 | `narcissus` `born_weights`, plane centres | Born sum | 0.081 s | 9.2 GB | 0.9999 / 1.0000 | yes |
@@ -20,7 +20,7 @@ Accuracy is the convergence power against the published ray-traced map of the sa
 Peak memory includes the 3.2 GB of input shells (6.4 GB transiently for JAX codes, which copy them into device arrays).
 Against the published GRayTrix map, every Born code with plane-centre weights has residual power $C_\ell^{\Delta\kappa}/C_\ell^\kappa = 4 \times 10^{-5}$ to $8 \times 10^{-5}$, and both ray tracers have $5 \times 10^{-3}$ to $10^{-1}$: the published maps omit the Born correction ([validation](../raytrace.md#the-published-maps-omit-the-born-correction)), so they test lens-lens coupling, not full ray tracing.
 
-**Gradients** (`scripts/bench_raytrace.py --code narcissus_rt_grad`): the gradient of $\sum \kappa^2$ with respect to every shell pixel through the ray tracer takes 20.3 s and 12.9 GB at `nside` 512 and 71.5 s and 40.8 GB at `nside` 1024 (forward: 5.0 s, 3.6 GB and 17.6 s, 8.2 GB); through the Born sum it takes 0.32 s and 0.78 s.
+**Gradients** (`scripts/bench_raytrace.py --code narcissus_rt_grad`): the gradient of $\sum \kappa^2$ with respect to every shell pixel through the ray tracer takes 20.3 s and 12.9 GB at `nside` 512 and 69.4 s and 40.8 GB at `nside` 1024 (forward: 5.0 s, 3.6 GB and 14.7 s, 7.0 GB); through the Born sum it takes 0.32 s and 0.78 s.
 
 ![Wall time of each code and its convergence power relative to narcissus ray tracing](../../figures/raytrace_landscape.png)
 
@@ -28,7 +28,7 @@ Against the published GRayTrix map, every Born code with plane-centre weights ha
 
 ## Wins and losses
 
-- **Ray tracing: 4× faster than Dorian's exact mode, 30% more memory.** Both evaluate the plane fields exactly with `ducc0.sht.synthesis_general`. `narcissus` evaluates only the convergence, shear and deflection syntheses each plane needs and runs the per-ray algebra in one compiled step, while Dorian analyses each plane with healpy's three-iteration `map2alm` (seven transforms, against three with `narcissus`'s pixel weights) and does the per-ray algebra in NumPy. `narcissus` carries rays as unit vectors with a transported frame vector and keeps the distortion matrices in `float64` (about 480 bytes per ray at peak against Dorian's 340); the memory gap is not closed. Recording each source only at the plane in front of it and updating the ray state in place outside autodiff (donated buffers) cut a six-source run at `nside` 4096 from 220 to 131 GB, but left the single-source peak here unchanged: it is set by the per-plane temporaries.
+- **Ray tracing: 4.4× faster than Dorian's exact mode, 10% more memory.** Both evaluate the plane fields exactly with `ducc0.sht.synthesis_general`. `narcissus` analyses each plane with three transforms (pixel weights, one iteration) where Dorian uses healpy's three-iteration `map2alm` (seven), and it runs the per-ray algebra in one compiled step where Dorian loops in NumPy. Net of the input shells each code holds, `narcissus` peaks at about 380 bytes per ray and Dorian at about 270. The extra goes to the ray state, 136 bytes against Dorian's 96: two planes of unit 3-vectors plus a transported frame vector, against two $(\theta, \phi)$ pairs. It also goes to the compiled step holding the next plane's position and distortion matrix (56 bytes) while the previous ones are still read. Fusing the tidal-matrix algebra, recording outputs in `float32` and updating the ray state in place (donated buffers, ordered so outputs overwrite their own inputs) brought the peak from 30.3 to 25.6 GB; the rest is the price of pole-free geometry and is not closed.
 - **Ray tracing: correct where Dorian is not.** Dorian scales east-west deflections by $\sin\theta$ and scrambles rays that cross $\phi = 0$ ([upstream notes](raytrace-upstream.md)); `narcissus` agrees with Dorian to 0.66% rms of $\sigma_\kappa$ at the equator and is isotropic, Dorian is not. jax-fli's ray tracing calls Dorian, so it inherits both.
 - **Ray tracing: differentiable.** No other full-sky ray tracer gives gradients.
 - **Born sums: tied with jax-fli.** Both compile to one weighted sum over shells (0.08 s here); UFalcon, BornRaytrace and GLASS take 1.8–4.4 s in NumPy. UFalcon's in-place accumulation has the smallest footprint (3.9 GB against 9.2 GB), set by the input copy into JAX.

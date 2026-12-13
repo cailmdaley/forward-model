@@ -104,7 +104,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code bornraytrace --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9998594570448234,
+  "value": 0.9998594570448088,
   "units": ""
  },
  {
@@ -116,7 +116,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code bornraytrace --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.0052977392913459865,
+  "value": 0.005297739291343164,
   "units": ""
  },
  {
@@ -128,7 +128,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code bornraytrace --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 1.0000346845816432,
+  "value": 1.0000346845816845,
   "units": ""
  },
  {
@@ -140,7 +140,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code bornraytrace --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.03433982698057408,
+  "value": 0.03433982698057751,
   "units": ""
  },
  {
@@ -152,7 +152,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code bornraytrace --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 1.0002071230902538,
+  "value": 1.0002071230903113,
   "units": ""
  },
  {
@@ -164,7 +164,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code bornraytrace --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09686560025276528,
+  "value": 0.09686560025278702,
   "units": ""
  },
  {
@@ -272,7 +272,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_bilinear --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9864964089561583,
+  "value": 0.9864964089561443,
   "units": ""
  },
  {
@@ -284,7 +284,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_bilinear --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.00041711244953864104,
+  "value": 0.00041711244953924776,
   "units": ""
  },
  {
@@ -296,7 +296,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_bilinear --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 0.9183689941783959,
+  "value": 0.9183689941784341,
   "units": ""
  },
  {
@@ -308,7 +308,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_bilinear --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.004885583698434156,
+  "value": 0.004885583698432853,
   "units": ""
  },
  {
@@ -320,7 +320,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_bilinear --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 0.7974146540259573,
+  "value": 0.7974146540260043,
   "units": ""
  },
  {
@@ -332,7 +332,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_bilinear --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.024016755337785717,
+  "value": 0.024016755337782462,
   "units": ""
  },
  {
@@ -440,7 +440,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_nufft --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9998942142804771,
+  "value": 0.9998942142804624,
   "units": ""
  },
  {
@@ -452,7 +452,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_nufft --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.0003086206500568583,
+  "value": 0.0003086206500571865,
   "units": ""
  },
  {
@@ -464,7 +464,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_nufft --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 0.9998966422030486,
+  "value": 0.9998966422030896,
   "units": ""
  },
  {
@@ -476,7 +476,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_nufft --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.0019466122274617277,
+  "value": 0.0019466122274618136,
   "units": ""
  },
  {
@@ -488,7 +488,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_nufft --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 0.9999412021077135,
+  "value": 0.9999412021077707,
   "units": ""
  },
  {
@@ -500,7 +500,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code dorian_nufft --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.00542878628866228,
+  "value": 0.005428786288664265,
   "units": ""
  },
  {
@@ -608,7 +608,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code glass_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9996918812837585,
+  "value": 0.999691881283744,
   "units": ""
  },
  {
@@ -620,7 +620,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code glass_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.005297183844372212,
+  "value": 0.005297183844369392,
   "units": ""
  },
  {
@@ -632,7 +632,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code glass_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 0.9998654269016488,
+  "value": 0.9998654269016902,
   "units": ""
  },
  {
@@ -644,7 +644,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code glass_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.034336158703507605,
+  "value": 0.03433615870351105,
   "units": ""
  },
  {
@@ -656,7 +656,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code glass_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 1.000028091608943,
+  "value": 1.0000280916090007,
   "units": ""
  },
  {
@@ -668,7 +668,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code glass_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09685492874261598,
+  "value": 0.09685492874263772,
   "units": ""
  },
  {
@@ -776,7 +776,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_gl --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9970290023823417,
+  "value": 0.9970290023823272,
   "units": ""
  },
  {
@@ -788,7 +788,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_gl --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.005291748299055591,
+  "value": 0.0052917482990528,
   "units": ""
  },
  {
@@ -800,7 +800,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_gl --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 0.9972855463143654,
+  "value": 0.9972855463144068,
   "units": ""
  },
  {
@@ -812,7 +812,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_gl --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.03428677939455392,
+  "value": 0.034286779394557286,
   "units": ""
  },
  {
@@ -824,7 +824,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_gl --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 0.9973988879222588,
+  "value": 0.9973988879223163,
   "units": ""
  },
  {
@@ -836,7 +836,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_gl --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09670841328481079,
+  "value": 0.09670841328483237,
   "units": ""
  },
  {
@@ -944,7 +944,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_midpoint --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9998694985890365,
+  "value": 0.9998694985890221,
   "units": ""
  },
  {
@@ -956,7 +956,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_midpoint --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.005297780523818702,
+  "value": 0.00529778052381588,
   "units": ""
  },
  {
@@ -968,7 +968,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_midpoint --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 1.0000444149355725,
+  "value": 1.0000444149356138,
   "units": ""
  },
  {
@@ -980,7 +980,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_midpoint --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.03434008377709472,
+  "value": 0.03434008377709816,
   "units": ""
  },
  {
@@ -992,7 +992,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_midpoint --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 1.0002176762600592,
+  "value": 1.000217676260117,
   "units": ""
  },
  {
@@ -1004,7 +1004,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code jaxfli_born_midpoint --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09686635619550704,
+  "value": 0.09686635619552876,
   "units": ""
  },
  {
@@ -1160,7 +1160,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.999859440093813,
+  "value": 0.9998594400937983,
   "units": ""
  },
  {
@@ -1172,7 +1172,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.0052977392579370425,
+  "value": 0.005297739257934221,
   "units": ""
  },
  {
@@ -1184,7 +1184,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 1.0000346654935077,
+  "value": 1.0000346654935492,
   "units": ""
  },
  {
@@ -1196,7 +1196,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.03433982670914415,
+  "value": 0.034339826709147585,
   "units": ""
  },
  {
@@ -1208,7 +1208,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 1.0002071045580072,
+  "value": 1.0002071045580647,
   "units": ""
  },
  {
@@ -1220,7 +1220,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09686559961677978,
+  "value": 0.09686559961680152,
   "units": ""
  },
  {
@@ -1328,7 +1328,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born_quad --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9970317493679386,
+  "value": 0.9970317493679239,
   "units": ""
  },
  {
@@ -1340,7 +1340,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born_quad --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.0052917452842505186,
+  "value": 0.005291745284247728,
   "units": ""
  },
  {
@@ -1352,7 +1352,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born_quad --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 0.9972885848776266,
+  "value": 0.997288584877668,
   "units": ""
  },
  {
@@ -1364,7 +1364,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born_quad --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.034286734555688717,
+  "value": 0.034286734555692096,
   "units": ""
  },
  {
@@ -1376,7 +1376,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born_quad --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 0.9974009493728383,
+  "value": 0.9974009493728959,
   "units": ""
  },
  {
@@ -1388,7 +1388,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_born_quad --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09670824281671886,
+  "value": 0.09670824281674047,
   "units": ""
  },
  {
@@ -1396,11 +1396,11 @@
   "code": "narcissus_rt_grad",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 1024",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt_grad --nside 1024 --zs 16",
   "note": "value_and_grad of sum(kappa^2) w.r.t. all shell pixels; steady state",
   "metric": "wall_time",
-  "value": 71.50531647820026,
+  "value": 69.43900147699969,
   "units": "s"
  },
  {
@@ -1408,11 +1408,11 @@
   "code": "narcissus_rt_grad",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 1024",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt_grad --nside 1024 --zs 16",
   "note": "value_and_grad of sum(kappa^2) w.r.t. all shell pixels; steady state",
   "metric": "peak_rss",
-  "value": 40.798397064208984,
+  "value": 40.80502700805664,
   "units": "GB"
  },
  {
@@ -1444,11 +1444,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 1024",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 1024 --zs 16",
   "note": "steady state after one warm-up call",
   "metric": "wall_time",
-  "value": 17.593959434889257,
+  "value": 14.671376265003346,
   "units": "s"
  },
  {
@@ -1456,11 +1456,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 1024",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 1024 --zs 16",
   "note": "steady state after one warm-up call",
   "metric": "peak_rss",
-  "value": 8.175628662109375,
+  "value": 6.9788970947265625,
   "units": "GB"
  },
  {
@@ -1468,11 +1468,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "steady state after one warm-up call",
   "metric": "wall_time",
-  "value": 70.74405269604176,
+  "value": 63.91511111299769,
   "units": "s"
  },
  {
@@ -1480,11 +1480,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "steady state after one warm-up call",
   "metric": "peak_rss",
-  "value": 30.276527404785156,
+  "value": 25.622074127197266,
   "units": "GB"
  },
  {
@@ -1492,11 +1492,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "against takahashi, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_takahashi_100_1000",
-  "value": 1.000056437973269,
+  "value": 1.0000564379732837,
   "units": ""
  },
  {
@@ -1504,11 +1504,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "against takahashi, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_takahashi_100_1000",
-  "value": 0.005327142678942257,
+  "value": 0.00532714267893947,
   "units": ""
  },
  {
@@ -1516,11 +1516,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "against takahashi, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_takahashi_1000_2000",
-  "value": 0.9999059708551238,
+  "value": 0.9999059708550828,
   "units": ""
  },
  {
@@ -1528,11 +1528,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "against takahashi, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_takahashi_1000_2000",
-  "value": 0.03436373786229141,
+  "value": 0.03436373786229379,
   "units": ""
  },
  {
@@ -1540,11 +1540,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "against takahashi, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_takahashi_2000_3000",
-  "value": 0.9997258526906704,
+  "value": 0.9997258526906135,
   "units": ""
  },
  {
@@ -1552,11 +1552,11 @@
   "code": "narcissus_rt",
   "version": "narcissus (this branch)",
   "problem": "Takahashi r000, 16 planes of 150 Mpc/h to zs16, nside 2048",
-  "hardware": "Narval nc10306, 32 CPU threads (AMD EPYC 7532)",
+  "hardware": "Narval nc30422, 32 CPU threads (AMD EPYC 7532)",
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code narcissus_rt --nside 2048 --zs 16",
   "note": "against takahashi, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_takahashi_2000_3000",
-  "value": 0.09683094358342004,
+  "value": 0.0968309435834366,
   "units": ""
  },
  {
@@ -1688,7 +1688,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code ufalcon --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "cl_ratio_vs_narcissus_rt_100_1000",
-  "value": 0.9970317752177865,
+  "value": 0.9970317752177721,
   "units": ""
  },
  {
@@ -1700,7 +1700,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code ufalcon --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [100, 1000)",
   "metric": "residual_power_vs_narcissus_rt_100_1000",
-  "value": 0.005291745326767782,
+  "value": 0.0052917453267649905,
   "units": ""
  },
  {
@@ -1712,7 +1712,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code ufalcon --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "cl_ratio_vs_narcissus_rt_1000_2000",
-  "value": 0.9972886074878379,
+  "value": 0.9972886074878793,
   "units": ""
  },
  {
@@ -1724,7 +1724,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code ufalcon --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [1000, 2000)",
   "metric": "residual_power_vs_narcissus_rt_1000_2000",
-  "value": 0.034286735055119304,
+  "value": 0.034286735055122676,
   "units": ""
  },
  {
@@ -1736,7 +1736,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code ufalcon --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "cl_ratio_vs_narcissus_rt_2000_3000",
-  "value": 0.9974009729639056,
+  "value": 0.997400972963963,
   "units": ""
  },
  {
@@ -1748,7 +1748,7 @@
   "command": "sbatch --cpus-per-task=32 slurm/run.sh python scripts/bench_raytrace.py --code ufalcon --nside 2048 --zs 16",
   "note": "against narcissus_rt, band-averaged over l in [2000, 3000)",
   "metric": "residual_power_vs_narcissus_rt_2000_3000",
-  "value": 0.09670824441006157,
+  "value": 0.09670824441008316,
   "units": ""
  }
 ]

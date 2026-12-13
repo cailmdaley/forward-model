@@ -55,12 +55,12 @@ Painting the shear of $\boldsymbol\beta$ and then moving the galaxy to $\boldsym
 | Rotation spectrum $C_\ell^{\omega\omega}$, $z_s = 0.5$–$2.05$ | Pratten & Lewis (2016) leading order | within 5% for $\ell = 50$–$1500$ | [validation](../validation/raytrace.md) |
 | Shear B modes | $C_\ell^{BB} = C_\ell^{\omega\omega}$ at leading order | ratio 0.997–1.000 | same |
 
-At `nside` 4096 with `lmax = 8192`, tracing 25 shells to six source planes takes 648 s on 32 cores with 131 GB peak memory, the shells streamed from a memmap (`scripts/validate_raytrace.py trace`); 16 shells to one source plane at `nside` 2048 take 71 s and 30 GB, against 281 s for Dorian's exact (`nufft`) mode ([landscape](../validation/landscape/raytrace.md)).
+At `nside` 4096 with `lmax = 8192`, tracing 25 shells to six source planes takes 648 s on 32 cores with 131 GB peak memory, the shells streamed from a memmap (`scripts/validate_raytrace.py trace`); 16 shells to one source plane at `nside` 2048 take 64 s and 26 GB, against 281 s and 23 GB for Dorian's exact (`nufft`) mode ([landscape](../validation/landscape/raytrace.md)).
 
 ## Limits
 
 - **Thin planes.** Each shell is one plane at its distance `chi`; matter is not spread across the shell as in the 16-node Born quadrature of `lensing`. The Born limit of `raytrace` is `lensing.born_weights(..., quadrature=False)`.
 - **Distances are fixed.** `chi` and `chi_sources` must be concrete: they decide which source lies behind which plane. Gradients flow through $\Omega_m$, the plane weights, the shells and the ray positions, not the distances.
-- **Memory.** About 500 bytes per ray in the forward pass (`float32` shells, `float64` rays), plus 28 bytes per ray per source for the outputs; Dorian needs about 340. Reverse mode keeps the ray state of every plane: 41 GB for 16 shells at `nside` 1024.
+- **Memory.** About 380 bytes per ray in the forward pass (`float32` shells, `float64` rays), plus 28 bytes per ray per source for the outputs; Dorian needs about 270. Reverse mode keeps the ray state of every plane: 41 GB for 16 shells at `nside` 1024.
 - **Band limit.** Plane potentials are band-limited at `lmax` (default `3 nside - 1`); structure above it is absent from the ray-traced fields though present in pixel-space Born sums.
 - **No time delay, emission-angle or polarisation-rotation effects**, and no lensing of the source redshift or size.
