@@ -20,7 +20,7 @@ Every property map is then a weighted sum over that table, written in JAX and di
 
 **Synthetic survey** (`skymaps.synthetic`): `camera_grid` lays out a focal plane of CCDs, `dither_pointings` tiles an RA–Dec rectangle in offset passes, and `observe` schedules the exposures into nights under `Weather`: log-normal seeing correlated from exposure to exposure within a night and growing as airmass$^{0.6}$, extinction $kX$, cloudy nights with exponential extra losses, and a per-night sky brightening. It returns an [`ExposureTable`](contracts.md) with a TAN WCS header and `psf_fwhm` for every CCD, plus the CCD corners, so every downstream tool can run without survey data. `project_camera` places any `Camera` at any boresights; the real-survey loaders use it too.
 
-**UNIONS exposures from public metadata** (`surveys.unions_exposures`). The CADC archive's TAP service publishes, for every CFHT MegaCam exposure of the CFIS (UNIONS u and r) programmes, the pointing, filter, start time, exposure time and telescope elevation. `query_cfis_exposures` downloads them (one ADQL query per band, cached as CSV), `megacam_camera` builds the 40-CCD focal plane from one exposure's public FITS headers, and `cfis_exposure_table` places it at every pointing, giving an `ExposureTable` with airmass from the elevation (Kasten & Young 1989) and the CCD corners. The public metadata do not contain each exposure's image quality, photometric zeropoint, sky level or sky noise: those columns are `NaN`, so UNIONS exposure count, exposure time and airmass can be mapped, but seeing and depth cannot.
+**UNIONS exposures from public metadata** (`surveys.site_metadata`). The CADC archive publishes, for every CFHT MegaCam exposure of the CFIS (UNIONS u and r) programmes, the pointing, filter, start time, exposure time and telescope elevation (CAOM2 tables, TAP service), each exposure's FITS headers (air mass, SkyProbe transparency, a zeropoint per camera run) and the Maunakea Weather Center publishes the site DIMM and MASS seeing. `fetch_cadc_exposure_ids` lists a band's exposures, `fetch_cadc_tap_metadata` fetches their metadata, `megacam_focal_plane` builds the 40-CCD `FocalPlaneLayout` from one exposure's public headers, and `cadc_exposure_table` places it at every pointing, giving an `ExposureTable` with air mass from the elevation (Kasten & Young 1989) and the CCD corners; `attach_site_metadata` adds the site seeing and header columns. The public metadata do not contain each exposure's image quality, photometric zeropoint, sky level or sky noise: those columns are `NaN`, so UNIONS exposure count, exposure time, air mass, transparency and site seeing can be mapped, but image quality and depth cannot.
 
 ## Use it
 
@@ -51,11 +51,15 @@ keep = ~skymaps.in_pixels(ra_r, dec_r, holes, nside=16384)
 parts = [(c.pixels, skymaps.property_maps(c, cols))
          for c in skymaps.ccd_coverage_by_region(ra, dec, nside=4096, nside_render=32768)]
 
-# UNIONS r band from the public CADC metadata.
-from narcissus.surveys import unions_exposures as ue
-ue.query_cfis_exposures("r", "cfis_r_planes.csv")                       # once; about 22,600 exposures
-camera = ue.megacam_camera("2074312p.hdr")                              # headers of one exposure (fhead=true)
-table, ra, dec = ue.cfis_exposure_table(ue.read_cfis_exposures("cfis_r_planes.csv"), camera, band="r")
+# UNIONS r band from the public CADC metadata (fetch once, on a node with internet).
+from narcissus.surveys import site_metadata as sm
+sm.fetch_cadc_exposure_ids("cfis_r_ids.csv", bandpass="r.MP9602")                       # about 22,600 exposures
+sm.fetch_cadc_tap_metadata(sm.load_cadc_exposure_ids("cfis_r_ids.csv"), "cfis_r_meta.csv")
+sm.fetch_megacam_ccd_headers(2074312, "2074312p.hdr")                                  # one exposure's 41 headers
+tap = sm.load_cadc_tap_metadata("cfis_r_meta.csv")
+sm.fetch_maunakea_seeing(tap["mjd_start"], "mkwc.npz")
+table, ra, dec = sm.cadc_exposure_table(tap, sm.megacam_focal_plane("2074312p.hdr"), band="cfis_megacam_r")
+table = sm.attach_site_metadata(table, seeing=sm.load_maunakea_seeing("mkwc.npz"))
 ```
 
 Public data the readers take (download once; nothing is vendored):
@@ -68,7 +72,8 @@ Public data the readers take (download once; nothing is vendored):
 | Planck 2013 dust | `HFI_CompMap_ThermalDustModel_2048_R1.20.fits` (`EBV` column, 1.6 GB) | IRSA Planck release 1 |
 | HI4PI $N_{\rm HI}$ | `NHI_HPX.fits` (nside 1024) | CDS `J/A+A/594/A116` |
 | Gaia star counts | CSV of `(hpx8, n)` | Gaia archive ADQL, below |
-| UNIONS exposures | CSV per band | CADC TAP `https://ws.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/argus/sync` (`query_cfis_exposures`) |
+| UNIONS exposures | CSV per band | CADC TAP `https://ws.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/argus/sync` (`fetch_cadc_exposure_ids`, `fetch_cadc_tap_metadata`) |
+| Maunakea seeing | DIMM and MASS per night | `http://mkwc.ifa.hawaii.edu` (`fetch_maunakea_seeing`) |
 | MegaCam focal plane | `<odometer>p.hdr` | `https://www.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/data/pub/CFHT/<odometer>p.fits.fz?fhead=true` |
 | Filter curves | ASCII | SVO filter service (`CFHT/MegaCam.u`, `.r`, `Subaru/HSC.g`, `.z`, `PAN-STARRS/PS1.i`, `.z`); `speclite` for the others |
 | Legacy Surveys CCDs | `ccds-annotated-*-dr9.fits.gz` | `https://portal.nersc.gov/cfs/cosmo/data/legacysurvey/dr9/` |
@@ -123,12 +128,12 @@ All numbers are from `scripts/validate_skymaps.py` (`results/skymaps_validation.
 
 *Left and centre: r-band 5σ depth in a 920 deg² window of the BASS footprint at nside 256, from the whole band's 66,741 CCDs (56 s on one core), and the DESI pixweight map built from randoms on the coadds. Right: a synthetic three-pass MegaCam-like survey at nside 4096, with CCD gaps, dither overlaps and nights of different weather.*
 
-**UNIONS from public metadata** (`scripts/validate_unions_exposures.py`, `results/unions_exposures_validation.json`; `sbatch --cpus-per-task=4 --mem=48G slurm/run.sh python scripts/validate_unions_exposures.py`). The CADC query returns 22,616 r and 24,047 u exposures (2017–2026), 904,640 and 961,880 CCD rows; mapping each band at nside 1024 (rendered at 16384, streamed by region) takes 230–250 s on one core.
+**UNIONS from public metadata** (`scripts/validate_unions_exposures.py`, `results/unions_exposures_validation.json`; `sbatch --cpus-per-task=2 --mem=32G slurm/run.sh python scripts/validate_unions_exposures.py`). The CADC queries return 22,616 r and 24,047 u exposures (2017–2026), 904,640 and 961,880 CCD rows; mapping each band at nside 1024 (rendered at 16384, streamed by region) takes 240–270 s on one core. Primary headers were fetched for 2,228 r exposures (those in the DR6 test patch and a first batch elsewhere; 16 more are proprietary), at about 2 s each.
 
 | What | Reference | Agreement |
 |---|---|---|
 | Focal plane from one exposure's headers, placed at 22 other exposures (2017–2024, u and r) | each exposure's own per-CCD WCS | corner offsets 12.7″ median, 23.8″ 90th percentile; after removing a rigid shift per exposure (the pointing offset, 11.3″ median) 4.2″ median, 9.1″ 90th percentile, 17″ maximum |
-| Air mass from the CAOM elevation (Kasten & Young) | header `AIRMASS` | +0.0007 median, 0.007 at the 99th percentile |
+| Air mass from the CAOM elevation (Kasten & Young) | header `AIRMASS`, 2,228 r exposures | +0.0007 median, 0.0026 at the 99th percentile |
 | r exposure times | Gwyn et al. (2025, arXiv:2503.13783): mean 145 s, range 100–300 s | mean 142.8 s; but 1,492 exposures (6.6%) are 30 s, which the paper does not mention |
 | u exposure times | same: fixed 80 s | 23,432 of 24,047 at 80 s |
 | r area covered, at least 1 / 2 / 3 exposures | same, Table 2: 5,638 deg² (January 2025) | 5,761 / 5,513 / 3,828 deg² (to late 2026) |
@@ -136,12 +141,15 @@ All numbers are from `scripts/validate_skymaps.py` (`results/skymaps_validation.
 | UNIONS DR6 five-band tiles (19,672) whose centre has an exposure | DR6 tile list | r 98.1% (≥ 2: 95.2%), u 76.4%; half the r tiles missed lie at the Dec ≈ 29–37° edge, the rest in the southern Galactic cap and above Dec 75° |
 | Exposure time against DR6 catalogue depth (5σ GAaP, median per nside-256 pixel, 199 deg², 3,900 pixels) | background-limited scaling $1.25\log_{10}T$ | r: slope 0.23, correlation 0.29; u: slope 0.48, correlation 0.50 |
 | Median DR6 5σ GAaP depth in that patch | Gwyn et al.: 10σ 2″-aperture depth r 24.2, u 23.7 (5σ: +0.75) | r 24.90, u 24.14 |
+| Site DIMM seeing at each exposure (72% of r exposures have one), scaled to 6425 Å ($\lambda^{-0.2}$) and the exposure's air mass ($X^{0.6}$) | published r image quality: 0.60 / 0.71 / 0.82″ (10th / 50th / 90th percentile) | 0.43 / 0.65 / 1.04″: 0.06″ sharper in the median and nearly three times as broad; the queue only observes r in sub-arcsecond seeing as it judges it, which the site monitor does not see |
+| Site-seeing map, mean over exposures per nside-256 pixel, 166 pixels of the DR6 patch with site seeing for at least half the exposures | DR6 point-source FWHM (2 × median half-light radius, $18 < r < 21$) | correlation 0.25; the catalogue sizes are 15% larger (coadd PSF, dome and telescope contributions) |
+| SkyProbe absorption per exposure (headers) | — | 0.08 mag median, 0.35 mag at the 99th percentile |
 
-The depth comparison is the reason the missing columns matter: CFHT's queue adapts the r exposure time to the seeing and transparency to reach a fixed depth (Gwyn et al.), so exposure time barely predicts r depth (slope 0.23, against 1 for a fixed sky), and the u band, at fixed 80 s, varies with the exposure count and the conditions. Exposure-level seeing and depth maps for UNIONS need the image quality, zeropoint and sky noise that only the survey's own processing records. The headers carry a zeropoint per camera run (`PHOT_C`), the SkyProbe transparency and, for 65% of the sampled exposures, the site DIMM seeing (not the image quality).
+The depth comparison is the reason the missing columns matter: CFHT's queue adapts the r exposure time to the seeing and transparency to reach a fixed depth (Gwyn et al.), so exposure time barely predicts r depth (slope 0.23, against 1 for a fixed sky), and the u band, at fixed 80 s, varies with the exposure count and the conditions. Site seeing does not replace it: it correlates only weakly (0.25) with the sizes of stars in the coadd. Exposure-level image-quality and depth maps for UNIONS need the image quality, zeropoint and sky noise that only the survey's own processing records; the public headers carry a zeropoint per camera run (`PHOT_C`, in the processed files) and the SkyProbe transparency, not the sky noise.
 
 ![UNIONS](../figures/skymaps_unions.png)
 
-*Left: exposures per position in CFIS u and r from the public metadata (Mollweide, RA increasing to the left); compare Gwyn et al. (2025), Fig. 1. Centre: a 4 × 2 deg window at nside 8192 showing the three-pass dither pattern, the horizontal and vertical CCD gaps covered by fewer exposures, and fields observed more than three times. Right: DR6 catalogue depth against total exposure time per nside-256 pixel; the line is the background-limited scaling.*
+*Top: exposures per position in CFIS u and r from the public metadata (Mollweide, RA increasing to the left; compare Gwyn et al. 2025, Fig. 1), and a 4 × 2 deg window at nside 8192 showing the three-pass dither pattern, the CCD gaps covered by fewer exposures, and fields observed more than three times. Middle: the site-seeing map, its distribution per exposure against the published r image quality, and against the size of stars in the DR6 coadd. Bottom: DR6 catalogue depth against total exposure time per nside-256 pixel in u and r (the line is the background-limited scaling), and the SkyProbe absorption over the DR6 patch.*
 
 Against `decasu`, the DES and Rubin survey-property code, on the same 990 BASS CCDs at nside 32768 the maps are identical on all 21.5 million pixels and narcissus is about 100 times faster (19 s on one core against 1,970 s on eight); for the whole band, streamed by region, it takes 171 s and 1.2 GB on one core against 450–1,700 s for `decasu` on eight; the full benchmark, with HealSparse randoms and `dustmaps`, is on the [landscape page](../validation/landscape/survey-maps.md).
 
@@ -153,7 +161,7 @@ Against `decasu`, the DES and Rubin survey-property code, on the same 990 BASS C
 - **No masking inside CCDs.** Bad columns, bleed trails, satellite streaks and saturated stars are not removed per exposure (`decasu` reads such mask tables); apply them as `bright_star_mask`-style pixel sets.
 - **Extinction coefficients** follow SF11's recipe and reproduce their Table 6 to 0.6% rms; the remaining differences (up to 1.6% in PS1 y, 1.7% in Landolt V) come from the filter curves (SF11 used their own throughputs, here `speclite` and SVO curves) and the source spectrum (a Castelli–Kurucz model for SF11's Munari one). Coefficients are for vanishing reddening; pass `ebv_sfd` and `sed` for others. The UNIONS values (MegaCam u 4.125, r 2.185; PS1 i 1.682, z 1.323; HSC g 3.228, z 1.261) are computed, not published: no published coefficients for the 2015 MegaCam filters were found.
 - **Stellar density** must use Gaia DR2 to match DESI's maps; the DESI point-source cut removes 5% more stars in DR3.
-- **UNIONS exposure metadata** lack image quality, zeropoint and sky noise, so UNIONS seeing and depth maps cannot be made from public data; the programme selection (CFIS by project, then any title naming CFIS or UNIONS) misses some data UNIONS uses (24% of DR6 tiles in u, 1.9% in r). The camera model places CCD corners to about 12″ (dominated by pointing offsets of the individual exposures).
+- **UNIONS exposure metadata** lack image quality, zeropoint and sky noise, so UNIONS image-quality and depth maps cannot be made from public data; the site-seeing map is a weak proxy (correlation 0.25 with stellar sizes). The programme selection (`CFIS_PROGRAMMES`: CFIS by project, then any title naming CFIS or UNIONS) misses some data UNIONS uses (24% of DR6 tiles in u, 1.9% in r). The focal-plane layout places CCD corners to about 12″ (dominated by pointing offsets of the individual exposures). Headers cost about 2 s per exposure to fetch, so only a subset was read.
 - **Memory.** `ccd_coverage` holds the whole table (6.6 GB for 66,741 CCDs at nside 4096); use `ccd_coverage_by_region` for large surveys, at some cost in time (171 s against 107 s for that band, from re-rasterising CCDs that straddle regions and per-region dispatch).
 - **Zodiacal light** has no template: no machine-readable Leinert et al. (1998) table was found. For ground-based surveys it is part of the measured sky brightness (`sky_mag`).
 - **The weather model is simple**: no moon geometry, no seasonal or wind dependence, no explicit scheduler; airmass comes from a random hour angle.
