@@ -1,0 +1,172 @@
+{
+  "config": {
+    "nside": 256,
+    "lmax": 512,
+    "n_shells": 6,
+    "n_skies": 20,
+    "ngal_per_shell_arcmin2": 0.015,
+    "ell_band": [
+      20,
+      400
+    ]
+  },
+  "auto_spectra": [
+    {
+      "shell": 0,
+      "zeff": 0.14929999691222715,
+      "bias": 1.1541153210853423,
+      "narcissus_over_theory": 1.0011336061004683,
+      "narcissus_over_theory_se": 0.0021173090940522295,
+      "glass_over_theory": 0.9993893957020676,
+      "narcissus_over_glass": 1.001745276071471,
+      "narcissus_minus_glass_se": 0.0018613203676676228
+    },
+    {
+      "shell": 1,
+      "zeff": 0.3116058960147362,
+      "bias": 1.2671315946294013,
+      "narcissus_over_theory": 0.9986706625257318,
+      "narcissus_over_theory_se": 0.0019446716997383515,
+      "glass_over_theory": 0.9940197795409101,
+      "narcissus_over_glass": 1.004678863620772,
+      "narcissus_minus_glass_se": 0.0032688481123053356
+    },
+    {
+      "shell": 2,
+      "zeff": 0.49085190410595597,
+      "bias": 1.401138129506839,
+      "narcissus_over_theory": 1.0011618605785153,
+      "narcissus_over_theory_se": 0.002595113302440955,
+      "glass_over_theory": 0.9970352848186576,
+      "narcissus_over_glass": 1.0041388462601986,
+      "narcissus_minus_glass_se": 0.00369712909737945
+    },
+    {
+      "shell": 3,
+      "zeff": 0.6919897855595054,
+      "bias": 1.553485423168323,
+      "narcissus_over_theory": 1.0040982039224213,
+      "narcissus_over_theory_se": 0.0024213841974848635,
+      "glass_over_theory": 0.9989021196466847,
+      "narcissus_over_glass": 1.0052017952245156,
+      "narcissus_minus_glass_se": 0.0037817036773233506
+    },
+    {
+      "shell": 4,
+      "zeff": 0.9213358270123847,
+      "bias": 1.726156670439639,
+      "narcissus_over_theory": 1.000248641434324,
+      "narcissus_over_theory_se": 0.0027666234459449036,
+      "glass_over_theory": 0.9908356586147595,
+      "narcissus_over_glass": 1.0095000444702649,
+      "narcissus_minus_glass_se": 0.0034556951231200987
+    },
+    {
+      "shell": 5,
+      "zeff": 1.1870743442115204,
+      "bias": 1.9227754916868147,
+      "narcissus_over_theory": 1.0005239541885538,
+      "narcissus_over_theory_se": 0.002910309461695332,
+      "glass_over_theory": 0.9950799893915916,
+      "narcissus_over_glass": 1.0054708815924343,
+      "narcissus_minus_glass_se": 0.003626086653095385
+    }
+  ],
+  "cross_spectra": [
+    {
+      "pair": [
+        0,
+        1
+      ],
+      "narcissus_over_theory": 1.0053310862055194,
+      "narcissus_over_theory_se": 0.010822947988497358,
+      "glass_over_theory": 1.0036931067823653,
+      "narcissus_over_glass": 1.001631952448498,
+      "narcissus_minus_glass_se": 0.006642530705654894
+    },
+    {
+      "pair": [
+        1,
+        2
+      ],
+      "narcissus_over_theory": 0.9912501351949663,
+      "narcissus_over_theory_se": 0.0097116214730592,
+      "glass_over_theory": 1.0069326594333963,
+      "narcissus_over_glass": 0.9844254488207239,
+      "narcissus_minus_glass_se": 0.009744389044517613
+    },
+    {
+      "pair": [
+        2,
+        3
+      ],
+      "narcissus_over_theory": 0.9987874618466188,
+      "narcissus_over_theory_se": 0.008397843516161971,
+      "glass_over_theory": 0.9915362176894579,
+      "narcissus_over_glass": 1.007313140990511,
+      "narcissus_minus_glass_se": 0.008654216487513232
+    },
+    {
+      "pair": [
+        3,
+        4
+      ],
+      "narcissus_over_theory": 0.9968020684296794,
+      "narcissus_over_theory_se": 0.00880659278295778,
+      "glass_over_theory": 1.0050866666151241,
+      "narcissus_over_glass": 0.9917573295312482,
+      "narcissus_minus_glass_se": 0.01372034690403567
+    },
+    {
+      "pair": [
+        4,
+        5
+      ],
+      "narcissus_over_theory": 1.0073204904666606,
+      "narcissus_over_theory_se": 0.008827730904334629,
+      "glass_over_theory": 0.9908215217691435,
+      "narcissus_over_glass": 1.0166518069450667,
+      "narcissus_minus_glass_se": 0.013419907729528065
+    }
+  ],
+  "subpixel_window": {
+    "shell": 2,
+    "nside_meas": 512,
+    "narcissus_over_pw2_theory": 1.021518601891781,
+    "narcissus_over_pw2_theory_se": 0.0029823195936935923,
+    "glass_over_pw2_theory": 1.0175772659662112,
+    "narcissus_over_glass": 1.0038732546975953,
+    "narcissus_minus_glass_se": 0.004167301298943769
+  },
+  "magnification": {
+    "fg_shell": 0,
+    "bg_shell": 4,
+    "alpha_bg": 2.8,
+    "c_mag_bg": 3.5999999999999996,
+    "meas_over_theory": 1.0102115364515467,
+    "meas_over_theory_se": 0.02438672331665683,
+    "mean_cl_meas_20_300": 7.481008107177834e-07,
+    "mean_cl_theory_20_300": 7.40472159625113e-07
+  },
+  "redshift_sampling": {
+    "n_galaxies": 5939888,
+    "mean_exact": 0.6466295137600927,
+    "mean_narcissus": 0.646613683115401,
+    "mean_glass": 0.6466149771488215,
+    "std_exact": 0.27872786487954365,
+    "std_narcissus": 0.27876566882205045,
+    "std_glass": 0.27866964001424566,
+    "ks_narcissus_vs_exact_stat": 0.00024881328431108907,
+    "ks_narcissus_vs_exact_p": 0.8555970319551843,
+    "ks_glass_vs_exact_stat": 0.00027471370809539764,
+    "ks_glass_vs_exact_p": 0.7610648145331858,
+    "ks_narcissus_vs_glass_stat": 0.00034259905237266075,
+    "ks_narcissus_vs_glass_p": 0.8765863859619671
+  },
+  "timing_s": {
+    "narcissus_total_s": 43.75878856610507,
+    "glass_total_s": 38.9279694724828,
+    "narcissus_per_sky_s": 2.1879394283052536,
+    "glass_per_sky_s": 1.94639847362414
+  }
+}
