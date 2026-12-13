@@ -308,9 +308,17 @@ def run_prep() -> dict:
     # Exclude EGS deep rosette and NE DESI low-completeness corner for clean DESI WZ mask
     egs_excl = (pix_ra >= 212.0) & (pix_ra <= 217.5) & (pix_dec >= 50.5) & (pix_dec <= 54.5)
     ne_excl = (pix_ra >= 218.5) & (pix_dec >= 50.5)
-    desi_pix = hp.ang2pix(nside, ra_z[z_desi], dec_z[z_desi], nest=False, lonlat=True)
-    desi_cnt = np.bincount(desi_pix, minlength=npix)
-    desi_mask = unions_mask & (~egs_excl) & (~ne_excl) & (desi_cnt >= 30)
+    # Restrict DESI mask to pixels observed in BOTH bright time (BGS, z<0.45) and
+    # single-pass dark time (LRG+ELG, z>0.55), avoiding Y1 dark-time gaps and overlap hotspots.
+    desi_lo_cnt = np.bincount(
+        hp.ang2pix(nside, ra_z[z_desi & (zspec < 0.45)], dec_z[z_desi & (zspec < 0.45)], nest=False, lonlat=True),
+        minlength=npix,
+    )
+    desi_hi_cnt = np.bincount(
+        hp.ang2pix(nside, ra_z[z_desi & (zspec > 0.55)], dec_z[z_desi & (zspec > 0.55)], nest=False, lonlat=True),
+        minlength=npix,
+    )
+    desi_mask = unions_mask & (~egs_excl) & (~ne_excl) & (desi_lo_cnt >= 60) & (desi_hi_cnt >= 30) & (desi_hi_cnt <= 110)
 
     # SDSS DR17 mask: uniform everywhere outside EGS eBOSS/TDSS bump
     sdss_egs_excl = (pix_ra >= 212.5) & (pix_ra <= 217.5) & (pix_dec >= 51.5) & (pix_dec <= 54.5)
@@ -1037,9 +1045,26 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
     fid_mean_z = som["fid_mean_z"].astype(np.float64)
 
     nside = int(wzi["nside"])
-    desi_mask = wzi["desi_mask"].astype(bool)
+    desi_mask_in = wzi["desi_mask"].astype(bool)
     sdss_mask = wzi["sdss_mask"].astype(bool)
     s_pix = hp.ang2pix(nside, s_ra, s_dec, nest=False, lonlat=True)
+
+    # Enforce joint DESI bright+dark completeness (c_lo>=60, 30<=c_hi<=110 per nside=128 pixel)
+    ra_rd0, dec_rd0, z_rd0 = wzi["ra_ref_desi"], wzi["dec_ref_desi"], wzi["z_ref_desi"]
+    p_rd0 = hp.ang2pix(nside, ra_rd0, dec_rd0, nest=False, lonlat=True)
+    c_lo = np.bincount(p_rd0[z_rd0 < 0.45], minlength=len(desi_mask_in))
+    c_hi = np.bincount(p_rd0[z_rd0 > 0.55], minlength=len(desi_mask_in))
+    desi_mask = desi_mask_in & (c_lo >= 60) & (c_hi >= 30) & (c_hi <= 110)
+    keep_rd = desi_mask[p_rd0]
+    p_rand_d = hp.ang2pix(nside, wzi["ra_rand_desi"], wzi["dec_rand_desi"], nest=False, lonlat=True)
+    keep_rand_d = desi_mask[p_rand_d]
+    area_desi_clean = float(desi_mask.sum() * hp.nside2pixarea(nside, degrees=True))
+    area_sdss_clean = float(sdss_mask.sum() * hp.nside2pixarea(nside, degrees=True))
+    print(
+        f"Clean DESI bright+dark WZ mask: {desi_mask.sum()} pix ({area_desi_clean:.1f} deg^2), "
+        f"N_ref={keep_rd.sum():,}, N_rand_avail={keep_rand_d.sum():,}",
+        flush=True,
+    )
 
     # Subsample uniform randoms to 10x ref count (~1.5M DESI, ~500k SDSS) so LS pair counting is crisp and fast
     rng = np.random.default_rng(777)
@@ -1080,8 +1105,8 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
 
     desi_pack = prep_ref_set(
         "DESI", desi_mask,
-        wzi["ra_ref_desi"], wzi["dec_ref_desi"], wzi["z_ref_desi"],
-        wzi["ra_rand_desi"], wzi["dec_rand_desi"], z_edges_desi,
+        ra_rd0[keep_rd], dec_rd0[keep_rd], z_rd0[keep_rd],
+        wzi["ra_rand_desi"][keep_rand_d], wzi["dec_rand_desi"][keep_rand_d], z_edges_desi,
     )
     sdss_pack = prep_ref_set(
         "SDSS", sdss_mask,
@@ -1304,6 +1329,10 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
 
     wz_summary = {
         "n_patch": n_patch,
+        "desi_bright_dark_area_deg2": area_desi_clean,
+        "desi_bright_dark_n_ref": int(keep_rd.sum()),
+        "sdss_area_deg2": area_sdss_clean,
+        "sdss_n_ref": int(len(wzi["z_ref_sdss"])),
         "desi_z_edges": z_edges_desi.tolist(),
         "sdss_z_edges": z_edges_sdss.tolist(),
         "desi_1p5_5_b_r": np.asarray(m_desi_1p5_5[0].b_r, dtype=np.float64).tolist(),
