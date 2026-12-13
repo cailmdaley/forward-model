@@ -1,0 +1,44 @@
+# Stage 1 of the DES Y6 redo: pixels to shapes on a patch of 197 tiles.
+spec_version: "0.1.0"
+label: Cell coadds and metadetection on a DES patch
+description: >-
+  Re-reduce DES tiles from raw Community Pipeline exposures with Piff,
+  pizza-cutter cell coadds and metadetect (DES's configs), and match the
+  result to DES's public catalogue object by object.
+analyses:
+  des: {path: ..}
+inputs:
+  tiles: {path: patch/tiles.txt, description: The 197 patch tiles.}
+  pizza_config: {path: config/des-pizza-slices-y6-v15-cp.yaml}
+  metadetect_config: {path: config/metadetect-v10.yaml}
+outputs:
+  region_catalogue:
+    type: data
+    format: parquet
+    description: >-
+      DES's public metadetect catalogues (tomographic and no-tomography) cut
+      to the patch (des_public/region/).
+    inputs: [des.metadetect_catalogue, des.metadetect_notomo]
+    recipe: {command: python extract_region.py}
+  tile_catalogues:
+    type: data
+    format: fits
+    description: >-
+      Our metadetect catalogue per tile (patch/tiles/<TILE>/), with its QA
+      tarball; about 1 GB a tile. Regenerable: products tier `recipe` (the
+      197-tile run was budgeted at about 9,000 core-hours).
+    inputs: [des.cp_exposures, des.piff_stars, tiles, pizza_config, metadetect_config]
+    recipe: {command: bash patch_submit.sh 0 197}
+  gate:
+    type: metric
+    format: json
+    label: Match to DES, tile by tile
+    description: >-
+      Counts, match fractions and response against DES on matched objects
+      (<tile dir>/gate/gate.json; the pilot's is data/DES0226-0416/gate/).
+      The pilot fails all three fixed flags (count ratio 0.980, 82-83% matched
+      both ways); the same pixels with a second noise realisation match each
+      other only 83-85%, so the fixed flags are unreachable by any rerun
+      (pando finding post-cut-match-is-noise-limited).
+    inputs: [tile_catalogues, region_catalogue, des.joint_mask]
+    recipe: {command: python match_gate.py}

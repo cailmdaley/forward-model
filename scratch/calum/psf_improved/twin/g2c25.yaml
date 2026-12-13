@@ -1,0 +1,44 @@
+# The river's twin of region g2c25: sp_validation#528 (head 79e1d48) image_sims, blended SKiLLS + TRILEGAL stars +
+# run-1 PSFEx truth (Lanczos(15) interpolant), as Cail's skills_2-blended family. Generation only:
+#   ~/bin/sbatch-fair -c 32 --mem=128G -t 12:00:00 job_twin.sh g2c25.yaml im_generate_all
+# ShapePipe arms: g2c25-{released,stamp}.yaml (target im_shapepipe_all); m: g2c25-{arm}-mbias.yaml (target im_mbias).
+image_sims:
+  output_dir: /scratch/cmurray/psf_improved/twin/g2c25/gen
+  sims_dir: /scratch/cmurray/psf_improved/twin/g2c25/sims
+  num: river1
+  sif: /scratch/cmurray/psf_improved/containers/sp_validation-pr528.sif
+  decisions:
+    field: interior_253_246
+    galaxy_layout: skills_positions
+    magnitude_range: r15p0_27p0
+    psf_model: psfex_stamps
+  generate:
+    campaign_dir: /project/def-mjhudson/cdaley/unions/data/image-sims/fields/g2-253-246
+  generate_threads: 32
+  tile_ids:
+  - '251.244'
+  - '251.245'
+  - '251.246'
+  - '251.247'
+  - '251.248'
+  - '252.244'
+  - '252.245'
+  - '252.246'
+  - '252.247'
+  - '252.248'
+  - '253.244'
+  - '253.245'
+  - '253.246'
+  - '253.247'
+  - '253.248'
+  - '254.244'
+  - '254.245'
+  - '254.246'
+  - '254.247'
+  - '254.248'
+  - '255.244'
+  - '255.245'
+  - '255.246'
+  - '255.247'
+  - '255.248'
+  shapepipe_repo: /project/6001537/cmurray/psf_improved/shapepipe

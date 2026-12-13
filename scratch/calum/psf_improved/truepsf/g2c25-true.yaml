@@ -1,0 +1,16 @@
+# True-PSF arm on the twin's 25 tiles (build-a-true-psf-arm-and-run-it): the stamp arm's settings plus psf_models_dir,
+# so ngmix gets the generator's truth PSFEx models. Images: the twin's (read only); outputs: our own root.
+# ShapePipe from shapepipe-truepsf (branch true-psf-models), in the twin's image.
+# Each <sim>/sp_run.yaml was given inputs.masks (dr6-2026-09-29) by hand after im_shapepipe_config, as the twin's were:
+# re-add it if they are regenerated. Run: ~/bin/sbatch-fair -c 96 --mem=380000M -t 12:00:00 ../twin/job_twin.sh $PWD/g2c25-true.yaml im_shapepipe_all
+# m: g2c25-true-mbias-<cut>-self.yaml (target im_mbias), scored by twin/m_grid.py.
+image_sims:
+  output_dir: /scratch/cmurray/psf_improved/truepsf/g2c25/true
+  sims_dir: /scratch/cmurray/psf_improved/twin/g2c25/sims
+  num: river1
+  sif: /project/6001537/cdaley/sp/containers/shapepipe-develop-240b37e4.sif
+  decisions: {field: interior_253_246, galaxy_layout: skills_positions, magnitude_range: r15p0_27p0, psf_model: psfex_stamps}
+  tile_ids: ['251.244', '251.245', '251.246', '251.247', '251.248', '252.244', '252.245', '252.246', '252.247', '252.248', '253.244', '253.245', '253.246', '253.247', '253.248', '254.244', '254.245', '254.246', '254.247', '254.248', '255.244', '255.245', '255.246', '255.247', '255.248']
+  shapepipe_repo: /project/6001537/cmurray/psf_improved/shapepipe-truepsf
+  sp_profile: nibi
+  sp_args: "--in-allocation --config psfex_config=default_0p7.psfex stamp_phase=True psf_models_dir=/project/def-mjhudson/cdaley/unions/data/image-sims/exp_psf"

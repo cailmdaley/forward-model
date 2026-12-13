@@ -1,0 +1,75 @@
+Proposed change to river/stages.py for the psf-detect branch (not applied; river code is read-only in this pass).
+COMMIT is the river-psfdetect commit; THRESH the detect_thresh chosen in the pilot (see NOTES.md).
+
+Design points:
+- A new campaign stage 'detection' would change every existing branch's cache key if key() hashed it as-is,
+  orphaning the cached campaigns. key() therefore leaves out a stage whose choice is the stage's default ('round'),
+  and branches that do not name the stage take the default. Existing keys stay byte-identical (checked: see below).
+- The stage's sp keys are top-level run keys (tile_detection, detect_kernel, detect_thresh), so they cannot collide
+  with sampleA's inputs.psf_train_stars in sp_keys' top-level dict.update.
+- deliver.py matches branches by (tile, NUMBER) and asserts equal NUMBER arrays (line 85). A branch with another
+  detection has another object list, so deliver.py needs a positional pairing for it (proposed below the diff).
+
+--- river/stages.py
++++ river/stages.py
+@@ CODE = {
+     'sp-f97983f8': dict(clone='/project/6001537/cmurray/psf_improved/shapepipe', commit='f97983f8',
+                         what='7a697ea1 + run key inputs.psf_train_stars: ...'),
++    'sp-psfdetect': dict(clone='/project/6001537/cmurray/psf_improved/psfdetect/shapepipe', commit='COMMIT',  # worktree, branch river-psfdetect
++                         what='f97983f8 + run keys detect_kernel / detect_thresh: tile_detect filters with a per-tile kernel '
++                              'built from the exposures\' PSFEx models (coadd_psf) at detect_thresh; unset = as f97983f8'),
+ }
+@@ STAGES = [
+     ('galaxy_psf', {
+         ...
+     }),
++    ('detection', {
++        'round': dict(what='SExtractor DETECT_THRESH 1.0, round gauss_3.0_7x7, MINAREA 3, joined to the UNIONS catalogue (released)',
++                      sp={}),
++        'psf-tile': dict(what='per-tile mean coadd PSF as the filter (15x15, from the exposures\' PSFEx models), DETECT_THRESH THRESH '
++                              '(matched to the round filter\'s completeness in the twin), SExtractor\'s own NUMBER, no UNIONS join',
++                         sp=dict(tile_detection='sextractor', detect_kernel='coadd_psf', detect_thresh=THRESH)),
++    }),
+     ('detector', {'none': dict(what='no brighter-fatter or other detector correction', sp={})}),
+@@
+-GROUPS = {'campaign': ['code', 'star_selection', 'psf_model', 'galaxy_psf', 'detector', 'shape'],
++GROUPS = {'campaign': ['code', 'star_selection', 'psf_model', 'galaxy_psf', 'detection', 'detector', 'shape'],
+           'mouth': ['selection', 'calibration']}
+ ORDER = [s for s, _ in STAGES]
++DEFAULTS = {'detection': 'round'}          # a stage added after branches were cached: its default is left out of keys
+@@ BRANCHES
+ BRANCHES['stamp+A'] = dict(BRANCHES['stamp'], code='sp-f97983f8', star_selection='sampleA')
++# estuary 3: PSF-shaped detection on the position stamp
++BRANCHES['stamp+psfdetect'] = dict(BRANCHES['stamp'], code='sp-psfdetect', detection='psf-tile')
+@@ def key(region, branch, group):
+     b = BRANCHES[branch]; last = ORDER.index(GROUPS[group][-1])
+-    up = {s: b[s] for s in ORDER[:last + 1]}
++    up = {s: b.get(s, DEFAULTS.get(s)) for s in ORDER[:last + 1]
++          if not (s in DEFAULTS and b.get(s, DEFAULTS[s]) == DEFAULTS[s])}
+     return hashlib.sha1(json.dumps(dict(region=region, **up), sort_keys=True).encode()).hexdigest()[:12], up
+@@ def sp_keys(branch, region=None):
+     for s, ch in STAGES:
+         if s in GROUPS['campaign'] and s != 'code':
+-            out.update(ch[BRANCHES[branch][s]].get('sp', {}))
++            out.update(ch[BRANCHES[branch].get(s, DEFAULTS.get(s))].get('sp', {}))
+@@ def choice(branch, stage):
+-    return dict(STAGES)[stage][BRANCHES[branch][stage]]
++    return dict(STAGES)[stage][BRANCHES[branch].get(stage, DEFAULTS.get(stage))]
+
+Check before applying: for every existing branch and region, key(region, branch, 'campaign') must equal today's value
+(e.g. stamp on g2c25 = 5f99f071450b). With the default left out, `up` is the same dict as before for them.
+
+Also needed elsewhere (proposals, not diffs):
+- run.py: nothing for the real campaign; it copies sp_keys into the run yaml (tile_detection sits at top level, which
+  run_config.py lets override input_types.data.tile_detection). The clone check reads CODE, so it asserts the
+  worktree is at COMMIT.
+- deliver.py: pair branches by position when their object lists differ: for each tile, mutual nearest neighbours in
+  (XWIN_WORLD, YWIN_WORLD) within 0.2 arcsec; paired differences on the common objects; each branch's n, n_eff,
+  alpha on its own full selection; report the objects only one branch has (count, magnitude distribution, alpha_raw)
+  as their own line. Replace the NUMBER assert by this pairing when the campaign choices differ in 'detection'.
+- Twin arm: a new output_dir (e.g. /scratch/cmurray/psf_improved/twin/g2c25/psfdetect), config
+  twin/g2c25-psfdetect.yaml = g2c25-stamp.yaml with shapepipe_repo = the worktree and sp_args
+  "--in-allocation --config psfex_config=default_0p7.psfex stamp_phase=True detect_kernel=coadd_psf detect_thresh=THRESH"
+  (image_sims already default to tile_detection sextractor). Pre-write each <sim>/sp_run.yaml (and tiles.txt) with
+  inputs.masks: /project/def-mjhudson/unions-wl/masks/dr6-2026-09-29, as the existing arms have: sp_validation's
+  im_shapepipe_config rule writes no masks key.

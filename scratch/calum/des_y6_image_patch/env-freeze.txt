@@ -1,0 +1,64 @@
+astropy==7.2.0+computecanada
+astropy_iers_data==0.2026.11.30.0.36.9+computecanada
+certifi==2026.11.20+computecanada
+charset_normalizer==3.5.3+computecanada
+click==8.5.1+computecanada
+cloudpickle==3.1.3+computecanada
+contourpy==1.3.3+computecanada
+cycler==0.12.1+computecanada
+Cython==3.3.2
+des_y6utils @ git+https://github.com/des-science/des-y6utils@96f87f5c96cb7c7d3f34c376516e09f6b5e8800a
+desmeds @ git+https://github.com/esheldon/desmeds@5e148acb71c40ddc302d513c1266f6269c50c3a8
+esutil==0.6.17
+extension_helpers==1.5.0+computecanada
+fitsio==1.2.0+computecanada
+fonttools==4.69.1+computecanada
+future==1.0.0+computecanada
+GalSim==2.6.1+computecanada
+h5py==3.16.0+computecanada
+healpy==1.19.0+computecanada
+healsparse==1.15.0
+hilbertcurve==2.0.5
+hpgeom==1.7.1
+idna==3.20+computecanada
+iminuit==2.20.0+computecanada
+jinja2==3.1.6+computecanada
+joblib==1.6.0+computecanada
+kiwisolver==1.4.9+computecanada
+llvmlite==0.47.0+computecanada
+LSSTDESC.Coord==1.3.0+computecanada
+markupsafe==3.0.3+computecanada
+matplotlib==3.11.1+computecanada
+meds @ git+https://github.com/esheldon/meds@ae05979a35229618ea02cbdf3e88134514edb3da
+meson==1.12.1+computecanada
+meson_python==0.22.1+computecanada
+metadetect @ git+https://github.com/esheldon/metadetect@53ce5dbcba3f82ece3697874fe7ea5a8bc9968a7
+ngmix @ git+https://github.com/esheldon/ngmix@314eb40d98f97a0fa26db03cb0ed87f535a523ad
+ninja==1.13.0+computecanada
+numba==0.65.1+computecanada
+numpy==1.26.4+computecanada
+packaging==26.3+computecanada
+pandas==3.0.5+computecanada
+Piff @ git+https://github.com/rmjarvis/Piff@023b391051ea18d0ce12034cd0822f384ba451aa
+pillow==12.3.0+computecanada
+PixMapPy @ git+https://github.com/gbernstein/pixmappy@2e35775bed3eb7685fc41baad1e19cb58ce75210
+pizza_cutter @ git+https://github.com/beckermr/pizza-cutter@6cb294eaddb19900f2b09ab6bce88a8f2bfb2953
+pizza_cutter_metadetect @ git+https://github.com/beckermr/pizza-cutter-metadetect@263e6fd015703dff550bceaa7faa1bd7ca5df422
+pybind11==3.1.0+computecanada
+pyerfa==2.0.1.5+computecanada
+pyparsing==3.3.3+computecanada
+pyproject_metadata==0.12.1+computecanada
+python_dateutil==4.0.0+computecanada
+pyyaml==6.0.3+computecanada
+requests==2.34.2+computecanada
+scikit_learn==1.8.0+computecanada
+scipy==1.17.1+computecanada
+sep==1.4.1
+setuptools_scm==10.3.4+computecanada
+sxdes @ git+https://github.com/esheldon/sxdes@691bfdd92884b03d05150a97d6d463b2b2cd7953
+threadpoolctl==3.8.0+computecanada
+TreeCorr==5.0.1+computecanada
+treegp==1.5.0
+tzdata==2026.6+computecanada
+urllib3==2.8.0+computecanada
+vcs_versioning==2.6.0+computecanada

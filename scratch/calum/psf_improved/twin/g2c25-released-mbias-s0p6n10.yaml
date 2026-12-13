@@ -1,0 +1,10 @@
+# The river's twin, arm 'released': metacal calibration and m from the arm's ShapePipe catalogues, in the PR 528 image.
+image_sims:
+  output_dir: /scratch/cmurray/psf_improved/twin/g2c25/released-mbias-s0p6n10-self
+  sims_dir: /scratch/cmurray/psf_improved/twin/g2c25/sims
+  num: river1
+  sif: /scratch/cmurray/psf_improved/containers/sp_validation-pr528.sif
+  decisions: {field: interior_253_246, galaxy_layout: skills_positions, magnitude_range: r15p0_27p0, psf_model: psfex_stamps}
+  catalogues: /scratch/cmurray/psf_improved/twin/g2c25/released/{sim}/sp_products/final_cat_{sim}.hdf5
+  mask_config: /project/6001537/cmurray/psf_improved/twin/mask_v2.0_im_sim_s0p6n10.yaml
+  weight_table: self

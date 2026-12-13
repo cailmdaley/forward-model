@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where the Tractor measures a galaxy's shape</title>
+<style>
+:root{--bg:#f9f9f7;--card:#ffffff;--ink:#191919;--ink2:#5d5d5d;--rule:#e4e2dc;--blue:#257de0;--orange:#f47230;--aqua:#00b894;--violet:#6a4ce2;--plate:#fffdf6}
+@media (prefers-color-scheme:dark){:root{--bg:#121314;--card:#1b1c1e;--ink:#ecebe7;--ink2:#a3a29d;--rule:#33343a;--plate:#202124}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+main{max-width:1060px;margin:0 auto;padding:22px 18px 60px}
+h1{font-size:1.55rem;margin:.1em 0 .15em;font-weight:600;letter-spacing:.005em}
+h2{font-size:1.18rem;margin:2.2em 0 .5em;padding-top:.6em;border-top:1px solid var(--rule)}
+h3{font-size:1rem;margin:1.3em 0 .3em}
+.asof{color:var(--ink2);font-size:.85rem}
+.first{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;align-items:stretch;margin-top:10px}
+@media (max-width:820px){.first{grid-template-columns:1fr}}
+.first>*{min-width:0}
+main{overflow-wrap:anywhere}
+table{display:block;overflow-x:auto;max-width:100%}
+code{word-break:break-all}
+.chi{grid-template-columns:minmax(0,auto) minmax(40px,1fr) auto}
+.stage{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:8px}
+.stage svg{width:100%;height:auto;display:block}
+.plate{background:var(--plate);border:1px solid var(--rule);border-radius:10px;padding:16px 18px}
+.plate h3{margin:.1em 0 .4em;font-size:1.02rem}
+.verdict{font-size:1.02rem;margin:0 0 .7em}
+.chi{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;font-size:.86rem;margin:.4em 0 .9em}
+.chi .bar{height:10px;border-radius:5px;background:var(--blue)}
+.needs{border-top:1px solid var(--rule);padding-top:.6em;margin-top:.4em}
+.needs li{margin:.25em 0}
+ul{padding-left:1.2em}
+figure{margin:1.1em 0;background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:10px}
+figure img{width:100%;height:auto;display:block;background:#fff;border-radius:4px}
+figcaption{font-size:.88rem;color:var(--ink2);margin-top:.5em}
+table{border-collapse:collapse;font-size:.9rem;margin:.6em 0}
+th,td{border-bottom:1px solid var(--rule);padding:4px 10px;text-align:left}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.84em}
+details{margin:.6em 0}
+summary{cursor:pointer;color:var(--ink2)}
+.muted{color:var(--ink2)}
+/* lightbox */
+figure img{cursor:zoom-in}
+#lb{position:fixed;inset:0;z-index:50;background:rgba(10,12,16,.92);display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:10px;padding:max(16px,env(safe-area-inset-top,0px)) 16px 16px;cursor:zoom-out}
+#lb[hidden]{display:none}
+#lb img{max-width:100%;max-height:85vh;object-fit:contain;background:#fff;border-radius:4px}
+#lb p{color:#dde3ec;max-width:90ch;font-size:.9rem;margin:0}
+#lb button{position:absolute;top:max(10px,env(safe-area-inset-top,0px));right:14px;font-size:28px;
+  background:none;border:0;color:#fff;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+<div class="asof">LSx size–alignment paper · image simulations of the DR10 Tractor · as of 30 Nov 2026</div>
+<h1>Where the Tractor measures a galaxy's shape, and why it cannot make the size trend</h1>
+
+<section class="first">
+<div class="stage">
+<svg viewBox="0 0 560 420" role="img" aria-label="A disc galaxy drawn as nested isophotes, with the band of radii that sets the Tractor shape at low and high resolution, and the band DES weighted moments use">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#f6d58a" stop-opacity=".95"/>
+      <stop offset=".35" stop-color="#f0b860" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#f0b860" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- galaxy: r_half = 80 px semi-major, q = 0.5, tilted 20 deg. Isophotes at 0.25..3 r_half -->
+  <g transform="translate(220 215) rotate(-20)">
+    <ellipse rx="260" ry="130" fill="url(#glow)"/>
+    <!-- Tractor band at res 0.5: a_K 1.9 r_half, kernel 1.2-2.9 -->
+    <path fill="#257de0" fill-opacity=".16" fill-rule="evenodd"
+      d="M232,0 A232,116 0 1,0 -232,0 A232,116 0 1,0 232,0 Z M96,0 A96,48 0 1,1 -96,0 A96,48 0 1,1 96,0 Z"/>
+    <!-- Tractor band at res 4: a_K 1.15 r_half, kernel 0.6-2.0 -->
+    <path fill="#257de0" fill-opacity=".28" fill-rule="evenodd"
+      d="M160,0 A160,80 0 1,0 -160,0 A160,80 0 1,0 160,0 Z M56,0 A56,28 0 1,1 -56,0 A56,28 0 1,1 56,0 Z"/>
+    <g fill="none" stroke="#7a5a2a" stroke-opacity=".55">
+      <ellipse rx="20" ry="10" stroke-width="1"/>
+      <ellipse rx="40" ry="20" stroke-width="1"/>
+      <ellipse rx="80" ry="40" stroke-width="1.8" stroke-opacity=".9"/>
+      <ellipse rx="120" ry="60" stroke-width="1"/>
+      <ellipse rx="160" ry="80" stroke-width="1"/>
+      <ellipse rx="240" ry="120" stroke-width="1" stroke-dasharray="3 4"/>
+    </g>
+    <!-- DES weighted-moment centroid for a large galaxy (a_K 0.6 r_half) -->
+    <ellipse rx="48" ry="24" fill="none" stroke="#f47230" stroke-width="2.2" stroke-dasharray="5 4"/>
+    <!-- Tractor centroids -->
+    <ellipse rx="152" ry="76" fill="none" stroke="#257de0" stroke-width="2.4"/>
+    <ellipse rx="92" ry="46" fill="none" stroke="#1b64be" stroke-width="2.4"/>
+  </g>
+  <!-- labels on plates -->
+  <g font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5">
+    <g transform="translate(330 40)"><rect x="-6" y="-14" width="222" height="38" rx="6" fill="#fff" fill-opacity=".9"/>
+      <text fill="#1b4f8f"><tspan x="0" dy="0">Tractor, small galaxy (res 0.5):</tspan><tspan x="0" dy="16">shape set at ≈ 1.9 r_half</tspan></text></g>
+    <line x1="352" y1="64" x2="350" y2="118" stroke="#257de0" stroke-width="1.2"/>
+    <g transform="translate(372 348)"><rect x="-6" y="-14" width="182" height="38" rx="6" fill="#fff" fill-opacity=".9"/>
+      <text fill="#0f4a96"><tspan x="0" dy="0">Tractor, large galaxy (res 4):</tspan><tspan x="0" dy="16">≈ 1.1 r_half</tspan></text></g>
+    <line x1="380" y1="336" x2="300" y2="246" stroke="#1b64be" stroke-width="1.2"/>
+    <g transform="translate(16 360)"><rect x="-6" y="-14" width="214" height="38" rx="6" fill="#fff" fill-opacity=".9"/>
+      <text fill="#b4501b"><tspan x="0" dy="0">DES weighted moments, large</tspan><tspan x="0" dy="16">galaxy: ≈ 0.6 r_half</tspan></text></g>
+    <line x1="120" y1="348" x2="196" y2="236" stroke="#f47230" stroke-width="1.2"/>
+    <g transform="translate(16 30)"><rect x="-6" y="-14" width="156" height="22" rx="6" fill="#fff" fill-opacity=".9"/>
+      <text fill="#5d4a2a">bold isophote: r_half</text></g>
+  </g>
+</svg>
+</div>
+
+<div class="plate">
+<h3>Where it stands</h3>
+<p class="verdict"><b>Not a measurement artefact.</b> Legacypipe's own DR10 code was run on 1848 simulated galaxy configurations, 264 on a north brick, 3360 with real HST morphologies, 1782 with colour gradients, 1248 at the EXP/SER switch, 3360 plus 7840 with four-band HST galaxies, 7988 on both sides of the REX edge, 39,048 with HST galaxies of every morphology and 35,776 with red ones, fitting each over the same pixels DR10 does. A further 1211 kernels were taken from DR10's own fit rather than a converged refit, which recovered the large bulgy galaxies. The Tractor shape comes from light at 1–2 half-light radii, with a response of 0.97–0.995 on the paper's galaxies. That cannot make the blue-disc size trend, its zero near 5 kpc, or its redshift decline.</p>
+<div style="font-size:.82rem;color:var(--ink2);margin-top:.5em">Fit to the measured A1 in 21 size × redshift cells: χ² / degrees of freedom with the jackknife covariance, lower is better</div>
+<div class="chi" aria-label="chi-squared of three hypotheses">
+  <span>alignment set by physical size</span><span class="bar" style="width:14%"></span><span>49 / 16</span>
+  <span>set by radius within the galaxy</span><span class="bar" style="width:25%;background:#6aabf1"></span><span>89 / 16</span>
+  <span>artefact: by a / r_half only</span><span class="bar" style="width:100%;background:#c9c9c9"></span><span>362 / 16</span>
+</div>
+<p style="font-size:.92rem;margin:.3em 0">DES and Tractor measure at radii up to 40 % apart yet agree, which bounds how alignment varies <i>within</i> a galaxy. Per factor-e step in radius, the alignment changes by <b>+0.31 ± 0.13</b> between a galaxy's isophotes (−0.2 to +0.3 across assumed DES weights), against <b>−5 to −7</b> between galaxies of different size.</p>
+<div class="needs">
+<b>Needs you</b>
+<ul>
+<li>Nothing blocks. Newest: <b>what the red "spheroid" class is made of</b> (<a href="#red">below</a>). HST galaxies that LSx would call red, quiescent and dusty star-forming, went through DR10 at red LSx depth. DR10 almost never fits a disc as a spheroid (1 % of fits), so the red spheroid class holds no pure discs. Discs cannot make the elongated large red spheroids align weakly; that would need 48–78 % of them. What the elongated third does hold is flat, bulge-dominated galaxies (S0/Sa-like, or flat ellipticals). Whether those align like discs is the open question. The HST stand-ins under-produce spheroids, so read the S0-like share loosely.</li>
+<li>Round before: <b>how pure the blue disc class is</b> (<a href="#purity">below</a>). 9 % of small and 15–23 % of large disc-class galaxies are bulgy. That cannot make A1 grow with ellipticity.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<h2>What this is</h2>
+<p>The second paper ([[size-alignment-paper]]) says that a blue disc's intrinsic alignment is set by its physical size: radial below ~5 kpc, tangential above, reaching A1 ≈ −8 at 12 kpc. Its shapes are Legacy Surveys DR10 Tractor shapes. The Tractor fits one parametric model per galaxy, so the part of the galaxy it reads depends on angular size against the PSF and on S/N. At fixed physical size, a distant galaxy could then be measured over a different part of its light than a nearby one. These simulations measure which part, and test whether that could produce, or distort, the size result.</p>
+
+<h2>How the DR10 Tractor measures a shape</h2>
+<p>Read from the code at tag DR10.0.1, the version in the DR10 south catalogue headers (<code>LEGPIPEV</code>), run with <code>--bands g,r,i,z --nsatur 2</code> and otherwise default settings:</p>
+<ul>
+<li><b>Detection and blobs.</b> SED-matched detection at 6σ. Hot pixels are dilated by 8 px into blobs, and only pixels inside a blob enter the fit. Each source is then fitted over a smaller mask: its per-band S/N &gt; 5 pixels, symmetrised about it and dilated by 4 px (<code>model_selection_one_source</code>). Fainter galaxies get smaller masks, which cuts their outer light.</li>
+<li><b>Model selection</b> (<code>oneblob.py</code>, <code>_select_model</code>). PSF and REX are tried first. EXP, DEV and SER are tried only if REX beats PSF or the source is bright. A galaxy model needs Δχ² > max(12, 1 % of χ²<sub>PSF</sub>). SER replaces EXP/DEV only if Δχ² > 25; the website says "another 9", but the code is what ran.</li>
+<li><b>Fit.</b> One shape for all bands, fitted on the individual exposures with the pixelized PsfEx PSF. There is a Gaussian prior of σ = 0.25 on the softened ellipticity −ln(1−e). SHAPE_R is the semi-major half-light radius. e = (a−b)/(a+b). In an east–north frame the Tractor's (e1, e2) is (−e1, e2).</li>
+</ul>
+
+<h2>The simulation</h2>
+<p>Truth galaxies are Sérsic components whose isophote shape can change with radius. Seven structures: exponential discs (q 0.5 and 0.3), bulge+disc (B/T 0.1 and 0.3, redder bulge), a disc whose position angle turns by 30°, a disc flattening from q 0.85 inside to 0.40 outside, and a de Vaucouleurs spheroid. They are rendered independently of the Tractor's Gaussian mixtures and convolved with the real PsfEx PSF of every DR10 CCD covering four bricks: DECaLS depth at r seeing 1.15, 1.32 and 1.61″, and DES depth at 1.33″. The noise is each CCD's own. The grid is 11 sizes (res = r_half/FWHM 0.25–8) × 6 S/N (30–960) × 7 structures × 4 bricks, 1848 configurations with 12 noise realisations each, and no errors.</p>
+<p><b>The ring-response kernel</b> K(a) answers "where": it is how much the recovered ellipticity moves when the isophotes at semi-major axis a change shape. Its integral is the total response (PSF dilution plus the prior). Its weighted mean in ln a is the measured radius a<sub>K</sub>. The refits use the pixels DR10 fits a lone source over (<code>oneblob.py</code>: per-band S/N &gt; 5, symmetrised, dilated 4 px; about two thirds of the blob). Checks: a q 0.5 disc at res 2 is returned as EXP with r<sub>e</sub> 2.678″ for 2.674″ and e 0.333, total response 0.997. For discs, noisy paired fits through the whole pipeline reproduce the kernel's response to 1 %.</p>
+<p><b>Where the kernel fails.</b> DR10 stops fitting at Δχ² 0.1; the kernel refits converge. For a bulge or radial structure at large res the two part: a 30 % bulge+disc at res 8 is catalogued as SER n = 2.000, r<sub>e</sub> 9″, but the converged fit runs to n 3.7 and r<sub>e</sub> 23–30″, and some SER refits freeze. Those kernels are dropped (none for the exponential disc; 112 of 264 for the 30 % bulge). The catalogue shape of a large bulgy galaxy is where DR10's optimiser stopped.</p>
+
+<h2>Where the shape is measured</h2>
+<figure><img src="@@fig1_kernels.png" alt="Kernels for an exponential disc, a 30% bulge+disc and a de Vaucouleurs profile at nine resolutions">
+<figcaption>Small galaxies are measured outside their light; large ones on it. For discs the measured radius moves outward as resolution falls, from 0.9 r<sub>half</sub> at res 8 and 1.1 at res 4 to 1.9 at res 0.5. For de Vaucouleurs profiles it swings from 0.5 r<sub>half</sub> (res 4) to 2.0 (res 0.5). The dashed line is the light.</figcaption></figure>
+<figure><img src="@@fig2_maps.png" alt="Heat maps of measured radius and total response over resolution and S/N">
+<figcaption>The measured radius is set by resolution, and by S/N only for large, faint galaxies, whose S/N &gt; 5 mask cuts the outer light (at res 4, a<sub>K</sub> 0.85 at S/N 30 against 1.1 at 120). The response is ≥ 0.96 wherever res ≥ 0.7 and S/N ≥ 60, and falls to 0.77–0.82 at res 0.5 and S/N 30. Blank cells were REX without noise. Both agree across the four DECam bricks to ≤ 0.05 at fixed res and S/N (not shown), so seeing and depth act mainly through res. The exception is the relative depth of the other bands, which moves the mask: the north brick reads large, faint galaxies up to 15 % further out (below).</figcaption></figure>
+<figure><img src="@@fig4_isophote.png" alt="Isophote-match radius and kernel radius against resolution">
+<figcaption>A second definition agrees in trend. Where the recovered PA (twisted disc) or |e| (flattening disc) equals the truth isophote, that isophote lies at 0.9–1.4 r<sub>half</sub>, falling with res like a<sub>K</sub>. It sits lower than a<sub>K</sub> because a<sub>K</sub> weights the outer light, whose shape response is largest.</figcaption></figure>
+
+<h2>What it means for the size result</h2>
+<p>The simulated kernel k(res, S/N) is applied to each blue disc in the LSx sample, using its real res, S/N and seeing. Three hypotheses are then fitted, 5 parameters each, to the 21 any-res blue-disc cells (z bin × R<sub>e</sub>):</p>
+<figure><img src="@@fig5_consequence_exp_q50.png" alt="Measured A1 against R_e with the three hypotheses' fits, and the measured radius per data cell">
+<figcaption>Only an alignment set by each galaxy's physical size fits (left). One set by a/r<sub>half</sub>, the way a measurement artefact would act, cannot place the three redshift bins together at any amplitude (third panel). Right: at fixed R<sub>e</sub> the high-z galaxies are measured further out (1.43 → 1.76 r<sub>half</sub> at 5.5 kpc). That would matter only if alignment varied within galaxies, which DES rules out (below).</figcaption></figure>
+<table>
+<tr><th>truth structure of the kernel</th><th>size</th><th>radius within galaxy</th><th>a / r_half (artefact)</th></tr>
+<tr><td>exp disc q 0.5</td><td class="n">49.3</td><td class="n">89.1</td><td class="n">362.0</td></tr>
+<tr><td>bulge+disc 10 %</td><td class="n">46.6</td><td class="n">99.6</td><td class="n">351.9</td></tr>
+<tr><td>bulge+disc 30 %</td><td class="n">48.7</td><td class="n">71.4</td><td class="n">240.5</td></tr>
+<tr><td>disc, PA twist 30°</td><td class="n">50.3</td><td class="n">89.8</td><td class="n">365.1</td></tr>
+<tr><td>disc, q 0.85→0.40</td><td class="n">51.2</td><td class="n">76.2</td><td class="n">321.9</td></tr>
+</table>
+<p class="muted" style="font-size:.88rem">χ² for 16 degrees of freedom, with the per-z joint jackknife covariance of the cells and the Hartlap factor (diagonal errors give 41–48 for size, 309–341 for the artefact). Even the size model leaves χ² 49/16, so the comparison between columns is the robust part.</p>
+<ul>
+<li><b>The zero crossing.</b> A response between 0.97 and 1 scales A1 but cannot change its sign, so the crossing must be in the galaxies.</li>
+<li><b>The redshift decline.</b> At fixed R<sub>e</sub> the response falls by only 1–2 % from z0 to z2 (0.994 → 0.977 at 5.5 kpc). It cannot produce the z2 weakening at 6–9 kpc or the +1.2 ± 0.3 residual of the size-held test.</li>
+<li><b>Angular size, physical size or S/N?</b> The Tractor responds to angular size (res), and to S/N only for large, faint galaxies. Physical size enters only through res. The paper's trend follows physical size and its three z bins coincide in it, so the trend is not the Tractor's.</li>
+</ul>
+
+<h2 id="gradient">DES vs Tractor: how alignment varies within a galaxy</h2>
+<p>The DES Y6 check left the crossing in place (shift f = 0.03 ± 0.02 of a PSF-driven one). DES's estimator measures further in than the Tractor. Modelled as Gaussian-weighted moments, weight FWHM 2.0″ (the Y6 config value, read through a summary of the paper's appendix, not verbatim), with a 1.07″ reconvolution PSF, it reads 4″ galaxies at 0.5–0.7 r<sub>half</sub>. Across the LSx cells ln(a<sub>DES</sub>/a<sub>Tractor</sub>) = −0.03 to −0.50.</p>
+<p>If an isophote's alignment varied as g·ln a, then A<sub>DES</sub> − A<sub>Tractor</sub> = g·ln(a<sub>DES</sub>/a<sub>Tractor</sub>), whatever the unit of a. The paired sextile differences, with the Tractor's uncalibrated (1 − R<sub>tot</sub>)·A removed (DES is response-calibrated), give:</p>
+<figure><img src="@@fig6_gradient_bound.png" alt="Paired DES minus Tractor A1 against the log ratio of their measured radii, with the fitted gradient and the line the across-galaxy slope would give">
+<figcaption>If alignment varied within galaxies as it does between them, the points would follow the dashed line. They lie flat: g = +0.31 ± 0.13 per e-fold.</figcaption></figure>
+<table>
+<tr><th>assumed DES weight FWHM</th><th>g = dA1/d ln a, within galaxies</th></tr>
+<tr><td>1.2″</td><td class="n">+0.13 ± 0.05</td></tr>
+<tr><td>2.0″ (Y6 config)</td><td class="n">+0.31 ± 0.13 (χ² 21/17)</td></tr>
+<tr><td>3.0″</td><td class="n">−0.20 ± 0.30</td></tr>
+<tr><td>across galaxies, dA1/d ln R<sub>e</sub> (data)</td><td class="n">−4.7, −6.8, −6.6 (z0, z1, z2)</td></tr>
+</table>
+<p>The alignment changes between galaxies of different size, not between isophotes of one galaxy. Any internal gradient is below about a tenth of the across-galaxy slope at every assumed weight width, and its sign is not determined. Applied to the z-shift of the measured radius (≈ 0.2 e-folds), g changes A1 by ~0.06.</p>
+
+<h2>How SHAPE_R responds to a lensing shear</h2>
+<p>SHAPE_R is a major-axis radius, so a shear moves galaxies across the paper's size cuts. The magnification thread computed that selection on the deconvolved catalogue ellipses and found it moves A1 by ≤ 0.2σ. Here 360 LSx blue discs from the 4–6 kpc cells were simulated at their own res, S/N, seeing and axis ratio, sheared by ±0.01 before the PSF, and fitted by DR10 with paired noise:</p>
+<table>
+<tr><th></th><th>DR10, with PSF and noise</th><th>deconvolved ellipse</th></tr>
+<tr><td>d ln SHAPE_R / dγ, along the major axis</td><td class="n">0.991 ± 0.002 (0.983–0.995 per cell)</td><td class="n">1</td></tr>
+<tr><td>d ln SHAPE_R / dγ, at 45°</td><td class="n">−0.002 ± 0.002</td><td class="n">0</td></tr>
+<tr><td>de/dγ, relative to 1 ∓ ε²</td><td class="n">0.98–0.99</td><td class="n">1</td></tr>
+</table>
+<p>The catalogue-level selection response holds to within 1–2 %. The shape response is 0.98–0.99 rather than 1, which is the same PSF-plus-prior response as the kernel above. In 2–7 % of paired fits the model type changes under the ±0.01 shear; whether that is odd in g was not measured.</p>
+
+<h2>The north: BASS and MzLS</h2>
+<p>19 % of the LSx blue discs lie in the DR9 north (Dec &gt; 32.375°, b &gt; 0), imaged with other cameras: 90Prime for g and r at 0.453″ pixels, and Mosaic3 for z at 0.260″. One brick at the north medians of seeing (g/r/z 1.96/1.67/1.26″) and depth, 1493p527, was run through the same grid for the disc and the 10 % bulge+disc. Each camera is rendered on its own grid, the two north cameras having the opposite pixel parity to DECam. The fits are legacypipe DR10.0.1's code on north pixels, which approximates the DR9.x code that made the north catalogue. A DECam control (0090p262) was rerun with the same code and reproduces the earlier grid (a<sub>K</sub> to 0.7 % for discs).</p>
+<figure><img src="@@fig_north.png" alt="Measured radius and total response against res for the north brick (dots) and the DECam brick (lines), per S/N">
+<figcaption>At equal res and r-band S/N the north measures in the same place (dots on lines), except for large, faint galaxies, which it reads further out: +15 % in a<sub>K</sub> at res 5.6 and S/N 30, +6 % at S/N 120, under 2 % at S/N ≥ 480, and nil at res ≤ 0.7. The 0.453″ pixels change nothing at small res. The response agrees to ≤ 0.01 for the disc (0.02 at res 0.5, S/N 30). For the 10 % bulge+disc it differs by 0.03–0.06 in four of 66 cells, scattered rather than systematic; bulge+disc kernels are the ones that refit least stably (gaps: dropped kernels).</figcaption></figure>
+<p>The north fits over 13–57 % more pixels at the same r-band S/N, rising as S/N falls, so the offset comes from DR10's S/N &gt; 5 fitting mask, not the pixels. The mask keeps a pixel if any band's PSF-filtered detection map exceeds 5. In the north, g is the most sensitive band (1.19 × r for these discs, against 1.08 on the DECam brick), and its broad 1.8–2.1″ PSF filter collects more of the faint outskirts. <i>That mechanism is a hypothesis, not separately tested.</i></p>
+<p>Giving the north galaxies the north kernels in the consequence fit changes little:</p>
+<table>
+<tr><th>kernel</th><th>size</th><th>radius within galaxy</th><th>a / r_half (artefact)</th></tr>
+<tr><td>exp disc, DECaLS only</td><td class="n">49.31</td><td class="n">89.1</td><td class="n">362.0</td></tr>
+<tr><td>exp disc, north kernels for the north</td><td class="n">49.35</td><td class="n">88.0</td><td class="n">367.3</td></tr>
+<tr><td>bulge+disc 10 %, DECaLS only</td><td class="n">46.6</td><td class="n">99.6</td><td class="n">351.9</td></tr>
+<tr><td>bulge+disc 10 %, north kernels for the north</td><td class="n">47.4</td><td class="n">97.0</td><td class="n">328.0</td></tr>
+</table>
+<p>Per data cell the mean measured radius rises by 0.0–0.9 %, and by 1.9 % (disc) and 6.5 % (bulge+disc) in the largest-size z0 cell. The response changes by ≤ 0.003, and by 0.03 in that one cell. With the within-galaxy gradient g ≈ 0.3 per e-fold, a 2 % shift in radius moves A1 by ~0.006.</p>
+
+<h2>Real galaxies: COSMOS morphologies through DR10</h2>
+<p>The truths above are smooth. Here they are real: 96 COSMOS HST galaxies (F814W &lt; 21.5), 48 discs (Sérsic n &lt; 2) and 48 bulgy galaxies (n 2–4.5). Each stamp is deconvolved by its own HST PSF and tapered by a 0.15″ Gaussian, then rescaled to res 0.5–4 and fitted through DR10 on one DECaLS brick: 3360 configurations. A real galaxy has no single isophote shape to perturb, so the kernel shears the light within one shell at a time; the shells add up to a full shear. On a synthetic exponential disc this agrees with the original kernel (a<sub>K</sub> 1.583 against 1.608 at res 1, 1.096 against 1.104 at res 4).</p>
+<figure><img src="@@fig_truth_discs.png" alt="Mosaic of the 48 COSMOS disc truths: spirals, bars, edge-on and clumpy discs">
+<figcaption>The 48 disc truths: grand-design and flocculent spirals, bars, edge-ons, clumpy discs (asinh stretch, 4 r<sub>half</sub> across). The faint end of the sample (F814W 22–23.5) was left out, because its HST noise would have become fake structure in the truth.</figcaption></figure>
+<figure><img src="@@fig_real_discs.png" alt="Measured radius, response and model class against res for real discs, against the exponential disc">
+<figcaption>Real discs (solid) are read where a smooth exponential disc is (dashed): a<sub>K</sub> within ±5 %, median −0.8 %. Galaxies differ by about ±6 % (band), against the factor 2 that res moves a<sub>K</sub>. The response is 0.02 lower in the median, most at low S/N. Right: at res 0.5, 55 % become REX; at res 4, 18 % become intermediate SER as bulges and bars resolve; almost none become spheroids.</figcaption></figure>
+<table>
+<tr><th>kernel</th><th>size</th><th>radius within galaxy</th><th>a / r_half (artefact)</th></tr>
+<tr><td>exp disc q 0.5, res 0.5–4 sub-grid</td><td class="n">49.4</td><td class="n">89.0</td><td class="n">302.3</td></tr>
+<tr><td>48 real discs, mean kernel</td><td class="n">49.0</td><td class="n">90.3</td><td class="n">362.8</td></tr>
+<tr><td>48 real bulgy galaxies, disc-class fits</td><td class="n">48.1</td><td class="n">119.9</td><td class="n">364.0</td></tr>
+</table>
+<figure><img src="@@fig_real_bulgy.png" alt="Measured radius, response and model class against res for real bulgy galaxies">
+<figcaption>The bulgy set. The Tractor calls them spheroid (DEV, or SER n ≥ 2.5) at res 1–2 and intermediate SER at larger res, and a disc only 8–14 % of the time. Their few disc-class fits respond less (0.70–0.98, lowest at S/N 30) and are read further in at res ≥ 2 (a<sub>K</sub> 0.7 against 1.1 r<sub>half</sub> at res 4).</figcaption></figure>
+<p><b>Does the Tractor label round objects correctly?</b> This is for the ellipticity thread, which finds round blue objects are bulgier SER/DEV fits. At res ≥ 1, round HST discs (q &gt; 0.7) come out REX 42 %, disc 47 %, intermediate 11 % and spheroid 1 %. Round bulgy galaxies come out spheroid 38 %, intermediate 20 % and REX 33 %. A round blue SER/DEV fit is therefore very likely a genuinely bulgy galaxy, not a mislabelled disc. <i>How pure that class is in the catalogue also depends on the mix of discs and bulgy galaxies at each q, which is not modelled here.</i></p>
+
+<h2>Large bulgy galaxies: the kernel of DR10's own fit</h2>
+<p>The kernels above come from converged refits of the catalogue model. Where DR10's optimiser stops early (Δχ² 0.1), the refit runs somewhere else: a 30 % bulge+disc at res 8 is catalogued as SER n = 2.000, while the refit goes to n 3.7. Those kernels had been dropped (112 of 264 bulge+disc cells, and 59–80 % of real spheroids) and filled from the nearest kept res. Here each perturbed noiseless image is instead fitted by DR10's own detection and one_blob, with model selection: the kernel is the response of the catalogue fit itself. It was run on 1211 cells: every dropped kernel and 167 controls. A type flip under a perturbation gives no derivative.</p>
+<figure><img src="@@fig_prod_bulgy.png" alt="Measured radius and total response against res for real bulgy COSMOS galaxies by DR10 class, and the 30% bulge+disc, from the production-fit kernel">
+<figcaption>Through DR10's own fit, a bulgy galaxy's shape responds fully (right: 0.98–1.00 for real spheroids and intermediates, 1.0–1.04 for the model bulge+disc), and is read well inside r<sub>half</sub> once resolved (left: 0.49 r<sub>half</sub> at true res 9.1 for the 30 % bulge+disc, against 0.88 for a pure disc at res 8; the plot's axes use the grid's res and r<sub>half</sub> labels, 13 % small for this truth (see Colour gradients)). Real bulgy galaxies follow one track whatever class DR10 assigns. Dotted: only the cells whose refit kernel had survived. Their response was about 0.03 low, so dropping cells had biased it.</figcaption></figure>
+<p><b>Checks.</b> Where both kernels exist (156 controls) they agree: ΔR<sub>tot</sub> median +0.004, Δln a<sub>K</sub> −0.006. The production totals agree with DR10 on noisy images (paired-noise response; median pull −0.04 for the 30 % bulge+disc, 88–98 % of cells within 3σ). The halting optimiser jitters (n wanders 1.7–2.8 at res 8), giving per-shell noise of 0.006 for bulge+discs and 0.013 for real galaxies, so population averages are what to trust. No derivative exists for a twisted disc at res ≥ 4 and S/N ≥ 480, nor for 12 bulge+disc cells: a 2 % shape change in one shell flips DR10 between EXP and SER, so the catalogue shape jumps there.</p>
+<table>
+<tr><th>kernel (cells filled)</th><th>size</th><th>radius within galaxy</th><th>a / r_half (artefact)</th></tr>
+<tr><td>bulge+disc 10 % (49)</td><td class="n">46.6 → 48.3</td><td class="n">99.6 → 98.7</td><td class="n">351.9 → 351.6</td></tr>
+<tr><td>bulge+disc 30 % (100)</td><td class="n">48.7 → 48.0</td><td class="n">71.4 → 69.8</td><td class="n">240.5 → 246.4</td></tr>
+<tr><td>disc, q 0.85→0.40 (43)</td><td class="n">51.2 → 51.1</td><td class="n">76.2 → 75.4</td><td class="n">321.9 → 349.8</td></tr>
+<tr><td>exp disc q 0.3 (17)</td><td class="n">49.0 → 49.4</td><td class="n">75.8 → 82.2</td><td class="n">315.3 → 330.5</td></tr>
+<tr><td>disc, PA twist 30° (13)</td><td class="n">50.3 → 50.3</td><td class="n">89.8 → 89.7</td><td class="n">365.1 → 365.5</td></tr>
+<tr><td>48 real discs, mean kernel</td><td class="n">49.0 → 49.4</td><td class="n">90.3 → 88.4</td><td class="n">362.8 → 339.4</td></tr>
+</table>
+<p class="muted" style="font-size:.88rem">χ² / 16, refit kernels (nearest-res filling) → production kernels in the dropped cells. Nearest-res filling had been adequate. For the ellipticity thread: a round blue SER/DEV object, if genuinely bulgy, is measured with full response but from its inner light, rounder than the outer disc when the bulge is round. <i>That direction is reasoned from the kernel, not simulated as a population.</i></p>
+
+<h2 id="colour">Colour gradients: bluer outer discs</h2>
+<p>Every truth above has one morphology in all bands, but real discs are bluer outside, and DR10 fits g, r, (i,) z with one shape. Here each disc has its effective radius and Sérsic index changing with wavelength as power laws: r<sub>e</sub> ∝ λ<sup>β</sup> with β from van der Wel et al. 2014 (Eq. 1) at each LSx bin's median z and blue-disc mass (−0.21, −0.36, −0.43 for z0, z1, z2), and n ∝ λ<sup>0.27</sup> (Kelvin et al. 2012, GAMA discs). Colours are the bins' median LSx colours. At z2 the g-band half-light radius is 1.14× the r band's and z's 0.86×. A power law keeps the band ratios the same in every rest frame, so redshift acts through β and through how the colours weight the bands. Real multi-band HST truths were not used: staging CANDELS mosaics would be a project of its own, and the power law is the form the literature measures.</p>
+<figure><img src="@@figC1_colour_kernels.png" alt="Measured radius, total response and SHAPE_R over r-band r_half against res, for discs, twisted discs and bulge+discs with colour gradients and z-bin colours, against the one-colour truths">
+<figcaption>Against the one-colour truths (grey), a gradient moves the measured radius by +0.8 % (z0), −1.2 % (z1) and −3.1 % (z2) in the median, and the response by ≤ 0.015. SHAPE_R falls to 0.90–0.95 of the r-band r<sub>half</sub> at z2. Colours without a gradient move nothing (≤ 0.4 %), and bulge+disc colours per bin move ≤ 1 %. Gaps in the bulge+disc panels are dropped refit kernels, as in the second grid.</figcaption></figure>
+<figure><img src="@@figC2_band_light.png" alt="Light fraction per shell in each band for the colour-gradient disc in the three z bins, with each band's share of S/N squared">
+<figcaption>Why it goes inward, not outward. The g band's light is further out, but its share of the fit's S/N² falls from 27 % to 8 % between z0 and z2, while z's rises from 29 % to 53 %. At high z the joint shape is set by the compact red light.</figcaption></figure>
+<table>
+<tr><th>kernel</th><th>size</th><th>size, rest-5000 Å radii</th><th>radius within galaxy</th><th>artefact, |A| ≤ 20</th></tr>
+<tr><td>exp disc q 0.5 (one colour)</td><td class="n">49.3</td><td class="n">46.4</td><td class="n">89.1</td><td class="n">371.3</td></tr>
+<tr><td>exp disc, z-bin colours</td><td class="n">49.2</td><td class="n">46.3</td><td class="n">88.1</td><td class="n">371.2</td></tr>
+<tr><td>exp disc + gradient</td><td class="n">49.3</td><td class="n">46.3</td><td class="n">80.5</td><td class="n">300.4</td></tr>
+<tr><td>PA twist + gradient</td><td class="n">50.4</td><td class="n">47.4</td><td class="n">80.3</td><td class="n">294.5</td></tr>
+<tr><td>bulge+disc 30 %, z-bin colours</td><td class="n">47.5</td><td class="n">44.5</td><td class="n">69.6</td><td class="n">324.6</td></tr>
+<tr><td>bulge+disc 30 %, true r<sub>half</sub></td><td class="n">48.9</td><td class="n">45.8</td><td class="n">82.1</td><td class="n">381.6</td></tr>
+</table>
+<p class="muted" style="font-size:.88rem">χ² / 16; each z bin takes its own bin's kernel. The artefact is now fitted with its node amplitudes held to |A| ≤ 20, 2.5× the measured range. Left free, it reaches 139–288 here, but only through alternating node values of ±100 to ±900 that exploit the small kernel differences between cells; even bounded, its nodes sit on the bounds.</p>
+<ul>
+<li><b>The zero crossing</b> of the size model is 5.02 kpc for every kernel.</li>
+<li><b>The paper's radii are rest-frame 5000 Å sizes to 2–3 %.</b> Moving each galaxy's radius to rest 5000 Å with its own β puts the crossing at 5.17 kpc. The correction is only +1.6, +3.0 and +1.8 % in z0, z1 and z2. The r band at z 0.13–0.42 samples rest 5680–4530 Å, which straddles 5000 Å, and at z2 the fit's lean towards red bands shrinks SHAPE_R back.</li>
+<li><b>Found on the way: the bulge+disc truths are larger than their labels.</b> Their half-light radius was found on a grid too coarse for the de Vaucouleurs cusp. Converged, the 30 % bulge+disc's r<sub>half</sub> is 1.133× the label used since the second grid, and the 10 % one's 1.035×. Its true res is 13 % higher and its a<sub>K</sub>/r<sub>half</sub> 12 % lower (0.49 at res 9.1, not 0.55 at res 8). Relabelled, the verdict is unchanged (last row).</li>
+</ul>
+
+<h2 id="zczl">Is the z2 kernel real, or z ≈ 1 morphology?</h2>
+<p>The four-band round (<a href="#hst">next section</a>) took its z2 truths from galaxies at z<sub>C</sub> 0.85–1.29, because the bands only reach the right rest frame there. With their kernels, location came within Δχ² 12.5 of size. Two new sets test whether that is evolution. Both draw from COSMOS, UDS and AEGIS (3D-HST, the same four bands), 40 per bin. <b>Matched stretch</b>: every bin at the lowest stretch the bands allow (z<sub>C</sub> 0.45 / 0.63 / 0.83), 113 truths. <b>Same galaxies</b>: 40 galaxies at z<sub>C</sub> ≈ 0.8, each drawn as z0, z1 and z2 (111 truths). Between their bins only the rest wavelength that DECam r samples changes, 5670 Å to 4530 Å.</p>
+<figure><img src="@@fig_candels_zc_zl.png" alt="Three panels: offset of the measured radius from the exp disc for small galaxies per LSx bin and truth set; the extra rise from small to large galaxies; and size against location chi-squared for each set's per-bin kernels">
+<figcaption>Left: how much further in (below zero) than an exp disc DR10 reads small galaxies (res ≤ 1), per LSx bin, mean ± error over galaxies. Grey is the first set, blue matched stretch, orange the same galaxies in every bin. Middle: how much faster a<sub>K</sub> rises from small to large (res ≥ 2) galaxies than it does for the exp disc. Right: χ² (16 dof) of the two physical hypotheses with each set's kernel per z bin; the exp disc row is one kernel for all bins.</figcaption></figure>
+<ul>
+<li><b>The shift is rest-frame, not evolution.</b> A joint fit over all 244 truths with kernels gives, for small galaxies, −0.175 ± 0.032 per unit z<sub>L</sub> against +0.037 ± 0.031 per unit z<sub>C</sub>. The same galaxy moved from z0 to z2 is read 4.1 ± 0.8 % further in when small, and its a<sub>K</sub> rises 3.9 ± 0.6 % more steeply with res. Bluer rest light is flatter and clumpier. The real LSx z2 discs are seen in that bluer light too, so the per-bin kernels are right for the sample.</li>
+<li><b>The location model's near-closure was a small-sample high point.</b> It sits at 68.1 against size 49.1 (Δχ² 18.9) with matched stretch, and 71.0 against 49.1 (Δχ² 21.8) with the same galaxies. The first set's z2 large-galaxy excess (+8.9 %) is not reproduced (+5.3 %, +2.1 %).</li>
+<li><b>What the location fit would mean.</b> Its best nodes at 1.5, 4, 8, 15 and 30 kpc are A = −3.3, +6.0, −1.2, −0.7, −19.3: one galaxy aligned one way at 1.5 kpc and the other way at 4 kpc. DES against the Tractor bounds the within-galaxy change at +0.31 ± 0.13 per e-fold (<a href="#gradient">above</a>), so the oscillation is ruled out. The fit buys χ² the way the free artefact fit did. Held to that gradient (|dA/d ln a| ≤ 0.7, about 3σ), location reaches χ² ≈ 484 with any kernel, against size 49 and no alignment at all 597.</li>
+<li>Caveat: UDS and AEGIS truths' g is 0.06–0.09 mag fainter than their catalogues where g is almost pure F606W. That is a normalisation; colour structure as a whole moves a<sub>K</sub> by under 1 %.</li>
+</ul>
+
+<h2 id="hst">Real colour structure: four-band HST galaxies</h2>
+<p>A power law is smooth; real star-forming discs have clumps, dust lanes and bulges redder than it. Here 48 UVJ star-forming CANDELS/3D-HST COSMOS galaxies (H &lt; 22.5, log M* 9.5–11.2, 3–10 kpc; 16 per LSx bin) are drawn in four bands. Each band is deconvolved by its own HST PSF and given one common 0.25″ resolution, so differences in resolution cannot fake a colour gradient. DECam g, r, z at each LSx redshift are then made by interpolating between the HST bands (F606W, F814W, F125W, F160W) that sample the same rest wavelengths: each galaxy is taken at z<sub>C</sub> 0.44–1.29 so that they do. Inside the catalogue's 0.7″ aperture the truths' colours match 3D-HST's to 0.01 mag; their total colours are 0.13 mag bluer, so the outskirts really are bluer. The control is the same galaxy with its rest-r image in every band, its own colours, and the same noise.</p>
+<figure><img src="@@fig_candels_truths.png" alt="Colour mosaic of 48 CANDELS star-forming galaxies in rest-frame z, r, g, each titled with its redshift, its LSx bin redshift and the ratio of its g- to z-band half-light radius">
+<figcaption>The 48 truths in rest-frame z, r, g at their LSx bin (two rows each: z0, z1, z2). Each title gives z<sub>C</sub> → z<sub>L</sub> and the galaxy's g/z half-light ratio. The median is 1.23, close to van der Wel's power law (≈ 1.26), but they range from 1.0 to 2.3.</figcaption></figure>
+<figure><img src="@@fig_candels_kernels.png" alt="Three panels against res: measured radius and total response for four-band and one-image truths per z bin with the exp disc, and the paired difference in ln a_K">
+<figcaption>Left and middle: where DR10 reads (a<sub>K</sub>) and how strongly (R<sub>tot</sub>), at S/N 120, for the mean disc-class kernel of each bin; solid lines are four-band, dashed are one image, dotted is the exp disc. Right: four-band minus one image for the same galaxy with the same noise, median and 16–84 % over galaxies. Each cell averages only about 5 disc-class galaxies, so single-cell dips in R<sub>tot</sub> are noise. Kernels the refit lost (a third, mostly SER at res ≤ 1) were taken from DR10's own fit.</figcaption></figure>
+<ul>
+<li><b>Colour structure moves the measured radius inward by under 1 %</b>: −0.50 ± 0.13 %, −0.45 ± 0.30 % and −0.93 ± 0.33 % (z0, z1, z2; pairs where both kernels come from the same refit), never more than 2 % for any galaxy. That is the power law's direction but under a third of its size. R<sub>tot</sub> moves by ≤ 0.0003 in the kernel and −0.012 ± 0.007 through the whole pipeline.</li>
+<li><b>The REX edge does not move</b>: T/F is 1.059 for four-band and 1.054 for one image (paired −0.004 ± 0.007).</li>
+<li><b>The size verdict holds</b>: size χ² 49.2–49.5, crossing 5.03 kpc. With one kernel per z bin location reached 62–64 (Δχ² 12.5–15 behind size), from the z2 galaxies' shapes, not their colours: one image gives the same. Larger samples put it back to 19–22 (<a href="#zczl">above</a>).</li>
+</ul>
+<table>
+<tr><th>kernel</th><th>size</th><th>radius within galaxy</th><th>artefact, |A| ≤ 20</th><th>crossing</th></tr>
+<tr><td>exp disc q 0.5</td><td class="n">49.4</td><td class="n">89.0</td><td class="n">372.9</td><td class="n">5.03 kpc</td></tr>
+<tr><td>COSMOS one-band discs</td><td class="n">49.0</td><td class="n">90.3</td><td class="n">367.2</td><td class="n">5.03</td></tr>
+<tr><td>CANDELS four-band, pooled</td><td class="n">49.4</td><td class="n">74.5</td><td class="n">369.2</td><td class="n">5.03</td></tr>
+<tr><td>CANDELS four-band, per z bin</td><td class="n">49.5</td><td class="n">62.0</td><td class="n">251.3</td><td class="n">5.03</td></tr>
+<tr><td>CANDELS one image, per z bin</td><td class="n">49.2</td><td class="n">64.4</td><td class="n">246.5</td><td class="n">5.03</td></tr>
+</table>
+
+<h2 id="boundary">The EXP/SER switch, and the REX edge</h2>
+<p>DR10 replaces EXP (or DEV) with a Sérsic fit when it improves χ² by 25, a fixed margin (<code>oneblob.py</code> <code>_select_model</code>). The LSx disc class is EXP or SER n &lt; 1.5, and 63 % of blue discs at 4–8.5 kpc are SER fits, most with n &lt; 1. A census of 1000 Tractor bricks (19,080 discs, joined exactly) puts 24 % within 2σ of the switch: 18, 25 and 29 % at z0, z1 and z2, and 35 % below S/N 100. The 1248 paired-noise sims use Sérsic truths tuned so that each noiseless margin matches a real galaxy's observed one, plus twisted and bulgy discs. Each is sheared by ±0.02 with the same noise, and every model one_blob fits is kept.</p>
+<figure><img src="@@fig_boundary.png" alt="Three panels: distribution of LSx blue discs' distance from the SER switch by redshift; the change in shape response from type flips against the noiseless margin, with its prediction; the REX-edge selection response per size cell from image sims and from the catalogue">
+<figcaption>Left: where LSx discs sit relative to the switch, in units of the χ² margin's noise. Middle: letting DR10 choose each side's type, rather than freezing it, moves the response by ≤ 0.2 % at any margin. That is exactly the flip rate's response to shear times the EXP–SER shape difference (≈ 0.003), so flips add scatter, not bias. Right: the REX edge's selection response per size cell, from the sims (filled) and from the density of the catalogue's own DCHISQ at the REX/EXP threshold (open). The two agree within 2σ, and both rise to small, distant discs.</figcaption></figure>
+<ul>
+<li><b>EXP↔SER flips</b> change the response by −0.0003 ± 0.0002 (Sérsic truths), +0.0011 ± 0.0003 (bulge+disc 10 %) and 0.0000 (twisted). They widen the per-pair scatter from 0.035 to 0.057 at the switch. Only bulgy discs flip oddly in g (dP<sub>SER</sub>/dγ = 0.15), and their jump is 0.009.</li>
+<li><b>The REX edge</b> is the larger effect. REX objects have e ≡ 0 and are outside the shape sample, so a stretch along the major axis pulls near-round discs in. The class's catalogue response rises by 0.05–0.25 above 4 kpc at z0–z1, 0.22 and 0.53 below 4 kpc at z0 and z1, and 0.7–1.0 for z2 discs below 5 kpc. The catalogue estimate uses the fact that the EXP-over-REX gain is the ellipticity's alone (∝ e²), so the response reduces to the density of galaxies at the threshold.</li>
+<li><b>Who feels it.</b> The REX cut depends on |e|, so a pure reorientation by the tidal field leaves it alone; only a shear-like distortion is selected on. It is a correction to the lensing template, where at z2's small end it roughly cancels the size cut's −0.75. For A1 it is an upper bound.</li>
+</ul>
+<table>
+<tr><th>factor on the kernel</th><th>size</th><th>radius within galaxy</th><th>artefact, |A| ≤ 20</th><th>crossing</th></tr>
+<tr><td>none</td><td class="n">49.3</td><td class="n">89.1</td><td class="n">371.3</td><td class="n">5.03 kpc</td></tr>
+<tr><td>sims</td><td class="n">47.6</td><td class="n">88.8</td><td class="n">373.3</td><td class="n">4.96</td></tr>
+<tr><td>catalogue REX edge + sims flips</td><td class="n">59.9</td><td class="n">103.1</td><td class="n">391.2</td><td class="n">4.97</td></tr>
+<tr><td>the same, f − 1 tripled</td><td class="n">80.2</td><td class="n">124.7</td><td class="n">418.3</td><td class="n">4.89</td></tr>
+</table>
+<p class="muted" style="font-size:.88rem">χ² / 16 with the full covariance, the v2 exp disc kernel times each z × size cell's factor. A fresh-context review caught that the first selection estimate dropped half of the edge (the pairs that leave the class under shear); the numbers here are the corrected ones.</p>
+
+<h2 id="rex">The REX edge, from the REX side</h2>
+<p>Every sim above drew its truths from galaxies the catalogue calls discs, so the other side of the REX edge (round, small galaxies DR10 fits as REX, e ≡ 0, outside the sample) was only estimated from the catalogue. Here 293 small star-forming CANDELS galaxies (1.5–5 kpc, four-band at the LSx rest frames) stand in for both sides. For each of 4388 REX and 3600 disc galaxies from a census of 1000 Tractor bricks that now keeps REX objects, a truth and noise are drawn at that galaxy's res and S/N until DR10 returns the galaxy's own class. The same noise is then fitted with a ±0.02 shear.</p>
+<figure><img src="@@fig_rex.png" alt="Three panels: the selection factor on the disc class's response per size cell and redshift bin, from HST sims with both sides of the REX edge against the earlier one-sided catalogue estimate; inflow from REX against the catalogue's edge density; the distribution of the ellipticity along the shear of REX galaxies that entered the class">
+<figcaption>Left: f − 1, how much DR10's model selection raises the disc class's catalogue response to a shear-like stretch, per size cell (dots, HST sims with both sides of the edge; dashes, the earlier one-sided catalogue estimate). Middle: the part from REX galaxies sheared into the class, against the catalogue's density of galaxies at the EXP-over-REX threshold read from both sides. Right: entrants come in with e along the shear, almost never against it.</figcaption></figure>
+<ul>
+<li><b>REX here is a property of the galaxy.</b> 97 % of REX-observed truths are REX without noise, and fresh noise moves only 4 % into the class. A stretch along the major axis does: dP/dγ = 3.3, with the entrant's e aligned with it (median +0.13, 99 % positive).</li>
+<li><b>The factor</b> is 1.26 ± 0.02 pooled, 1.19 above 4 kpc (disc-side-only sims: 1.18), and inflow equals outflow there. It follows the earlier catalogue estimate cell by cell, except at z2 below 4 kpc. There REX objects outnumber discs 12 to 1 and the factor is 3.2 ± 0.6, against about 2.0.</li>
+<li><b>The catalogue, read from both sides,</b> agrees once a REX galaxy crossing the edge is weighted by the share of discs just above it (29–90 %; the rest are bulgy fits). Unweighted, the REX side looked up to 6× larger.</li>
+</ul>
+<table>
+<tr><th>factor on the kernel</th><th>size</th><th>radius within galaxy</th><th>artefact, |A| ≤ 20</th><th>crossing</th></tr>
+<tr><td>none</td><td class="n">49.3</td><td class="n">89.1</td><td class="n">371</td><td class="n">5.03 kpc</td></tr>
+<tr><td>HST, both sides</td><td class="n">57.3</td><td class="n">95.7</td><td class="n">395</td><td class="n">4.83</td></tr>
+<tr><td>catalogue, two-sided</td><td class="n">55.5</td><td class="n">98.9</td><td class="n">396</td><td class="n">4.93</td></tr>
+<tr><td>HST, f − 1 tripled</td><td class="n">75.3</td><td class="n">109.0</td><td class="n">415</td><td class="n">4.27</td></tr>
+</table>
+<p class="muted" style="font-size:.88rem">An upper bound for A1, which a rotation-invariant cut selects on only if alignment is a stretch; in full for lensing. A fresh-context Opus review found no sign or frame error. Its points (failed draws ≤ 1.6 % per cell, a missing frozen model in 1 % of disc jobs, the res clip at 0.3) move the pooled factor by ≤ 0.015. Not modelled: an entrant keeps its REX size cell.</p>
+
+<h2 id="red">What the red "spheroid" class is made of</h2>
+<p>Calum's concern: Tractor's classes of red galaxies may not separate spheroids from discs. The ellipticity thread adds a puzzle. The most elongated third of large red spheroids aligns weakly (A<sub>u</sub> 0.3 / 8 / 17 at z0–z2, against 27–41 for the rounder two), and might be edge-on red discs. HST galaxies that LSx would call red were put through DR10 at the res, S/N and seeing of red LSx galaxies (35,776 fits) and weighted to the red census. There were two pools: 910 UVJ-quiescent galaxies and 199 dusty or green star-forming ones.</p>
+<figure><img src="@@fig_purity_red.png" alt="Four panels: DR10 class of red HST galaxies by Sérsic index and axis ratio; spheroid share against resolution, LSx red census against the simulations; disc and S0-like share of the red spheroid class per ellipticity tercile; and for the most elongated third the disc share needed against what is measured">
+<figcaption>(a) HST discs go to the disc class or REX, almost never to spheroid; bulgy galaxies (n ≥ 2.5) go everywhere, mostly REX. (b) The simulations reach the spheroid class 2–3× less often than real red LSx galaxies at the same res. (c) In the red spheroid class, HST discs (×) are ≈ 0 everywhere; the flat bulgy "S0-like" share (lines) is 0 in the round third and 0.6–1 in the elongated one. (d) For the elongated third, the disc share needed to explain its weak alignment (●) against HST discs measured (×, 0) and flat bulgy galaxies (▽).</figcaption></figure>
+<ul>
+<li><b>Red, for z ≈ 1 galaxies.</b> HST quiescent galaxies are too blue in the rest-frame UV for LSx's absolute cut. So the cut was rebuilt the way LSx builds it, as the foot of the red sequence, on the HST colours; at z0 it lands on LSx's own value (0.774 against 0.77). Of HST galaxies it calls red, 55–58 % are star-forming, so a dusty-disc pool was run alongside the quiescent one.</li>
+<li><b>No discs in the red spheroid class.</b> 1 % of red HST-disc fits become spheroids, so discs are 0.0–0.5 % (±1 %) of the class in every z bin, size and |e| tercile. The class is 99.5–100 % n ≥ 2.5.</li>
+<li><b>The elongated third is flat and bulgy.</b> Its median true q is 0.37–0.53, with n ≥ 2.5. Sérsic n and axis ratio cannot say whether these are S0s or flat ellipticals; at z0 most are dusty star-forming. A disc admixture would need 48–78 % discs to explain the weak alignment, and there are none. If flat bulgy galaxies align like discs, they could explain it.</li>
+<li><b>The red intermediate class</b> is 2–13 % discs and 78–81 % n ≥ 2.5. Most of it is flat (median q ≈ 0.48) and star-forming.</li>
+</ul>
+<p class="muted" style="font-size:.88rem">Caveats: the HST stand-ins under-produce spheroids (panel b). A controlled Sérsic test rules out a cut-off outer envelope. The 0.25″ smoothing of compact truths matters (a 3.5 px n = 4 profile goes from q 0.70 to 0.92 and is then fitted REX), yet even an unsmoothed n = 4 profile is spheroid only 14 % of the time at res &lt; 0.7, against 42–66 % in the census. The disc result rests on P(spheroid | disc) ≈ 0.01, and the S0-like share is not reliable. A fresh-context Opus review found no mechanical bug; its corrections are folded in.</p>
+
+<h2 id="purity">How pure is the disc class? Bulgy interlopers and the growth with |e|</h2>
+<p>The ellipticity thread finds blue-disc A1 growing with |e| at fixed size, and round blue objects bulgier. Could bulgy galaxies that DR10 files as discs be the cause? 1133 star-forming CANDELS galaxies of every morphology, labelled by van der Wel's GALFIT n and q, were placed at the res, S/N and seeing of LSx galaxies of their own size and mass, fitted by DR10 with and without noise (39,048 fits), and weighted to the LSx size–mass density. DR10's own class decides; nothing is matched to it.</p>
+<figure><img src="@@fig_purity.png" alt="Four panels: stacked bars of DR10 class (REX, disc, intermediate, spheroid) against the HST truth's Sérsic class and axis ratio; the bulgy share of the disc class per fitted-ellipticity bin for small and for large galaxies at three redshifts; large-disc orientation alignment per ellipticity piece, observed and after removing bulgy interlopers">
+<figcaption>(a) Round galaxies of every kind are mostly fitted as REX and leave the shape sample; flat ones keep their class. (b, c) The HST-bulgy (n ≥ 2) share of the disc class per fine |e| bin, with bootstrap errors over truths: flat near 0.1 for small galaxies, highest in the roundest bins for large ones. (d) The thread's large-disc A<sub>u</sub> per |e| piece (open) and with interlopers removed (filled); the trend with |e| flattens.</figcaption></figure>
+<ul>
+<li><b>Round galaxies leave as REX, whatever they are</b>: 82 % of HST discs and 70 % of bulgy galaxies at true q &gt; 0.7. Of the round ones that keep a shape, discs stay discs and bulgy galaxies go mostly to the bulge classes (22 % against 8 % disc). So round blue SER/DEV objects are genuinely bulgy, and large bulge-class fits are 93–98 % bulgy. Small bulge-class fits at z1–z2 are not: 35–54 % are HST discs.</li>
+<li><b>Purity of the disc class</b> (pooled over z, n ≥ 2): small 0.09 ± 0.02 bulgy in the round half, 0.11 ± 0.04 elongated; large 0.23 ± 0.05 round, 0.15 ± 0.07 elongated, 0.42 ± 0.15 in the roundest bin.</li>
+<li><b>No interloper growth.</b> Small bulgy fits align like small discs (A<sub>u</sub> ≈ +6), so unmixing changes the small-range slope by less than its error (+0.5 ± 0.6, −1.5 ± 1.3). Large bulgy fits align weakly, so they dilute the round large bins. Removing them flattens the large-disc slope by 2–3 per unit |e| at z0–z1 (z1 −4.9 → −1.7) and leaves z2 alone. It is a multiplicative dilution, not an additive constant, so it does not mimic the thread's disc constant c; the per-piece shares went to the thread to refit with.</li>
+</ul>
+<p class="muted" style="font-size:.88rem">Caveats: HST galaxies at z 0.4–1.3 stand in for LSx at 0.13–0.42 (matched in mass and size; bulges are commoner at low z, so z0 is likely an underestimate); UVJ star-forming rather than the LSx colour cut; isolated galaxies; GALFIT n in F160W. A fresh-context Opus review found no mechanical bug. Four modelling points changed numbers by less than their errors and are fixed: the paper's size edges, a census without the 10.5 kpc cap, the fitted size scaled by the simulated r<sub>half</sub>, and A<sub>B</sub> as a function of |e|.</p>
+
+<h2>What the Tractor calls a bulgy disc</h2>
+<figure><img src="@@fig3_types.png" alt="Model type fractions against resolution for an exponential disc, a 30% bulge+disc and a de Vaucouleurs profile">
+<figcaption>(res here are the grid's labels; for the 30 % bulge+disc the true res is 13 % higher.) Pure discs stay EXP (the disc class) down to res 0.5, then become REX (e ≡ 0, out of the shape sample). A disc with a 30 % bulge goes to SER n ≈ 1.7, the intermediate class, at res ≤ 1.4 and good S/N. At res 2.8–4 and S/N ≥ 120 it is a spheroid (DEV or n ≥ 2.5) in every realisation, and mostly DEV at low S/N near res 1.4. At res 5.6–8 it returns to the intermediate class, because DR10's SER fit halts at n = 2. The spheroid class takes in bulgy discs, which bears on the red-spheroid classification concern. Their DR10 shape response is 1.02–1.08 at res 1.4–4: slightly over-responding, not unstable as the first grid suggested.</figcaption></figure>
+
+<h2>Open questions</h2>
+<ul>
+<li><b>One north brick, and DR10's code on it.</b> The north conclusion rests on one median brick and on DR10.0.1 standing in for DR9.x. Pulling the DR9 container and rerunning that brick (~1 h on one node) would test the second. The mask mechanism could be tested by dropping g from the north fit.</li>
+<li><b>Real morphologies, one band.</b> The COSMOS truths use F814W structure in every band, one orientation each, one brick, and only bright, well-resolved galaxies at res ≤ 4. Colour is now covered: smooth power laws (≤ 3 %) and real four-band HST structure (&lt; 1 %), on three fields with up to 40 galaxies per bin. A location model held to the measured within-galaxy gradient fails outright (χ² 484).</li>
+<li><b>The DES estimator is modelled, not run.</b> Running ngmix/metadetect's own gauss measurement on these images would remove the weight-width caveat. The bound holds across 1.2–3″ either way.</li>
+<li><b>Selection beyond the REX edge.</b> The REX edge's response is now measured (above), and res &gt; 1 and the n = 1.5 edge add little. Truths drawn from REX galaxies are now simulated (<a href="#rex">above</a>). Not yet done: propagating the per-cell factors into the lensing template's R<sub>sel</sub> (<code>shear_fit</code>, the magnification thread's), and letting entrants change size cell.</li>
+<li><b>Do flat bulgy red galaxies align like discs?</b> The elongated red spheroids are flat and bulge-dominated, not discs. Separating S0s and fast rotators from flat ellipticals needs kinematics (e.g. MaNGA or SAMI λ<sub>R</sub>, cross-matched to LSx) or visual morphology (Galaxy Zoo DESI), not n and q. The HST stand-ins also miss whatever makes real compact red galaxies DEV fits.</li>
+<li><b>Class purity rests on z ≈ 1 HST morphology.</b> The bulgy share at z0 is likely an underestimate; a low-z morphology sample (e.g. SDSS/GAMA bulge–disc decompositions) would pin it, and GALFIT n in a bluer band would match DR10's rest frame better.</li>
+</ul>
+
+<h2>Where things are</h2>
+<ul>
+<li>Findings: <code>tractor-shape-image-sims/</code> tractor-measures-shapes-at-one-to-two-half-light-radii, where-tractor-measures-cannot-make-the-size-trend, alignment-does-not-vary-within-galaxies, bulgy-discs-become-spheroids, shape-r-responds-to-shear-as-the-ellipse, north-measures-where-the-south-does, real-discs-are-read-where-model-discs-are, large-bulgy-galaxies-are-read-inside, colour-gradients-move-where-tractor-reads-by-percent, hst-colour-structure-moves-where-tractor-reads-by-under-one-percent, location-gain-is-rest-frame-and-stays-behind-size, exp-ser-flips-add-scatter-the-rex-edge-adds-response, rex-edge-holds-from-both-sides, bulgy-contamination-cannot-make-the-e-growth, red-spheroids-hold-flat-bulgy-galaxies-not-discs.</li>
+<li>Code: <code>~/research/tractor-shape-sims</code> on nibi; git repo on Midna <code>~/Documents/work/tractor-shape-sims</code>. Container <code>/project/6001537/cmurray/tractor_sims/containers/legacypipe_DR10.0.1.sif</code>.</li>
+<li>Outputs: grid <code>/scratch/cmurray/tractor_sims/runs/grid_v2_{decals,des}.jsonl</code>; analysis <code>/scratch/cmurray/tractor_sims/analysis_v2/</code> (and <code>_w1.2</code>, <code>_w3.0</code>) (grid_summary.csv, consequence_*.json, gradient_bound.json). North: grids <code>runs/grid_north{,_control}.jsonl</code>, comparison and consequence in <code>/scratch/cmurray/tractor_sims/north/</code>; bricks fetched with <code>scripts/fetch_bricks.py</code>. Real galaxies: truths <code>/project/6001537/cmurray/tractor_sims/cosmos/truth_{discs,bulgy}</code> (<code>prep_cosmos.py</code>), grids <code>runs/real_{discs,bulgy}.jsonl</code>, analysis <code>/scratch/cmurray/tractor_sims/real/</code>. Production-fit kernels: <code>runs/prod_jobs.json</code> (<code>select_prod.py</code>), <code>runs/prod.jsonl</code> (<code>run_prod.py</code>, <code>tsims/prodkernel.py</code>), analysis <code>/scratch/cmurray/tractor_sims/prod/</code> (<code>analyse_prod.py</code>). Colour gradients: grids <code>runs/grid_colour_{a,b}.jsonl</code>, analysis <code>/scratch/cmurray/tractor_sims/colour/</code> (<code>analyse_colour.py</code>). EXP/SER switch and REX edge: <code>/scratch/cmurray/tractor_sims/boundary/</code> (census, sims, <code>an/</code>, <code>cons/</code>; <code>boundary_*.py</code>). Four-band HST: <code>/scratch/cmurray/tractor_sims/candels/</code> (mosaics in <code>cosmos/</code>, <code>uds/</code>, <code>aegis/</code>; truths <code>truth_sf/</code>, <code>truth_s125/</code>, <code>truth_zc08/</code>; grids, <code>prod/</code>; analysis <code>an_prod/</code>, <code>an_s125/</code>, <code>an_zc08/</code>, <code>zc_zl.json</code>; <code>prep_candels.py</code>, <code>analyse_candels.py</code>, <code>candels_zc_zl.py</code>). REX edge from both sides: census <code>boundary/census_rex.parquet</code>; <code>/scratch/cmurray/tractor_sims/rex/</code> (truths <code>truth_rex/</code>, <code>sims.jsonl</code>, <code>an/</code>, <code>cons/</code>; <code>rex_*.py</code>). Class purity: <code>/scratch/cmurray/tractor_sims/purity/</code>; red make-up: <code>purity_red/</code> (<code>purity_red_*.py</code>, <code>candels_valley.py</code>, <code>wing_test.py</code>; census <code>boundary/census_red.parquet</code>).</li>
+<li>Sources: legacypipe DR10.0.1 (<code>oneblob.py</code>, <code>detection.py</code>, <code>survey.py</code>), tractor <code>ellipses.py</code>; Dey et al. 2019 §VIII; van der Wel et al. 2014 Eq. 1; Kelvin et al. 2012 Eq. 14, §5.3.1; Skelton et al. 2014 (3D-HST); Whitaker et al. 2012 (UVJ); legacysurvey.org DR9/DR10 description; Hogg &amp; Lang 2013; Kong et al. 2020 App. A, 2024; Yamamoto et al. 2025 (DES Y6).</li>
+</ul>
+</main>
+<div id="lb" hidden role="dialog" aria-modal="true"><button aria-label="Close">×</button><img alt=""><p></p></div>
+<script>
+(()=>{const lb=document.getElementById('lb'),im=lb.querySelector('img'),cap=lb.querySelector('p');
+const open=i=>{im.src=i.currentSrc||i.src;im.alt=i.alt;
+  cap.textContent=i.closest('figure')?.querySelector('figcaption')?.textContent||'';lb.hidden=false;lb.querySelector('button').focus()};
+document.querySelectorAll('figure img').forEach(i=>{i.tabIndex=0;
+  i.addEventListener('click',()=>open(i));i.addEventListener('keydown',e=>{if(e.key==='Enter')open(i)})});
+lb.addEventListener('click',()=>lb.hidden=true);
+addEventListener('keydown',e=>{if(e.key==='Escape')lb.hidden=true})})();
+</script>
+</body>
+</html>

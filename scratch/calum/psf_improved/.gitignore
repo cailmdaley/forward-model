@@ -1,0 +1,9 @@
+shapepipe/
+logs/
+__pycache__/
+*.prev.json
+twin_sims/
+*.npz
+sampleA/*.fits
+shapepipe-7a697ea1/
+psfdetect/shapepipe-map/

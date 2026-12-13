@@ -1,0 +1,29 @@
+run: sampleA-pass1-g2c25
+machine: nibi
+input_type: data
+retrieve: symlink
+container: /project/6001537/cdaley/sp/containers/shapepipe-develop-240b37e4.sif
+tile_list: /project/6001537/cmurray/psf_improved/regions/g2c25.txt
+inputs:
+  tiles: /project/def-mjhudson/cdaley/unions/data/image-sims/fields/g2-253-246/tiles
+  exposures: /project/def-mjhudson/cdaley/unions/data/image-sims/fields/g2-253-246/exposures
+  catalogues: /scratch/cmurray/psf_improved/inputs/catalogues
+  masks: /project/def-mjhudson/unions-wl/masks/dr6-2026-09-29
+outputs:
+  run_dir: /scratch/cmurray/psf_improved/work/sampleA-pass1
+  products_dir: /scratch/cmurray/psf_improved/sampleA/pass1
+  index_db: /scratch/cmurray/psf_improved/sampleA/pass1/index/run_index.sqlite
+blend_handling: uberseg
+defect_weighting: fourfold_zero
+defect_fill: interpolate
+ngmix_chunks: 16
+persist_exp:
+- psf_model
+- star_stats
+- star_train
+- star_test
+- sexcat_ext-*.fits
+clean: false
+clean_tiles: false
+psfex_config: default.psfex
+stamp_phase: false

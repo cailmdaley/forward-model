@@ -1,0 +1,14 @@
+# The river's twin, ShapePipe arm 'psfdetect-map' (river branch stamp+psfdetect-map: stamp + detect_kernel coadd_psf_map, detect_thresh 4.1), no-shear sim 1z2z only.
+# Reads the images twin/g2c25.yaml generated (pre-built entry: no 'generate:' here, so generation is never re-triggered).
+# ShapePipe runs in the same image as the real campaign (shapepipe-develop-240b37e4), code from the worktree psfdetect/shapepipe-map at 55abd6ad.
+# Calibration and m run from g2c25-stamp-mbias.yaml in the PR 528 image, on this arm's catalogues.
+image_sims:
+  output_dir: /scratch/cmurray/psf_improved/twin/g2c25/psfdetect-map
+  sims_dir: /scratch/cmurray/psf_improved/twin/g2c25/sims
+  num: river1
+  sif: /project/6001537/cdaley/sp/containers/shapepipe-develop-240b37e4.sif
+  decisions: {field: interior_253_246, galaxy_layout: skills_positions, magnitude_range: r15p0_27p0, psf_model: psfex_stamps}
+  tile_ids: ['251.244', '251.245', '251.246', '251.247', '251.248', '252.244', '252.245', '252.246', '252.247', '252.248', '253.244', '253.245', '253.246', '253.247', '253.248', '254.244', '254.245', '254.246', '254.247', '254.248', '255.244', '255.245', '255.246', '255.247', '255.248']
+  shapepipe_repo: /project/6001537/cmurray/psf_improved/psfdetect/shapepipe-map
+  sp_profile: nibi
+  sp_args: "--in-allocation --config psfex_config=default_0p7.psfex stamp_phase=True detect_kernel=coadd_psf_map detect_thresh=4.1"

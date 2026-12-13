@@ -1,0 +1,1 @@
+released core-h 1446.6666666666667 stamp 1851.92 stamp excl failed run 30184664 1690.16 gen 193.23555555555555

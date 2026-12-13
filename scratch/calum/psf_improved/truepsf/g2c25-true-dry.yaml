@@ -1,0 +1,17 @@
+# Step 0 dry run of the true-PSF arm: one tile (253.246), on the twin's images (read only), into our own root.
+# The stamp arm's settings (default_0p7.psfex, stamp_phase) plus psf_models_dir: exp_psf runs as in the stamp arm,
+# then its .psf files are replaced by the generator's truth models (swap_psf_models.py, branch true-psf-models).
+# sp_run.yaml needs inputs.masks (dr6-2026-09-29) added by hand after im_shapepipe_config, as the twin's were.
+# clean_tiles=false keeps the tile run dir (sexcat, WCS log) for the PSF replay check (dry_check.py).
+#   ~/bin/sbatch-fair -c 16 --mem=64G -t 4:30:00 ../twin/job_twin.sh $PWD/g2c25-true-dry.yaml \
+#     /scratch/cmurray/psf_improved/truepsf/dry/true/1z2z_skills_river1/sp_products/final_cat_1z2z_skills_river1.hdf5
+image_sims:
+  output_dir: /scratch/cmurray/psf_improved/truepsf/dry/true
+  sims_dir: /scratch/cmurray/psf_improved/twin/g2c25/sims
+  num: river1
+  sif: /project/6001537/cdaley/sp/containers/shapepipe-develop-240b37e4.sif
+  decisions: {field: interior_253_246, galaxy_layout: skills_positions, magnitude_range: r15p0_27p0, psf_model: psfex_stamps}
+  tile_ids: ['253.246']
+  shapepipe_repo: /project/6001537/cmurray/psf_improved/shapepipe-truepsf
+  sp_profile: nibi
+  sp_args: "--in-allocation --config psfex_config=default_0p7.psfex stamp_phase=True psf_models_dir=/project/def-mjhudson/cdaley/unions/data/image-sims/exp_psf clean_tiles=false"

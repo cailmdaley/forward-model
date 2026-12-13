@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "genshear"
+version = "0.0.1"
+description = "Shear estimation for UNIONS (genshear) and its validation harness on image simulations (validation)"
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy", "h5py", "astropy", "galsim", "matplotlib"]
+
+[project.optional-dependencies]
+baselines = ["ngmix"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["genshear*", "validation*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: needs more than a few seconds (run with -m slow)"]
+addopts = "-m 'not slow'"

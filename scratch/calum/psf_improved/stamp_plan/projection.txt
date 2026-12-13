@@ -1,0 +1,41 @@
+rho(stamp,released) per cut, component mean / m1 / m2:
+  s0.707 n10  +0.23 +0.57 +0.21
+  s0.6 n10    +0.18 +0.51 +0.49
+  s0.5 n10    +0.50 +0.54 +0.55
+  s0.4 n10    +0.54 +0.61 +0.53
+  s0.3 n10    +0.42 +0.64 +0.67
+  s0.707 n7   +0.33 +0.51 +0.26
+  s0.6 n7     +0.06 +0.33 +0.41
+  s0.5 n7     +0.39 +0.55 +0.30
+  s0.4 n7     +0.51 +0.39 +0.54
+  s0.3 n7     +0.35 +0.29 +0.53
+  median [0.37 0.53 0.51] mean [0.35 0.49 0.45]
+
+C1 (stamp, per component, target 2.5e-3), rule grid of 8 cuts:
+  m(cut) single                    rms 3.64 max 4.63 -> N(rms)    53  N(max)    86
+  paired m(cut)-m(ctrl), 7 cuts    rms 4.12 max 5.00 -> N(rms)    68  N(max)   100
+  paired, 6 cuts excl 0.707n7      rms 4.34 max 5.00 -> N(rms)    75  N(max)   100
+  per-entry paired errors (1e-3): {'s0.5 n10': [4.3, 4.3], 's0.4 n10': [4.0, 4.1], 's0.3 n10': [3.9, 4.8], 's0.707 n7': [2.4, 2.3], 's0.5 n7': [4.6, 4.5], 's0.4 n7': [4.1, 4.7], 's0.3 n7': [3.8, 5.0]}
+  jackknife error on sigma with 25 tiles ~ 1/sqrt(2*24) = 0.144
+   N=75: single rms 2.10 max 2.67 | paired rms 2.51 max 2.89
+   N=100: single rms 1.82 max 2.32 | paired rms 2.17 max 2.50
+   N=125: single rms 1.63 max 2.07 | paired rms 1.94 max 2.24
+   N=150: single rms 1.49 max 1.89 | paired rms 1.77 max 2.04
+   N=175: single rms 1.38 max 1.75 | paired rms 1.64 max 1.89
+   N=200: single rms 1.29 max 1.64 | paired rms 1.54 max 1.77
+
+G6 proxy: stamp - released component mean (1e-3), target sigma 1.0e-3:
+  s0.707 n10  3.72 -> N   345
+  s0.5 n10    2.82 -> N   199
+  s0.4 n10    2.20 -> N   121
+  s0.3 n10    2.12 -> N   113
+  s0.707 n7   3.74 -> N   349
+  s0.5 n7     3.05 -> N   233
+  s0.4 n7     2.08 -> N   108
+  s0.3 n7     2.29 -> N   131
+  control -> N 345; rms over 8 cuts 2.83 -> N 200
+   N=125: sigma_G6 control 1.66, rms-cut 1.26
+   N=150: sigma_G6 control 1.52, rms-cut 1.15
+   N=200: sigma_G6 control 1.31, rms-cut 1.00
+   N=250: sigma_G6 control 1.18, rms-cut 0.89
+   N=350: sigma_G6 control 0.99, rms-cut 0.76
