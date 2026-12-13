@@ -7,7 +7,7 @@ For wall time and memory against GLASS, see [speed](speed.md).
 
 ## Setup
 
-- **Codes.** `glass 2026.5`, `healpy 1.19.0`, `camb 2.0.5`; `narcissus` on `jax 0.11.1` and `ducc0 0.41.0` (Alliance wheelhouse). 4 cores on a Narval CPU node, `jax_enable_x64=True`.
+- **Codes.** `glass 2026.5`, `healpy 1.19.0`, `camb 2.0.5`; `narcissus` on `jax 0.12.1` and `ducc0 0.42.0` (built natively). 4 cores on a Narval CPU node, `jax_enable_x64=True`.
 - **Cosmology.** Flat ΛCDM: $H_0 = 67.36$ km s⁻¹ Mpc⁻¹, $\Omega_b h^2 = 0.02237$, $\Omega_c h^2 = 0.1200$, $\sum m_\nu = 0.06$ eV, $n_s = 0.9649$, $A_s = 2.1 \times 10^{-9}$, `mead2020` nonlinear power.
 - **Shells.** Five triangular windows on $z \in [0, 1.5]$ from `glass.distance_grid(cosmo, 0.0, 1.5, num=6)` and `glass.linear_windows`; $z_{\rm eff} = 0.175, 0.369, 0.588, 0.841, 1.140$.
 - **Spectra.** `glass.ext.camb.matter_cls(..., limber=True)`, the same input for both codes, at `lmax = 2 nside`; correlations up to lag `ncorr = 3`; lognormal shift 1.0.
@@ -27,7 +27,7 @@ Both codes receive the same correlated Gaussian $a_{\ell m}$; the table compares
 | Lognormal shells, each code's own variance | 5.20e-8 | 1.00e-7 | the solver tolerance above, through the variance $\sigma_g^2$ |
 | Born convergence, last shell | 5.84e-12 | 5.67e-12 | CAMB's `angular_diameter_distance2` spline against flat $\chi_2 - \chi_1$ |
 | Shear, same pixel weights, one pass | 5.85e-12 | 5.68e-12 | the convergence difference, carried through |
-| Shear, `narcissus` uniform weights `niter = 3` against GLASS default | 2.36e-4 | 5.74e-5 | GLASS's polar quadrature error (below) |
+| Shear, `narcissus` `niter = 3` against GLASS default | 2.34e-4 | 5.61e-5 | GLASS's polar quadrature error (below) |
 
 The Gaussian-spectrum entry is the largest Cauchy-Schwarz-normalised difference, $|\Delta G_{ij}| / \sqrt{G_{ii} G_{jj}}$.
 With both solvers at `cltol = 1e-10` they agree to better than $10^{-8}$ (`tests/test_lognormal.py`).
@@ -35,7 +35,7 @@ With both solvers at `cltol = 1e-10` they agree to better than $10^{-8}$ (`tests
 **The shear difference is GLASS's.**
 `glass.from_convergence` calls `healpy.map2alm(..., use_pixel_weights=True)`, and with pixel weights `healpy 1.19.0` runs a single quadrature pass whatever `iter` says (`iter = 0, 1, 3` return bit-identical arrays at `nside = 32`).
 One pass leaves quadrature error concentrated at the poles.
-Against a high-accuracy reference (pixel weights, `niter = 5`), `narcissus` with uniform weights and `niter = 3` has relative RMS error $1.78 \times 10^{-5}$ at `nside = 256` and $1.07 \times 10^{-5}$ at `nside = 1024`; GLASS has $2.34 \times 10^{-4}$ and $5.61 \times 10^{-5}$, 13× and 5.3× larger.
+Against a high-accuracy reference (pixel weights, `niter = 5`), `narcissus` with `niter = 3` has relative RMS error $2.25 \times 10^{-8}$ at `nside = 256` and $5.01 \times 10^{-9}$ at `nside = 1024`; GLASS has $2.34 \times 10^{-4}$ and $5.61 \times 10^{-5}$.
 The current `narcissus` default (pixel weights, `niter = 1`) and the exact Gauss-Legendre path are compared on the [speed page](speed.md#accuracy-of-the-fast-modes).
 
 ![Shell, convergence and shear residuals between narcissus and GLASS at nside 256](../figures/residual_maps_nside256.png)
@@ -65,13 +65,13 @@ Shell skewness from both codes also tracks the analytic lognormal value, $(e^{\s
 
 GLASS cannot differentiate its output; `narcissus` can.
 The test statistic is the mean shear E-mode bandpower of the last source plane, $\ell \in [100, 300]$, inside a northern cap ($\theta < 60°$, $f_{\rm sky} = 0.249$) at `nside = 256`, with 1,315,845 real latent parameters.
-One `jax.value_and_grad` call goes through the Gaussian-spectrum solve (by implicit differentiation), latent correlation, five syntheses, the lognormal transform, Born lensing, shear, the mask and the masked spin-2 analysis, in 1.39 s.
+One `jax.value_and_grad` call goes through the Gaussian-spectrum solve (by implicit differentiation), latent correlation, five syntheses, the lognormal transform, Born lensing, shear, the mask and the masked spin-2 analysis, in 1.04 s.
 
 | Derivative | Agreement with central finite differences |
 |---|---:|
-| With respect to an overall spectrum amplitude (steps $10^{-5}$, $10^{-6}$) | 1.0e-11, 8.9e-12 |
-| Along five random latent directions | 1.7e-8 to 3.1e-7 |
-| With respect to three single latent modes | 8.0e-9 to 2.0e-6 |
+| With respect to an overall spectrum amplitude (steps $10^{-5}$, $10^{-6}$) | 9.4e-14, 1.9e-10 |
+| Along five random latent directions | 1.5e-7 to 7.8e-7 |
+| With respect to three single latent modes | 8.9e-9 to 9.5e-7 |
 
 The worst single-mode figure is the finite-difference floor: that derivative moves the statistic by $10^{-10}$ of its value.
 The gradient with respect to the last shell's latents is exactly zero, as it should be: a source plane does not lens itself, and the shell correlation is lower triangular, so those latents never reach the statistic.
