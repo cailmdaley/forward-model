@@ -200,13 +200,20 @@ def stage_lognormal(args) -> None:
     cls[:, :, :2] = 0.0
     out = WORK / "models"
     out.mkdir(exist_ok=True)
+    kw = dict(ncorr=3, ncorr_full_below_ell=50)
+    gls = lognormal.solve_gaussian_spectra(cls, nthreads=args.threads, **kw)
+    print("shells with a failed Gaussian solve:", np.flatnonzero(~np.isfinite(np.asarray(gls)).all(axis=(1, 2))), flush=True)
+    gls, factor = lognormal.ensure_positive_definite(gls)
+    print("multipoles with shrunk cross-spectra:", int(np.sum(np.asarray(factor) < 1)), flush=True)
+    variances = lognormal.cl2var(jax.numpy.diagonal(gls, axis1=0, axis2=1).T)
     for seed in range(args.seed, args.seed + args.n_seeds):
         n_real = 2 * sht.nalm(LMAX) - LMAX - 1
         latents = jax.random.normal(jax.random.key(seed), (N_SHELLS, n_real))
         t0 = time.perf_counter()
-        shells = lognormal.lognormal_shells(cls, latents, NSIDE, lmax=LMAX, nthreads=args.threads)
+        alms = lognormal.correlate_latents(gls, latents, lmax=LMAX, **kw)
+        shells = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, NSIDE, lmax=LMAX, nthreads=args.threads)
         shells = np.asarray(jax.block_until_ready(shells), dtype=np.float32)
-        print(f"lognormal seed {seed}: {time.perf_counter() - t0:.1f} s", flush=True)
+        print(f"lognormal seed {seed}: {time.perf_counter() - t0:.1f} s, NaN pixels {int(np.isnan(shells).sum())}", flush=True)
         np.save(out / f"lognormal_seed{seed}_nside{NSIDE}.npy", shells)
 
 

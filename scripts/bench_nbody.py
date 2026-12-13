@@ -41,9 +41,7 @@ def cic_density(x: "jax.Array", n: int, box: float) -> "jax.Array":
 
     from narcissus import nbody
 
-    counts = jnp.zeros(n**3, x.dtype)
-    for idx, w, _ in nbody._cic_corners(jnp.mod(x, box), n, box / n):
-        counts = counts.at[idx].add(w)
+    counts = nbody._cic_paint(jnp.mod(x, box), jnp.ones(x.shape[:1], x.dtype), n, box / n)
     return counts.reshape(n, n, n) * (n**3 / x.shape[0]) - 1.0
 
 
