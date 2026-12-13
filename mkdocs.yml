@@ -80,4 +80,5 @@ nav:
       - Gradients: validation/gradients.md
       - Massive neutrinos: validation/neutrinos.md
       - DES Y6 source redshifts: validation/des-y6.md
+      - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
   - Development: development.md
