@@ -89,7 +89,7 @@ class Background(NamedTuple):
         return a * a * self.at(self.e, a) * self.at(self.f1, a)
 
 
-def background(cosmo: Cosmology, *, n: int = 4096, a_min: float = 1e-3) -> Background:
+def background(cosmo: Cosmology, *, n: int = 4096, n_ode: int = 256, a_min: float = 1e-3) -> Background:
     """Expansion history, comoving distance and growth factors of a flat w0CDM cosmology.
 
     Integrates the first- and second-order growth equations
@@ -98,7 +98,8 @@ def background(cosmo: Cosmology, *, n: int = 4096, a_min: float = 1e-3) -> Backg
         D2'' + (2 + dln E/dln a) D2' = 1.5 Omega_m(a) (D2 - D1^2)
 
     (primes are `d/dln a`) together with the comoving distance, by fourth-order
-    Runge-Kutta in `ln a` from matter domination (`D1 = a`, `D2 = -3/7 a^2`).
+    Runge-Kutta in `ln a` from matter domination (`D1 = a`, `D2 = -3/7 a^2`), and
+    tabulates the solution on a finer grid by cubic Hermite interpolation.
     `E(a)^2 = Omega_m a^-3 + (1 - Omega_m) a^(-3 (1 + w0))`: radiation and the
     neutrino mass are neglected, as in the particle dynamics.
 
@@ -109,6 +110,8 @@ def background(cosmo: Cosmology, *, n: int = 4096, a_min: float = 1e-3) -> Backg
     cosmo
         Cosmology; `omega_m`, `w0` and `h` are used.
     n
+        Number of intervals of the tabulated grid.
+    n_ode
         Number of Runge-Kutta steps.
     a_min
         Scale factor at which the integration starts.
@@ -118,7 +121,7 @@ def background(cosmo: Cosmology, *, n: int = 4096, a_min: float = 1e-3) -> Backg
     w0 = jnp.asarray(cosmo.w0, dtype=dtype)
     d_hubble = C_KMS / 100.0 / jnp.asarray(cosmo.h, dtype=dtype)
     ln_a0 = math.log(a_min)
-    step = -ln_a0 / n
+    step = -ln_a0 / n_ode
 
     def e_and_slope(ln_a):
         a = jnp.exp(ln_a)
@@ -145,9 +148,21 @@ def background(cosmo: Cosmology, *, n: int = 4096, a_min: float = 1e-3) -> Backg
         return y, y
 
     y0 = jnp.asarray([a_min, a_min, -3.0 / 7.0 * a_min**2, -6.0 / 7.0 * a_min**2, 0.0], dtype=dtype)
-    _, ys = jax.lax.scan(rk4, y0, jnp.arange(n, dtype=dtype), unroll=32)
+    _, ys = jax.lax.scan(rk4, y0, jnp.arange(n_ode, dtype=dtype))
     ys = jnp.concatenate([y0[None], ys], axis=0)
+    nodes = jnp.linspace(ln_a0, 0.0, n_ode + 1, dtype=dtype)
+    slopes = jax.vmap(rhs)(nodes, ys)
     ln_a = jnp.linspace(ln_a0, 0.0, n + 1, dtype=dtype)
+    # Cubic Hermite interpolation of the solution between Runge-Kutta nodes.
+    t = (ln_a - ln_a0) / step
+    i = jnp.clip(jnp.floor(t).astype(jnp.int32), 0, n_ode - 1)
+    t = (t - i)[:, None]
+    ys = (
+        (2 * t**3 - 3 * t**2 + 1) * ys[i]
+        + (t**3 - 2 * t**2 + t) * step * slopes[i]
+        + (-2 * t**3 + 3 * t**2) * ys[i + 1]
+        + (t**3 - t**2) * step * slopes[i + 1]
+    )
     chi = d_hubble * (ys[-1, 4] - ys[:, 4])
     norm = ys[-1, 0]
     return Background(
@@ -607,16 +622,18 @@ def _cic_corners(x: jax.Array, n_mesh: int, cell: float):
         yield (ii[:, 0] * n_mesh + ii[:, 1]) * n_mesh + ii[:, 2], f[:, 0] * f[:, 1] * f[:, 2], grad
 
 
-def _force_kernels(n_mesh: int, box_size: float, dtype) -> list[jax.Array]:
-    """Fourier kernels `G_i` mapping density contrast to force component `i`: `i k_i / k^2`.
+def _force_kernel(axis: jax.Array, n_mesh: int, box_size: float, dtype) -> jax.Array:
+    """Fourier kernel `i k_axis / k^2` mapping density contrast to one force component.
 
-    `k_i` is the fourth-order finite-difference derivative `(8 sin(k h) - sin(2 k h)) / (6 h)`.
+    `k_axis` is the fourth-order finite-difference derivative `(8 sin(k h) - sin(2 k h)) / (6 h)`;
+    `axis` may be traced, so the three components can be computed one at a time.
     """
     cell = box_size / n_mesh
-    kvec = _wavevectors(n_mesh, box_size, dtype)
-    k2 = sum(k**2 for k in kvec)
-    inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
-    return [1j * (8.0 * jnp.sin(k * cell) - jnp.sin(2.0 * k * cell)) / (6.0 * cell) * inv_k2 for k in kvec]
+    kx, ky, kz = _wavevectors(n_mesh, box_size, dtype)
+    k2 = kx**2 + ky**2 + kz**2
+    k = jnp.where(axis == 0, kx, jnp.where(axis == 1, ky, kz))
+    k_fd = (8.0 * jnp.sin(k * cell) - jnp.sin(2.0 * k * cell)) / (6.0 * cell)
+    return 1j * k_fd * jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
 
 
 def _density_k(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
@@ -632,16 +649,18 @@ def _pm_force(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
     """Force `-grad(laplacian^-1 delta)` (Mpc) at particle positions `(N, 3)`.
 
     Cloud-in-cell assignment to an `n_mesh^3` periodic mesh, exact inverse Laplacian,
-    fourth-order finite-difference gradient, cloud-in-cell readout. The adjoint is
-    written by hand so that reverse mode holds one mesh component at a time.
+    fourth-order finite-difference gradient, cloud-in-cell readout. Components are
+    computed one at a time, and the adjoint is written by hand, so that both directions
+    hold a single force mesh.
     """
     shape = (n_mesh,) * 3
     delta_k = _density_k(x, n_mesh, box_size)
-    force = []
-    for g in _force_kernels(n_mesh, box_size, x.dtype):
-        mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
-        force.append(sum(mesh[idx] * w for idx, w, _ in _cic_corners(x, n_mesh, box_size / n_mesh)))
-    return jnp.stack(force, axis=-1)
+
+    def component(axis):
+        mesh = jnp.fft.irfftn(_force_kernel(axis, n_mesh, box_size, x.dtype) * delta_k, s=shape).ravel()
+        return sum(mesh[idx] * w for idx, w, _ in _cic_corners(x, n_mesh, box_size / n_mesh))
+
+    return jax.lax.map(component, jnp.arange(3)).T
 
 
 def _pm_force_fwd(x, n_mesh, box_size):
@@ -652,19 +671,24 @@ def _pm_force_bwd(n_mesh, box_size, x, force_bar):
     shape = (n_mesh,) * 3
     cell = box_size / n_mesh
     delta_k = _density_k(x, n_mesh, box_size)
-    x_bar = jnp.zeros_like(x)
-    delta_bar_k = jnp.zeros_like(delta_k)
-    for i, g in enumerate(_force_kernels(n_mesh, box_size, x.dtype)):
+
+    def component(axis, x_bar):
+        g = _force_kernel(axis, n_mesh, box_size, x.dtype)
+        f_bar = force_bar[:, axis]
         mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
-        mesh_bar = jnp.zeros(n_mesh**3, dtype=x.dtype)
-        for idx, w, grad in _cic_corners(x, n_mesh, cell):
-            x_bar = x_bar + (force_bar[:, i] * mesh[idx])[:, None] * grad
-            mesh_bar = mesh_bar.at[idx].add(force_bar[:, i] * w)
-        delta_bar_k = delta_bar_k + jnp.conj(g) * jnp.fft.rfftn(mesh_bar.reshape(shape))
-    counts_bar = jnp.fft.irfftn(delta_bar_k, s=shape).ravel() * (n_mesh**3 / x.shape[0])
-    for idx, _, grad in _cic_corners(x, n_mesh, cell):
-        x_bar = x_bar + counts_bar[idx][:, None] * grad
-    return (x_bar,)
+        for idx, _, grad in _cic_corners(x, n_mesh, cell):
+            x_bar = x_bar + (f_bar * mesh[idx])[:, None] * grad
+        x_bar, mesh = jax.lax.optimization_barrier((x_bar, mesh))
+        mesh_bar = jnp.zeros_like(mesh)
+        for idx, w, _ in _cic_corners(x, n_mesh, cell):
+            mesh_bar = mesh_bar.at[idx].add(f_bar * w)
+        counts_bar = jnp.fft.irfftn(jnp.conj(g) * jnp.fft.rfftn(mesh_bar.reshape(shape)), s=shape).ravel()
+        counts_bar = counts_bar * (n_mesh**3 / x.shape[0])
+        for idx, _, grad in _cic_corners(x, n_mesh, cell):
+            x_bar = x_bar + counts_bar[idx][:, None] * grad
+        return x_bar
+
+    return (jax.lax.fori_loop(0, 3, component, jnp.zeros_like(x)),)
 
 
 _pm_force.defvjp(_pm_force_fwd, _pm_force_bwd)
@@ -675,14 +699,14 @@ _pm_force.defvjp(_pm_force_fwd, _pm_force_bwd)
 # ---------------------------------------------------------------------------
 
 
-def _step_factors(bg: Background, a0: jax.Array, a1: jax.Array, dtype) -> tuple[jax.Array, jax.Array, jax.Array]:
+def _step_factors(bg: Background, a0: jax.Array, a1: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
     """FastPM factors `(kick0, drift, kick1)` of a kick-drift-kick step from `a0` to `a1`."""
     am = jnp.sqrt(a0 * a1)
     gp0, gpm, gp1 = bg.gp(a0), bg.gp(am), bg.gp(a1)
     kick0 = (gpm - gp0) / bg.at(bg.d1, a0)
     drift = (bg.at(bg.d1, a1) - bg.at(bg.d1, a0)) / gpm
     kick1 = (gp1 - gpm) / bg.at(bg.d1, a1)
-    return kick0.astype(dtype), drift.astype(dtype), kick1.astype(dtype)
+    return kick0, drift, kick1
 
 
 def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
@@ -694,64 +718,83 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
     reverse-mode adjoint reconstructs each earlier state by running the step backwards,
     so it stores no trajectory.
     """
-    n_steps = len(painters)
+
+    def force(x):
+        return _pm_force(x, n_mesh, box_size)
+
+    def force_vjp(x, cotangent):
+        return _pm_force_bwd(n_mesh, box_size, x, cotangent)[0]
 
     def blocks(v):
         return v.reshape(n_blocks**3, -1, 3)
 
-    def dynamics(x, p, a0, a1, bg):
-        kick0, drift, kick1 = _step_factors(bg, a0, a1, x.dtype)
-        p_half = p + kick0 * _pm_force(x, n_mesh, box_size)
-        x_next = x + drift * p_half
-        return x_next, p_half + kick1 * _pm_force(x_next, n_mesh, box_size), p_half
+    def factors(a0, a1, bg, dtype):
+        return tuple(f.astype(dtype) for f in _step_factors(bg, a0, a1))
+
+    def dot(u, v):
+        return jnp.sum(u * v, dtype=jnp.result_type(float))
 
     def forward(x, p, a_steps, bg):
-        force = _pm_force(x, n_mesh, box_size)
+        f = force(x)
         counts = []
         for i, paint in enumerate(painters):
-            kick0, drift, kick1 = _step_factors(bg, a_steps[i], a_steps[i + 1], x.dtype)
-            p = p + kick0 * force
+            kick0, drift, kick1 = factors(a_steps[i], a_steps[i + 1], bg, x.dtype)
+            p = p + kick0 * f
             if paint is not None:
-                counts.append(paint((blocks(x), blocks(p)), (a_steps[i], a_steps[i + 1], bg)))
+                # The barrier finishes painting before the particles move on, so the
+                # scheduler cannot keep every step's particles alive for later painting.
+                x, p, c = jax.lax.optimization_barrier((x, p, paint((blocks(x), blocks(p)), (a_steps[i], a_steps[i + 1], bg))))
+                counts.append(c)
             x = x + drift * p
-            force = _pm_force(x, n_mesh, box_size)
-            p = p + kick1 * force
-        return x, p, tuple(counts), force
+            f = force(x)
+            p = p + kick1 * f
+        return x, p, tuple(counts), f
 
     @jax.custom_vjp
     def evolve(x, p, a_steps, bg):
         return forward(x, p, a_steps, bg)[:3]
 
     def evolve_fwd(x, p, a_steps, bg):
-        x, p, counts, force = forward(x, p, a_steps, bg)
-        return (x, p, counts), (x, p, force, a_steps, bg)
+        x, p, counts, f = forward(x, p, a_steps, bg)
+        return (x, p, counts), (x, p, f, a_steps, bg)
 
     def evolve_bwd(res, cot):
-        x, p, force, a_steps, bg = res
+        x, p, f, a_steps, bg = res
         x_bar, p_bar, counts_bar = cot
         a_bar = jnp.zeros_like(a_steps)
         bg_bar = jax.tree_util.tree_map(jnp.zeros_like, bg)
         j = len(counts_bar)
-        for i in reversed(range(n_steps)):
+        for i in reversed(range(len(painters))):
             a0, a1 = a_steps[i], a_steps[i + 1]
-            kick0, drift, kick1 = _step_factors(bg, a0, a1, x.dtype)
-            p_half = p - kick1 * force
-            x = x - drift * p_half
-            force = _pm_force(x, n_mesh, box_size)
-            p = p_half - kick0 * force
-            half_bar = jnp.zeros_like(p_half)
-            paint_x_bar = 0.0
+            (kick0, drift, kick1), factors_vjp = jax.vjp(lambda a0, a1, bg: _step_factors(bg, a0, a1), a0, a1, bg)
+            kick0, drift, kick1 = (v.astype(x.dtype) for v in (kick0, drift, kick1))
+            # Reconstruct the state at the start of the step by running it backwards.
+            p_half = p - kick1 * f
+            x_prev = x - drift * p_half
+            f_prev = force(x_prev)
+            p_prev = p_half - kick0 * f_prev
+            # Adjoint of p_next = p_half + kick1 F(x_next) and x_next = x + drift p_half.
+            kick1_bar = dot(p_bar, f)
+            x_bar = x_bar + force_vjp(x, kick1 * p_bar)
+            half_bar = p_bar + drift * x_bar
+            drift_bar = dot(x_bar, p_half)
             if painters[i] is not None:
                 j -= 1
-                (bx, bp), (b0, b1, bbg) = painters[i].backward((blocks(x), blocks(p_half)), (a0, a1, bg), counts_bar[j])
-                paint_x_bar, half_bar = bx.reshape(x.shape), bp.reshape(x.shape)
+                (bx, bp), (b0, b1, bbg) = painters[i].backward((blocks(x_prev), blocks(p_half)), (a0, a1, bg), counts_bar[j])
+                x_bar = x_bar + bx.reshape(x.shape)
+                half_bar = half_bar + bp.reshape(x.shape)
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
                 bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
-            _, vjp = jax.vjp(dynamics, x, p, a0, a1, bg)
-            x_bar, p_bar, b0, b1, bbg = vjp((x_bar, p_bar, half_bar))
-            x_bar = x_bar + paint_x_bar
+            # Adjoint of p_half = p + kick0 F(x).
+            kick0_bar = dot(half_bar, f_prev)
+            x_bar = x_bar + force_vjp(x_prev, kick0 * half_bar)
+            p_bar = half_bar
+            b0, b1, bbg = factors_vjp((kick0_bar, drift_bar, kick1_bar))
             a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
             bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
+            # Finish this step's adjoint before reconstructing the previous state, so the
+            # scheduler cannot hold every reconstructed state at once.
+            x, p, f, x_bar, p_bar = jax.lax.optimization_barrier((x_prev, p_prev, f_prev, x_bar, p_bar))
         return x_bar, p_bar, a_bar, bg_bar
 
     evolve.defvjp(evolve_fwd, evolve_bwd)

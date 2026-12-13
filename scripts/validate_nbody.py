@@ -100,7 +100,7 @@ def stage_simulate(args) -> None:
     k, pk = linear_pk()
     box = args.box / H
     kw = dict(box_size=box, chi_edges=CHI_EDGES, nside=args.nside_paint, n_blocks=args.n_blocks, margin=args.margin)
-    if args.model == "lpt":
+    if args.model in ("lpt", "jaxfli"):
         shells_fn = lambda d: nbody.lpt_shells(cosmo, d, **kw)  # noqa: E731
     else:
         kw.update(n_steps_init=args.steps_init, shells_per_step=args.shells_per_step, mesh_factor=args.mesh_factor)
@@ -110,6 +110,9 @@ def stage_simulate(args) -> None:
     def run(latents):
         delta = nbody.linear_field(latents, box, jnp.asarray(k), jnp.asarray(pk))
         return shells_fn(delta)
+
+    if args.model == "jaxfli":
+        run = _jaxfli_lightcone(args)
 
     out = WORK / "models"
     out.mkdir(exist_ok=True)
@@ -142,6 +145,45 @@ def stage_simulate(args) -> None:
     print(json.dumps(record), flush=True)
     with open(out / f"{args.name}_timing.json", "w") as f:
         json.dump(record, f, indent=1)
+
+
+def _jaxfli_lightcone(args):
+    """`latents -> shells` for jax-fli: 2LPT, double-kick-drift PM and 27-tile spherical painting.
+
+    jax-fli draws its own white noise, so the realisation differs from narcissus'; the
+    shells are its painted maps on the reference shell edges, normalised by their means.
+    """
+    import jax
+    import jax.numpy as jnp
+    import jax_cosmo as jc
+    import jax_fli as jfli
+
+    cosmo = jc.Cosmology(
+        Omega_c=COSMO_KW["omega_m"] - COSMO_KW["omega_b"], Omega_b=COSMO_KW["omega_b"], h=H,
+        n_s=COSMO_KW["n_s"], sigma8=COSMO_KW["sigma_8"], Omega_k=0.0, w0=-1.0, wa=0.0,
+    )
+    k, pk = np.loadtxt(WORK / "takahashi" / "linear_matter_pk.txt", unpack=True)
+    lk, lpk = jnp.log(jnp.asarray(k)), jnp.log(jnp.asarray(pk))
+    pk_fn = lambda kk: jnp.exp(jnp.interp(jnp.log(jnp.maximum(kk, 1e-6)), lk, lpk))  # noqa: E731
+    edges = jnp.asarray(CHI_EDGES * H)
+    ts = jnp.stack([jc.background.a_of_chi(cosmo, edges[:-1]), jc.background.a_of_chi(cosmo, edges[1:])])
+    a_init = 0.1
+    solver = jfli.DoubleKickDrift(
+        interp_kernel=jfli.OnionTiler(painting=jfli.PaintingOptions(target="spherical"), drift_on_lightcone=True),
+        t0=a_init, t1=1.0, n_steps=args.steps_init + N_SHELLS // args.shells_per_step,
+    )
+
+    def run(latents):
+        key = jax.random.key(int(jnp.sum(jnp.abs(latents[:2, :2, :2])) * 1e6) % 2**31)
+        field = jfli.gaussian_initial_conditions(
+            key, (args.n,) * 3, (args.box,) * 3, pk_fn=pk_fn, nside=args.nside_paint
+        )
+        dx, p = jfli.lpt(cosmo, field, ts=a_init, order=2)
+        lightcone = jfli.nbody(cosmo, dx, p, ts=ts, solver=solver)
+        maps = lightcone.array[jnp.argsort(lightcone.comoving_centers)]
+        return maps / jnp.mean(maps, axis=1, keepdims=True) - 1.0
+
+    return run
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +346,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("stage", choices=["truth", "simulate", "lognormal", "compare"])
     parser.add_argument("--name", default="pm")
-    parser.add_argument("--model", choices=["lpt", "pm"], default="pm")
+    parser.add_argument("--model", choices=["lpt", "pm", "jaxfli"], default="pm")
     parser.add_argument("--n", type=int, default=256, help="particles per axis")
     parser.add_argument("--box", type=float, default=1000.0, help="box side in Mpc/h")
     parser.add_argument("--nside-paint", type=int, default=2048)
