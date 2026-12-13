@@ -6,6 +6,13 @@ seeing time series. Metadata attach directly onto `narcissus.contracts.ExposureT
 instances so downstream `SurveyConditions` consumers can condition PSF and systematics
 models on per-exposure observing state.
 
+For sky-level maps, `fetch_cadc_exposure_ids` lists every exposure of a programme
+(e.g. CFIS, the CFHT part of UNIONS) in one band, `megacam_focal_plane` builds the
+MegaCam `FocalPlaneLayout` from one exposure's public FITS headers, and
+`cadc_exposure_table` places it at every pointing of a TAP table, giving per-CCD
+`ExposureTable` rows and corners for `narcissus.skymaps.ccd_coverage`. The public
+metadata carry no image quality, zeropoint or sky noise per exposure.
+
 Not differentiable: these are I/O and table-joining utilities.
 """
 
@@ -24,21 +31,39 @@ import urllib.request
 import numpy as np
 import pyarrow as pa
 
+from typing import TYPE_CHECKING
+
 from narcissus.contracts import ExposureTable
+
+if TYPE_CHECKING:
+    from narcissus.psf.focal_plane import FocalPlaneLayout
 
 __all__ = [
     "CADC_PRIMARY_HEADER_KEYS",
+    "CFIS_PROGRAMMES",
     "MaunakeaSeeing",
     "attach_site_metadata",
+    "cadc_exposure_table",
+    "fetch_cadc_exposure_ids",
     "fetch_cadc_headers",
     "fetch_cadc_tap_metadata",
+    "fetch_megacam_ccd_headers",
+    "load_cadc_exposure_ids",
     "fetch_maunakea_seeing",
     "load_cadc_headers",
     "load_cadc_tap_metadata",
     "load_maunakea_seeing",
+    "megacam_focal_plane",
     "parse_fits_primary_header",
     "ut_nights_from_mjd",
 ]
+
+CFIS_PROGRAMMES = (
+    "(o.proposal_project = 'CFIS' OR o.proposal_title LIKE '%CFIS%' "
+    "OR o.proposal_title LIKE '%UNIONS%')"
+)
+"""ADQL condition selecting the CFIS/UNIONS programmes: project `CFIS` (2017-2022) and any
+programme whose title names CFIS or UNIONS (the later `P33`/`P34` runs, including UNIONS+)."""
 
 CADC_PRIMARY_HEADER_KEYS: tuple[str, ...] = (
     "EXPNUM",
@@ -96,6 +121,9 @@ _CADC_RAVEN_TEMPLATE = (
     "https://ws.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/raven/files/cadc:CFHT/{exp_id}o.fits.fz"
 )
 _CADC_TAP_URL = "https://ws.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/argus/sync"
+_CADC_PUBLIC_HEADERS_TEMPLATE = (
+    "https://www.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/data/pub/CFHT/{exp_id}p.fits.fz?fhead=true"
+)
 _MKWC_URL_TEMPLATE = "http://mkwc.ifa.hawaii.edu/current/seeing/{inst}/{day:%Y%m%d}.{inst}.dat"
 _MJD_EPOCH = dt.datetime(1858, 11, 17)
 _HST_OFFSET_DAYS = 10.0 / 24.0
@@ -290,7 +318,9 @@ def fetch_cadc_tap_metadata(
             query = (
                 "SELECT o.observationID, p.time_bounds_lower, p.time_exposure, "
                 "o.environment_elevation, o.environment_ambientTemp, "
-                "o.environment_humidity, p.energy_bandpassName "
+                "o.environment_humidity, p.energy_bandpassName, "
+                "o.targetPosition_coordinates_cval1, o.targetPosition_coordinates_cval2, "
+                "o.proposal_id "
                 "FROM caom2.Observation o JOIN caom2.Plane p ON o.obsID=p.obsID "
                 f"WHERE o.collection='{collection}' AND p.productID LIKE '{product_like}' "
                 f"AND o.observationID IN ({ids_sql})"
@@ -310,6 +340,217 @@ def fetch_cadc_tap_metadata(
                 time.sleep(sleep_s)
 
     return out_path
+
+
+def fetch_cadc_exposure_ids(
+    output_csv: str | Path,
+    *,
+    bandpass: str,
+    programmes: str = CFIS_PROGRAMMES,
+    collection: str = "CFHT",
+    product_like: str = "%p",
+    timeout_s: float = 900.0,
+    tap_url: str = _CADC_TAP_URL,
+) -> Path:
+    """List every exposure of a set of programmes in one filter, from CADC's CAOM2 TAP service.
+
+    One synchronous ADQL query; feed the IDs to `fetch_cadc_tap_metadata`.
+
+    Parameters
+    ----------
+    output_csv : str or Path
+        Destination CSV file path (columns `observationID`, `proposal_id`).
+    bandpass : str
+        CAOM2 `energy_bandpassName`, e.g. `"r.MP9602"` or `"u.MP9302"` for CFIS.
+    programmes : str, optional
+        ADQL condition on `caom2.Observation o` selecting the programmes; default `CFIS_PROGRAMMES`.
+    collection : str, optional
+        CAOM2 collection name.
+    product_like : str, optional
+        SQL `LIKE` pattern for `p.productID` (default `"%p"`, Elixir-processed exposures).
+    timeout_s : float, optional
+        HTTP request timeout in seconds.
+    tap_url : str, optional
+        Synchronous TAP endpoint URL.
+
+    Returns
+    -------
+    Path
+        Path to the written CSV file.
+    """
+    query = (
+        "SELECT o.observationID, o.proposal_id "
+        "FROM caom2.Observation o JOIN caom2.Plane p ON o.obsID=p.obsID "
+        f"WHERE o.collection='{collection}' AND p.productID LIKE '{product_like}' "
+        f"AND p.energy_bandpassName='{bandpass}' AND {programmes}"
+    )
+    payload = urllib.parse.urlencode({"LANG": "ADQL", "FORMAT": "csv", "QUERY": query}).encode("utf-8")
+    out_path = Path(output_csv)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(urllib.request.urlopen(tap_url, payload, timeout=timeout_s).read())
+    return out_path
+
+
+def load_cadc_exposure_ids(path: str | Path) -> np.ndarray:
+    """Load the exposure IDs written by `fetch_cadc_exposure_ids` as an `int64` array."""
+    with Path(path).open("r", newline="") as fh:
+        return np.asarray([int(float(r["observationID"])) for r in csv.DictReader(fh)], dtype=np.int64)
+
+
+def fetch_megacam_ccd_headers(
+    exp_id: str | int,
+    output_path: str | Path,
+    *,
+    url_template: str = _CADC_PUBLIC_HEADERS_TEMPLATE,
+    timeout_s: float = 120.0,
+) -> Path:
+    """Download all 41 FITS headers (primary and per CCD) of one Elixir-processed MegaCam exposure.
+
+    Uses CADC's public header service (`?fhead=true`, about 1.6 MB, no certificate); the
+    text has one 80-character card per line and each header ends with `END`.
+    """
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    url = url_template.format(exp_id=exp_id)
+    out_path.write_bytes(urllib.request.urlopen(url, timeout=timeout_s).read())
+    return out_path
+
+
+def megacam_focal_plane(path: str | Path) -> FocalPlaneLayout:
+    """MegaCam focal-plane layout from one exposure's per-CCD WCS headers.
+
+    Fits each CCD's affine map from data-section pixels to tangent-plane offsets
+    `(u, v)` [arcmin] about the exposure's pointing (`RA_DEG`, `DEC_DEG`), with `u`
+    towards increasing RA and `v` north, evaluating the CCD's WCS on a grid. Pixel
+    coordinates are 1-based within the data section (the raw `x` minus the 32-pixel
+    prescan). MegaCam does not rotate, so one layout places every exposure.
+
+    Parameters
+    ----------
+    path : str or Path
+        Header text written by `fetch_megacam_ccd_headers`.
+
+    Returns
+    -------
+    FocalPlaneLayout
+        40 CCDs of 2048 x 4612 pixels.
+    """
+    from astropy.io import fits
+    from astropy.wcs import WCS
+
+    from narcissus.psf.focal_plane import FocalPlaneLayout
+
+    blocks, cards = [], []
+    for line in Path(path).read_text().splitlines():
+        if line.startswith("END") and line[3:].strip() == "":
+            blocks.append(fits.Header.fromstring("\n".join(cards), sep="\n"))
+            cards = []
+        else:
+            cards.append(line)
+    primary, ccds = blocks[0], blocks[1:]
+    ra0, dec0 = float(primary["RA_DEG"]), float(primary["DEC_DEG"])
+    xg, yg = np.meshgrid(np.linspace(1.0, 2048.0, 5), np.linspace(1.0, 4612.0, 9))
+    xg, yg = xg.ravel(), yg.ravel()
+    basis = np.stack([np.ones_like(xg), xg / 1000.0, yg / 1000.0], axis=1)
+    coef = np.empty((len(ccds), 2, 3))
+    for k, hdr in enumerate(ccds):
+        x0 = int(hdr["DATASEC"].strip("[]").split(",")[0].split(":")[0]) - 1
+        ra, dec = WCS(hdr, naxis=2).all_pix2world(xg + x0, yg, 1)
+        u, v = _gnomonic(ra, dec, ra0, dec0)
+        coef[k] = np.linalg.lstsq(basis, np.stack([u, v], axis=1) * 60.0, rcond=None)[0].T
+    return FocalPlaneLayout(coef=coef, ccd_shape_px=(2048, 4612))
+
+
+def cadc_exposure_table(
+    tap: Mapping[str, np.ndarray],
+    layout: FocalPlaneLayout,
+    *,
+    band: str,
+) -> tuple[ExposureTable, np.ndarray, np.ndarray]:
+    """Per-CCD `ExposureTable` rows for every exposure of a TAP table, with CCD sky corners.
+
+    Places `layout` at each exposure's pointing (`ra_deg`, `dec_deg`) through
+    `narcissus.skymaps.project_camera`; each CCD gets a TAN WCS through its corners.
+    Air mass follows from the telescope elevation (Kasten & Young 1989).
+
+    Parameters
+    ----------
+    tap : Mapping[str, np.ndarray]
+        Output of `load_cadc_tap_metadata`.
+    layout : FocalPlaneLayout
+        Output of `megacam_focal_plane`.
+    band : str
+        Band label written to every row, e.g. `"cfis_megacam_r"`.
+
+    Returns
+    -------
+    exposures : ExposureTable
+        One row per CCD and exposure (exposure-major); `zeropoint`, `sky_bg`,
+        `noise_var`, `gain`, `zenith_pa` and `psf_fwhm` are `NaN` (not in the public
+        metadata) and image paths are empty.
+    ra, dec : np.ndarray
+        CCD corners in degrees, shape `(rows, 4)`.
+    """
+    from narcissus.skymaps.synthetic import Camera, project_camera
+
+    nx, ny = layout.ccd_shape_px
+    n_ccd = layout.n_ccd
+    px = np.array([0.5, nx + 0.5, nx + 0.5, 0.5])
+    py = np.array([0.5, 0.5, ny + 0.5, ny + 0.5])
+    uv = layout.pixel_to_uv(np.repeat(np.arange(n_ccd), 4), np.tile(px, n_ccd), np.tile(py, n_ccd))
+    scale = 60.0 / 1000.0 * float(np.sqrt(np.abs(np.linalg.det(layout.coef[:, :, 1:]))).mean())  # arcsec/pixel
+    camera = Camera(uv.reshape(n_ccd, 4, 2) / 60.0, int(nx), int(ny), float(scale))
+    ra, dec, headers = project_camera(camera, tap["ra_deg"], tap["dec_deg"])
+    n = ra.shape[0]
+    per_ccd = lambda v: np.repeat(np.asarray(v), n_ccd)  # noqa: E731
+    nan = np.full(n, np.nan)
+    lo, hi = ra.min(axis=1), ra.max(axis=1)
+    wrap = hi - lo > 180.0
+    shifted = np.where(ra > 180.0, ra - 360.0, ra)
+    elevation = np.asarray(tap["elevation_deg"], dtype=np.float64)
+    airmass = 1.0 / (np.sin(np.radians(elevation)) + 0.50572 * (elevation + 6.07995) ** -1.6364)
+    columns = {
+        "exp_id": per_ccd(tap["exp_id"]),
+        "ccd_id": np.tile(np.arange(n_ccd), len(tap["exp_id"])),
+        "band": [band] * n,
+        "ra_min": np.where(wrap, shifted.min(axis=1) % 360.0, lo),
+        "ra_max": np.where(wrap, shifted.max(axis=1), hi),
+        "dec_min": dec.min(axis=1),
+        "dec_max": dec.max(axis=1),
+        "wcs_header": headers,
+        "naxis1": np.full(n, nx),
+        "naxis2": np.full(n, ny),
+        "pixel_scale": np.full(n, scale),
+        "trim_offset_x": np.zeros(n),
+        "trim_offset_y": np.zeros(n),
+        "zeropoint": nan,
+        "exptime": per_ccd(tap["exptime"]),
+        "sky_bg": nan,
+        "noise_var": nan,
+        "gain": nan,
+        "blank_sky_var_ratio": np.ones(n),
+        "saturation_adu": np.full(n, 65535.0),
+        "airmass": per_ccd(airmass),
+        "zenith_pa": nan,
+        "mjd": per_ccd(tap["mjd_start"]),
+        "mask_flags": np.zeros(n, dtype=np.int32),
+        "image_path": [""] * n,
+        "weight_path": [""] * n,
+        "mask_path": [""] * n,
+        "noise_corr_path": [""] * n,
+        "psf_fwhm": nan,
+    }
+    return ExposureTable.from_columns(columns), ra, dec
+
+
+def _gnomonic(ra: np.ndarray, dec: np.ndarray, ra0: float, dec0: float) -> tuple[np.ndarray, np.ndarray]:
+    """Gnomonic projection about `(ra0, dec0)`, degrees in and out."""
+    a = np.radians(np.asarray(ra) - ra0)
+    d, d0 = np.radians(dec), np.radians(dec0)
+    cos_c = np.sin(d0) * np.sin(d) + np.cos(d0) * np.cos(d) * np.cos(a)
+    u = np.cos(d) * np.sin(a) / cos_c
+    v = (np.cos(d0) * np.sin(d) - np.sin(d0) * np.cos(d) * np.cos(a)) / cos_c
+    return np.degrees(u), np.degrees(v)
 
 
 def ut_nights_from_mjd(mjd: np.ndarray | Sequence[float]) -> list[dt.date]:
@@ -540,6 +781,15 @@ def load_cadc_tap_metadata(path: str | Path) -> dict[str, np.ndarray]:
             dtype=np.float64,
         ),
         "bandpass_name": np.asarray([r.get("energy_bandpassName", "").strip() for r in rows]),
+        "ra_deg": np.asarray(
+            [_parse_float_or_nan(r.get("targetPosition_coordinates_cval1", "")) for r in rows],
+            dtype=np.float64,
+        ),
+        "dec_deg": np.asarray(
+            [_parse_float_or_nan(r.get("targetPosition_coordinates_cval2", "")) for r in rows],
+            dtype=np.float64,
+        ),
+        "proposal_id": np.asarray([r.get("proposal_id", "").strip() for r in rows]),
     }
 
 
