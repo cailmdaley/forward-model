@@ -1,12 +1,15 @@
 """Tomographic angular power spectra: the theory data vector of 3x2pt and 6x2pt analyses.
 
 A tracer is a description of an observed field in tomographic bins: galaxy number counts
-(`NumberCounts`: linear bias, redshift-space distortions, lensing magnification), cosmic
-shear (`WeakLensing`: with nonlinear-alignment intrinsic alignments) and CMB lensing
-convergence (`CMBLensing`). `angular_cls` turns a list of tracers into every auto- and
-cross-spectrum `C_ell^{ab}` for a cosmology and a matter power spectrum `P(k, z)`;
-`correlation` turns spectra into the bin-averaged real-space statistics `w(theta)`,
-`gamma_t(theta)` and `xi_+/-(theta)`, and `bandpower_windows` bins them into band powers.
+(`NumberCounts`: linear and one-loop bias, redshift-space distortions, lensing
+magnification), cosmic shear (`WeakLensing`: with intrinsic alignments in the tidal
+alignment and tidal torquing (TATT) model, of which nonlinear alignment (NLA) is the
+linear part) and CMB lensing convergence (`CMBLensing`). `angular_cls` turns a list of
+tracers into every auto- and cross-spectrum `C_ell^{ab}` for a cosmology and a matter
+power spectrum `P(k, z)`; `correlation` turns spectra into the bin-averaged real-space
+statistics `w(theta)`, `gamma_t(theta)` and `xi_+/-(theta)`, and `bandpower_windows` bins
+them into band powers. `one_loop_pk` gives the one-loop perturbation-theory templates the
+quadratic bias and alignment terms need.
 
 Every field is a sum of terms `Delta_ell^a(k) = F(ell) int dchi K_a(chi) J_ell(k chi)`, where
 `K_a` is a radial kernel per unit comoving distance, `J_ell` is `j_ell` (density),
@@ -21,6 +24,13 @@ evaluates it for all multipoles with the full nonlinear `P(k, z)`; below `ell_li
 difference between the exact projection and Limber is added for the linear power spectrum,
 whose time dependence is separable, `P_lin(k, z) = D(z)^2 P_lin(k, 0)`, so the exact
 projection is a single FFTLog per term (the FKEM scheme of Fang et al. 2020, used by CCL).
+
+The quadratic fields (galaxy bias `b2 delta^2 / 2 + bs s^2 / 2`; the alignment terms
+`C1delta delta s_ij` and `C2 (s_ik s_kj - s^2 delta_ij / 3)`) correlate with the matter
+and with each other through one-loop spectra that scale as `D(z)^4`. They are added in
+the Limber approximation, as in CCL's `EulerianPTCalculator`; the templates are computed
+from `P_lin(k, 0)` by the FAST-PT algorithm (McEwen et al. 2016, Fang et al. 2017),
+written here in JAX.
 
 Everything is a JAX function of the cosmology, the bias, magnification and alignment
 parameters, and the redshift distributions, so `jax.grad` and `jax.jacfwd` differentiate
@@ -47,6 +57,7 @@ __all__ = [
     "WeakLensing",
     "CMBLensing",
     "angular_cls",
+    "one_loop_pk",
     "shift_stretch_nz",
     "correlation",
     "bandpower_windows",
@@ -59,6 +70,26 @@ Z_CMB = 1089.9
 
 # Bessel-derivative type and multipole factor of each kernel family
 _DER = {"density": 0, "rsd": 2, "convergence": -1, "shear": -1}
+# Quadratic fields, each with the kernel family whose multipole factor it carries: the
+# galaxy bias terms delta^2 / 2 and s^2 / 2, and the alignment terms delta s_ij and the
+# tidal torque s_ik s_kj - s^2 delta_ij / 3
+_ONE_LOOP = {"delta2": "density", "s2": "density", "delta_s": "shear", "torque": "shear"}
+# One-loop spectrum of each pair of fields ("matter" is the linear part of every tracer),
+# as (template of `one_loop_pk`, factor); CCL's EulerianPTCalculator convention
+_ONE_LOOP_PAIRS = {
+    ("matter", "delta2"): ("d1d2", 0.5),
+    ("matter", "s2"): ("d1s2", 0.5),
+    ("delta2", "delta2"): ("d2d2", 0.25),
+    ("delta2", "s2"): ("d2s2", 0.25),
+    ("s2", "s2"): ("s2s2", 0.25),
+    ("matter", "delta_s"): ("delta_cdelta", 1.0),
+    ("matter", "torque"): ("delta_c2", 1.0),
+    ("delta_s", "delta_s"): ("cdelta_cdelta", 1.0),
+    ("torque", "torque"): ("c2_c2", 1.0),
+    ("delta_s", "torque"): ("cdelta_c2", 1.0),
+}
+# Wavenumbers of the one-loop templates [Mpc^-1], CCL's EulerianPTCalculator grid
+_PT_K = np.logspace(-4.0, 2.0, 120)
 # FFTLog bias exponent per Bessel-derivative type: inside the Mellin strip of every ell >= 0
 # (ell >= 1 for j_ell / x^2), with the transfer function decaying at both ends of the k grid
 _NU = {0: 0.0, 2: 0.0, -1: -0.5}
@@ -74,8 +105,14 @@ _NU = {0: 0.0, 2: 0.0, -1: -0.5}
 class NumberCounts:
     """Galaxy number counts in tomographic bins.
 
-    The observed overdensity is `b(z) delta + delta_RSD + (5 s - 2) kappa`: linear galaxy
-    bias, linear redshift-space distortions (Kaiser) and lensing magnification.
+    The observed overdensity is `b delta + b2 delta^2 / 2 + bs s^2 / 2 + delta_RSD +
+    (5 s - 2) kappa`: galaxy bias to second order in the matter overdensity `delta` and its
+    tidal field `s_ij` (`s^2 = s_ij s_ij`), linear redshift-space distortions (Kaiser) and
+    lensing magnification. The second-order terms enter through one-loop spectra
+    (`one_loop_pk`) in CCL's convention, with the linear bias multiplying the nonlinear
+    matter power. They correlate with the linear alignment term `C1 s_ij` as with the
+    matter (the linear tidal field is a linear function of `delta`), but not with the
+    quadratic alignment terms; CCL neglects both.
 
     Parameters
     ----------
@@ -85,6 +122,11 @@ class NumberCounts:
         Redshift distributions, shape `(n_bins, n_z)`; each is normalised to unit integral.
     bias
         Linear galaxy bias: scalar, per bin `(n_bins,)`, or `b(z)` on `z`, `(n_bins, n_z)`.
+    b2
+        Quadratic bias, in the same shapes as `bias`; `None` omits it.
+    bs
+        Tidal bias, in the same shapes as `bias` (`-4/7 (b - 1)` for local Lagrangian
+        bias); `None` omits it.
     magnification_slope
         Slope `s = d log10 N / dm` of the cumulative number counts at the flux limit, in the
         same shapes as `bias`; `None` omits magnification.
@@ -95,14 +137,20 @@ class NumberCounts:
     z: jax.Array
     nz: jax.Array
     bias: jax.Array | float = 1.0
+    b2: jax.Array | float | None = None
+    bs: jax.Array | float | None = None
     magnification_slope: jax.Array | float | None = None
     rsd: bool = field(default=False, metadata=dict(static=True))
 
     def _kernels(self, bg: _Background) -> dict[str, jax.Array]:
         n = _nz_on_grid(self.z, self.nz, bg.z)
-        out = {"density": _on_grid(self.bias, self.z, bg.z, n.shape) * n * bg.h_over_c}
+        w = n * bg.h_over_c
+        out = {"density": _on_grid(self.bias, self.z, bg.z, n.shape) * w}
+        for name, value in (("delta2", self.b2), ("s2", self.bs)):
+            if value is not None:
+                out[name] = _on_grid(value, self.z, bg.z, n.shape) * w
         if self.rsd:
-            out["rsd"] = -bg.rate * n * bg.h_over_c
+            out["rsd"] = -bg.rate * w
         if self.magnification_slope is not None:
             s = _on_grid(self.magnification_slope, self.z, bg.z, n.shape)
             out["convergence"] = _lensing_efficiency((5.0 * s - 2.0) * n, bg)
@@ -112,10 +160,20 @@ class NumberCounts:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class WeakLensing:
-    """Cosmic shear (E-mode) in tomographic bins, with nonlinear-alignment intrinsic alignments.
+    """Cosmic shear (E-mode) in tomographic bins, with TATT intrinsic alignments.
 
-    The intrinsic shear is `-A_IA C1 rho_crit Omega_m / D(z) ((1 + z) / (1 + z0))^eta`
-    times the tidal field of the matter (the NLA model of Bridle & King 2007, as in CCL).
+    The intrinsic shear is `C1 s_ij + C1delta delta s_ij + C2 (s_ik s_kj - s^2 delta_ij / 3)`
+    in the tidal field `s_ij` and overdensity `delta` of the matter (tidal alignment and
+    tidal torquing, Blazek et al. 2019), with CCL's (`translate_IA_norm`, DES) amplitudes
+
+        C1      = -A1      C1 rho_crit Omega_m / D(z)    ((1 + z) / (1 + z_pivot))^eta1
+        C1delta = -A1delta C1 rho_crit Omega_m / D(z)    ((1 + z) / (1 + z_pivot))^eta1
+        C2      = 5 A2     C1 rho_crit Omega_m / D(z)^2  ((1 + z) / (1 + z_pivot))^eta2
+
+    (`C1 rho_crit` is `theory.C1_RHO_CRIT`; `D(0) = 1`). The linear term alone is the
+    nonlinear-alignment (NLA) model of Bridle & King (2007), which uses the nonlinear
+    matter power; the other two enter through one-loop spectra (`one_loop_pk`). A positive
+    `A1` makes the galaxy-intrinsic cross-spectrum negative.
 
     Parameters
     ----------
@@ -123,29 +181,45 @@ class WeakLensing:
         Redshift grid of `nz`, shape `(n_z,)`.
     nz
         Redshift distributions, shape `(n_bins, n_z)`; each is normalised to unit integral.
-    ia_amplitude
-        Alignment amplitude `A_IA`: scalar or per bin `(n_bins,)`; `None` omits alignments.
-    ia_eta
-        Power-law index `eta` of the alignment redshift dependence.
-    ia_z0
-        Pivot redshift `z0` of the alignment redshift dependence.
+    a1
+        Tidal-alignment amplitude `A1`: scalar or per bin `(n_bins,)`; `None` omits it.
+    a1delta
+        Density-weighting amplitude `A1delta` (`b_TA A1` in DES's parametrisation), same
+        shapes; `None` omits it.
+    a2
+        Tidal-torquing amplitude `A2`, same shapes; `None` omits it.
+    eta1, eta2
+        Power-law indices of the redshift dependence of the `A1`, `A1delta` and `A2` terms.
+    z_pivot
+        Pivot redshift of the redshift dependence.
     """
 
     z: jax.Array
     nz: jax.Array
-    ia_amplitude: jax.Array | float | None = None
-    ia_eta: jax.Array | float = 0.0
-    ia_z0: jax.Array | float = 0.62
+    a1: jax.Array | float | None = None
+    a1delta: jax.Array | float | None = None
+    a2: jax.Array | float | None = None
+    eta1: jax.Array | float = 0.0
+    eta2: jax.Array | float = 0.0
+    z_pivot: jax.Array | float = 0.62
 
     def _kernels(self, bg: _Background) -> dict[str, jax.Array]:
         n = _nz_on_grid(self.z, self.nz, bg.z)
-        kernel = _lensing_efficiency(n, bg)
-        if self.ia_amplitude is not None:
-            amp = jnp.reshape(jnp.asarray(self.ia_amplitude), (-1, 1))
-            evolution = ((1.0 + bg.z) / (1.0 + self.ia_z0)) ** self.ia_eta
-            ia = -amp * (C1_RHO_CRIT * bg.omega_m / bg.growth) * evolution
-            kernel = kernel + ia * n * bg.h_over_c
-        return {"shear": kernel}
+        w = n * bg.h_over_c
+        out = {"shear": _lensing_efficiency(n, bg)}
+        if self.a1 is not None:
+            out["shear"] = out["shear"] + self._amplitude(self.a1, self.eta1, 1, bg) * w
+        if self.a1delta is not None:
+            out["delta_s"] = self._amplitude(self.a1delta, self.eta1, 1, bg) * w
+        if self.a2 is not None:
+            out["torque"] = -5.0 * self._amplitude(self.a2, self.eta2, 2, bg) * w
+        return out
+
+    def _amplitude(self, a, eta, power: int, bg: _Background) -> jax.Array:
+        """`-A C1 rho_crit Omega_m / D^power ((1 + z) / (1 + z_pivot))^eta` on the grid, `(n_bins | 1, n)`."""
+        a, eta = (jnp.reshape(jnp.asarray(x), (-1, 1)) for x in (a, eta))
+        evolution = ((1.0 + bg.z) / (1.0 + self.z_pivot)) ** eta
+        return -a * evolution * C1_RHO_CRIT * bg.omega_m / bg.growth**power
 
 
 @jax.tree_util.register_dataclass
@@ -319,13 +393,15 @@ def angular_cls(
         linear growth squared.
     pk_lin_fn
         Linear matter power spectrum with the same contract. When given, multipoles up to
-        `ell_limber` get the exact (non-Limber) projection; otherwise all are Limber.
+        `ell_limber` get the exact (non-Limber) projection; otherwise all are Limber. Needed
+        by the second-order bias (`b2`, `bs`) and alignment (`a1delta`, `a2`) terms, whose
+        one-loop templates are computed from `P_lin(k, 0)`.
     pk_cb_fn
         Power spectrum of cold dark matter and baryons, used for the density and
         redshift-space-distortion terms of number counts (galaxies trace CDM and baryons,
         not neutrinos); cross-spectra with lensing use `sqrt(P_cb P)`. Default `pk_fn`.
     ell_limber
-        Largest multipole that receives the non-Limber correction.
+        Largest multipole that receives the non-Limber correction (-1 for none).
     z_max
         Upper end of the redshift integration grid; distributions are truncated there.
     n_z
@@ -341,7 +417,7 @@ def angular_cls(
     -----
     Differentiable with respect to `cosmo`, every array field of the tracers (bias,
     magnification slope, alignment parameters, `nz` and its redshift grid `z`) and the
-    tables inside `pk_fn`.
+    tables inside `pk_fn` and `pk_lin_fn`.
     """
     ell = np.asarray(ell, dtype=np.int64)
     z_source = max((t.z_source for t in tracers if isinstance(t, CMBLensing)), default=None)
@@ -349,6 +425,7 @@ def angular_cls(
     bg = _background(cosmo, zg)
 
     tables = _kernel_tables(tracers, bg)
+    quadratic = {name: tables.pop(name) for name in tuple(tables) if name in _ONE_LOOP}
     pk_cb_fn = pk_fn if pk_cb_fn is None else pk_cb_fn
 
     nodes, interp = _nodes(ell)
@@ -356,7 +433,14 @@ def angular_cls(
     sp = _sqrt_pk(cosmo, pk_fn, k, bg)
     sp_cb = sp if pk_cb_fn is pk_fn else _sqrt_pk(cosmo, pk_cb_fn, k, bg)
     w = jnp.where(bg.chi > 0.0, bg.weights / _safe_chi(bg.chi) ** 2, 0.0)
-    cls = _apply(interp, _limber(tables, bg.chi, w, nodes, sp_cb, sp, bg.growth))
+    cl_nodes = _limber(tables, bg.chi, w, nodes, sp_cb, sp, bg.growth)
+    if quadratic:
+        if pk_lin_fn is None:
+            raise ValueError("second-order bias and alignment terms need pk_lin_fn")
+        cl_nodes = cl_nodes + _one_loop_limber(
+            tables, quadratic, w, nodes, k, bg.growth, pk_lin_fn(cosmo, jnp.asarray(_PT_K), 0.0)
+        )
+    cls = _apply(interp, cl_nodes)
 
     ell_nl = ell[ell <= ell_limber]
     if pk_lin_fn is not None and ell_nl.size:
@@ -411,6 +495,11 @@ def _ell_factor(name: str, ell: np.ndarray) -> np.ndarray:
     return np.ones_like(ell)
 
 
+def _limber_factor(name: str, ell: np.ndarray) -> np.ndarray:
+    """Multipole factor of a kernel family in the Limber form, `F(ell)` over `(ell + 1/2)^2` for `j_ell / x^2`."""
+    return _ell_factor(name, ell) / ((ell + 0.5) ** 2 if _DER[name] == -1 else 1.0)
+
+
 def _limber(
     tables: dict[str, jax.Array],
     chi: jax.Array,
@@ -428,10 +517,9 @@ def _limber(
     redshift-space-distortion terms, which the Limber form evaluates at rescaled
     distances, to the time of those distances.
     """
-    nu = ell + 0.5
     integrand = 0.0
     for name, table in tables.items():
-        factor = _ell_factor(name, ell) / (nu**2 if _DER[name] == -1 else 1.0)
+        factor = _limber_factor(name, ell)
         if name == "rsd":
             kernel = _rsd_limber_kernel(table * growth, chi, ell) / growth
         else:
@@ -463,6 +551,45 @@ def _rsd_limber_kernel(table: jax.Array, chi: jax.Array, ell: np.ndarray) -> jax
         shifted = jax.vmap(lambda row: _interp_cubic(x, chi, row))(table)
         out = out + weight[None, :, None] * shifted
     return out
+
+
+def _one_loop_limber(
+    tables: dict[str, jax.Array],
+    quadratic: dict[str, jax.Array],
+    weights: jax.Array,
+    ell: np.ndarray,
+    k: jax.Array,
+    growth: jax.Array,
+    pk_lin0: jax.Array,
+) -> jax.Array:
+    """Limber spectra of the one-loop terms, shape `(N, N, n_ell)`.
+
+    Every tracer's linear part (all kernel families but redshift-space distortions, which
+    have no one-loop terms here) is the "matter" field; it and the quadratic fields
+    correlate through `D^4` times the templates of `one_loop_pk`, evaluated at the Limber
+    wavenumbers `k` `(n_ell, n)` of the grid.
+    """
+    fields = {
+        "matter": sum(
+            _limber_factor(name, ell)[None, :, None] * table[:, None, :] for name, table in tables.items() if name != "rsd"
+        )
+    }
+    for name, table in quadratic.items():
+        fields[name] = _limber_factor(_ONE_LOOP[name], ell)[None, :, None] * table[:, None, :]
+    pairs = {pair: spec for pair, spec in _ONE_LOOP_PAIRS.items() if pair[0] in fields and pair[1] in fields}
+    names = sorted({name for name, _ in pairs.values()})
+    templates = one_loop_pk(_PT_K, pk_lin0, names)
+    on_grid = jax.vmap(lambda t: _interp_cubic(jnp.log(k), np.log(_PT_K), t))(jnp.stack([templates[n] for n in names]))
+    power = {n: growth**4 * p for n, p in zip(names, on_grid)}
+    # C^ab = sum over ordered pairs (x, y) of int F_x^a F_y^b P_xy: one contraction over (x, chi)
+    left, right = [], []
+    for x in fields:
+        terms = [(y, pairs.get((x, y)) or pairs.get((y, x))) for y in fields]
+        terms = [(y, spec) for y, spec in terms if spec]
+        if terms:
+            left.append(fields[x])
+            right.append(sum(factor * power[name] * fields[y] for y, (name, factor) in terms))
+    return jnp.einsum("xalz,xblz,z->abl", jnp.stack(left), jnp.stack(right), weights)
 
 
 # ---------------------------------------------------------------------------
@@ -570,6 +697,303 @@ def _nonlimber_correction(
     w = (2.0 / np.pi) * grid.dlnx * grid.k**3
     cl_exact = jnp.einsum("alk,blk,k->abl", transfer, transfer, w)
     return cl_exact - cl_limber
+
+
+# ---------------------------------------------------------------------------
+# One-loop templates (the FAST-PT algorithm in JAX)
+# ---------------------------------------------------------------------------
+
+# Each template is a sum of tensor integrals J^{alpha beta}_{l1 l2 l}(k) of two linear
+# spectra (Fang et al. 2017), rows (alpha, beta, l1, l2, l, coefficient), with FAST-PT 4.1's
+# coefficients: tidal alignment (IA_ta), mixed (IA_mix), tidal torquing (IA_tt), and the
+# scalar integrals J_{alpha beta l} = J^{alpha beta}_{0 0 l} of the bias terms (dd_bias)
+_PT_TABLES = {
+    "deltaE1": ((0, 0, 0, 2, 0, 17 / 21), (0, 0, 0, 2, 2, 4 / 21), (1, -1, 0, 2, 1, 1 / 2), (-1, 1, 0, 2, 1, 1 / 2)),
+    "0E0E": ((0, 0, 0, 0, 0, 29 / 90), (0, 0, 2, 0, 0, 5 / 63), (0, 0, 2, 2, 0, 19 / 18), (0, 0, 0, 4, 0, 19 / 35)),
+    "0B0B": (
+        (0, 0, 0, 0, 0, 2 / 45), (0, 0, 2, 0, 0, -44 / 63), (0, 0, 2, 2, 0, -8 / 9), (0, 0, 0, 4, 0, -16 / 35),
+        (0, 0, 1, 1, 1, 2.0),
+    ),
+    "A": (
+        (0, 0, 0, 0, 0, -31 / 210), (0, 0, 2, 0, 0, -34 / 63), (0, 0, 0, 0, 2, -47 / 147), (0, 0, 2, 0, 2, -8 / 63),
+        (0, 0, 1, 1, 1, 93 / 70), (0, 0, 1, 1, 3, 6 / 35), (0, 0, 0, 0, 4, -8 / 245), (1, -1, 0, 0, 1, -3 / 10),
+        (1, -1, 2, 0, 1, -1 / 3), (1, -1, 1, 1, 0, 1 / 2), (1, -1, 1, 1, 2, 1.0), (1, -1, 0, 2, 1, -1 / 3),
+        (1, -1, 0, 0, 3, -1 / 5),
+    ),
+    "DEE": (
+        (0, 0, 0, 0, 0, -43 / 540), (0, 0, 2, 0, 0, -167 / 756), (0, 0, 4, 0, 0, -19 / 105), (0, 0, 0, 0, 2, 1 / 18),
+        (0, 0, 2, 0, 2, -7 / 18), (0, 0, 1, 1, 1, 11 / 20), (0, 0, 3, 1, 1, 19 / 20), (0, 0, 2, 2, 0, -19 / 54),
+    ),
+    "DBB": (
+        (0, 0, 0, 0, 0, 13 / 135), (0, 0, 2, 0, 0, 86 / 189), (0, 0, 4, 0, 0, 16 / 105), (0, 0, 0, 0, 2, 2 / 9),
+        (0, 0, 2, 0, 2, 4 / 9), (0, 0, 1, 1, 1, -13 / 15), (0, 0, 3, 1, 1, -4 / 5), (0, 0, 2, 2, 0, 8 / 27),
+    ),
+    "EE": (
+        (0, 0, 0, 0, 0, 16 / 81), (0, 0, 2, 0, 0, 713 / 1134), (0, 0, 4, 0, 0, 38 / 315), (0, 0, 2, 2, 0, 95 / 162),
+        (0, 0, 1, 1, 1, -107 / 60), (0, 0, 3, 1, 1, -19 / 15), (0, 0, 0, 0, 2, 239 / 756), (0, 0, 2, 0, 2, 11 / 9),
+        (0, 0, 2, 2, 2, 19 / 27), (0, 0, 1, 1, 3, -7 / 10), (0, 0, 0, 0, 4, 3 / 35),
+    ),
+    "BB": (
+        (0, 0, 0, 0, 0, -41 / 405), (0, 0, 2, 0, 0, -298 / 567), (0, 0, 4, 0, 0, -32 / 315), (0, 0, 2, 2, 0, -40 / 81),
+        (0, 0, 1, 1, 1, 59 / 45), (0, 0, 3, 1, 1, 16 / 15), (0, 0, 0, 0, 2, -2 / 9), (0, 0, 2, 0, 2, -20 / 27),
+        (0, 0, 2, 2, 2, -16 / 27), (0, 0, 1, 1, 3, 2 / 5),
+    ),
+    "J000": ((0, 0, 0, 0, 0, 1.0),),
+    "J002": ((0, 0, 0, 0, 2, 1.0),),
+    "J004": ((0, 0, 0, 0, 4, 1.0),),
+    "J1-11": ((1, -1, 0, 0, 1, 1.0),),
+    "J1-13": ((1, -1, 0, 0, 3, 1.0),),
+}
+# Templates as sums of (coefficient, table); "deltaE2" and "Btype2" are FAST-PT's type-II
+# terms, one-dimensional convolutions in ln k (`_type2_kernel`)
+_PT_TEMPLATES = {
+    "delta_cdelta": ((2.0, "deltaE1"), (2.0, "deltaE2")),
+    "delta_c2": ((2.0, "A"), (4.0, "Btype2")),
+    "cdelta_cdelta": ((1.0, "0E0E"),),
+    "c2_c2": ((2.0, "EE"),),
+    "cdelta_c2": ((2.0, "DEE"),),
+    "cdelta_cdelta_bb": ((1.0, "0B0B"),),
+    "c2_c2_bb": ((2.0, "BB"),),
+    "cdelta_c2_bb": ((2.0, "DBB"),),
+    "d1d2": ((34 / 21, "J000"), (2.0, "J1-11"), (8 / 21, "J002")),
+    "d2d2": ((2.0, "J000"),),
+    "d1s2": ((16 / 315, "J000"), (8 / 15, "J1-11"), (508 / 441, "J002"), (4 / 5, "J1-13"), (32 / 245, "J004")),
+    "d2s2": ((4 / 3, "J002"),),
+    "s2s2": ((8 / 45, "J000"), (16 / 63, "J002"), (16 / 35, "J004")),
+}
+
+
+def one_loop_pk(k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = tuple(_PT_TEMPLATES)) -> dict[str, jax.Array]:
+    """One-loop perturbation-theory templates at `z = 0`, by the FAST-PT algorithm in JAX.
+
+    Each template, times `D(z)^4`, is the one-loop power spectrum of a pair of fields
+    quadratic in the linear matter field, in the normalisation of FAST-PT and CCL:
+
+    - alignments (Blazek et al. 2019): `"delta_cdelta"` (`A_0|0E + C_0|0E`, matter with
+      `delta s_ij`), `"delta_c2"` (`A_0|E2 + B_0|E2`, matter with the tidal torque),
+      `"cdelta_cdelta"` (`A_0E0E`), `"c2_c2"` (`A_E2E2`), `"cdelta_c2"` (`D_0E|E2`), and the
+      B-mode spectra `"cdelta_cdelta_bb"`, `"c2_c2_bb"`, `"cdelta_c2_bb"`;
+    - galaxy bias: `"d1d2"`, `"d2d2"`, `"d1s2"`, `"d2s2"`, `"s2s2"` (`P_d1d2` etc.: matter or
+      `delta^2` or `s^2` with `delta^2` or `s^2`, without the low-k `sigma^4` subtraction).
+
+    The settings are those of CCL's `EulerianPTCalculator`: `P` is extended by power laws
+    to `log10 k = -5` and `3`, padded with `len(k)` zeros on each side, and its Fourier
+    coefficients are tapered (`C_window = 0.75`).
+
+    Parameters
+    ----------
+    k
+        Log-spaced wavenumbers in Mpc^-1, shape `(n_k,)`, static (a NumPy array); the
+        extended grid must have an even number of points.
+    pk_lin
+        Linear matter power spectrum at `z = 0` on `k`, in Mpc^3, shape `(n_k,)`.
+    names
+        Templates to compute.
+
+    Returns
+    -------
+    templates
+        Dict of arrays of shape `(n_k,)`, in Mpc^3. Differentiable with respect to `pk_lin`.
+    """
+    k_tuple, names = tuple(float(x) for x in np.asarray(k)), tuple(names)
+    grid = _pt_grid(k_tuple)
+    rows = _pt_rows(k_tuple, names)
+    k_np = np.asarray(k_tuple)
+    p = jnp.asarray(pk_lin)
+    log_p = jnp.log(p)
+    slope_lo = (log_p[1] - log_p[0]) / grid.dlnk
+    slope_hi = (log_p[-1] - log_p[-2]) / grid.dlnk
+    p_ext = jnp.concatenate([p[0] * (grid.k_low / k_np[0]) ** slope_lo, p, p[-1] * (grid.k_high / k_np[-1]) ** slope_hi])
+    values = _j_sum(p_ext, rows, grid)[:, grid.k_low.size : grid.k_low.size + k_np.size]
+    out = {}
+    for i, name in enumerate(names):
+        out[name] = values[i]
+        for coefficient, kernel, norm in rows.type2[i]:
+            convolved = jnp.convolve(p, jnp.asarray(kernel))[k_np.size - 1 : 2 * k_np.size - 1] * grid.dlnk
+            out[name] = out[name] + coefficient * norm * k_np**3 * p * convolved
+    return out
+
+
+class _PTGrid(NamedTuple):
+    k_low: np.ndarray  # power-law extension below the input grid [Mpc^-1]
+    k_high: np.ndarray  # and above it
+    k_ext: np.ndarray  # (n_ext,) extended grid
+    n_pad: int  # zeros added on each side of the extended grid
+    eta: np.ndarray  # (N + 1,) Fourier frequencies, N = n_ext + 2 n_pad
+    tau: np.ndarray  # (2 N + 1,) frequencies of the convolution of two coefficient sets
+    window: np.ndarray  # (N + 1,) taper of the Fourier coefficients
+    dlnk: float
+
+
+@lru_cache(maxsize=4)
+def _pt_grid(k: tuple[float, ...]) -> _PTGrid:
+    """FAST-PT's extended, padded grid and its frequencies, with CCL's settings."""
+    ln_k = np.log(np.asarray(k))
+    dlnk = ln_k[1] - ln_k[0]
+
+    def count(span: float) -> int:
+        n = max(int(span / dlnk), 0)
+        return n + n % 2
+
+    n_lo, n_hi = count(ln_k[0] - np.log(1e-5)), count(np.log(1e3) - ln_k[-1])
+    k_low = np.exp(ln_k[0] - dlnk * np.arange(n_lo, 0, -1))
+    k_high = np.exp(ln_k[-1] + dlnk * np.arange(1, n_hi + 1))
+    k_ext = np.concatenate([k_low, np.asarray(k), k_high])
+    n_pad = len(k)
+    n = k_ext.size + 2 * n_pad
+    omega = 2.0 * np.pi * (k_ext.size - 1) / (n * np.log(k_ext[-1] / k_ext[0]))
+    m = np.arange(-(n // 2), n // 2 + 1)
+    n_cut = int(0.75 * n // 2)
+    theta = (n // 2 - np.abs(m)) / (n_cut - 1)
+    window = np.where(np.abs(m) > n // 2 - n_cut, theta - np.sin(2.0 * np.pi * theta) / (2.0 * np.pi), 1.0)
+    return _PTGrid(k_low, k_high, k_ext, n_pad, omega * m, omega * np.arange(-n, n + 1), window, dlnk)
+
+
+class _PTRows(NamedTuple):
+    alpha: np.ndarray  # (r,) powers of the two wavevectors
+    beta: np.ndarray
+    weights: np.ndarray  # (n_templates, r) prefactor of each row in each template
+    g_m: np.ndarray  # (r, N + 1) Mellin factors of the two spectra
+    g_n: np.ndarray
+    h_l: np.ndarray  # (r, 2 N + 1) Mellin factor of their product
+    type2: tuple[tuple[tuple[float, np.ndarray, float], ...], ...]  # per template: (coefficient, kernel, norm)
+
+
+@lru_cache(maxsize=32)
+def _pt_rows(k: tuple[float, ...], names: tuple[str, ...]) -> _PTRows:
+    """Bessel-function rows of the templates `names` on the grid of `k` (FAST-PT's `J_table`, `tensor_stuff`)."""
+    grid = _pt_grid(k)
+    rows, type2 = [], []
+    for i, name in enumerate(names):
+        type2.append([])
+        for coefficient, table in _PT_TEMPLATES[name]:
+            if table in ("deltaE2", "Btype2"):
+                type2[i].append((coefficient, *_type2_kernel(table, len(k), grid.dlnk)))
+                continue
+            for alpha, beta, l1, l2, l, a in _PT_TABLES[table]:
+                for j1, j2, jk, b in _bessel_rows(int(l1), int(l2), int(l)):
+                    rows.append((i, alpha, beta, j1, j2, jk, coefficient * a * b * np.pi**1.5 / 8.0))
+    template, alpha, beta, j1, j2, jk, pf = (np.array(column) for column in zip(*rows))
+    weights = np.zeros((len(names), len(rows)))
+    weights[template.astype(int), np.arange(len(rows))] = pf
+    q = -0.5 + 1j * grid.eta[None, :]
+    return _PTRows(
+        alpha=alpha.astype(np.float64),
+        beta=beta.astype(np.float64),
+        weights=weights,
+        g_m=_gamma_ratio(j1[:, None] + 0.5, q),
+        g_n=_gamma_ratio(j2[:, None] + 0.5, q),
+        h_l=_gamma_ratio(jk[:, None] + 0.5, -0.5 - 1j * grid.tau[None, :]),
+        type2=tuple(tuple(t) for t in type2),
+    )
+
+
+def _gamma_ratio(mu: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """`Gamma((mu + 1 + q) / 2) / Gamma((mu + 1 - q) / 2)`, the Mellin transform of `j_(mu - 1/2)` up to constants."""
+    return np.exp(loggamma(0.5 * (mu + 1.0 + q)) - loggamma(0.5 * (mu + 1.0 - q)))
+
+
+def _bessel_rows(l1: int, l2: int, l: int) -> list[tuple[int, int, int, float]]:
+    """Expansion of `P_l1 P_l2 P_l` into products of three Bessel functions: `(J1, J2, Jk, B)`."""
+    out = []
+    for j1 in range(abs(l2 - l), l2 + l + 1):
+        for j2 in range(abs(l1 - l), l1 + l + 1):
+            for jk in range(abs(l1 - l2), l1 + l2 + 1):
+                if (j1 + l2 + l) % 2 or (l1 + j2 + l) % 2 or (l1 + l2 + jk) % 2:
+                    continue
+                b = (
+                    (-1) ** (l + (j1 + j2 + jk) // 2)
+                    * (2 * j1 + 1) * (2 * j2 + 1) * (2 * jk + 1) / np.pi**3
+                    * _three_j0(j1, l2, l) * _three_j0(l1, j2, l) * _three_j0(l1, l2, jk) * _three_j0(j1, j2, jk)
+                    * _six_j(j1, j2, jk, l1, l2, l)
+                )
+                if b != 0.0:
+                    out.append((j1, j2, jk, b))
+    return out
+
+
+def _three_j0(j1: int, j2: int, j3: int) -> float:
+    """Wigner 3j symbol `(j1 j2 j3; 0 0 0)`."""
+    g2 = j1 + j2 + j3
+    if g2 % 2 or j3 < abs(j1 - j2) or j3 > j1 + j2:
+        return 0.0
+    g, f = g2 // 2, math.factorial
+    root = math.sqrt(f(g2 - 2 * j1) * f(g2 - 2 * j2) * f(g2 - 2 * j3) / f(g2 + 1))
+    return (-1) ** g * root * f(g) / (f(g - j1) * f(g - j2) * f(g - j3))
+
+
+def _six_j(j1: int, j2: int, j3: int, j4: int, j5: int, j6: int) -> float:
+    """Wigner 6j symbol `{j1 j2 j3; j4 j5 j6}` by the Racah formula."""
+    f = math.factorial
+    triads = ((j1, j2, j3), (j1, j5, j6), (j4, j2, j6), (j4, j5, j3))
+    if any(c < abs(a - b) or c > a + b for a, b, c in triads):
+        return 0.0
+    delta = math.prod(math.sqrt(f(a + b - c) * f(a - b + c) * f(b + c - a) / f(a + b + c + 1)) for a, b, c in triads)
+    lows = [a + b + c for a, b, c in triads]
+    highs = (j1 + j2 + j4 + j5, j2 + j3 + j5 + j6, j3 + j1 + j6 + j4)
+    total = sum(
+        (-1) ** t * f(t + 1) / (math.prod(f(t - s) for s in lows) * math.prod(f(u - t) for u in highs))
+        for t in range(max(lows), min(highs) + 1)
+    )
+    return delta * total
+
+
+def _type2_kernel(name: str, n: int, dlnk: float) -> tuple[np.ndarray, float]:
+    """Kernel `r Z(r)`, `r = q / k`, on `ln(k / q) = (1 - n .. n - 1) dlnk`, and normalisation of a type-II term.
+
+    The term is `norm k^3 P(k) int dln q P(q) r Z(r)`; `Z` is evaluated by its series
+    beyond `|ln r| = 3`, as in FAST-PT.
+    """
+    s = np.arange(1 - n, n) * dlnk
+    r = np.exp(-s)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        log_term = np.log(np.abs(r - 1.0) / (r + 1.0))
+        if name == "deltaE2":
+            mid = 30 + 146 * r**2 - 110 * r**4 + 30 * r**6 + log_term * (15 / r - 60 * r + 90 * r**3 - 60 * r**5 + 15 * r**7)
+            small = 256 * r**2 - 256 * r**4 + 768 * r**6 / 7 - 256 * r**8 / 21 - 256 * r**10 / 231 - 256 * r**12 / 1001 - 256 * r**14 / 3003
+            large = 768 / 7 - 256 / (7293 * r**10) - 256 / (3003 * r**8) - 256 / (1001 * r**6) - 256 / (231 * r**4) - 256 / (21 * r**2)
+            centre, norm = 96.0, 1.0 / (896.0 * np.pi**2)
+        else:
+            poly = 2 * r * (225 - 600 * r**2 + 1198 * r**4 - 600 * r**6 + 225 * r**8)
+            mid = ((poly + 225 * (r**2 - 1) ** 4 * (r**2 + 1) * log_term) / (20160 * r**3) - 29 / 315 * r**2) / 2
+            small = (
+                -16 * r**4 / 147 + 32 * r**6 / 441 - 16 * r**8 / 1617 - 64 * r**10 / 63063 - 16 * r**12 / 63063
+                - 32 * r**14 / 357357 - 16 * r**16 / 415701
+            ) / 2
+            large = (
+                -16 / 147 - 16 / (415701 * r**12) - 32 / (357357 * r**10) - 16 / (63063 * r**8) - 64 / (63063 * r**6)
+                - 16 / (1617 * r**4) + 32 / (441 * r**2)
+            ) / 2
+            centre, norm = -1.0 / 42.0, 1.0 / (2.0 * np.pi**2)
+    z = np.where(s > 3.0, small, np.where(s < -3.0, large, mid))
+    z[n - 1] = centre
+    return z * r, norm
+
+
+def _pt_coefficients(x: jax.Array, grid: _PTGrid) -> jax.Array:
+    """Tapered Fourier coefficients `c_m`, `m = -N/2 .. N/2`, of `x` zero-padded on the grid."""
+    c = jnp.fft.rfft(jnp.pad(x, grid.n_pad))
+    n = 2 * (c.size - 1)
+    return jnp.concatenate([jnp.conj(c[:0:-1]), c]) / n * grid.window
+
+
+def _j_sum(p_ext: jax.Array, rows: _PTRows, grid: _PTGrid) -> jax.Array:
+    """Weighted sums of the tensor integrals of `rows` on the extended grid, `(n_templates, n_ext)`.
+
+    Each integral (FAST-PT's `J_k_tensor`) is a discrete convolution of the Fourier
+    coefficients of the biased spectra `P k^(2 + alpha)` and `P k^(2 + beta)`, times Mellin
+    factors, transformed back.
+    """
+    n = grid.eta.size - 1
+    n_fft = 1 << (2 * n).bit_length()  # at least 2 n + 1, the length of the convolution
+    coefficients = {e: _pt_coefficients(p_ext * grid.k_ext ** (2.0 + e), grid) for e in {*rows.alpha, *rows.beta}}
+    a = jnp.stack([coefficients[e] for e in rows.alpha]) * rows.g_m
+    b = jnp.stack([coefficients[e] for e in rows.beta]) * rows.g_n
+    conv = jnp.fft.ifft(jnp.fft.fft(a, n_fft) * jnp.fft.fft(b, n_fft))[:, : 2 * n + 1]  # index i is l = i - n
+    c = jnp.einsum("tr,rl->tl", rows.weights, rows.h_l * conv)
+    c = jnp.concatenate([c[:, n : 2 * n], c[:, :n]], axis=1)
+    a_k = jnp.real(jnp.fft.ifft(c, axis=1))[:, ::2] * (2 * n)
+    return a_k[:, grid.n_pad : grid.n_pad + grid.k_ext.size] / grid.k_ext
 
 
 # ---------------------------------------------------------------------------

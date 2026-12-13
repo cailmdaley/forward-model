@@ -29,7 +29,7 @@ def _pk_nl(cosmo, k, z):
 def _tracers(**kw):
     return [
         spectra.NumberCounts(Z, NZ_LENS, bias=1.5, rsd=True, magnification_slope=0.6, **kw),
-        spectra.WeakLensing(Z, NZ_SRC, ia_amplitude=1.0),
+        spectra.WeakLensing(Z, NZ_SRC, a1=1.0),
         spectra.CMBLensing(),
     ]
 
@@ -110,7 +110,7 @@ def test_gradients_match_finite_differences():
         cosmo = theory.Cosmology(omega_m=om, m_nu=0.0)
         tracers = [
             spectra.NumberCounts(Z + dz, NZ_LENS, bias=bias, rsd=True),
-            spectra.WeakLensing(Z, NZ_SRC, ia_amplitude=a_ia),
+            spectra.WeakLensing(Z, NZ_SRC, a1=a_ia),
         ]
         return spectra.angular_cls(cosmo, tracers, ells, _pk_nl, pk_lin_fn=_pk_lin)
 
@@ -127,6 +127,69 @@ def test_gradients_match_finite_differences():
         up[i] += step
         dn[i] -= step
         fd = (total(*up) - total(*dn)) / (2 * step)
+        np.testing.assert_allclose(grads[i], fd, rtol=2e-3, atol=1e-6)
+
+
+def test_tatt_without_quadratic_terms_is_nla():
+    ells = np.array([10, 100, 1000])
+    lens = spectra.NumberCounts(Z, NZ_LENS, bias=1.5)
+
+    def cls(lens, **ia):
+        tracers = [lens, spectra.WeakLensing(Z, NZ_SRC, a1=0.8, eta1=0.5, **ia)]
+        return np.asarray(spectra.angular_cls(COSMO, tracers, ells, _pk_nl, pk_lin_fn=_pk_lin))
+
+    nla = cls(lens)
+    zero = cls(spectra.NumberCounts(Z, NZ_LENS, bias=1.5, b2=0.0, bs=0.0), a1delta=0.0, a2=0.0, eta2=-1.0)
+    np.testing.assert_allclose(zero, nla, rtol=1e-12)
+    tatt = cls(lens, a1delta=0.8, a2=-1.0)
+    assert np.all(np.abs(tatt[1, 1] / nla[1, 1] - 1) > 1e-4)
+
+
+def test_one_loop_bias_templates_match_direct_integration():
+    """P_X(k) = 2 int d^3q / (2 pi)^3 P(q) P(|k - q|) K_X, by quadrature over (|q|, |k - q|)."""
+    def p_lin(x):
+        return np.asarray(_pk_lin(COSMO, jnp.ravel(jnp.asarray(x)), 0.0)).reshape(np.shape(x))
+
+    k = np.logspace(-4, 2, 120)
+    ours = spectra.one_loop_pk(k, jnp.asarray(p_lin(k)), ("d1d2", "d2d2", "d1s2", "d2s2", "s2s2"))
+    gx, gw = np.polynomial.legendre.leggauss(200)
+    q = np.geomspace(1e-4, 1e2, 3001)
+    for kk in k[[40, 60, 80]]:  # 0.01, 0.1 and 1 Mpc^-1
+        lo, hi = np.log(np.maximum(np.abs(kk - q), 1e-6)), np.log(kk + q)
+        q1, q2 = q[:, None], np.exp(0.5 * (hi - lo)[:, None] * gx + 0.5 * (hi + lo)[:, None])
+        mu = np.clip((kk**2 - q1**2 - q2**2) / (2 * q1 * q2), -1.0, 1.0)
+        f2 = 5 / 7 + 0.5 * mu * (q1 / q2 + q2 / q1) + 2 / 7 * mu**2
+        s = mu**2 - 1 / 3
+        base = q1**2 * p_lin(q1) * q2**2 * p_lin(q2) * 0.5 * (hi - lo)[:, None] * gw
+        for name, kernel in [("d1d2", f2), ("d2d2", 1.0), ("d1s2", f2 * s), ("d2s2", s), ("s2s2", s**2)]:
+            ref = 2 * np.trapezoid(np.sum(base * kernel, axis=1), np.log(q)) / (4 * np.pi**2 * kk)
+            value = np.asarray(ours[name])[k == kk][0]
+            assert abs(value / ref - 1) < 1.5e-2, (name, kk, value / ref - 1)
+
+
+def test_one_loop_gradients_match_finite_differences():
+    ells = np.array([20, 200, 1000])
+
+    def model(om, a1, a1delta, a2, eta1, b2, bs):
+        cosmo = theory.Cosmology(omega_m=om, m_nu=0.0)
+        tracers = [
+            spectra.NumberCounts(Z, NZ_LENS, bias=1.5, b2=b2, bs=bs),
+            spectra.WeakLensing(Z, NZ_SRC, a1=a1, a1delta=a1delta, a2=a2, eta1=eta1),
+        ]
+        return spectra.angular_cls(cosmo, tracers, ells, _pk_nl, pk_lin_fn=_pk_lin, ell_limber=0)
+
+    args = (0.31, 0.8, 0.6, -1.2, 0.5, 0.4, -0.3)
+    reference = model(*args)
+
+    def total(*a):
+        return jnp.sum(model(*a) / reference)
+
+    grads = jax.grad(total, argnums=tuple(range(len(args))))(*args)
+    for i in range(len(args)):
+        up, dn = list(args), list(args)
+        up[i] += 1e-4
+        dn[i] -= 1e-4
+        fd = (total(*up) - total(*dn)) / 2e-4
         np.testing.assert_allclose(grads[i], fd, rtol=2e-3, atol=1e-6)
 
 

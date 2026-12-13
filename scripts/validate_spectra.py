@@ -14,11 +14,14 @@ Parts (``--part``, default all):
 - ``grad``: the Jacobian of the data vector against central finite differences.
 - ``physics``: baryonic feedback and the neutrino mass entering through P(k): the response
   of the data vector, by autodiff against finite differences, in units of Stage-IV errors.
+- ``tatt``: TATT intrinsic alignments and one-loop galaxy bias (N5K bins) against CCL's
+  EulerianPTCalculator with FAST-PT, the one-loop templates against FAST-PT's, timing, and
+  derivatives against finite differences.
 - ``mocks``: spectra measured on narcissus lognormal mocks (number counts with bias and
   magnification, convergence of two source bins, CMB lensing) against the theory vector.
 
 N5K inputs are read from ``$N5K_DIR`` (a clone of github.com/LSSTDESC/N5K); CCL is needed
-for ``ccl`` and ``real``. Numbers go to ``results/spectra_validation.json``, arrays for the
+for ``ccl``, ``real`` and ``tatt`` (with FAST-PT for ``tatt``). Numbers go to ``results/spectra_validation.json``, arrays for the
 figures to ``results/spectra_<part>.npz``.
 
     sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=1:00:00 \\
@@ -145,7 +148,7 @@ def part_n5k(store: dict, arrays: dict) -> None:
 def _stage4_tracers(inp: dict, *, ia: float = 0.5, mag: float = 0.4, rsd: bool = True) -> list:
     return [
         spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS, magnification_slope=mag, rsd=rsd),
-        spectra.WeakLensing(inp["z_sh"], inp["nz_sh"], ia_amplitude=ia),
+        spectra.WeakLensing(inp["z_sh"], inp["nz_sh"], a1=ia),
         spectra.CMBLensing(),
     ]
 
@@ -362,8 +365,8 @@ def part_grad(store: dict, arrays: dict) -> None:
         bias = jnp.asarray(N5K_BIAS).at[0].set(x[8])
         tracers = [
             spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=bias, magnification_slope=x[9], rsd=True),
-            spectra.WeakLensing(jnp.asarray(inp["z_sh"]) + x[11], inp["nz_sh"][:1], ia_amplitude=x[10]),
-            spectra.WeakLensing(inp["z_sh"], inp["nz_sh"][1:], ia_amplitude=x[10]),
+            spectra.WeakLensing(jnp.asarray(inp["z_sh"]) + x[11], inp["nz_sh"][:1], a1=x[10]),
+            spectra.WeakLensing(inp["z_sh"], inp["nz_sh"][1:], a1=x[10]),
             spectra.CMBLensing(),
         ]
         return spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk_lin)
@@ -442,6 +445,231 @@ def part_physics(store: dict, arrays: dict) -> None:
         print(f"physics {name}: {out[name]}", flush=True)
     arrays["physics_ells"] = ells
     store["physics"] = out
+
+
+# DES Y3-like TATT parameters (b_TA = 1) and quadratic biases of the N5K lens bins: b2(b1)
+# from the fit of Lazeyras et al. (2016), local Lagrangian tidal bias
+TATT = dict(a1=0.7, a1delta=0.7, a2=-1.36, eta1=-1.7, eta2=-2.5, z_pivot=0.62)
+N5K_B2 = 0.412 - 2.143 * N5K_BIAS + 0.929 * N5K_BIAS**2 + 0.008 * N5K_BIAS**3
+N5K_BS = -4.0 / 7.0 * (N5K_BIAS - 1.0)
+# Set-ups of the `tatt` part: (alignment model, quadratic galaxy bias)
+TATT_CASES = {"nla": ("nla", False), "tatt": ("tatt", False), "bias": (None, True), "tatt_bias": ("tatt", True)}
+
+
+def _tatt_tracers(inp: dict, alignments: str | None, quadratic_bias: bool, *, scale: float = 1.0) -> list:
+    """N5K lens bins (with `b2`, `bs` if `quadratic_bias`) and source bins with alignments scaled by `scale`."""
+    bias = dict(b2=N5K_B2, bs=N5K_BS) if quadratic_bias else {}
+    ia = {} if alignments is None else dict(TATT, a1=scale * TATT["a1"], a1delta=scale * TATT["a1delta"], a2=scale * TATT["a2"])
+    if alignments == "nla":
+        ia.update(a1delta=None, a2=None)
+    return [
+        spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS, **bias),
+        spectra.WeakLensing(inp["z_sh"], inp["nz_sh"], **ia),
+    ]
+
+
+def _ccl_pt_setup(inp: dict) -> dict:
+    """CCL cosmology, EulerianPTCalculator (FAST-PT) and tracers of the N5K bins."""
+    import pyccl as ccl
+
+    cosmo = _ccl_cosmology(inp)
+    z = np.linspace(0.0, 6.0, 601)
+    ptc = ccl.nl_pt.EulerianPTCalculator(with_NC=True, with_IA=True, with_matter_1loop=True, a_arr=1.0 / (1.0 + z[::-1]), cosmo=cosmo)
+    s1, s2 = (((1 + z) / (1 + TATT["z_pivot"])) ** TATT[eta] for eta in ("eta1", "eta2"))
+    c = ccl.nl_pt.translate_IA_norm(cosmo, z=z, a1=TATT["a1"] * s1, a1delta=TATT["a1delta"] * s1, a2=TATT["a2"] * s2)
+    ones = lambda zz: (zz, np.ones(zz.size))
+    return dict(
+        cosmo=cosmo, ptc=ptc, z=z, c1=c[0], cdelta=c[1], c2=c[2],
+        lens=[ccl.NumberCountsTracer(cosmo, has_rsd=False, dndz=(inp["z_cl"], n), bias=ones(inp["z_cl"])) for n in inp["nz_cl"]],
+        shear=[ccl.WeakLensingTracer(cosmo, dndz=(inp["z_sh"], n)) for n in inp["nz_sh"]],
+        intrinsic=[ccl.WeakLensingTracer(cosmo, dndz=(inp["z_sh"], n), has_shear=False, ia_bias=ones(inp["z_sh"]), use_A_ia=False) for n in inp["nz_sh"]],
+    )
+
+
+def _ccl_pt_cls(setup: dict, ells: np.ndarray, alignments: str | None, quadratic_bias: bool) -> dict:
+    """CCL's spectra of a `tatt` set-up: the `(15, 15, n_ell)` matrix and the alignment terms GI and
+    II (source pairs) and gI (lens-source pairs).
+
+    CCL correlates intrinsic alignments with linearly biased galaxies only; with quadratic bias
+    and alignments, the term narcissus adds, `C1 (b2 P_d1d2 + bs P_d1s2) / 2` (the linear tidal
+    field correlates with the quadratic bias fields as the matter does), is built here from
+    CCL's own templates and returned as `"g_i_c1_quadratic"`.
+    """
+    import pyccl as ccl
+
+    cosmo, ptc = setup["cosmo"], setup["ptc"]
+    cl = lambda t1, t2, pk=None: ccl.angular_cl(cosmo, t1, t2, ells, p_of_k_a=pk, limber_integration_method="qag_quad")
+    q = quadratic_bias
+    galaxies = [ccl.nl_pt.PTNumberCountsTracer(b1=b1, b2=b2 if q else None, bs=bs if q else None) for b1, b2, bs in zip(N5K_BIAS, N5K_B2, N5K_BS)]
+    matter = ccl.nl_pt.PTMatterTracer()
+    z = setup["z"]
+    if alignments is not None:
+        tatt = alignments == "tatt"
+        ia = ccl.nl_pt.PTIntrinsicAlignmentTracer(c1=(z, setup["c1"]), c2=(z, setup["c2"]) if tatt else None, cdelta=(z, setup["cdelta"]) if tatt else None)
+        pk_ii, pk_im = ptc.get_biased_pk2d(ia, tracer2=ia), ptc.get_biased_pk2d(ia, tracer2=matter)
+    out = np.zeros((15, 15, ells.size))
+    terms = {name: np.zeros(shape + (ells.size,)) for name, shape in (("gi", (5, 5)), ("ii", (5, 5)), ("g_i", (10, 5)), ("g_i_c1_quadratic", (10, 5)))}
+    c1_growth4 = np.interp(ptc.z_s, z, setup["c1"]) * cosmo.growth_factor(ptc.a_s) ** 4
+    for a in range(10):
+        for b in range(a, 10):
+            out[a, b] = out[b, a] = cl(setup["lens"][a], setup["lens"][b], ptc.get_biased_pk2d(galaxies[a], tracer2=galaxies[b]))
+        pk_gm = ptc.get_biased_pk2d(galaxies[a], tracer2=matter)
+        if alignments is not None:
+            pk_gi = ptc.get_biased_pk2d(galaxies[a], tracer2=ia)
+        if alignments is not None and q:
+            extra = c1_growth4[:, None] * 0.5 * (N5K_B2[a] * ptc.dd_bias[2] + N5K_BS[a] * ptc.dd_bias[4])[None, :]
+            pk_extra = ccl.Pk2D(a_arr=ptc.a_s, lk_arr=np.log(ptc.k_s), pk_arr=extra, is_logp=False)
+        for b in range(5):
+            out[a, 10 + b] = cl(setup["lens"][a], setup["shear"][b], pk_gm)
+            if alignments is not None:
+                terms["g_i"][a, b] = cl(setup["lens"][a], setup["intrinsic"][b], pk_gi)
+                if q:
+                    terms["g_i_c1_quadratic"][a, b] = cl(setup["lens"][a], setup["intrinsic"][b], pk_extra)
+            out[a, 10 + b] += terms["g_i"][a, b] + terms["g_i_c1_quadratic"][a, b]
+            out[10 + b, a] = out[a, 10 + b]
+    for a in range(5):
+        for b in range(a, 5):
+            if alignments is not None:
+                terms["gi"][a, b] = terms["gi"][b, a] = cl(setup["shear"][a], setup["intrinsic"][b], pk_im) + cl(setup["intrinsic"][a], setup["shear"][b], pk_im)
+                terms["ii"][a, b] = terms["ii"][b, a] = cl(setup["intrinsic"][a], setup["intrinsic"][b], pk_ii)
+            out[10 + a, 10 + b] = out[10 + b, 10 + a] = cl(setup["shear"][a], setup["shear"][b]) + terms["gi"][a, b] + terms["ii"][a, b]
+    terms["g_i"] += terms["g_i_c1_quadratic"]
+    return dict(cl=out, **terms)
+
+
+def _alignment_terms(f) -> dict:
+    """GI, II and gI of narcissus spectra `f(scale)` of alignments scaled by `scale`, which are
+    polynomial in it: `C(s) = C(0) + s GI + s^2 II` for sources, `C(0) + s gI` for lens-source pairs."""
+    plus, minus, zero = f(1.0), f(-1.0), f(0.0)
+    odd, even = 0.5 * (plus - minus), 0.5 * (plus + minus) - zero
+    return dict(cl=plus, gi=odd[10:, 10:], ii=even[10:, 10:], g_i=odd[:10, 10:])
+
+
+def part_tatt(store: dict, arrays: dict) -> None:
+    """TATT alignments and one-loop galaxy bias against CCL's EulerianPTCalculator (FAST-PT 4.1).
+
+    The N5K lens bins (linear bias, optionally b2 and bs) and source bins (DES Y3-like TATT or
+    NLA alignments), Limber spectra from the same P(k, z) tables at the N5K multipoles, as
+    `|difference| / sigma` per block in Stage-IV Gaussian errors. The alignment terms GI, II
+    and gI are also compared on their own, relative to the largest value of each over its
+    block, in full and for their one-loop part (TATT minus NLA). Also: the one-loop templates
+    against FAST-PT's, the time of the data vector with and without one-loop terms, and the
+    derivatives of a TATT data vector with `cloelib` power spectra against finite differences.
+    """
+    inp = n5k_inputs()
+    ells = inp["ells"]
+    noise, nmodes = stage4_covariance_terms(inp, ells)
+    noise = noise[:15]
+    blocks = {"gg": np.s_[:10, :10], "gs": np.s_[:10, 10:], "ss": np.s_[10:, 10:]}
+    term_block = {"gi": "ss", "ii": "ss", "g_i": "gs"}
+    out = {"parameters": dict(TATT, b2=N5K_B2.tolist(), bs=N5K_BS.tolist())}
+    setup = _ccl_pt_setup(inp)
+
+    ptc = setup["ptc"]
+    k, plin0 = ptc.k_s, setup["cosmo"].linear_matter_power(ptc.k_s, 1.0)
+    reference = dict(
+        delta_cdelta=ptc.ia_ta[0] + ptc.ia_ta[1], delta_c2=ptc.ia_mix[0] + ptc.ia_mix[1], cdelta_cdelta=ptc.ia_ta[2],
+        c2_c2=ptc.ia_tt[0], cdelta_c2=ptc.ia_mix[2], cdelta_cdelta_bb=ptc.ia_ta[3], c2_c2_bb=ptc.ia_tt[1], cdelta_c2_bb=ptc.ia_mix[3],
+        d1d2=ptc.dd_bias[2], d2d2=ptc.dd_bias[3], d1s2=ptc.dd_bias[4], d2s2=ptc.dd_bias[5], s2s2=ptc.dd_bias[6],
+    )
+    ours = {n: np.asarray(v) for n, v in spectra.one_loop_pk(k, jnp.asarray(plin0)).items()}
+    out["templates_max_abs_diff_over_max"] = {n: float(np.max(np.abs(ours[n] - t)) / np.max(np.abs(t))) for n, t in reference.items()}
+    arrays.update(tatt_k=k, tatt_templates_names=np.array(list(reference)), tatt_templates_ours=np.stack([ours[n] for n in reference]),
+                  tatt_templates_fastpt=np.stack([np.asarray(t).ravel() for t in reference.values()]))
+    print(f"tatt templates: {out['templates_max_abs_diff_over_max']}", flush=True)
+
+    terms = {}
+    for case, (alignments, quadratic_bias) in TATT_CASES.items():
+        ref = _ccl_pt_cls(setup, ells, alignments, quadratic_bias)
+        f = jax.jit(lambda s, a=alignments, q=quadratic_bias: spectra.angular_cls(
+            inp["cosmo"], _tatt_tracers(inp, a, q, scale=s), ells, inp["pk_nl"], pk_lin_fn=inp["pk_lin"], ell_limber=0))
+        ours = _alignment_terms(lambda s: np.asarray(f(s))) if alignments else dict(cl=np.asarray(f(1.0)))
+        cl_ref = ref["cl"]
+        sigma = np.sqrt((np.einsum("iil,jjl->ijl", cl_ref + np.diag(noise)[..., None], cl_ref + np.diag(noise)[..., None]) + cl_ref**2) / nmodes)
+        frac = np.abs(ours["cl"] - cl_ref) / sigma
+        res = {"max_abs_diff_over_sigma": {name: float(frac[sl].max()) for name, sl in blocks.items()}}
+        arrays[f"tatt_{case}_max_dev_over_sigma"] = np.stack([frac[sl].reshape(-1, ells.size).max(axis=0) for sl in blocks.values()])
+        if alignments:
+            for term, block in term_block.items():
+                d, r = ours[term] - ref[term], ref[term]
+                significant = np.abs(r) > 1e-2 * np.abs(r).max()
+                res[term] = {
+                    "max_abs_diff_over_block_max": float(np.abs(d).max() / np.abs(r).max()),
+                    "median_rel_diff_where_above_1pc_of_max": float(np.median(np.abs(d / r)[significant])),
+                    "max_abs_diff_over_sigma": float(np.max(np.abs(d) / sigma[blocks[block]])),
+                }
+                arrays[f"tatt_{case}_{term}_ours"], arrays[f"tatt_{case}_{term}_ccl"] = ours[term], r
+                terms[case, term] = (ours[term], r)
+        if alignments and quadratic_bias:
+            omitted = np.abs(ref["g_i_c1_quadratic"]) / sigma[blocks["gs"]]
+            res["ccl_omitted_c1_quadratic_bias_term_max_over_sigma"] = float(omitted.max())
+            arrays[f"tatt_{case}_ccl_omitted_over_sigma"] = omitted.reshape(-1, ells.size).max(axis=0)
+        out[case] = res
+        print(f"tatt {case}: {res}", flush=True)
+    out["one_loop_part_max_abs_diff_over_block_max"] = {}
+    for term in term_block:
+        d = (terms["tatt", term][0] - terms["nla", term][0]) - (terms["tatt", term][1] - terms["nla", term][1])
+        r = terms["tatt", term][1] - terms["nla", term][1]
+        out["one_loop_part_max_abs_diff_over_block_max"][term] = float(np.abs(d).max() / np.abs(r).max())
+    print(f"tatt one-loop part of each alignment term: {out['one_loop_part_max_abs_diff_over_block_max']}", flush=True)
+    arrays["tatt_ells"] = ells
+
+    # time of the N5K data vector (exact projection below ell = 800) with and without the
+    # one-loop terms, and of all thirteen templates
+    def median_time(f, x) -> float:
+        jax.block_until_ready(f(x))
+        times = []
+        for _ in range(20):
+            t0 = time.perf_counter()
+            jax.block_until_ready(f(x))
+            times.append(time.perf_counter() - t0)
+        return float(np.median(times))
+
+    timing = {"one_loop_pk_all_templates": median_time(jax.jit(lambda p: spectra.one_loop_pk(k, p)), jnp.asarray(plin0))}
+    for case in ("nla", "tatt", "tatt_bias"):
+        timing[case] = median_time(
+            jax.jit(lambda c, case=case: spectra.angular_cls(c, _tatt_tracers(inp, *TATT_CASES[case]), ells, inp["pk_nl"], pk_lin_fn=inp["pk_lin"])),
+            inp["cosmo"],
+        )
+    out["data_vector_seconds"] = timing
+    out["threads"] = int(os.environ.get("SLURM_CPUS_PER_TASK", 0))
+    print(f"tatt timing: {timing}", flush=True)
+
+    # derivatives with cloelib power spectra (cosmology enters the templates through P_lin)
+    pk = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="mead2020")
+    pk_lin = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="linear")
+    names = ["omega_m", "sigma_8", "a1", "a1delta", "a2", "eta1", "eta2", "b2_0", "bs_0"]
+    x0 = np.array([0.3153, 0.811, TATT["a1"], TATT["a1delta"], TATT["a2"], TATT["eta1"], TATT["eta2"], N5K_B2[0], N5K_BS[0]])
+    ell_grad = np.unique(np.geomspace(2, 2000, 40).astype(int))
+
+    def model(x):
+        cosmo = theory.Cosmology(omega_m=x[0], sigma_8=x[1], A_s=None, m_nu=0.06)
+        tracers = [
+            spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS, b2=jnp.asarray(N5K_B2).at[0].set(x[7]), bs=jnp.asarray(N5K_BS).at[0].set(x[8])),
+            spectra.WeakLensing(inp["z_sh"], inp["nz_sh"], a1=x[2], a1delta=x[3], a2=x[4], eta1=x[5], eta2=x[6], z_pivot=TATT["z_pivot"]),
+        ]
+        return spectra.angular_cls(cosmo, tracers, ell_grad, pk, pk_lin_fn=pk_lin)
+
+    f = jax.jit(model)
+    jac_fn = jax.jit(jax.jacfwd(model))
+    y0 = np.asarray(f(jnp.asarray(x0)))
+    jac = np.asarray(jac_fn(jnp.asarray(x0)))
+    t0 = time.perf_counter()
+    jac_fn(jnp.asarray(x0)).block_until_ready()
+    t_jac = time.perf_counter() - t0
+    scale = np.sqrt(np.abs(np.einsum("iil,jjl->ijl", y0, y0)))
+    errors = {}
+    for p, name in enumerate(names):
+        step = 1e-4 * max(abs(x0[p]), 0.1)
+        up, dn = x0.copy(), x0.copy()
+        up[p] += step
+        dn[p] -= step
+        fd = (np.asarray(f(jnp.asarray(up))) - np.asarray(f(jnp.asarray(dn)))) / (2 * step)
+        err = np.abs(jac[..., p] - fd) / (np.abs(fd).max(axis=-1, keepdims=True) + 1e-3 * scale.max(axis=-1, keepdims=True))
+        errors[name] = float(np.max(err))
+    out["grad"] = {"max_rel_err": errors, "n_params": len(names), "jacobian_seconds": t_jac}
+    print(f"tatt grad: {errors}; jacobian {t_jac:.2f} s", flush=True)
+    store["tatt"] = out
 
 
 def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 512) -> None:
@@ -552,7 +780,7 @@ def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256,
     store["mocks"] = out
 
 
-PARTS = {"physics": part_physics, "n5k": part_n5k, "ccl": part_ccl, "camb": part_camb, "real": part_real, "grad": part_grad, "mocks": part_mocks}
+PARTS = {"physics": part_physics, "n5k": part_n5k, "ccl": part_ccl, "camb": part_camb, "real": part_real, "grad": part_grad, "tatt": part_tatt, "mocks": part_mocks}
 
 
 def main() -> None:

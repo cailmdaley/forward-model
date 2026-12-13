@@ -163,6 +163,30 @@ def plot_physics() -> None:
     plt.close(fig)
 
 
+def plot_tatt() -> None:
+    d = np.load(RESULTS / "spectra_tatt.npz")
+    ells = d["tatt_ells"]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8))
+    ax = axes[0]
+    pick = ells[::6]
+    for c, (term, label, sign) in enumerate([("gi", "$-C^{GI}_\\ell$", -1), ("ii", "$C^{II}_\\ell$", 1)]):
+        for model, ls in [("tatt", "-"), ("nla", "--")]:
+            ax.plot(ells, sign * ells * d[f"tatt_{model}_{term}_ours"][2, 2], ls, color=f"C{c}", label=f"{label}, {model.upper()}")
+            ax.plot(pick, sign * pick * d[f"tatt_{model}_{term}_ccl"][2, 2][::6], "o", ms=3, mfc="none", color=f"C{c}")
+    ax.plot([], [], "ko", ms=3, mfc="none", label="CCL + FAST-PT")
+    ax.set(xscale="log", yscale="log", xlabel=r"multipole $\ell$", ylabel=r"$\ell\, C_\ell$", title="alignment terms, source bin 3")
+    ax.legend(fontsize=7)
+    ax = axes[1]
+    for c, (name, dev) in enumerate(zip(["clustering", "galaxy-galaxy lensing", "cosmic shear"], d["tatt_tatt_bias_max_dev_over_sigma"])):
+        ax.plot(ells, dev, color=f"C{c}", label=name)
+    ax.plot(ells, d["tatt_tatt_bias_ccl_omitted_over_sigma"], color="C1", ls=":", label=r"$C_1 \times (b_2, b_s)$ term, absent in CCL")
+    ax.axhline(0.1, color="0.6", lw=0.8)
+    ax.set(xscale="log", yscale="log", xlabel=r"multipole $\ell$", ylabel=r"max $|\Delta C_\ell| / \sigma(C_\ell)$ over the block", title="TATT and one-loop bias, against CCL")
+    ax.legend(fontsize=7, loc="lower right")
+    fig.savefig(FIGURES / "spectra_tatt.png")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
-    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real, plot_physics):
+    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real, plot_physics, plot_tatt):
         fn()
