@@ -935,13 +935,17 @@ def _invert_piecewise_linear_jax(u, z, p, area, cdf):
     return z[idx] + s * dz[idx]
 
 
+_DEVICE_BLOCK = 1 << 26
+
+
 @partial(jax.jit, static_argnums=(2, 3))
-def _draw_shell_jax(key, lam, nside: int, capacity: int, table):
-    """Poisson counts in `lam`, the first `capacity` galaxies' positions and redshifts (GPU path)."""
+def _draw_block_jax(key, lam, nside: int, capacity: int, table, offset):
+    """Poisson counts in the pixel block `lam` starting at RING pixel `offset`, and the first
+    `capacity` galaxies' positions and redshifts (device path)."""
     k_count, k_pos = jax.random.split(key)
     csum = jnp.cumsum(jax.random.poisson(k_count, lam, dtype=jnp.int32))
     ipix = jnp.searchsorted(csum, jnp.arange(capacity, dtype=jnp.int32), side="right")
-    ix, iy, face = _ring2xyf_jax(nside, jnp.minimum(ipix, lam.shape[0] - 1))
+    ix, iy, face = _ring2xyf_jax(nside, offset + jnp.minimum(ipix, lam.shape[0] - 1))
     u = jax.random.uniform(k_pos, (3, capacity), dtype=jnp.float64)
     ra, dec = _xyf_to_radec_jax(nside, ix + u[0], iy + u[1], face)
     return csum[-1], ra, dec, _invert_piecewise_linear_jax(u[2], *table)
@@ -975,7 +979,7 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
             raise RuntimeError(f"shell {s}: drew {n} galaxies, above the capacity {capacity}")
         for name, arr in zip(("ra", "dec", "z"), drawn[1:]):
             out[name].append(np.asarray(arr)[:n])
-        shell_counts[s] = n
+        shell_counts[s] += n
 
     pending = None
     for s in range(n_shells):
@@ -989,25 +993,29 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
             means = (jnp.mean(model(d, *params[s])),)
         else:
             means = None
-        lam = nbar[s] * _count_factor(
+        lam = (nbar[s] * _count_factor(
             jnp, d, params[s], model, s2=s2, means=means,
             kappa=None if kappa_shells is None else put(np.asarray(kappa_shells[s])),
             c_mag=None if c_mag is None else c_mag[s],
             vis=None if vis is None else (vis[s] if vis.ndim == 2 else vis),
-        )
-        total = float(jnp.sum(lam))
-        capacity = _bucket(total + 8.0 * math.sqrt(total) + 64.0)
+        )).astype(jnp.float32)  # single precision halves the device memory of the rate
         pad = width - tables[s][0].size
         table = tuple(
             put(np.concatenate([t, np.full(pad, fill)]))
             for t, fill in zip(tables[s], (tables[s][0][-1], 0.0, 0.0, 1.0))
         )
         table = (table[0], table[1], table[2][: width - 1], table[3])
-        drawn = _draw_shell_jax(jax.random.fold_in(key, s), lam, nside, capacity, table)
-        # copy the previous shell to the host while this one is drawn
-        if pending is not None:
-            collect(*pending)
-        pending = (s, capacity, drawn)
+        # pixel blocks bound the device memory; each block's results are copied to the
+        # host while the next one is drawn
+        for blk, start in enumerate(range(0, npix, _DEVICE_BLOCK)):
+            lam_b = lam[start : start + _DEVICE_BLOCK]
+            total = float(jnp.sum(lam_b))
+            capacity = _bucket(total + 8.0 * math.sqrt(total) + 64.0)
+            key_b = jax.random.fold_in(jax.random.fold_in(key, s), blk)
+            drawn = _draw_block_jax(key_b, lam_b, nside, capacity, table, start)
+            if pending is not None:
+                collect(*pending)
+            pending = (s, capacity, drawn)
     if pending is not None:
         collect(*pending)
     cat = {k: np.concatenate(v) if v else np.empty(0) for k, v in out.items()}

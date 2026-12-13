@@ -427,7 +427,8 @@ def plot_bias():
     for i, (k, lab) in enumerate((("b2", r"$b_2 = 1$"), ("bs2", r"$b_{s^2} = -1.5$"), ("b2+bs2", "both"))):
         ax.plot(lm, pref * d[f"theory_{k}"], color=f"C{i}", lw=1.2, label=f"exact prediction, {lab}")
         ax.errorbar(c, binned(pref * d[f"field_{k}"], edges), yerr=binned(pref * d[f"field_se_{k}"], edges) / w, fmt="o", ms=3, color=f"C{i}")
-    ax.errorbar(c * 1.04, binned(pref * d["gal_q"], edges), yerr=binned(pref * d["gal_q_se"], edges) / w, fmt="s", ms=4, mfc="none", color="C2", label="galaxies, both (shot noise subtracted)")
+    g = c < 300  # above, the quadratic galaxy spectrum is below 1% of the shot noise
+    ax.errorbar(c[g] * 1.04, binned(pref * d["gal_q"], edges)[g], yerr=(binned(pref * d["gal_q_se"], edges) / w)[g], fmt="s", ms=4, mfc="none", color="C2", label="galaxies, both (shot noise subtracted)")
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$\ell(\ell+1)C_\ell/2\pi$")
     ax.set_title(r"second-order bias on a Gaussian shell ($b_1 = 1.4$)")
@@ -435,7 +436,8 @@ def plot_bias():
     ax = axes[1]
     for i, k in enumerate(("b2", "bs2", "b2+bs2")):
         ax.errorbar(c * (1 + 0.02 * i), binned(d[f"field_{k}"] / d[f"theory_{k}"], edges), yerr=binned(d[f"field_se_{k}"] / d[f"theory_{k}"], edges) / w, fmt="o-", ms=3, color=f"C{i}", label=f"biased field, {k}")
-    ax.errorbar(c * 1.06, binned(d["gal_q"] / d["theory_b2+bs2"], edges), yerr=binned(d["gal_q_se"] / d["theory_b2+bs2"], edges) / w, fmt="s-", ms=4, mfc="none", color="C2", label="galaxies, both")
+    g = c < 300
+    ax.errorbar(c[g] * 1.06, binned(d["gal_q"] / d["theory_b2+bs2"], edges)[g], yerr=(binned(d["gal_q_se"] / d["theory_b2+bs2"], edges) / w)[g], fmt="s-", ms=4, mfc="none", color="C2", label="galaxies, both")
     ax.errorbar(c * 1.08, binned(d["gal_ll"] / d["cl_ll"], edges), yerr=binned(d["gal_ll_se"] / d["cl_ll"], edges) / w, fmt="D-", ms=4, color="C3", label=r"galaxies, log-linear $b = 1.8$ on lognormal")
     ax.plot(c, binned(d["cl_lin_ll"] / d["cl_ll"], edges), ls="--", color="C3", lw=0.8, label=r"log-linear if it were $b^2 C_\ell$")
     ax.axhline(1, color="k", lw=0.6)
@@ -588,7 +590,7 @@ def plot_hod():
 # ---------------------------------------------------------------------------
 
 
-def camb_counts_cls(windows, lmax, rsd):
+def camb_counts_cls(windows, lmax, rsd, bias=1.5):
     """Linear CAMB number-count spectra for tophat windows in observed redshift, with or without RSD."""
     import camb
     from camb.sources import SplinedSourceWindow
@@ -600,6 +602,8 @@ def camb_counts_cls(windows, lmax, rsd):
     )
     pars.set_matter_power(redshifts=[0.0], kmax=10.0)
     pars.NonLinear = camb.model.NonLinear_none
+    # default accuracy mis-integrates the sharp edges of top-hat source windows (16-24% low)
+    pars.set_accuracy(AccuracyBoost=3, lSampleBoost=3, lAccuracyBoost=3)
     res = camb.get_results(pars)
     pars.InitPower.set_params(As=2.1e-9 * (0.811 / res.get_sigma8_0()) ** 2, ns=float(COSMO.n_s))
     pars.Want_CMB = False
@@ -613,53 +617,82 @@ def camb_counts_cls(windows, lmax, rsd):
     pars.SourceTerms.counts_potential = False
     pars.SourceTerms.counts_evolve = False
     pars.SourceTerms.limber_windows = False
-    pars.SourceWindows = [SplinedSourceWindow(z=z, W=w, bias=1.5, source_type="counts") for z, w in windows]
+    pars.SourceWindows = [SplinedSourceWindow(z=z, W=w, bias=bias, source_type="counts") for z, w in windows]
     out = camb.get_results(pars).get_source_cls_dict(raw_cl=True)
     return [out[f"W{i + 1}xW{i + 1}"][: lmax + 1] for i in range(len(windows))]
 
 
 def section_rsd():
-    nside, lmax, lmax_v, n_real = 128, 256, 192, 6
-    zb = theory.distance_grid(COSMO, 0.15, 1.05, dx=40.0)
-    shells = theory.linear_windows(zb)
-    cls = np.asarray(theory.shell_cls(COSMO, shells, lmax=lmax, nonlinear=False), dtype=np.float64)
-    z_grid = np.linspace(0.15, 1.05, 2000)
+    nside, lmax, lmax_v, n_real = 128, 256, 192, 4
+    z_grid = np.linspace(0.15, 1.05, 4000)
     nz = ((z_grid > 0.25) & (z_grid < 0.95)).astype(float)
     bins = [(0.50, 0.60), (0.50, 0.53), (0.40, 0.80)]
-    b = 1.5
+    b = 1.0  # no clipping of 1 + b delta on lognormal shells
     ell = np.arange(lmax + 1)
-    c_true = np.zeros((n_real, len(bins), lmax + 1))
-    c_obs = np.zeros((n_real, len(bins), lmax + 1))
-    t_vel = []
-    for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 500, cls=cls, ncorr=None)):
-        cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, 0.3, jax.random.key(r), bias=b, delta_alm=alm, nthreads=NTHREADS)
-        t0 = time.perf_counter()
-        v_alm = galaxies.shell_velocities(alm, shells, COSMO, lmax=lmax_v)
-        z_obs = galaxies.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=NTHREADS)
-        t_vel.append(time.perf_counter() - t0)
-        for j, (lo, hi) in enumerate(bins):
-            for zz, out in ((cat.z, c_true), (z_obs, c_obs)):
-                sel = (zz >= lo) & (zz < hi)
-                out[r, j] = cl(point_alm(cat.ra[sel], cat.dec[sel], lmax)) - 4 * math.pi / sel.sum()
-        print("realisation", r, cat.size, "rms v/c", float(np.std(z_obs - cat.z)), flush=True)
     windows = [(z_grid[(z_grid >= lo - 0.01) & (z_grid <= hi + 0.01)], ((z_grid >= lo) & (z_grid < hi)).astype(float)[(z_grid >= lo - 0.01) & (z_grid <= hi + 0.01)]) for lo, hi in bins]
-    cc_rsd = camb_counts_cls(windows, lmax, True)
-    cc_den = camb_counts_cls(windows, lmax, False)
-    res = {"config": dict(nside=nside, lmax=lmax, lmax_velocity=lmax_v, n_real=n_real, n_shells=len(shells), shell_dchi_mpc=40.0, bias=b, bins=bins), "seconds_velocity_and_redshifts": float(np.median(t_vel)), "bins": []}
-    for j, (lo, hi) in enumerate(bins):
-        r_mock = c_obs[:, j].mean(0) / c_true[:, j].mean(0)
-        r_camb = cc_rsd[j] / cc_den[j]
-        ratio_r = c_obs[:, j] / c_true[:, j]
-        res["bins"].append({
-            "z": [lo, hi],
-            "rsd_ratio_mock_ell_2_20": band(r_mock, ell, 2, 20), "rsd_ratio_camb_ell_2_20": band(r_camb, ell, 2, 20),
-            "rsd_ratio_mock_ell_20_100": band(r_mock, ell, 20, 100), "rsd_ratio_camb_ell_20_100": band(r_camb, ell, 20, 100),
-            "rsd_ratio_mock_ell_20_100_se": float(np.std([band(x, ell, 20, 100) for x in ratio_r], ddof=1) / np.sqrt(n_real)),
-            "mock_true_over_camb_density_ell_20_100": band(c_true[:, j].mean(0) / cc_den[j], ell, 20, 100),
-        })
-    write("rsd", res)
-    np.savez(RESULTS / "galaxies_rsd.npz", c_true=c_true.mean(0), c_obs=c_obs.mean(0), ratio=(c_obs / c_true).mean(0),
-             ratio_se=(c_obs / c_true).std(0, ddof=1) / np.sqrt(n_real), camb_rsd=np.array(cc_rsd), camb_den=np.array(cc_den), bins=np.array(bins))
+    cc_rsd = np.array(camb_counts_cls(windows, lmax, True, bias=b))
+    cc_den = np.array(camb_counts_cls(windows, lmax, False, bias=b))
+    res = {"config": dict(nside=nside, lmax=lmax, lmax_velocity=lmax_v, n_real=n_real, bias=b, bins=bins), "shells": {}}
+    saved = {"camb_rsd": cc_rsd, "camb_den": cc_den, "bins": np.array(bins)}
+    for dx in (40.0, 20.0):
+        zb = theory.distance_grid(COSMO, 0.15, 1.05, dx=dx)
+        shells = theory.linear_windows(zb)
+        cls = np.asarray(theory.shell_cls(COSMO, shells, lmax=lmax, nonlinear=False), dtype=np.float64)
+        # the mocks' own projection: galaxies in bin j come from shell s with weight int n_j W_s dz;
+        # to first order the velocities move (1 + z_e) v(z_e) / (z2 - z1) of the bin across each edge z_e
+        kern = np.zeros((lmax + 1, len(shells), len(shells)))
+        kern[: lmax_v + 1] = galaxies._velocity_kernel(shells, COSMO, lmax_v)
+        proj, pred_rsd = [], []
+        for lo, hi in bins:
+            nz_j = nz * ((z_grid >= lo) & (z_grid < hi))
+            w = np.array([np.trapezoid(*galaxies.restrict_nz(z_grid, nz_j, sh)[::-1]) for sh in shells])
+            w /= w.sum()
+            edge = np.zeros(len(shells))
+            for z_e, sign in ((lo, 1.0), (hi, -1.0)):
+                for t, (idx, bt) in enumerate(galaxies._radial_basis(shells, np.array([z_e]))):
+                    if idx.size:
+                        edge[t] += sign * (1 + z_e) * bt[0] / (hi - lo)
+            a = b * w[None, :] + np.einsum("t,lti->li", edge, kern)
+            proj.append(b**2 * np.einsum("i,j,ijl->l", w, w, cls))
+            pred_rsd.append(np.einsum("li,lj,ijl->l", a, a, cls))
+        c_true = np.zeros((n_real, len(bins), lmax + 1))
+        c_obs = np.zeros((n_real, len(bins), lmax + 1))
+        t_vel = []
+        for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 500, cls=cls, ncorr=None)):
+            cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, 0.3, jax.random.key(r), bias=b, delta_alm=alm, nthreads=NTHREADS)
+            t0 = time.perf_counter()
+            v_alm = galaxies.shell_velocities(alm, shells, COSMO, lmax=lmax_v)
+            z_obs = galaxies.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=NTHREADS)
+            t_vel.append(time.perf_counter() - t0)
+            for j, (lo, hi) in enumerate(bins):
+                for zz, out in ((cat.z, c_true), (z_obs, c_obs)):
+                    sel = (zz >= lo) & (zz < hi)
+                    out[r, j] = cl(point_alm(cat.ra[sel], cat.dec[sel], lmax)) - 4 * math.pi / sel.sum()
+            print(f"dx {dx} realisation {r}: N = {cat.size}, rms v/c = {np.std(z_obs - cat.z):.2e}", flush=True)
+        key = f"dchi_{int(dx)}_mpc"
+        res["shells"][key] = {"n_shells": len(shells), "seconds_velocity_and_redshifts": float(np.median(t_vel)), "bins": []}
+        for j, (lo, hi) in enumerate(bins):
+            r_mock = c_obs[:, j].mean(0) / c_true[:, j].mean(0)
+            r_camb = cc_rsd[j] / cc_den[j]
+            res["shells"][key]["bins"].append({
+                "z": [lo, hi],
+                "true_over_shell_projection_ell_20_100": band(c_true[:, j].mean(0) / proj[j], ell, 20, 100),
+                "true_over_camb_density_ell_20_100": band(c_true[:, j].mean(0) / cc_den[j], ell, 20, 100),
+                "shell_projection_over_camb_density_ell_20_100": band(proj[j] / cc_den[j], ell, 20, 100),
+                "rsd_ratio_mock_ell_2_20": band(r_mock, ell, 2, 20), "rsd_ratio_camb_ell_2_20": band(r_camb, ell, 2, 20),
+                "rsd_ratio_mock_ell_20_100": band(r_mock, ell, 20, 100), "rsd_ratio_camb_ell_20_100": band(r_camb, ell, 20, 100),
+                "rsd_ratio_mock_ell_20_100_se": float(np.std([band(x, ell, 20, 100) for x in c_obs[:, j] / c_true[:, j]], ddof=1) / np.sqrt(n_real)),
+                "rsd_ratio_shell_prediction_ell_2_20": band(pred_rsd[j] / proj[j], ell, 2, 20),
+                "rsd_ratio_shell_prediction_ell_20_100": band(pred_rsd[j] / proj[j], ell, 20, 100),
+            })
+        saved[f"c_true_{int(dx)}"] = c_true.mean(0)
+        saved[f"c_obs_{int(dx)}"] = c_obs.mean(0)
+        saved[f"ratio_{int(dx)}"] = (c_obs / c_true).mean(0)
+        saved[f"ratio_se_{int(dx)}"] = (c_obs / c_true).std(0, ddof=1) / np.sqrt(n_real)
+        saved[f"proj_{int(dx)}"] = np.array(proj)
+        saved[f"pred_rsd_{int(dx)}"] = np.array(pred_rsd)
+        write("rsd", res)
+    np.savez(RESULTS / "galaxies_rsd.npz", **saved)
     plot_rsd()
 
 
@@ -668,22 +701,23 @@ def plot_rsd():
     ell = np.arange(d["camb_rsd"].shape[-1])
     edges = np.unique(np.round(np.geomspace(2, ell[-1] + 1, 18)).astype(int))
     c = 0.5 * (edges[1:] + edges[:-1])
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for j, (lo, hi) in enumerate(d["bins"]):
-        num = binned(d["c_obs"][j], edges)
-        den = binned(d["c_true"][j], edges)
-        err = binned(d["ratio_se"][j], edges) / np.sqrt(np.diff(edges))
-        ax.errorbar(c * (1 + 0.03 * j), num / den, yerr=err, fmt="o", ms=4, color=f"C{j}", label=f"mock, ${lo:.2f} < z < {hi:.2f}$")
-        ax.plot(ell[1:], (d["camb_rsd"][j] / d["camb_den"][j])[1:], color=f"C{j}", lw=1.2, label="CAMB linear" if j == 0 else None)
-    ax.axhline(1, color="k", lw=0.6)
-    ax.set_xscale("log")
-    ax.set_xlabel(r"multipole $\ell$")
-    ax.set_ylabel(r"$C_\ell(z_{\rm obs}) / C_\ell(z_{\rm true})$")
-    ax.set_title("redshift-space distortions in tophat bins")
-    ax.legend(fontsize=8)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    for k, (dx, ax) in enumerate(zip((40, 20), axes)):
+        for j, (lo, hi) in enumerate(d["bins"]):
+            num = binned(d[f"c_obs_{dx}"][j], edges)
+            den = binned(d[f"c_true_{dx}"][j], edges)
+            err = binned(d[f"ratio_se_{dx}"][j], edges) / np.sqrt(np.diff(edges))
+            ax.errorbar(c * (1 + 0.03 * j), num / den, yerr=err, fmt="o", ms=4, color=f"C{j}", label=f"mock, ${lo:.2f} < z < {hi:.2f}$")
+            ax.plot(ell[1:], (d["camb_rsd"][j] / d["camb_den"][j])[1:], color=f"C{j}", lw=1.2, label="CAMB, linear Kaiser" if j == 0 else None)
+            ax.plot(ell[1:], (d[f"pred_rsd_{dx}"][j] / d[f"proj_{dx}"][j])[1:], color=f"C{j}", lw=0.8, ls="--", label="linear prediction from the shells" if j == 0 else None)
+        ax.axhline(1, color="k", lw=0.6)
+        ax.set_xscale("log")
+        ax.set_xlabel(r"multipole $\ell$")
+        ax.set_ylabel(r"$C_\ell(z_{\rm obs}) / C_\ell(z_{\rm true})$")
+        ax.set_title(f"shells {dx} Mpc thick")
+        ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(FIGURES / "galaxies_rsd.png", dpi=150)
-
 
 # ---------------------------------------------------------------------------
 # magnification
