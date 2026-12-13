@@ -946,7 +946,7 @@ def shear() -> None:
     from narcissus import lensing
 
     plt = _plt()
-    nside, lmax = 256, 512
+    nside, lmax = int(os.environ.get("SHEAR_NSIDE", "256")), 512
     lmax_sim = 3 * nside - 1
     npix = 12 * nside**2
     setup = _shell_setup(lmax_sim)
@@ -1058,7 +1058,8 @@ def shear() -> None:
         print(f"sim {i}: {ra.size} sources", flush=True)
     t_sim = (time.time() - t0) / n_sims
     m = {k: np.asarray(v) for k, v in meas.items()}
-    np.savez(RESULTS / "selection_shear_mocks.npz", exp_ee=exp_ee, exp_ge=exp_ge, iso_ee=iso_ee, iso_ge=iso_ge, **m)
+    tag = "" if nside == 256 else f"_nside{nside}"
+    np.savez(RESULTS / f"selection_shear_mocks{tag}.npz", exp_ee=exp_ee, exp_ge=exp_ge, iso_ee=iso_ee, iso_ge=iso_ge, **m)
     noise = 0.5 * (m["noise_ee"].mean(0) + m["noise_bb"].mean(0))
 
     bins = np.unique(np.geomspace(2, lmax + 1, 21).astype(int))
@@ -1103,8 +1104,8 @@ def shear() -> None:
     out["spectra"]["gb_mean_over_err"] = float(np.mean(gb.mean(0)[2:] / (gb.std(0)[2:] / math.sqrt(n_sims))))
     axes[0, 0].legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(FIGURES / "selection_shear.png", dpi=130)
-    _dump("selection_shear.json", out)
+    fig.savefig(FIGURES / f"selection_shear{tag}.png", dpi=130)
+    _dump(f"selection_shear{tag}.json", out)
 
 
 def main() -> None:
