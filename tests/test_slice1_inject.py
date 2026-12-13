@@ -690,3 +690,96 @@ def test_real_nibi_gate1_injection_off_real_ccd() -> None:
     oob_set = inject(oob, sub_cond, bg="real")
     assert oob_set.injected.tolist() == [False]
     assert int(oob_set.injection_flags[0]) == int(InjectionFlag.OUT_OF_BOUNDS)
+
+
+def test_synthetic_real_masks_and_physics_switches() -> None:
+    """Verify use_real_masks, shot-noise/variance/saturation/lensing-mu toggles, and multi-chunk streaming."""
+    from narcissus.pixel.coadd import _write_exposure_mefs
+    from narcissus.pixel.inject import PSF_EVAL_CHUNK
+
+    cond, wcs = _make_synthetic_conditions(
+        nx=128, ny=128, noise_var=100.0, gain=2.0, saturation_adu=500.0
+    )
+    real_wht = np.full((128, 128), 0.75, dtype=np.float32)
+    real_wht[10:20, 10:20] = 0.0
+    real_flg = np.zeros((128, 128), dtype=np.int16)
+    real_flg[10:20, 10:20] = 4
+    bg_imgs = {(9000001, 0): (np.zeros((128, 128), dtype=np.float32), real_wht, real_flg)}
+
+    # Bright sheared galaxy (triggers saturation at 500 ADU when clip_saturation=True)
+    ra, dec = wcs.all_pix2world([64.0], [64.0], 1)
+    truth = _make_truth(ra, dec, np.array([20.0]), hlr=np.array([0.4]))
+    truth_sheared = truth.with_added_shear(0.05, 0.0, shear_positions=False)
+
+    # 1. Matched-physics toggles: no shot noise, static real weight/flag, no saturation clip, pure shear (mu=1)
+    im_matched = inject(
+        truth_sheared,
+        cond,
+        bg="synthetic",
+        add_noise=False,
+        background_images=bg_imgs,
+        use_real_masks=True,
+        include_shot_noise=False,
+        update_variance_plane=False,
+        clip_saturation=False,
+        apply_lensing_mu=False,
+    )
+    ccd_m = im_matched.get_ccd(9000001, 0, BAND_R)
+    assert ccd_m.science.max() > 500.0
+    assert ccd_m.n_saturated_pixels == 0
+    np.testing.assert_array_equal(ccd_m.weight, real_wht)
+    np.testing.assert_array_equal(ccd_m.flag, real_flg)
+    assert im_matched.noise_metadata.update_variance_plane is False
+
+    # 2. Lensing mu=1/(1-g^2) vs pure shear (mu=1) scales total galaxy flux by 1/(1 - 0.05^2)
+    im_mu = inject(
+        truth_sheared,
+        cond,
+        bg="synthetic",
+        add_noise=False,
+        clip_saturation=False,
+        apply_lensing_mu=True,
+    )
+    flux_ratio = float(im_mu.get_ccd(9000001, 0, BAND_R).science.sum()) / float(ccd_m.science.sum())
+    assert flux_ratio == pytest.approx(1.0 / (1.0 - 0.05**2), rel=1e-4)
+
+    # 3. With update_variance_plane=True + include_shot_noise=True + use_real_masks=True,
+    #    real weight is preserved on sky, dilated down on bright pixels, and zero on real masked patch.
+    im_nat = inject(
+        truth_sheared,
+        cond,
+        bg="synthetic",
+        add_noise=True,
+        background_images=bg_imgs,
+        use_real_masks=True,
+        include_shot_noise=True,
+        update_variance_plane=True,
+        clip_saturation=True,
+    )
+    ccd_n = im_nat.get_ccd(9000001, 0, BAND_R)
+    assert ccd_n.science.max() == pytest.approx(500.0)
+    assert np.all(ccd_n.weight[10:20, 10:20] == 0.0)
+    assert float(ccd_n.weight[5, 5]) == pytest.approx(0.75)
+
+    # 4. Streaming across > PSF_EVAL_CHUNK objects renders all without error.
+    n_many = PSF_EVAL_CHUNK + 20
+    xs = np.linspace(20.0, 108.0, n_many)
+    ys = np.full(n_many, 64.0)
+    ra_m, dec_m = wcs.all_pix2world(xs, ys, 1)
+    many_truth = _make_truth(ra_m, dec_m, np.full(n_many, 0.1), hlr=np.full(n_many, 0.3))
+    im_many = inject(many_truth, cond, bg="synthetic", add_noise=False)
+    assert int(im_many.injected.sum()) == n_many
+
+    # 5. _write_exposure_mefs with shapepipe prefix + flag FITS
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        exps, scis, whts = _write_exposure_mefs(
+            im_matched, cond, Path(td), band=BAND_R, prefix="simu", write_flags=True
+        )
+        assert exps == [9000001]
+        assert scis[0].name == "simu_image-9000001.fits"
+        assert whts[0].name == "simu_weight-9000001.fits"
+        flg_path = Path(td) / "simu_flag-9000001.fits"
+        assert flg_path.exists()
+        np.testing.assert_array_equal(fits.getdata(flg_path, 1), real_flg)

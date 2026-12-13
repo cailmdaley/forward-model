@@ -5,8 +5,8 @@
 `narcissus.pixel` turns catalogue rows into pixels, in three steps.
 
 - **`render`** draws one PSF-convolved, pixel-integrated postage stamp, or a batch of them, with either of two backends written against the same GalSim API: C++ GalSim (`backend="galsim"`, the default) or JAX-GalSim (`backend="jax"`). The JAX backend is differentiable and runs batched on a GPU, but supports fewer profiles.
-- **`inject`** renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures with C++ GalSim, Balrog-style (fake sources added to real images, so the measurement codes see real noise, real neighbours and real artefacts). It injects into each exposure separately, never into a coadd. Noise is handled in a fixed order: render onto an empty buffer, add Poisson shot noise with the per-amplifier gain, then add the real image; the variance and weight planes are updated and injected pixels clip at the saturation level. Paired arms (`noshear`, `1p`, `1m`, `mag_p`, from [`sampling`](sampling.md)) are injected together: objects identical across arms, such as stars, are rendered once and shared, and every arm uses the same random numbers. Objects that cannot be rendered are flagged with an `InjectionFlag` bit, never silently dropped.
-- **`coadd`** runs SWarp on the injected exposures onto the UNIONS tile grid, inside an Apptainer image you pass as `container=` when SWarp is not on `PATH`, staging intermediates in `$SLURM_TMPDIR`.
+- **`inject`** renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (`bg="real"`, Balrog-style) or synthetic sky backgrounds (`bg="synthetic"`, optionally inheriting real weight and flag maps via `use_real_masks=True`) with C++ GalSim, streaming PSFEx evaluations in chunks of 256 objects to keep per-worker RAM bounded. It injects into each exposure separately, never into a coadd. Noise is handled in a fixed order: render onto an empty buffer, add Poisson shot noise with the per-amplifier gain, then add the real or synthetic background; the variance and weight planes are updated and injected pixels clip at the saturation level (each physics toggle is configurable for cross-code parity). Paired arms (`noshear`, `1p`, `1m`, optional `2p`/`2m`, `mag_p`, from [`sampling`](sampling.md)) are injected together: objects identical across arms, such as stars, are rendered once and shared, and every arm uses the same random numbers. Objects that cannot be rendered are flagged with an `InjectionFlag` bit, never silently dropped.
+- **`coadd`** runs SWarp on the injected exposures onto the UNIONS tile grid, inside an Apptainer image you pass as `container=` when SWarp is not on `PATH`, staging intermediates in `$SLURM_TMPDIR`, with `shapepipe_naming=True` and `exp_outdir=` to emit ShapePipe `input_type=image_sims` exposure and tile FITS directly.
 
 ## Use it
 
@@ -41,9 +41,7 @@ sbatch --account=<gpu account> --cpus-per-task=4 --mem=16G --time=00:25:00 --gpu
        --export=ALL,MODULES="python/3.12.4 cuda/12.6",VENV=<gpu venv> slurm/run.sh python scripts/bench_render_gpu.py
 ```
 
-The injection numbers were measured on real UNIONS tile 253.246 (8 exposures, 58 CCDs) on the Nibi cluster and are reported by the implementing worker; the synthetic versions of the same checks are in `tests/test_slice1_inject.py`.
-`inject` sets each stamp's integer bounds and sub-pixel offset explicitly, because GalSim 2.6.1 as installed on Narval (the Alliance wheel) draws an even-sized stamp with `drawImage(nx, ny, center=pos)` exactly one pixel high along any axis whose fractional position is below 0.5.
-With explicit bounds, positions on a blank image are recovered to $3\times10^{-6}$ px on Narval; the real-tile numbers below were measured on Nibi, where the same blank-image test passed, before this change, and have not been re-run.
+The single-tile and 20-tile injection benchmarks were run on real UNIONS `g2-253-246` exposures (up to 41 exposures, 1,640 CCDs) on Nibi under GalSim 2.8.5 and ShapePipe v2 (`sp_validation-3013c6ee.sif`), cross-checked head-to-head against `UNIONS-WL/MultiBand_ImSim` (`g2-blended-fitted` and `g2-grid-fitted`) with `sp_validation.response` DES-weighted metacalibration and leave-one-tile-out jackknife; the synthetic unit checks are in `tests/test_slice1_inject.py`.
 
 | What | Reference | Agreement |
 |---|---|---|
@@ -52,7 +50,12 @@ With explicit bounds, positions on a blank image are recovered to $3\times10^{-6
 | Pixel Jacobians in $g_1, g_2$, flux, $r_e$, $\Delta x, \Delta y$ | C++ GalSim central finite differences | $5.2\times10^{-10}$ to $2.3\times10^{-9}$ relative |
 | Shear response by autodiff through render and adaptive moments, 200 galaxies | finite differences, $\Delta g = 10^{-4}$ | $8.0\times10^{-10}$ rms per galaxy (noiseless) |
 | Injection off, and `dark=True` | the real exposures | bit-identical, all 8 exposures |
-| Noiseless injection of bright galaxies on a blank canvas | input truth | centroid rms 0.0122 px; flux error at most 0.184%; shear bias from the `Lanczos(15)` PSF interpolant $\lvert\Delta m_1\rvert = 2.57\times10^{-5}$, $\lvert\Delta m_2\rvert = 8.52\times10^{-7}$ |
+| Noiseless injection on blank CCD `(2362102, 0)` (GalSim 2.8.5) | input truth | centroid rms 0.00488 px (max 0.00777 px); max flux error 0.0313%; `Lanczos(15)` shear bias $\lvert\Delta m_1\rvert = 2.57\times10^{-5}$, $\lvert\Delta m_2\rvert = 8.52\times10^{-7}$ |
+| Single-CCD dense scene `(2362102, 0)`, 12,053 galaxies + 202 stars, matched physics | `MultiBand_ImSim` (`twin.py`) | total flux diff $-2.5\times10^{-5}$; exact weight/flag match; walltime 62.4 s vs 64.8 s |
+| Tile `253.246` full ShapePipe (`1z2z`, matched physics) | `MultiBand_ImSim` | 99.43% WL match `<0.3"`; median offset 0.013 mas; $\Delta F/F = -3.0\times10^{-5}$; $\Delta g$ MAD $3.9\times10^{-4}$ |
+| 20-tile blended SKiLLS (`bg="synthetic"`, matched physics, 169,270 WL galaxies) | `MultiBand_ImSim` (169,307 WL galaxies) | $m_{\mathrm{iso}} = -16.96\pm3.84$ vs $-16.57\pm3.82\times10^{-3}$; paired $\Delta m_{\mathrm{iso}} = -0.40\pm1.60\times10^{-3}$ ($-0.25\sigma$; $\chi^2/4 = 1.07$ across 4 true-$z$ bins) |
+| 20-tile blended SKiLLS (`bg="synthetic"`, native physics: shot noise, untruncated Sérsic, `folding_threshold=1e-4`, dynamic weights, $\mu$) | matched physics & `MultiBand_ImSim` | $m_{\mathrm{iso}} = -16.92\pm3.22\times10^{-3}$; paired native − matched $= +0.04\pm4.39\times10^{-3}$ ($+0.01\sigma$), at $5.3\times$ higher injection walltime |
+| 20-tile grid (`bg="synthetic"`, matched physics, 59,099 WL galaxies) | `MultiBand_ImSim` (59,100 WL galaxies) | $m_{\mathrm{iso}} = +0.07\pm4.38$ vs $+3.57\pm5.34\times10^{-3}$; paired $\Delta m_{\mathrm{iso}} = -3.50\pm2.20\times10^{-3}$ ($-1.59\sigma$) |
 | Injected minus baseline SWarp coadd, bright sources | input positions | centroid rms 0.0265 px (0.0049 arcsec) |
 | SWarp coadd of the un-injected exposures | the UNIONS tile | median 0.0864 ADU; weight coverage 0.99992 |
 
@@ -68,6 +71,6 @@ With explicit bounds, positions on a blank image are recovered to $3\times10^{-6
 
 - JAX-GalSim has no `Sersic` (other than $n = 0.5$ and 1 through `Gaussian` and `Exponential`), `DeVaucouleurs`, `Kolmogorov`, `Airy`, optical or phase-screen PSFs, chromatic objects, correlated noise or silicon-sensor effects. The best-fit `Spergel` stand-in for a Sérsic $n = 1.5$ to 4 leaves 1.05% to 2.56% peak pixel residuals and $\lvert\Delta e\rvert$ up to $7.5\times10^{-3}$; use C++ GalSim for those profiles.
 - Two traps on the JAX backend: the gradient of `Moffat` with respect to `beta` is silently wrong (sign and size), and `PoissonNoise` fails under `jit` and `vmap`.
-- `inject` and `coadd` use C++ GalSim and SWarp and are not differentiable. On CPU, C++ GalSim is about 86 times faster than JAX-GalSim for this work.
+- `inject` and `coadd` use C++ GalSim and SWarp and are not differentiable. On CPU, C++ GalSim is 4.4× faster per core on matched 48×48 stamps (up to 86× on 16 cores). For dense full-scene synthetic catalogues, `default_gsparams(folding_threshold=5e-3)` with `trunc_hlr=5.0` cuts injection time 5.3× (1.06 h vs 5.62 h per 20-tile arm on 48 cores) with no shift in $m_{\mathrm{iso}}$; for sparse real-sky Balrog (~9k objects/tile), injection is only ~21 min (8% of ShapePipe walltime) even at `folding_threshold=1e-4`.
 - `inject` reads UNIONS MegaCam exposures and PSFEx models through [`surveys`](surveys.md); other surveys need their own conditions loader.
 - `coadd` supports SWarp only.

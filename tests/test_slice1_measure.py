@@ -618,3 +618,17 @@ def test_match_empty_catalogs() -> None:
     assert len(m_no_det) == 1
     assert bool(m_no_det["detected"][0]) is False
     assert int(m_no_det["meas_id"][0]) == -1
+
+
+def test_balrog_dominance_compares_total_flux_not_small_aperture() -> None:
+    """REAL_DOMINATES compares total truth flux against total real flux (FLUX_AUTO), not small FLUX_APER."""
+    arcsec = 1.0 / 3600.0
+    truth = _make_truth([150.0], [33.0], [6.0])
+    meas = _make_measured([150.0], [33.0], [16.0])
+    # Real neighbor has total flux 10.0 > truth 6.0, but small fixed aperture flux 3.7 < 6.0
+    baseline_real = _make_measured(
+        [150.0], [33.0 + 0.6 * arcsec], flux_r=[10.0], flux_aper_r=[3.7]
+    )
+    matched = match(truth, meas, baseline_real_cat=baseline_real)
+    assert bool(matched["has_real_within_1p5"][0]) is True
+    assert int(matched["match_flag_1p5"][0]) == int(BaselineMatchFlag.REAL_DOMINATES)
