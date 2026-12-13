@@ -25,9 +25,10 @@ From cosmology to catalogue, in the order the data flows:
 Injection into real images, in the order the data flows:
 
 1. [`sampling`](tools/sampling.md): paired truth catalogues for a UNIONS tile.
-2. [`pixel`](tools/pixel.md): images, injected into real exposures and coadded.
-3. [`measure`](tools/measure.md): SExtractor and ShapePipe, matched back to the truth.
-4. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+2. [`psf`](tools/psf.md): focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and physical `psf_true` simulations.
+3. [`pixel`](tools/pixel.md): images, injected into real exposures and coadded.
+4. [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
+5. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
 Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats) and [`surveys`](tools/surveys.md) (UNIONS observing conditions).
 
