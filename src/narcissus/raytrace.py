@@ -145,7 +145,10 @@ def raytrace(
         rates `H / H0` and `Omega_m0`, as in `lensing.born_lensing`. Planes must be
         ordered by increasing `chi`.
     chi_sources
-        Source distances `(M,)` in `D_M / D_H`, in any order.
+        Source distances `(M,)` in `D_M / D_H`, in any order. `chi` and `chi_sources`
+        must be concrete (NumPy or concrete JAX arrays): they set the order in which
+        planes and sources are met. Gradients flow through `omega_m0`, the plane
+        weights, the shells and the ray positions, not through the distances.
     ra, dec
         Observed ray positions `(N,)` in degrees. Default: the centres of the HEALPix
         pixels at `nside`.
@@ -192,43 +195,50 @@ def raytrace(
     eps = sht._default_epsilon(map_dtype, epsilon)
 
     weights = lens_plane_weights(z_eff, w_lens, chi, h_over_h0, omega_m0)
-    chi = jnp.asarray(chi, dtype=weights.dtype)
-    chi_src = jnp.asarray(chi_sources, dtype=weights.dtype)
+    chi_np = np.asarray(chi, dtype=np.float64)
+    chi_src_np = np.asarray(chi_sources, dtype=np.float64)
+    chi = jnp.asarray(chi_np, dtype=weights.dtype)
     ok0 = jnp.asarray(omega_k0, dtype=weights.dtype)
-    n_src = chi_src.shape[0]
+    last_plane = np.searchsorted(chi_np, chi_src_np, side="left") - 1  # last plane in front of each source
 
     n0 = _unit_vector(theta, phi)
     e_theta0, _ = _local_basis(n0)
     eye = jnp.broadcast_to(jnp.eye(2, dtype=jnp.float64), n0.shape[:1] + (2, 2))
     if nz_weights is None:
-        src_weights = jnp.eye(n_src, dtype=map_dtype)
-        n_out = jnp.broadcast_to(n0.astype(map_dtype), (n_src,) + n0.shape)
+        fields = [jnp.zeros((4,) + n0.shape[:1], dtype=map_dtype)] * chi_src_np.size
+        positions = [n0.astype(map_dtype)] * chi_src_np.size
     else:
         nw = jnp.asarray(nz_weights, dtype=map_dtype)
-        src_weights = nw / jnp.sum(nw, axis=-1, keepdims=True)
-        n_out = None
+        nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
+        binned = jnp.zeros((nw.shape[0], 4) + n0.shape[:1], dtype=map_dtype)
     state = (n0, n0, e_theta0, eye, eye)
-    out = (jnp.zeros((src_weights.shape[0], 4) + n0.shape[:1], dtype=map_dtype), n_out)
-    zero = jnp.zeros((), dtype=chi.dtype)
-    inf = jnp.asarray(jnp.inf, dtype=chi.dtype)
     for k in range(n_shells):
-        chi_prev = zero if k == 0 else chi[k - 1]
-        chi_next = inf if k == n_shells - 1 else chi[k + 1]
+        chi_prev = jnp.zeros((), dtype=chi.dtype) if k == 0 else chi[k - 1]
+        record = np.flatnonzero(last_plane == k)
+        targets = chi_src_np[record] if k == n_shells - 1 else np.append(chi_src_np[record], chi_np[k + 1])
         alm = weights[k].astype(map_dtype) * lensing.kappa_to_alm(
             jnp.asarray(delta_shells[k]), lmax=lmax, nthreads=nthreads
         )
-        state, out = _plane_step(
-            state, out, alm, chi_prev, chi[k], chi_next, chi_src, src_weights, ok0,
-            lmax, eps, int(nthreads), bool(deflect_rays),
+        state, rec_fields, rec_n = _plane_step(
+            state, alm, chi_prev, chi[k], jnp.asarray(targets, dtype=chi.dtype), ok0,
+            lmax, eps, int(nthreads), bool(deflect_rays), k < n_shells - 1,
         )
+        for i, m in enumerate(record):
+            if nz_weights is None:
+                fields[m] = rec_fields[i].astype(map_dtype)
+                positions[m] = rec_n[i].astype(map_dtype)
+            else:
+                binned = binned + nw[:, m, None, None] * rec_fields[i].astype(map_dtype)
 
-    fields, n_src_pos = out
-    ra_s = dec_s = None
-    if n_src_pos is not None:
-        theta_s, phi_s = _angles(n_src_pos)
+    if nz_weights is None:
+        out = jnp.stack(fields)
+        theta_s, phi_s = _angles(jnp.stack(positions))
         ra_s, dec_s = jnp.rad2deg(phi_s), 90.0 - jnp.rad2deg(theta_s)
+    else:
+        out = binned
+        ra_s = dec_s = None
     return RayTraceResult(
-        kappa=fields[:, 0], gamma1=fields[:, 1], gamma2=fields[:, 2], omega=fields[:, 3], ra=ra_s, dec=dec_s
+        kappa=out[:, 0], gamma1=out[:, 1], gamma2=out[:, 2], omega=out[:, 3], ra=ra_s, dec=dec_s
     )
 
 
@@ -294,13 +304,14 @@ def lens_positions(
 # ---------------------------------------------------------------------------
 
 
-def _plane_step_impl(
-    state, out, alm, chi_prev, chi_k, chi_next, chi_src, src_weights, ok0, lmax, epsilon, nthreads, deflect_rays
-):
-    """Deflect every ray at plane `k`, record the sources behind it, and advance to plane `k + 1`."""
-    n_prev, n_cur, e1, a_prev, a_cur = state
-    fields_out, n_out = out
+def _plane_step_impl(state, alm, chi_prev, chi_k, targets, ok0, lmax, epsilon, nthreads, deflect_rays, advance_rays):
+    """Deflect every ray at plane `k` and carry it to each distance in `targets`.
 
+    The last target is the next plane when `advance_rays`; the others are sources behind
+    plane `k` and in front of the next one, whose lensing fields `(m, 4, N)` and positions
+    `(m, N, 3)` are returned.
+    """
+    n_prev, n_cur, e1, a_prev, a_cur = state
     alpha_l, hess_l = _plane_fields(alm, n_cur, lmax, epsilon, nthreads, deflect_rays)
     if deflect_rays:
         e_theta, e_phi = _local_basis(n_cur)
@@ -325,22 +336,22 @@ def _plane_step_impl(
         n_to = _exp_map(n_cur, (1.0 - eta) * back - xi * alpha3) if deflect_rays else n_cur
         return n_to, a_to
 
-    recorded, n_list = [], []
-    for m in range(chi_src.shape[0]):
-        inside = (chi_src[m] > chi_k) & (chi_src[m] <= chi_next)
-        n_m, a_m = advance(jnp.where(inside, chi_src[m], chi_k + 1.0))
-        recorded.append(jnp.where(inside, _lensing_fields(a_m).astype(fields_out.dtype), 0.0))
-        if n_out is not None:
-            n_list.append(jnp.where(inside, n_m.astype(n_out.dtype), n_out[m]))
-    fields_out = fields_out + jnp.einsum("rm,mfn->rfn", src_weights, jnp.stack(recorded))
-    out = (fields_out, jnp.stack(n_list) if n_out is not None else None)
-
-    n_next, a_next = advance(jnp.where(jnp.isfinite(chi_next), chi_next, chi_k + 1.0))
-    e1_next = _transport(e1, n_cur, n_next) if deflect_rays else e1
-    return (n_cur, n_next, e1_next, a_cur, a_next), out
+    n_src = targets.shape[0] - int(advance_rays)
+    rec_fields, rec_n = [], []
+    for m in range(n_src):
+        n_m, a_m = advance(targets[m])
+        rec_fields.append(_lensing_fields(a_m))
+        rec_n.append(n_m)
+    if advance_rays:
+        n_next, a_next = advance(targets[-1])
+        e1_next = _transport(e1, n_cur, n_next) if deflect_rays else e1
+        state = (n_cur, n_next, e1_next, a_cur, a_next)
+    return state, rec_fields, rec_n
 
 
-_plane_step = jax.jit(jax.checkpoint(_plane_step_impl, static_argnums=(9, 10, 11, 12)), static_argnums=(9, 10, 11, 12))
+_plane_step = jax.jit(
+    jax.checkpoint(_plane_step_impl, static_argnums=(6, 7, 8, 9, 10)), static_argnums=(6, 7, 8, 9, 10)
+)
 
 
 def _lensing_fields(a):
