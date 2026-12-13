@@ -43,8 +43,16 @@ LABELS = {
     "pm-n512-L1000-m1": "PM, 24 steps, mesh $1\\times$",
     "jaxfli-n512-L2000": "jax-fli PM, 2000 $h^{-1}$Mpc box",
     "pm-n512-L2000": "PM, 24 steps, 2000 $h^{-1}$Mpc box",
+    "pm-n256-L2000": "PM, $256^3$, 2000 $h^{-1}$Mpc box",
+    "jaxfli-n256-L2000": "jax-fli PM, $256^3$, 2000 $h^{-1}$Mpc box",
+    "pm-n512-L2000-ns1024": "PM, $512^3$, 2000 $h^{-1}$Mpc box",
+    "jaxfli-n512-L2000-ns1024": "jax-fli PM, $512^3$, 2000 $h^{-1}$Mpc box",
 }
 MAIN = ["lognormal", "lpt-n512-L1000", "pm-n512-L1000-sps20", "pm-n512-L1000-sps5", "pm-n512-L1000"]
+RESOLUTION = [
+    "pm-n256-L1000", "pm-n512-L1000-m1", "pm-n512-L1000", "pm-n512-L500",
+    "pm-n256-L2000", "jaxfli-n256-L2000", "pm-n512-L2000-ns1024", "jaxfli-n512-L2000-ns1024",
+]
 
 
 def load(name: str) -> dict | None:
@@ -157,6 +165,54 @@ def main() -> None:
     out.write_text(json.dumps(summary, indent=1))
     print(f"wrote {out}")
     figure_main(summary, t, models, ell, edges, nu_c, pdf_c)
+    figure_resolution(summary, t, models, ell, edges, nu_c)
+
+
+def figure_resolution(summary, t, models, ell, edges, nu_c) -> None:
+    """Convergence statistics against particle spacing, box size and code."""
+    shown = [m for m in RESOLUTION if m in models]
+    survey = "Euclid-like"
+    fig, axes = plt.subplots(1, 3, figsize=(13.0, 3.9))
+    ax = axes[0]
+    err = cl_error(ell, edges, np.asarray(t["kappa"][survey]["cl"]), survey)
+    ax.fill_between(ell, 1 - err, 1 + err, color="0.88", label="Euclid-like error")
+    for i, m in enumerate(shown):
+        ls = "--" if m.startswith("jaxfli") else "-"
+        ax.semilogx(ell, summary["models"][m]["kappa"][survey]["cl_ratio"], ls=ls, color=f"C{i % 6}", label=LABELS[m])
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_ylim(0.5, 1.3)
+    ax.set_xlabel(r"multipole $\ell$")
+    ax.set_ylabel(r"$C_\ell^{\kappa\kappa}$ / reference")
+    ax.set_title(r"(a) convergence power, $z_s = 1.03$")
+    ax.legend(loc="lower left", fontsize=7)
+    ax = axes[1]
+    scales = np.array([2.0, 5.0, 10.0])
+    s3_t = np.array([t["kappa"][survey][f"{s:g}arcmin"]["all"]["s3"] for s in scales])
+    for i, m in enumerate(shown):
+        ls = "--" if m.startswith("jaxfli") else "-"
+        s3 = [summary["models"][m]["kappa"][survey]["maps"][f"{s:g}arcmin"]["s3"] for s in scales]
+        ax.plot(scales, np.array(s3) / s3_t, ls=ls, marker=".", color=f"C{i % 6}")
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_xlabel("Gaussian smoothing FWHM [arcmin]")
+    ax.set_ylabel("convergence skewness / reference")
+    ax.set_title("(b) skewness, noise-free")
+    ax = axes[2]
+    key = "5arcmin+noise"
+    ref = np.asarray(t["kappa"][survey][key]["all"]["peaks"], float)
+    use = ref > 100
+    e = survey_error(t, survey, key, "peaks")
+    ax.fill_between(nu_c[use], (1 - e)[use], (1 + e)[use], color="0.88")
+    for i, m in enumerate(shown):
+        ls = "--" if m.startswith("jaxfli") else "-"
+        ax.plot(nu_c[use], np.asarray(summary["models"][m]["kappa"][survey]["maps"][key]["peaks_ratio"])[use], ls=ls, color=f"C{i % 6}")
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_ylim(0.0, 2.0)
+    ax.set_xlabel(r"$\nu = \kappa / \sigma_\kappa$")
+    ax.set_ylabel("peaks / reference")
+    ax.set_title("(c) peak counts, 5 arcmin, with shape noise")
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "nbody_resolution.png")
+    print("wrote docs/figures/nbody_resolution.png")
 
 
 def figure_main(summary, t, models, ell, edges, nu_c, pdf_c) -> None:

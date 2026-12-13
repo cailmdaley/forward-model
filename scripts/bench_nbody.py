@@ -213,9 +213,55 @@ def stage_compare(args) -> None:
     (WORK / f"compare_{args.reference}.json").write_text(json.dumps(out))
 
 
+def stage_lognormal(args) -> None:
+    """Time narcissus' and GLASS's lognormal shells on the reference spectra (20 shells, CPU)."""
+    import glass
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import lognormal, nbody, sht, theory
+
+    nside, lmax, ncorr = 1024, 2048, 3
+    cls = np.load("/scratch/cdaley/narcissus-campaign/beyond-lognormal/truth/takahashi_r000_cls_nside1024.npy")
+    cls[:, :, :2] = 0.0
+    n_shells = cls.shape[0]
+    cosmo = theory.Cosmology(omega_m=OMEGA_M, omega_b=OMEGA_B, h=H, n_s=N_S, sigma_8=SIGMA_8, A_s=None, m_nu=0.0)
+    windows = nbody.shell_windows(cosmo, np.arange(n_shells + 1) * 150.0 / H)
+    shells = [glass.RadialWindow(np.asarray(w.za), np.asarray(w.wa), w.zeff) for w in windows]
+    rows = []
+
+    t0 = time.perf_counter()
+    gls = lognormal.solve_gaussian_spectra(cls, ncorr=ncorr, ncorr_full_below_ell=50, nthreads=args.threads)
+    gls, _ = lognormal.ensure_positive_definite(gls)
+    jax.block_until_ready(gls)
+    rows.append(("narcissus", "solve", time.perf_counter() - t0))
+    variances = lognormal.cl2var(jax.numpy.diagonal(gls, axis1=0, axis2=1).T)
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    for rep in range(2):
+        latents = jax.random.normal(jax.random.key(rep), (n_shells, n_real))
+        t0 = time.perf_counter()
+        alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=50)
+        jax.block_until_ready(lognormal.gaussian_alms_to_lognormal_shells(alms, variances, nside, lmax=lmax, nthreads=args.threads))
+        rows.append(("narcissus", "generate", time.perf_counter() - t0))
+
+    fields = glass.lognormal_fields(shells)
+    cls_glass = [cls[i, j] if i - j <= ncorr else np.array([]) for i in range(n_shells) for j in range(i, -1, -1)]
+    t0 = time.perf_counter()
+    gls_glass = glass.solve_gaussian_spectra(fields, cls_glass)
+    rows.append(("glass", "solve", time.perf_counter() - t0))
+    for rep in range(2):
+        t0 = time.perf_counter()
+        maps = list(glass.generate(fields, gls_glass, nside, ncorr=ncorr, rng=np.random.default_rng(rep)))
+        rows.append(("glass", "generate", time.perf_counter() - t0))
+    for row in rows:
+        print(row, flush=True)
+    WORK.mkdir(parents=True, exist_ok=True)
+    (WORK / "lognormal_timing.json").write_text(json.dumps([dict(code=c, part=p, seconds=t) for c, p, t in rows]))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["run", "compare"])
+    parser.add_argument("stage", choices=["run", "compare", "lognormal"])
     parser.add_argument("--code", choices=["narcissus", "jaxpm", "pmwd"], default="narcissus")
     parser.add_argument("--n", type=int, default=256)
     parser.add_argument("--mesh", type=int, default=1)
@@ -226,8 +272,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--runs", nargs="*", default=[])
     parser.add_argument("--reference", default="")
+    parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
-    {"run": stage_run, "compare": stage_compare}[args.stage](args)
+    parser_stages = {"run": stage_run, "compare": stage_compare, "lognormal": stage_lognormal}
+    parser_stages[args.stage](args)
 
 
 if __name__ == "__main__":

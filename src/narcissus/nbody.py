@@ -607,41 +607,35 @@ def _lpt_state(bg: Background, q: jax.Array, psi1: jax.Array, psi2: jax.Array, a
     return x, p
 
 
-def _cic_corner(x: jax.Array, corner: jax.Array, n_mesh: int, cell: float):
-    """One of the 8 cloud-in-cell corners of positions `(N, 3)`: flat mesh index, weight and its gradient.
-
-    `corner` may be traced, so that loops over corners keep one corner's arrays alive at a time.
-    """
+def _cic_corner(x: jax.Array, corner: int, n_mesh: int, cell: float):
+    """One of the 8 cloud-in-cell corners of positions `(N, 3)`: flat mesh index, weight and its gradient."""
     u = x / cell
     i0 = jnp.floor(u)
     frac = u - i0
-    off = jnp.stack([(corner >> 2) & 1, (corner >> 1) & 1, corner & 1]).astype(jnp.int32)
-    ii = jnp.mod(i0.astype(jnp.int32) + off, n_mesh)
-    f = jnp.where(off == 1, frac, 1.0 - frac)
-    sign = jnp.where(off == 1, 1.0, -1.0).astype(x.dtype) / cell
+    off = np.array([(corner >> 2) & 1, (corner >> 1) & 1, corner & 1])
+    ii = jnp.mod(i0.astype(jnp.int32) + jnp.asarray(off, dtype=jnp.int32), n_mesh)
+    f = jnp.where(jnp.asarray(off == 1), frac, 1.0 - frac)
+    sign = jnp.asarray(np.where(off == 1, 1.0, -1.0) / cell, dtype=x.dtype)
     grad = sign * jnp.stack([f[:, 1] * f[:, 2], f[:, 0] * f[:, 2], f[:, 0] * f[:, 1]], axis=-1)
     return (ii[:, 0] * n_mesh + ii[:, 1]) * n_mesh + ii[:, 2], f[:, 0] * f[:, 1] * f[:, 2], grad
 
 
 def _cic_paint(x: jax.Array, values: jax.Array, n_mesh: int, cell: float) -> jax.Array:
     """Cloud-in-cell assignment of `values` `(N,)` at positions `(N, 3)` to a flat `n_mesh^3` mesh."""
-
-    def add(corner, mesh):
+    mesh = jnp.zeros(n_mesh**3, dtype=x.dtype)
+    for corner in range(8):
         idx, w, _ = _cic_corner(x, corner, n_mesh, cell)
-        return mesh.at[idx].add(values * w)
-
-    return jax.lax.fori_loop(0, 8, add, jnp.zeros(n_mesh**3, dtype=x.dtype))
+        mesh = mesh.at[idx].add(values * w)
+    return mesh
 
 
 def _cic_read(mesh: jax.Array, x: jax.Array, n_mesh: int, cell: float, *, gradient: bool = False) -> jax.Array:
     """Cloud-in-cell readout of a flat mesh at positions `(N, 3)`: values `(N,)`, or gradients `(N, 3)`."""
-
-    def add(corner, acc):
+    out = jnp.zeros(x.shape if gradient else x.shape[:1], dtype=x.dtype)
+    for corner in range(8):
         idx, w, grad = _cic_corner(x, corner, n_mesh, cell)
-        return acc + (mesh[idx][:, None] * grad if gradient else mesh[idx] * w)
-
-    shape = x.shape if gradient else x.shape[:1]
-    return jax.lax.fori_loop(0, 8, add, jnp.zeros(shape, dtype=x.dtype))
+        out = out + (mesh[idx][:, None] * grad if gradient else mesh[idx] * w)
+    return out
 
 
 def _force_kernel(axis: jax.Array, n_mesh: int, box_size: float, dtype) -> jax.Array:

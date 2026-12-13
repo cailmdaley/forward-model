@@ -93,7 +93,8 @@ def stage_simulate(args) -> None:
     import jax
     import jax.numpy as jnp
 
-    jax.config.update("jax_enable_x64", True)
+    # jax-fli runs in its default single precision; narcissus keeps float64 background tables.
+    jax.config.update("jax_enable_x64", args.model != "jaxfli")
     from narcissus import nbody, theory
 
     cosmo = theory.Cosmology(**COSMO_KW)
