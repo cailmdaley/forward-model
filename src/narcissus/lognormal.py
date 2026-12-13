@@ -49,6 +49,7 @@ __all__ = [
     "cl2var",
     "cl2corr",
     "corr2cl",
+    "batched_cholesky",
 ]
 
 # Smallest eigenvalue allowed in the shells' Gaussian correlation matrix.
@@ -730,6 +731,34 @@ _R2C = {
 }
 
 
+def batched_cholesky(a: jax.Array) -> jax.Array:
+    """Lower Cholesky factors of a stack of small symmetric positive-definite matrices.
+
+    Works column by column, each step vectorised over the stack. For the shell counts of
+    a lightcone this is much faster than batched LAPACK, which pays a per-matrix call
+    (2 ms per 4 x 4 matrix through FlexiBLAS on a 32-thread Narval node). Differentiable
+    with respect to `a`.
+
+    Parameters
+    ----------
+    a
+        Matrices, shape `(nl, S, S)`; only the lower triangle is read.
+
+    Returns
+    -------
+    jax.Array
+        Lower-triangular factors `L` with `L @ L.T = a`, shape `(nl, S, S)`. A
+        non-positive pivot gives NaN in its column and the columns after it, as LAPACK does.
+    """
+    n = a.shape[-1]
+    chol = jnp.zeros_like(a)
+    for j in range(n):
+        d = jnp.sqrt(a[:, j, j] - jnp.sum(chol[:, j, :j] ** 2, axis=-1))
+        col = (a[:, j + 1 :, j] - jnp.einsum("bik,bk->bi", chol[:, j + 1 :, :j], chol[:, j, :j])) / d[:, None]
+        chol = chol.at[:, j, j].set(d).at[:, j + 1 :, j].set(col)
+    return chol
+
+
 def _gl_syn_impl(out, args, kwargs_dump):
     (x,) = args
     kw = load_kwargs(kwargs_dump)
@@ -931,25 +960,8 @@ def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
     active2d = active[:, :, None] & active[:, None, :]
     eye = jnp.eye(n_shells, dtype=g.dtype)[None, :, :]
     g_safe = jnp.where(active2d, g, 0.0) + jnp.where(active[:, :, None], 0.0, eye)
-    chol_safe = _batched_cholesky(g_safe)
+    chol_safe = batched_cholesky(g_safe)
     return jnp.where(active[:, :, None], chol_safe, 0.0)
-
-
-def _batched_cholesky(a: jax.Array) -> jax.Array:
-    """Lower Cholesky factors of a stack `(nl, S, S)` of small positive-definite matrices.
-
-    Column by column, each step vectorised over the `nl` matrices. For the shell counts
-    of a lightcone this is much faster than batched LAPACK, which pays a per-matrix call
-    (2 ms per 4 x 4 matrix through FlexiBLAS on a 32-thread Narval node); non-positive
-    pivots give NaN, as LAPACK does.
-    """
-    n = a.shape[-1]
-    chol = jnp.zeros_like(a)
-    for j in range(n):
-        d = jnp.sqrt(a[:, j, j] - jnp.sum(chol[:, j, :j] ** 2, axis=-1))
-        col = (a[:, j + 1 :, j] - jnp.einsum("bik,bk->bi", chol[:, j + 1 :, :j], chol[:, j, :j])) / d[:, None]
-        chol = chol.at[:, j, j].set(d).at[:, j + 1 :, j].set(col)
-    return chol
 
 
 def _oversampled_gl_shape(lmax: int, gen_lmax: int, gl_oversample: float) -> tuple[int, int]:

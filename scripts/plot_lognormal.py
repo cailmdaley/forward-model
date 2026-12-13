@@ -220,7 +220,8 @@ def plot(table: dict, res_raw: list[dict], sht_raw: list[dict]) -> None:
         ax.set_ylabel(lab)
     ax_t.set_title("(a) lightcone, seed to shear, 32 threads")
     ax_m.set_title("(b) peak memory, 32 threads")
-    ax_t.legend(fontsize=7.5, ncol=1, loc="upper left")
+    ax_t.set_ylim(bottom=1e-2)  # room below the curves for the legend
+    ax_t.legend(fontsize=7.5, ncol=2, loc="lower right")
 
     sht_styles = [
         (("ducc0", "cpu", "gl"), "ducc0, GL, 32 cores", "C0", "-"), (("ducc0", "cpu", "healpix"), "ducc0, HEALPix, 32 cores", "C0", ":"),
