@@ -43,6 +43,8 @@ n_expected = lambda x: transfer.detection_probability(model.detection, x).sum()
 grad = jax.grad(n_expected)(truth_inputs)
 ```
 
+**Selection functions.** `transfer.observer(model, features)` wraps a fitted model as the observer of [`selection`](selection.md)'s `selection_function`: `features(truth, conditions)` builds the model's named `(N,)` input columns from a population's truth and one pixel's conditions (splitting per-band conditions into `depth_g`, ..., forming depth margins, rescaling per-pixel neighbour summaries to each object's magnitude), and the observer returns `p_det` and the measured outputs with `weight = p_det`. It is pure JAX and safe under `jit`, `vmap` and `lax.map`.
+
 **Inputs are the caller's choice.** The layers take whatever columns they were fitted on and standardise them; they assume nothing about the survey. For DES the inputs are the true asinh magnitudes, size and shape of the deep-field object, the decasu 10σ depth, seeing, sky noise and airmass maps, Gaia stellar density, the per-band depth margin (depth minus the magnitude after Milky Way extinction at the object's position) and the three blending features from Y6 Gold neighbours (`scripts/validate_transfer.py` builds them).
 **Outputs should be unbounded.** Transform measured quantities that are cut at a threshold (`log10(S/N - 10)`, `log10(T/T_PSF - 0.5)`) so the mixture never puts mass below the cut.
 

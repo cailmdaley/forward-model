@@ -23,14 +23,15 @@ chooses):
   coefficients are functions of the inputs, with the shear response ``R``
   fitted from paired sheared measurement arms.
 
-`apply` chains the three. `neighbour_features` computes local-blending inputs
+`apply` chains the three, and `observer` wraps a fitted model for
+`narcissus.selection.selection_function`. `neighbour_features` computes local-blending inputs
 from a catalogue of neighbours. `save` and `load` write and read a fitted
 `TransferModel` as a pickle-free ``.npz`` file.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 import json
@@ -58,6 +59,7 @@ __all__ = [
     "fit_shear_response",
     "sample_shapes",
     "apply",
+    "observer",
     "neighbour_features",
     "save",
     "load",
@@ -613,6 +615,40 @@ def apply(
         out["e"] = sample_shapes(model.shapes, inputs, e_int, e_psf, key=k_shape,
                                  response=model.response, gamma=gamma)
     return out
+
+
+def observer(
+    model: TransferModel,
+    features: Callable[[Mapping[str, jax.Array], Mapping[str, jax.Array]], Mapping[str, jax.Array]],
+) -> Callable[[jax.Array, Mapping[str, jax.Array], Mapping[str, jax.Array]], dict[str, jax.Array]]:
+    """Wrap a fitted model as an observer for `narcissus.selection.selection_function`.
+
+    Parameters
+    ----------
+    model
+        Fitted `TransferModel`; its shape layers, if any, are not used.
+    features
+        ``features(truth, conditions) -> inputs``: builds the model's named
+        input columns, each of shape ``(N,)``, from a population's truth
+        (arrays with leading dimension ``N``) and one pixel's conditions
+        (scalars or per-band vectors). Derived inputs such as depth margins,
+        and blending features from per-pixel neighbour summaries, are built
+        here, in JAX.
+
+    Returns
+    -------
+    callable
+        ``observe(key, truth, conditions)`` returning `apply`'s outputs with
+        ``selection="expected"``: ``p_det``, ``weight = p_det`` and every
+        measured output, each of shape ``(N,)``. Pure JAX, safe under
+        ``jit``, ``vmap`` and ``lax.map``, and differentiable as `apply`.
+    """
+    photometry = TransferModel(model.detection, model.measurement)
+
+    def observe(key, truth, conditions):
+        return apply(photometry, features(truth, conditions), key=key, selection="expected")
+
+    return observe
 
 
 # ---------------------------------------------------------------------------
