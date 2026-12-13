@@ -24,7 +24,7 @@ The published Takahashi shells are stored in the image frame (the density each o
 
 ![Wall time of each code and its convergence power relative to narcissus ray tracing](../../figures/raytrace_landscape.png)
 
-*Left: wall time for the same problem. Right: convergence power of every other code over `narcissus` ray tracing in three multipole bands. Born codes fall into two families (plane-centre weights at 1, cell-integrated weights 0.3% low on these thick shells); Dorian's exact mode agrees with `narcissus`, its bilinear mode loses 20% of the power by $\ell = 2500$.*
+*Left: wall time for the same problem. Right: convergence power of every other code over `narcissus` ray tracing in three multipole bands (bottom: the same, magnified; points are offset sideways so codes that agree stay visible). Born codes fall into two families (plane-centre weights at 1, cell-integrated weights 0.3% low on these thick shells); Dorian's exact mode agrees with `narcissus`, its bilinear mode loses 20% of the power by $\ell = 2500$.*
 
 ## Wins and losses
 

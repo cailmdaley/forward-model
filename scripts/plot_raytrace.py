@@ -134,30 +134,55 @@ def plot_cmb() -> None:
     plt.close(fig)
 
 
+LANDSCAPE = {  # code: (label, family)
+    "narcissus_rt": ("narcissus ray tracing", "ray tracing"),
+    "dorian_nufft": ("Dorian ray tracing, exact fields", "ray tracing"),
+    "dorian_bilinear": ("Dorian ray tracing, bilinear fields", "ray tracing"),
+    "narcissus_born": ("narcissus Born, plane centres", "Born, plane centres"),
+    "jaxfli_born_midpoint": ("jax-fli Born, plane centres", "Born, plane centres"),
+    "bornraytrace": ("BornRaytrace Born, plane centres", "Born, plane centres"),
+    "glass_born": ("GLASS Born recurrence", "Born, plane centres"),
+    "narcissus_born_quad": ("narcissus Born, 16-node cells", "Born, cells integrated"),
+    "jaxfli_born_gl": ("jax-fli Born, 16-node cells", "Born, cells integrated"),
+    "ufalcon": ("UFalcon Born, exact cell integral", "Born, cells integrated"),
+}
+MARKERS = "osD^v<>ph*"
+
+
 def plot_landscape() -> None:
     rows = json.loads((ROOT / "results" / "landscape" / "raytrace.json").read_text())
-    rows = [r for r in rows if r["problem"].endswith("nside 2048")]
+    rows = [r for r in rows if r["problem"].endswith("nside 2048") and r["code"] in LANDSCAPE]
     codes = list(dict.fromkeys(r["code"] for r in rows))
     value = lambda c, m: next((r["value"] for r in rows if r["code"] == c and r["metric"] == m), np.nan)
     bands = ("100_1000", "1000_2000", "2000_3000")
     centres = np.array([np.sqrt(100 * 1000), np.sqrt(1000 * 2000), np.sqrt(2000 * 3000)])
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    colour = {c: plt.cm.tab10(i) for i, c in enumerate(LANDSCAPE)}
+    fig = plt.figure(figsize=(13, 5.6))
+    grid = fig.add_gridspec(2, 2, width_ratios=[1, 1.15], height_ratios=[1, 1.4])
+    bars = fig.add_subplot(grid[:, 0])
     order = sorted(codes, key=lambda c: value(c, "wall_time"))
-    axes[0].barh(range(len(order)), [value(c, "wall_time") for c in order], color="C0")
-    axes[0].set_yticks(range(len(order)), order, fontsize="small")
-    axes[0].set_xscale("log")
-    axes[0].set_xlabel("wall time, one source plane through 16 shells at nside 2048 [s]")
-    for c in codes:
-        if c == "narcissus_rt":
-            continue
-        ratio = [value(c, f"cl_ratio_vs_narcissus_rt_{b}") - 1.0 for b in bands]
-        style = "-" if c.startswith("dorian") else ":"
-        axes[1].plot(centres, ratio, style, marker="o", ms=3, label=c)
-    axes[1].axhline(0, color="0.5", lw=0.5)
-    axes[1].set_xscale("log")
-    axes[1].set_xlabel(r"multipole $\ell$ (band centre)")
-    axes[1].set_ylabel(r"$C_\ell^{\kappa\kappa} / C_\ell^{\kappa\kappa,\rm narcissus\ ray\ traced} - 1$")
-    axes[1].legend(fontsize="x-small")
+    bars.barh(range(len(order)), [value(c, "wall_time") for c in order], color=[colour[c] for c in order])
+    bars.set_yticks(range(len(order)), [LANDSCAPE[c][0] for c in order], fontsize="small")
+    bars.set_xscale("log")
+    bars.set_xlabel("wall time [s]")
+    bars.set_title("one source plane, 16 shells, nside 2048, 32 threads", fontsize="medium")
+    full, zoom = fig.add_subplot(grid[0, 1]), fig.add_subplot(grid[1, 1])
+    others = [c for c in codes if c != "narcissus_rt"]
+    for i, c in enumerate(others):
+        ratio = np.array([value(c, f"cl_ratio_vs_narcissus_rt_{b}") for b in bands]) - 1.0
+        jitter = 1.0 + 0.02 * (i - len(others) / 2)  # side by side, so codes that agree stay visible
+        for ax in (full, zoom):
+            ax.plot(centres * jitter, ratio, ls="-" if LANDSCAPE[c][1] == "ray tracing" else ":",
+                    marker=MARKERS[i % len(MARKERS)], ms=5, color=colour[c], label=LANDSCAPE[c][0])
+    for ax in (full, zoom):
+        ax.axhline(0, color="0.5", lw=0.5)
+        ax.set_xscale("log")
+    zoom.set_ylim(-0.0035, 0.0006)
+    full.set_title("convergence power over narcissus ray tracing, minus 1", fontsize="medium")
+    zoom.set_xlabel(r"multipole $\ell$ (centre of the band)")
+    zoom.set_ylabel("same, magnified")
+    full.legend(fontsize="xx-small", ncol=2, loc="lower left")
+    fig.tight_layout()
     fig.savefig(FIG / "raytrace_landscape.png", dpi=150)
     plt.close(fig)
 
