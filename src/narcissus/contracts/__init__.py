@@ -1,4 +1,4 @@
-"""Data contracts connecting cosmological lightcones, observing conditions, catalogues, and transfer models."""
+"""Data contracts connecting cosmological lightcones, observing conditions and catalogues."""
 
 from .conditions import (
     CANONICAL_SKY_FIELDS,
@@ -22,15 +22,6 @@ from .conditions import (
     exposure_arrow_schema,
 )
 from .fields import GridType, PixelWindow, SkyFields
-from .transfer import (
-    DetectionMode,
-    LocalBlendFeatures,
-    LocalBlendMode,
-    ParametricTransferBaseline,
-    ShearResponseParams,
-    TransferFunction,
-    TransferOutput,
-)
 from .truth import (
     CONVENTIONS_META_KEY,
     MATCHED_BASE_FIELDS,
@@ -75,7 +66,6 @@ __all__ = [
     "BlendFlag",
     "CatalogMetadata",
     "CmbLensingConditions",
-    "DetectionMode",
     "EllipticityType",
     "ExposureMetadata",
     "ExposureTable",
@@ -83,8 +73,6 @@ __all__ = [
     "InjectionFlag",
     "InjectionMask",
     "InstrumentConfig",
-    "LocalBlendFeatures",
-    "LocalBlendMode",
     "MatchedTable",
     "MdetStep",
     "MeasuredCatalog",
@@ -93,20 +81,16 @@ __all__ = [
     "NoiseMetadata",
     "NoiseOrder",
     "ObjectType",
-    "ParametricTransferBaseline",
     "PixelWindow",
     "PsfField",
     "PsfStamp",
     "Reddening",
     "RenderMode",
-    "ShearResponseParams",
     "SkyConditions",
     "SkyFields",
     "Spin2Convention",
     "StampOrigin",
     "SurveyConditions",
-    "TransferFunction",
-    "TransferOutput",
     "TruthCatalog",
     "exposure_arrow_schema",
     "matched_arrow_schema",

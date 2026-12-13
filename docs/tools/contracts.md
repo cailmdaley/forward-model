@@ -25,8 +25,7 @@ The conventions that matter most:
 
 The column lists, dtypes and flag bits live in the `*_FIELDS` constants and enums of `src/narcissus/contracts/truth.py` and `conditions.py`.
 
-`contracts.transfer` also holds the interface of the transfer function (truth to measured catalogue): the `TransferFunction` protocol and a pure-JAX `ParametricTransferBaseline` (logistic detection probability, Gaussian photometry, PSF-broadened size, and a linear shear response with $m$, $c_1$, $c_2$, $\alpha_{\rm PSF}$).
-The emulator that will implement the protocol is not built; see [the design](../design.md).
+A `MatchedTable` is what [`transfer`](transfer.md) is fitted on; the fitted emulator is a tool, not a contract, and its model file is its own (arrays plus JSON).
 
 ## Use it
 
@@ -60,14 +59,12 @@ hits = exposures.query(ra, dec, band="cfis_megacam_r") # exposures whose footpri
 | Gnomonic position shearing in `with_added_shear` | GalSim `CelestialCoord.project` and `deproject` with `Shear.getMatrix()` | within $10^{-11}$ deg in RA and Dec, 25 objects |
 | Parquet round trip of truth, measured, matched and exposure tables | the tables before writing | exact; missing, malformed or wrong-type metadata is refused |
 | `ExposureTable.query` across RA = 0/360 | a hand-built wrapping footprint | the right exposures are returned |
-| `ParametricTransferBaseline.apply`: gradients with respect to shear and neighbour surface brightness; JSON round trip | finiteness; the saved object | finite; exact |
 
-All four are unit tests in `tests/test_contracts.py`, run on the synthetic one-tile fixture (`tests/fixtures/one_tile/generate.py`): 500 objects around UNIONS tile 253.246 (450 galaxies including 20 ring-clone pairs, 45 stars, 5 quasars) and 3 MegaCam-like `cfis_megacam_r` CCDs.
+All three are unit tests in `tests/test_contracts.py`, run on the synthetic one-tile fixture (`tests/fixtures/one_tile/generate.py`): 500 objects around UNIONS tile 253.246 (450 galaxies including 20 ring-clone pairs, 45 stars, 5 quasars) and 3 MegaCam-like `cfis_megacam_r` CCDs.
 No figure: there is nothing continuous to plot.
 
 ## Limits
 
-- Not differentiable: these are tables. Only `SkyFields`, `LocalBlendFeatures`, `ShearResponseParams` and `TransferOutput` are JAX pytrees.
+- Not differentiable: these are tables. Only `SkyFields` is a JAX pytree.
 - The schemas cover what the current tools need. Extensions such as colour gradients, postage-stamp morphologies or weather telemetry are not required columns; `ExposureTable`, `MeasuredCatalog` and `MatchedTable` accept extra columns for them.
 - `PsfField`, `SkyConditions` and `SurveyConditions` are protocols. The UNIONS implementations are in [`surveys`](surveys.md); there is no Euclid implementation.
-- `ParametricTransferBaseline` is a placeholder for the emulator: its parameters are not fitted to any survey.

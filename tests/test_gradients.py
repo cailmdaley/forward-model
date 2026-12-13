@@ -5,7 +5,7 @@ Gauss-Legendre, ring-subset, and off-grid points; `lognormal` including
 `ensure_positive_definite`; `lensing` including `stream_born_lensing`;
 `condition`; `cmb`; `catalog.paint_sources` and `catalog.inject_systematics`;
 `theory` analytic, `PowerSpectrumCorrection`, and `cloelib`; and
-`contracts.ParametricTransferBaseline`).
+`transfer.apply` in its expected-weight mode).
 
 For each primitive `f(x) -> y` in float64:
 1. Checks the exact JVP / VJP adjoint transpose identity `<JVP(f)(x, dx), dy> == <dx, VJP(f)(x, dy)>`
@@ -31,7 +31,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import catalog, cmb, condition, contracts, lensing, lognormal, sht, theory
+from narcissus import catalog, cmb, condition, lensing, lognormal, sht, theory, transfer
 
 jax.config.update("jax_enable_x64", True)
 
@@ -1395,53 +1395,35 @@ def _build_case(name: str) -> GradCase:
         return GradCase(fn, p0, dp, step=3e-4)
 
     # -----------------------------------------------------------------------
-    # 8. contracts.ParametricTransferBaseline
+    # 8. transfer.apply (expected-weight mode, all layers)
     # -----------------------------------------------------------------------
-    if name == "contracts.ParametricTransferBaseline":
+    if name == "transfer.apply[expected]":
         n_pts = 40
-        fr0 = jnp.asarray(rng.uniform(5.0, 50.0, n_pts))
-        fi0 = jnp.asarray(rng.uniform(5.0, 50.0, n_pts))
-        hlr0 = jnp.asarray(rng.uniform(0.2, 0.8, n_pts))
-        g1_0 = jnp.asarray(rng.normal(0.0, 0.03, n_pts))
-        g2_0 = jnp.asarray(rng.normal(0.0, 0.03, n_pts))
-        kap0 = jnp.asarray(rng.normal(0.0, 0.02, n_pts))
-        pe1_0 = jnp.asarray(rng.normal(0.0, 0.03, n_pts))
-        pe2_0 = jnp.asarray(rng.normal(0.0, 0.03, n_pts))
-        fwhm0 = jnp.asarray(rng.uniform(0.6, 1.0, n_pts))
-        sr0 = (
-            jnp.asarray(0.02),
-            jnp.asarray(1e-3),
-            jnp.asarray(-5e-4),
-            jnp.asarray(0.03),
-            jnp.asarray(0.25),
+        names = ("a", "b", "c")
+        k = jax.random.split(jax.random.PRNGKey(12), 4)
+        def layer(key, n_out):
+            return transfer._init_mlp(key, (3, 16, 16, n_out))
+        d0, d1 = jnp.zeros(3), jnp.ones(3)
+        model = transfer.TransferModel(
+            detection=transfer.Detection(params=layer(k[0], 1), mean=d0, scale=d1,
+                                         calibration=jnp.array([1.0, 0.2]), input_names=names),
+            measurement=transfer.Measurement(params=layer(k[1], 3 * (1 + 2 + 3)), mean=d0, scale=d1,
+                                             out_mean=jnp.zeros(2), out_scale=jnp.ones(2),
+                                             out_min=jnp.full(2, -1e3), out_max=jnp.full(2, 1e3),
+                                             n_components=3, input_names=names, output_names=("y1", "y2")),
+            shapes=transfer.Shapes(params=layer(k[2], 3), mean=d0, scale=d1, additive=jnp.array([1e-3, -2e-3]),
+                                   input_names=names),
+            response=transfer.ShearResponse(params=layer(k[3], 1), mean=d0, scale=d1, selection=jnp.asarray(0.03),
+                                            input_names=names),
         )
-        p0 = (fr0, fi0, hlr0, g1_0, g2_0, kap0, pe1_0, pe2_0, fwhm0, *sr0)
+        p0 = tuple(jnp.asarray(rng.normal(0.0, 1.0, n_pts)) for _ in names) + tuple(
+            jnp.asarray(rng.normal(0.0, s, (n_pts, 2))) for s in (0.25, 0.03, 0.03))
         dp = tuple(_scale_tangent(rng, x, 0.05) for x in p0)
-        key = jax.random.PRNGKey(11)
+        key = jax.random.PRNGKey(13)
         def fn(p):
-            tf = contracts.ParametricTransferBaseline(
-                spin2=contracts.Spin2Convention.IAU,
-                ellipticity_type=contracts.EllipticityType.SHEAR,
-                bands=("r", "i"),
-                detection_bands=("r",),
-                shear_response=contracts.ShearResponseParams(
-                    m=p[9],
-                    c1=p[10],
-                    c2=p[11],
-                    alpha_psf=p[12],
-                    shape_noise_sigma=p[13],
-                    spin2=contracts.Spin2Convention.IAU,
-                ),
-            )
-            truth = {
-                "flux_r": p[0], "flux_i": p[1], "hlr": p[2],
-                "gamma1": p[3], "gamma2": p[4], "kappa": p[5],
-            }
-            sky_cond = {
-                "psf_e1": p[6], "psf_e2": p[7], "seeing_fwhm": p[8],
-            }
-            out = tf.apply(truth, sky_cond, key=key, detection_mode=contracts.DetectionMode.EXPECTED_WEIGHT)
-            return (out.p_det, out.weight, out.flux, out.flux_err, out.e1, out.e2, out.hlr_obs, out.snr)
+            out = transfer.apply(model, dict(zip(names, p[:3])), key=key, selection="expected",
+                                 e_int=p[3], e_psf=p[4], gamma=p[5])
+            return (out["p_det"], out["y1"], out["y2"], out["e"])
         return GradCase(fn, p0, dp, step=3e-4)
 
     # -----------------------------------------------------------------------
@@ -1633,8 +1615,8 @@ ALL_PRIMITIVES = [
     "theory.shell_cls[limber]",
     "theory.shell_cls[hybrid]",
     "theory.cloelib_shell_cls",
-    # contracts
-    "contracts.ParametricTransferBaseline",
+    # transfer
+    "transfer.apply[expected]",
     # pixel (JAX-GalSim renderer)
     "pixel.render_stamp[exponential,gaussian]",
     "pixel.render_batch[exponential,interpolated]",

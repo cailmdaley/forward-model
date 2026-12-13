@@ -23,7 +23,6 @@ from narcissus.contracts import (
     BlendFlag,
     CatalogMetadata,
     CmbLensingConditions,
-    DetectionMode,
     EllipticityType,
     ExposureMetadata,
     ExposureTable,
@@ -31,8 +30,6 @@ from narcissus.contracts import (
     InjectionFlag,
     InjectionMask,
     InstrumentConfig,
-    LocalBlendFeatures,
-    LocalBlendMode,
     MatchedTable,
     MdetStep,
     MeasuredCatalog,
@@ -41,20 +38,16 @@ from narcissus.contracts import (
     NoiseMetadata,
     NoiseOrder,
     ObjectType,
-    ParametricTransferBaseline,
     PixelWindow,
     PsfField,
     PsfStamp,
     Reddening,
     RenderMode,
-    ShearResponseParams,
     SkyConditions,
     SkyFields,
     Spin2Convention,
     StampOrigin,
     SurveyConditions,
-    TransferFunction,
-    TransferOutput,
     TruthCatalog,
 )
 
@@ -742,94 +735,3 @@ def test_sky_fields_pytree_grid_and_pixel_window() -> None:
         )
 
 
-def test_transfer_function_protocol_baseline_grad_and_json_roundtrip(tmp_path: Path) -> None:
-    cat = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
-    tf = ParametricTransferBaseline(
-        spin2=Spin2Convention.IAU,
-        ellipticity_type=EllipticityType.SHEAR,
-        bands=(BAND_R,),
-        detection_bands=(BAND_R,),
-        local_blend_mode=LocalBlendMode.KDTREE_5ARCSEC,
-        shear_response=ShearResponseParams(
-            m=jnp.asarray(-0.015, dtype=jnp.float32),
-            c1=jnp.asarray(0.001, dtype=jnp.float32),
-            c2=jnp.asarray(-0.0005, dtype=jnp.float32),
-            alpha_psf=jnp.asarray(0.03, dtype=jnp.float32),
-            shape_noise_sigma=jnp.asarray(0.26, dtype=jnp.float32),
-            spin2=Spin2Convention.IAU,
-            c_sample=jnp.asarray(1.4, dtype=jnp.float32),
-        ),
-        pdet_blend_slope=0.5,
-    )
-    assert isinstance(tf, TransferFunction)
-
-    truth_jax = cat.to_jax([f"flux_{BAND_R}", "hlr", "gamma1", "gamma2", "kappa", "weight"])
-    n = len(cat)
-    sky_cond = {
-        "seeing_fwhm": jnp.full((n,), 0.70, dtype=jnp.float32),
-        "psf_e1": jnp.full((n,), 0.01, dtype=jnp.float32),
-        "psf_e2": jnp.full((n,), -0.01, dtype=jnp.float32),
-    }
-    blend = LocalBlendFeatures(
-        neighbor_sb=jnp.full((n,), 0.2, dtype=jnp.float32),
-        d1_arcsec=jnp.full((n,), 2.5, dtype=jnp.float32),
-        flux_ratio_1=jnp.full((n,), 0.1, dtype=jnp.float32),
-        d2_arcsec=jnp.full((n,), 4.2, dtype=jnp.float32),
-        flux_ratio_2=jnp.full((n,), 0.05, dtype=jnp.float32),
-    )
-
-    # Differentiable EXPECTED_WEIGHT path matches central finite differences.
-    def expected_shear_signal(gamma1: jax.Array, neighbor_sb: jax.Array) -> jax.Array:
-        t = {**truth_jax, "gamma1": gamma1}
-        b = LocalBlendFeatures(
-            neighbor_sb=neighbor_sb,
-            d1_arcsec=blend.d1_arcsec,
-            flux_ratio_1=blend.flux_ratio_1,
-            d2_arcsec=blend.d2_arcsec,
-            flux_ratio_2=blend.flux_ratio_2,
-        )
-        out = tf.apply(t, sky_cond, local_blend=b, detection_mode=DetectionMode.EXPECTED_WEIGHT)
-        assert isinstance(out, TransferOutput)
-        assert out.detected is None
-        return jnp.sum(out.weight * out.e1)
-
-    g_gamma1, g_sb = jax.grad(expected_shear_signal, argnums=(0, 1))(
-        truth_jax["gamma1"], blend.neighbor_sb
-    )
-    assert jnp.all(jnp.isfinite(g_gamma1))
-    assert jnp.all(jnp.isfinite(g_sb))
-    eps = 1e-3
-    fd_0 = (
-        expected_shear_signal(truth_jax["gamma1"].at[0].add(eps), blend.neighbor_sb)
-        - expected_shear_signal(truth_jax["gamma1"].at[0].add(-eps), blend.neighbor_sb)
-    ) / (2.0 * eps)
-    np.testing.assert_allclose(float(g_gamma1[0]), float(fd_0), rtol=1e-3, atol=1e-5)
-
-    # BERNOULLI mode requires explicit key and returns boolean detections.
-    with pytest.raises(ValueError, match="key"):
-        tf.apply(truth_jax, sky_cond, detection_mode=DetectionMode.BERNOULLI)
-    out_bern = tf.apply(
-        truth_jax,
-        sky_cond,
-        key=jax.random.PRNGKey(123),
-        local_blend=blend,
-        detection_mode=DetectionMode.BERNOULLI,
-    )
-    assert out_bern.detected is not None
-    assert out_bern.detected.dtype == jnp.bool_
-    assert out_bern.flux.shape == (n, 1)
-
-    # Pickle-free JSON save/load roundtrip and refusal of missing convention metadata.
-    tf_path = tmp_path / "transfer.json"
-    tf.save(tf_path)
-    reloaded = ParametricTransferBaseline.load(tf_path)
-    assert reloaded.spin2 is tf.spin2
-    assert reloaded.bands == tf.bands
-    assert reloaded.local_blend_mode is tf.local_blend_mode
-    np.testing.assert_allclose(reloaded.shear_response.m, tf.shear_response.m)
-    np.testing.assert_allclose(reloaded.shear_response.c_sample, tf.shear_response.c_sample)
-
-    bad_tf = tmp_path / "bad_transfer.json"
-    bad_tf.write_text('{"model_kind": "parametric_baseline"}', encoding="utf-8")
-    with pytest.raises(ValueError, match="Missing required transfer-function metadata"):
-        ParametricTransferBaseline.load(bad_tf)
