@@ -226,8 +226,9 @@ def _apply_lensing(
     gamma2: float,
     kappa: float,
     spin2: Spin2Convention,
+    apply_lensing_mu: bool = True,
 ) -> galsim.GSObject:
-    """Apply cosmic reduced shear and magnification to extragalactic profiles."""
+    """Apply cosmic reduced shear and optional magnification to extragalactic profiles."""
     if object_type == int(ObjectType.STAR):
         return gal
     g1_gs = float(gamma1)
@@ -238,12 +239,14 @@ def _apply_lensing(
     denom = (1.0 - k) ** 2 - g1_gs * g1_gs - g2_gs * g2_gs
     if denom <= 0.0:
         raise ValueError(f"Non-positive inverse magnification denominator {denom}.")
-    mu = 1.0 / denom
+    mu = (1.0 / denom) if apply_lensing_mu else 1.0
     if morph_type == int(MorphType.POINT):
         return gal.withFlux(gal.flux * mu)
     g1_red = g1_gs / (1.0 - k)
     g2_red = g2_gs / (1.0 - k)
-    return gal.lens(g1=g1_red, g2=g2_red, mu=mu)
+    if apply_lensing_mu:
+        return gal.lens(g1=g1_red, g2=g2_red, mu=mu)
+    return gal.shear(g1=g1_red, g2=g2_red)
 
 
 def _psf_to_gsobject(
@@ -276,6 +279,46 @@ def _psf_to_gsobject(
             gsparams=gsparams,
         )
     return sky_obj, psf_val.draw_method
+
+
+def _load_real_ccd_masks(
+    row: Mapping[str, Any],
+    background_images: Mapping[tuple[int, int], Any] | None,
+) -> tuple[np.ndarray, np.ndarray | None, bool]:
+    """Load trimmed `(weight, flag, has_real_weight)` planes when available for synthetic mode."""
+    exp_id = int(row["exp_id"])
+    ccd_id = int(row["ccd_id"])
+    nx = int(row["naxis1"])
+    ny = int(row["naxis2"])
+    overscan = int(round(-float(row["trim_offset_x"])))
+    ext_hdu = int(row.get("ext_hdu", ccd_id + 1))
+
+    if background_images is not None and (exp_id, ccd_id) in background_images:
+        entry = background_images[(exp_id, ccd_id)]
+        if isinstance(entry, tuple):
+            has_w = len(entry) > 1 and entry[1] is not None
+            wht = np.asarray(entry[1]) if has_w else np.ones((ny, nx), dtype=np.float32)
+            flg = np.asarray(entry[2]) if len(entry) > 2 and entry[2] is not None else None
+            return wht, flg, has_w
+        return np.ones((ny, nx), dtype=np.float32), None, False
+
+    wht_path = str(row.get("weight_path", ""))
+    has_w = bool(wht_path and Path(wht_path).exists())
+    if has_w:
+        with fits.open(wht_path) as hdul:
+            hdu_idx = ext_hdu if len(hdul) > ext_hdu else 0
+            wht = trim_megacam_array(hdul[hdu_idx].data, overscan_x=overscan, nx=nx, ny=ny).copy()
+    else:
+        wht = np.ones((ny, nx), dtype=np.float32)
+
+    flg_path = str(row.get("mask_path", ""))
+    flg: np.ndarray | None = None
+    if flg_path and Path(flg_path).exists():
+        with fits.open(flg_path) as hdul:
+            hdu_idx = ext_hdu if len(hdul) > ext_hdu else 0
+            flg = trim_megacam_array(hdul[hdu_idx].data, overscan_x=overscan, nx=nx, ny=ny).copy()
+
+    return wht, flg, has_w
 
 
 def _load_real_ccd_planes(
@@ -435,6 +478,11 @@ def inject_arms(
     flux_untruncated: bool = False,
     add_noise: bool | None = None,
     background_images: Mapping[tuple[int, int], Any] | None = None,
+    use_real_masks: bool = False,
+    include_shot_noise: bool = True,
+    update_variance_plane: bool = True,
+    clip_saturation: bool = True,
+    apply_lensing_mu: bool = True,
 ) -> dict[str, ImageSet]:
     """Inject one or more paired `TruthCatalog` arms into single exposures with deduplication.
 
@@ -465,7 +513,7 @@ def inject_arms(
         background_mode=bg_mode,
         noise_order=noise_order,
         noise_cancellation=nc_mode,
-        update_variance_plane=True,
+        update_variance_plane=bool(update_variance_plane),
     )
 
     arm_names = list(arms.keys())
@@ -591,10 +639,15 @@ def inject_arms(
 
         if bg_mode is BackgroundMode.REAL:
             real_sci, wht_orig, flg_orig = _load_real_ccd_planes(row, background_images)
+            has_real_wht = True
         else:
             real_sci = np.zeros((ny, nx), dtype=np.float32)
-            wht_orig = np.ones((ny, nx), dtype=np.float32)
-            flg_orig = None
+            if use_real_masks:
+                wht_orig, flg_orig, has_real_wht = _load_real_ccd_masks(row, background_images)
+            else:
+                wht_orig = np.ones((ny, nx), dtype=np.float32)
+                flg_orig = None
+                has_real_wht = False
 
         gain_map = _build_gain_map(ny, nx, gain, amp_gains, amp_split_x)
         flux_scale = 10.0 ** (0.4 * (zp - NANOMAGGY_ZP))
@@ -656,239 +709,258 @@ def inject_arms(
         rendered_bounds: dict[str, list[tuple[int, galsim.BoundsI]]] = {name: [] for name in arm_names}
 
         if not dark and cand_indices.size > 0:
-            # Evaluate unique (object_index, x, y) local WCS + PSF once across arms.
-            # Group by (obj_idx, arm) entries that actually have positive flux and fall on CCD.
-            eval_keys: list[tuple[int, float, float]] = []
-            eval_key_to_idx: dict[tuple[int, float, float], int] = {}
-            eval_ra: list[float] = []
-            eval_dec: list[float] = []
-            eval_x: list[float] = []
-            eval_y: list[float] = []
-            eval_locals: list[galsim.LocalWCS] = []
-            eval_bad_wcs: set[int] = set()
-
-            # Map (obj_idx, arm) -> eval_pos_idx (or -1 if skipped/zero-flux/off-ccd)
-            arm_obj_eval: dict[tuple[int, str], int] = {}
-            for obj_idx in cand_indices:
-                for name in arm_names:
-                    cols = arm_cols[name]
-                    if cols["flux"][obj_idx] <= 0.0:
-                        continue
-                    xi = float(arm_xy[name][0][obj_idx])
-                    yi = float(arm_xy[name][1][obj_idx])
-                    if not (
-                        np.isfinite(xi)
-                        and np.isfinite(yi)
-                        and (1.0 - margin < xi < nx + margin)
-                        and (1.0 - margin < yi < ny + margin)
-                    ):
-                        continue
-                    pos_key = (int(obj_idx), round(xi, 7), round(yi, 7))
-                    eidx = eval_key_to_idx.get(pos_key)
-                    if eidx is None:
-                        eidx = len(eval_keys)
-                        eval_key_to_idx[pos_key] = eidx
-                        eval_keys.append(pos_key)
-                        eval_ra.append(float(cols["ra"][obj_idx]))
-                        eval_dec.append(float(cols["dec"][obj_idx]))
-                        eval_x.append(xi)
-                        eval_y.append(yi)
-                        try:
-                            lw = gwcs.local(galsim.PositionD(xi, yi))
-                            min_scale = float(lw.minLinearScale())
-                            if not np.isfinite(min_scale) or min_scale <= 0.0:
-                                raise ValueError("degenerate local WCS")
-                            eval_locals.append(lw)
-                        except Exception:
-                            eval_bad_wcs.add(eidx)
-                            eval_locals.append(galsim.PixelScale(float(row["pixel_scale"])))
-                    arm_obj_eval[(int(obj_idx), name)] = eidx
-
-            # Batch-evaluate PSFs for all unique valid positions.
-            valid_eval_indices = [i for i in range(len(eval_keys)) if i not in eval_bad_wcs]
-            psf_by_eval: dict[int, galsim.GSObject] = {}
-            draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
-            if valid_eval_indices:
-                v_ra = np.array([eval_ra[i] for i in valid_eval_indices], dtype=np.float64)
-                v_dec = np.array([eval_dec[i] for i in valid_eval_indices], dtype=np.float64)
-                v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
-                v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
-                v_lw = [eval_locals[i] for i in valid_eval_indices]
-                psfs, draw_method = _evaluate_ccd_psfs(
-                    psf_field,
-                    exp_id,
-                    ccd_id,
-                    band,
-                    v_ra,
-                    v_dec,
-                    v_x,
-                    v_y,
-                    v_lw,
-                    gs_params,
-                )
-                for eidx, psf_obj in zip(valid_eval_indices, psfs):
-                    psf_by_eval[eidx] = psf_obj
-
-            # Now loop over candidate objects ONCE, with fixed unsheared stamp size & deduplication.
+            # Stream candidate objects in chunks of PSF_EVAL_CHUNK so per-object
+            # `galsim.InterpolatedImage` PSF objects (and their cached k-space FFTs)
+            # are built on demand and freed after each object rather than held for
+            # the entire CCD.
             img_bounds = galsim.BoundsI(1, nx, 1, ny)
-            for obj_idx in cand_indices:
-                oi = int(obj_idx)
-                active_arms = [name for name in arm_names if (oi, name) in arm_obj_eval]
-                if not active_arms:
-                    continue
+            is_psfex = isinstance(psf_field, PsfExField)
+            psfex_interp = _make_galsim_interpolant(psf_field.interpolant) if is_psfex else None
+            draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
 
-                # Check WCS errors first.
-                ok_arms: list[str] = []
-                for name in active_arms:
-                    eidx = arm_obj_eval[(oi, name)]
-                    if eidx in eval_bad_wcs:
-                        arm_flags[name][oi] |= np.uint32(InjectionFlag.WCS_FOLD_ERROR)
+            for chunk_start in range(0, cand_indices.size, PSF_EVAL_CHUNK):
+                chunk_cands = cand_indices[chunk_start : chunk_start + PSF_EVAL_CHUNK]
+                eval_keys: list[tuple[int, float, float]] = []
+                eval_key_to_idx: dict[tuple[int, float, float], int] = {}
+                eval_ra: list[float] = []
+                eval_dec: list[float] = []
+                eval_x: list[float] = []
+                eval_y: list[float] = []
+                eval_locals: list[galsim.LocalWCS] = []
+                eval_bad_wcs: set[int] = set()
+                arm_obj_eval: dict[tuple[int, str], int] = {}
+
+                for obj_idx in chunk_cands:
+                    for name in arm_names:
+                        cols = arm_cols[name]
+                        if cols["flux"][obj_idx] <= 0.0:
+                            continue
+                        xi = float(arm_xy[name][0][obj_idx])
+                        yi = float(arm_xy[name][1][obj_idx])
+                        if not (
+                            np.isfinite(xi)
+                            and np.isfinite(yi)
+                            and (1.0 - margin < xi < nx + margin)
+                            and (1.0 - margin < yi < ny + margin)
+                        ):
+                            continue
+                        pos_key = (int(obj_idx), round(xi, 7), round(yi, 7))
+                        eidx = eval_key_to_idx.get(pos_key)
+                        if eidx is None:
+                            eidx = len(eval_keys)
+                            eval_key_to_idx[pos_key] = eidx
+                            eval_keys.append(pos_key)
+                            eval_ra.append(float(cols["ra"][obj_idx]))
+                            eval_dec.append(float(cols["dec"][obj_idx]))
+                            eval_x.append(xi)
+                            eval_y.append(yi)
+                            try:
+                                lw = gwcs.local(galsim.PositionD(xi, yi))
+                                min_scale = float(lw.minLinearScale())
+                                if not np.isfinite(min_scale) or min_scale <= 0.0:
+                                    raise ValueError("degenerate local WCS")
+                                eval_locals.append(lw)
+                            except Exception:
+                                eval_bad_wcs.add(eidx)
+                                eval_locals.append(galsim.PixelScale(float(row["pixel_scale"])))
+                        arm_obj_eval[(int(obj_idx), name)] = eidx
+
+                valid_eval_indices = [i for i in range(len(eval_keys)) if i not in eval_bad_wcs]
+                psf_stamp_by_eval: dict[int, np.ndarray] = {}
+                psf_obj_by_eval: dict[int, galsim.GSObject] = {}
+                if valid_eval_indices:
+                    if is_psfex:
+                        v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
+                        v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
+                        stamps = psf_field.eval_at_pixels(v_x, v_y, exp_id=exp_id, ccd_id=ccd_id)
+                        for eidx, st in zip(valid_eval_indices, stamps):
+                            psf_stamp_by_eval[eidx] = st
+                        draw_method = "no_pixel"
                     else:
-                        ok_arms.append(name)
-                if not ok_arms:
-                    continue
+                        v_ra = np.array([eval_ra[i] for i in valid_eval_indices], dtype=np.float64)
+                        v_dec = np.array([eval_dec[i] for i in valid_eval_indices], dtype=np.float64)
+                        v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
+                        v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
+                        v_lw = [eval_locals[i] for i in valid_eval_indices]
+                        psfs, draw_method = _evaluate_ccd_psfs(
+                            psf_field, exp_id, ccd_id, band, v_ra, v_dec, v_x, v_y, v_lw, gs_params
+                        )
+                        for eidx, psf_obj in zip(valid_eval_indices, psfs):
+                            psf_obj_by_eval[eidx] = psf_obj
 
-                # Compute fixed unsheared stamp size once from the first active arm's intrinsic profile.
-                ref_arm = ok_arms[0]
-                rc = arm_cols[ref_arm]
-                ref_eidx = arm_obj_eval[(oi, ref_arm)]
-                ref_lw = eval_locals[ref_eidx]
-                ref_psf = psf_by_eval[ref_eidx]
-                ref_flux_adu = float(rc["flux"][oi]) * flux_scale
-
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
-                        base_prof = _build_base_profile(
-                            object_type=int(rc["object_type"][oi]),
-                            morph_type=int(rc["morph_type"][oi]),
-                            flux_adu=ref_flux_adu,
-                            hlr=float(rc["hlr"][oi]),
-                            sersic_n=float(rc["sersic_n"][oi]),
-                            bulge_frac=float(rc["bulge_frac"][oi]),
-                            bulge_hlr=float(rc["bulge_hlr"][oi]),
-                            e1_int=float(rc["e1_int"][oi]),
-                            e2_int=float(rc["e2_int"][oi]),
-                            spin2=rc["spin2"],
-                            ellipticity_type=rc["ellipticity_type"],
+                def _get_psf_obj(eidx: int, obj_psf_cache: dict[int, galsim.GSObject]) -> galsim.GSObject:
+                    cached = obj_psf_cache.get(eidx)
+                    if cached is not None:
+                        return cached
+                    if is_psfex:
+                        pix_obj = galsim.InterpolatedImage(
+                            galsim.Image(np.ascontiguousarray(psf_stamp_by_eval[eidx], dtype=np.float64), scale=1.0),
+                            normalization="flux",
+                            x_interpolant=psfex_interp,
                             gsparams=gs_params,
-                            trunc_hlr=trunc_hlr,
-                            flux_untruncated=flux_untruncated,
                         )
-                        unsheared_conv = galsim.Convolve([base_prof, ref_psf], gsparams=gs_params)
-                        stamp_n = min(
-                            max(int(unsheared_conv.getGoodImageSize(ref_lw.minLinearScale())), 16),
-                            int(stamp_max),
-                        )
-                except _FFT_SIZE_EXCEPTIONS:
-                    for name in ok_arms:
-                        arm_flags[name][oi] |= np.uint32(InjectionFlag.FFT_SIZE_ERROR)
-                    continue
-                except galsim.GalSimError:
-                    for name in ok_arms:
-                        arm_flags[name][oi] |= np.uint32(InjectionFlag.RENDER_ERROR)
-                    continue
+                        obj = eval_locals[eidx].toWorld(pix_obj)
+                    else:
+                        obj = psf_obj_by_eval[eidx]
+                    obj_psf_cache[eidx] = obj
+                    return obj
 
-                # Group arms by identical render signature for shear-branch deduplication.
-                groups: dict[tuple[Any, ...], list[str]] = {}
-                for name in ok_arms:
-                    c = arm_cols[name]
-                    eidx = arm_obj_eval[(oi, name)]
-                    is_star = int(c["object_type"][oi]) == int(ObjectType.STAR)
-                    sig = (
-                        eidx,
-                        float(c["flux"][oi]),
-                        0.0 if is_star else float(c["gamma1"][oi]),
-                        0.0 if is_star else float(c["gamma2"][oi]),
-                        0.0 if is_star else float(c["kappa"][oi]),
-                    )
-                    groups.setdefault(sig, []).append(name)
+                for obj_idx in chunk_cands:
+                    oi = int(obj_idx)
+                    active_arms = [name for name in arm_names if (oi, name) in arm_obj_eval]
+                    if not active_arms:
+                        continue
 
-                for sig, group_arms in groups.items():
-                    dedup_total_requests += len(group_arms)
-                    dedup_unique_renders += 1
-                    eidx, flux_nmgy, g1, g2, kappa = sig
-                    rep_arm = group_arms[0]
-                    c = arm_cols[rep_arm]
-                    lw = eval_locals[eidx]
-                    psf_here = psf_by_eval[eidx]
-                    pos = galsim.PositionD(eval_x[eidx], eval_y[eidx])
-                    flux_adu = flux_nmgy * flux_scale
+                    ok_arms: list[str] = []
+                    for name in active_arms:
+                        eidx = arm_obj_eval[(oi, name)]
+                        if eidx in eval_bad_wcs:
+                            arm_flags[name][oi] |= np.uint32(InjectionFlag.WCS_FOLD_ERROR)
+                        else:
+                            ok_arms.append(name)
+                    if not ok_arms:
+                        continue
+
+                    obj_psf_cache: dict[int, galsim.GSObject] = {}
+                    ref_arm = ok_arms[0]
+                    rc = arm_cols[ref_arm]
+                    ref_eidx = arm_obj_eval[(oi, ref_arm)]
+                    ref_lw = eval_locals[ref_eidx]
+                    ref_psf = _get_psf_obj(ref_eidx, obj_psf_cache)
+                    ref_flux_adu = float(rc["flux"][oi]) * flux_scale
 
                     try:
                         with warnings.catch_warnings():
                             warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
-                            if flux_adu == ref_flux_adu:
-                                prof = base_prof
-                            else:
-                                prof = base_prof.withFlux(flux_adu)
-                            lensed = _apply_lensing(
-                                prof,
-                                object_type=int(c["object_type"][oi]),
-                                morph_type=int(c["morph_type"][oi]),
-                                gamma1=g1,
-                                gamma2=g2,
-                                kappa=kappa,
-                                spin2=c["spin2"],
+                            base_prof = _build_base_profile(
+                                object_type=int(rc["object_type"][oi]),
+                                morph_type=int(rc["morph_type"][oi]),
+                                flux_adu=ref_flux_adu,
+                                hlr=float(rc["hlr"][oi]),
+                                sersic_n=float(rc["sersic_n"][oi]),
+                                bulge_frac=float(rc["bulge_frac"][oi]),
+                                bulge_hlr=float(rc["bulge_hlr"][oi]),
+                                e1_int=float(rc["e1_int"][oi]),
+                                e2_int=float(rc["e2_int"][oi]),
+                                spin2=rc["spin2"],
+                                ellipticity_type=rc["ellipticity_type"],
+                                gsparams=gs_params,
+                                trunc_hlr=trunc_hlr,
+                                flux_untruncated=flux_untruncated,
                             )
-                            conv = (
-                                unsheared_conv
-                                if (
-                                    eidx == ref_eidx
-                                    and flux_adu == ref_flux_adu
-                                    and g1 == 0.0
-                                    and g2 == 0.0
-                                    and kappa == 0.0
-                                )
-                                else galsim.Convolve([lensed, psf_here], gsparams=gs_params)
-                            )
-                            stamp_im = conv.drawImage(
-                                nx=stamp_n,
-                                ny=stamp_n,
-                                wcs=lw,
-                                center=pos,
-                                method=draw_method,
-                                dtype=np.float64,
+                            unsheared_conv = galsim.Convolve([base_prof, ref_psf], gsparams=gs_params)
+                            stamp_n = min(
+                                max(int(unsheared_conv.getGoodImageSize(ref_lw.minLinearScale())), 16),
+                                int(stamp_max),
                             )
                     except _FFT_SIZE_EXCEPTIONS:
-                        for name in group_arms:
+                        for name in ok_arms:
                             arm_flags[name][oi] |= np.uint32(InjectionFlag.FFT_SIZE_ERROR)
                         continue
                     except galsim.GalSimError:
-                        for name in group_arms:
+                        for name in ok_arms:
                             arm_flags[name][oi] |= np.uint32(InjectionFlag.RENDER_ERROR)
                         continue
 
-                    overlap = stamp_im.bounds & img_bounds
-                    if not overlap.isDefined():
-                        continue
+                    groups: dict[tuple[Any, ...], list[str]] = {}
+                    for name in ok_arms:
+                        c = arm_cols[name]
+                        eidx = arm_obj_eval[(oi, name)]
+                        is_star = int(c["object_type"][oi]) == int(ObjectType.STAR)
+                        sig = (
+                            eidx,
+                            float(c["flux"][oi]),
+                            0.0 if is_star else float(c["gamma1"][oi]),
+                            0.0 if is_star else float(c["gamma2"][oi]),
+                            0.0 if is_star else float(c["kappa"][oi]),
+                        )
+                        groups.setdefault(sig, []).append(name)
 
-                    y0 = overlap.ymin - 1
-                    y1 = overlap.ymax
-                    x0 = overlap.xmin - 1
-                    x1 = overlap.xmax
-                    sub = stamp_im[overlap].array
-                    peak = float(np.max(sub))
-                    inj_pix = sub > (1e-5 * peak) if peak > 0.0 else np.zeros(sub.shape, dtype=bool)
-                    core_pix = sub >= (0.05 * peak) if peak > 0.0 else np.zeros(sub.shape, dtype=bool)
+                    for sig, group_arms in groups.items():
+                        dedup_total_requests += len(group_arms)
+                        dedup_unique_renders += 1
+                        eidx, flux_nmgy, g1, g2, kappa = sig
+                        rep_arm = group_arms[0]
+                        c = arm_cols[rep_arm]
+                        lw = eval_locals[eidx]
+                        psf_here = _get_psf_obj(eidx, obj_psf_cache)
+                        pos = galsim.PositionD(eval_x[eidx], eval_y[eidx])
+                        flux_adu = flux_nmgy * flux_scale
 
-                    # Check whether object center lands on a masked real pixel.
-                    ix = int(round(eval_x[eidx])) - 1
-                    iy = int(round(eval_y[eidx])) - 1
-                    center_masked = False
-                    if 0 <= ix < nx and 0 <= iy < ny:
-                        if wht_orig[iy, ix] <= 0 or (flg_orig is not None and flg_orig[iy, ix] != 0):
-                            center_masked = True
+                        try:
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
+                                if flux_adu == ref_flux_adu:
+                                    prof = base_prof
+                                else:
+                                    prof = base_prof.withFlux(flux_adu)
+                                lensed = _apply_lensing(
+                                    prof,
+                                    object_type=int(c["object_type"][oi]),
+                                    morph_type=int(c["morph_type"][oi]),
+                                    gamma1=g1,
+                                    gamma2=g2,
+                                    kappa=kappa,
+                                    spin2=c["spin2"],
+                                    apply_lensing_mu=apply_lensing_mu,
+                                )
+                                conv = (
+                                    unsheared_conv
+                                    if (
+                                        eidx == ref_eidx
+                                        and flux_adu == ref_flux_adu
+                                        and g1 == 0.0
+                                        and g2 == 0.0
+                                        and kappa == 0.0
+                                    )
+                                    else galsim.Convolve([lensed, psf_here], gsparams=gs_params)
+                                )
+                                stamp_im = conv.drawImage(
+                                    nx=stamp_n,
+                                    ny=stamp_n,
+                                    wcs=lw,
+                                    center=pos,
+                                    method=draw_method,
+                                    dtype=np.float64,
+                                )
+                        except _FFT_SIZE_EXCEPTIONS:
+                            for name in group_arms:
+                                arm_flags[name][oi] |= np.uint32(InjectionFlag.FFT_SIZE_ERROR)
+                            continue
+                        except galsim.GalSimError:
+                            for name in group_arms:
+                                arm_flags[name][oi] |= np.uint32(InjectionFlag.RENDER_ERROR)
+                            continue
 
-                    for name in group_arms:
-                        syn_bufs[name][y0:y1, x0:x1] += sub
-                        inj_masks[name][y0:y1, x0:x1][inj_pix] |= np.uint8(InjectionMask.INJECTED)
-                        inj_masks[name][y0:y1, x0:x1][core_pix] |= np.uint8(InjectionMask.INJECTED_CORE)
-                        arm_hits[name][oi] += 1
-                        n_rendered[name] += 1
-                        rendered_bounds[name].append((oi, overlap))
-                        if center_masked:
-                            arm_flags[name][oi] |= np.uint32(InjectionFlag.MASKED)
+                        overlap = stamp_im.bounds & img_bounds
+                        if not overlap.isDefined():
+                            continue
+
+                        y0 = overlap.ymin - 1
+                        y1 = overlap.ymax
+                        x0 = overlap.xmin - 1
+                        x1 = overlap.xmax
+                        sub = stamp_im[overlap].array
+                        peak = float(np.max(sub))
+                        inj_pix = sub > (1e-5 * peak) if peak > 0.0 else np.zeros(sub.shape, dtype=bool)
+                        core_pix = sub >= (0.05 * peak) if peak > 0.0 else np.zeros(sub.shape, dtype=bool)
+
+                        ix = int(round(eval_x[eidx])) - 1
+                        iy = int(round(eval_y[eidx])) - 1
+                        center_masked = False
+                        if 0 <= ix < nx and 0 <= iy < ny:
+                            if wht_orig[iy, ix] <= 0 or (flg_orig is not None and flg_orig[iy, ix] != 0):
+                                center_masked = True
+
+                        for name in group_arms:
+                            syn_bufs[name][y0:y1, x0:x1] += sub
+                            inj_masks[name][y0:y1, x0:x1][inj_pix] |= np.uint8(InjectionMask.INJECTED)
+                            inj_masks[name][y0:y1, x0:x1][core_pix] |= np.uint8(InjectionMask.INJECTED_CORE)
+                            arm_hits[name][oi] += 1
+                            n_rendered[name] += 1
+                            rendered_bounds[name].append((oi, overlap))
+                            if center_masked:
+                                arm_flags[name][oi] |= np.uint32(InjectionFlag.MASKED)
 
         # Finalize each arm's CCD planes in strict noise order.
         var_0 = float(max(noise_var * blank_var_ratio, 0.0))
@@ -925,29 +997,45 @@ def inject_arms(
                             [shot_seed, exp_id, ccd_id, _stable_arm_salt(name), arm_idx + 1]
                         )
                     lam = np.maximum(syn, 0.0) * gain_map
-                    shot_delta = _draw_poisson_residual(lam, rng_shot) / gain_map if apply_noise else 0.0
+                    shot_delta = (
+                        _draw_poisson_residual(lam, rng_shot) / gain_map
+                        if (apply_noise and include_shot_noise)
+                        else 0.0
+                    )
                     syn_noisy = syn + shot_delta
                     # Strict order: add real CCD science image LAST.
                     total = real_sci.astype(np.float64) + syn_noisy
 
                     touched = syn != 0.0
-                    newly_sat = touched & (total >= sat_adu) if np.isfinite(sat_adu) else np.zeros((ny, nx), dtype=bool)
+                    do_sat = clip_saturation and np.isfinite(sat_adu)
+                    newly_sat = touched & (total >= sat_adu) if do_sat else np.zeros((ny, nx), dtype=bool)
                     sci_out = np.where(
                         touched,
-                        np.minimum(total, sat_adu) if np.isfinite(sat_adu) else total,
+                        np.minimum(total, sat_adu) if do_sat else total,
                         real_sci.astype(np.float64),
                     ).astype(np.float32)
 
-                    delta_var = np.maximum(syn, 0.0) / gain_map
+                    delta_var = (
+                        np.maximum(syn, 0.0) / gain_map
+                        if (update_variance_plane and include_shot_noise)
+                        else np.zeros((ny, nx), dtype=np.float64)
+                    )
                     var_total = var_0 + delta_var
                     var_out = np.where((wht_orig > 0) & (~newly_sat), var_total, np.inf).astype(np.float32)
-                    denom = np.where(var_total > 0.0, var_total, 1.0)
-                    w_scale = np.where(var_0 > 0.0, var_0 / denom, 1.0)
-                    wht_out = np.where(
-                        (wht_orig > 0) & (~newly_sat),
-                        wht_orig.astype(np.float64) * w_scale,
-                        0.0,
-                    ).astype(np.float32)
+                    if update_variance_plane:
+                        denom = np.where(var_total > 0.0, var_total, 1.0)
+                        w_scale = np.where(var_0 > 0.0, var_0 / denom, 1.0)
+                        wht_out = np.where(
+                            (wht_orig > 0) & (~newly_sat),
+                            wht_orig.astype(np.float64) * w_scale,
+                            0.0,
+                        ).astype(np.float32)
+                    else:
+                        wht_out = np.where(
+                            (wht_orig > 0) & (~newly_sat),
+                            wht_orig.astype(np.float64),
+                            0.0,
+                        ).astype(np.float32)
 
                     n_sat_px = int(np.count_nonzero(newly_sat))
                     if n_sat_px > 0:
@@ -966,8 +1054,11 @@ def inject_arms(
                         rng_shot = np.random.default_rng([shot_seed, exp_id, ccd_id, salt, arm_idx + 1])
                         rng_bg = np.random.default_rng([bg_seed, exp_id, ccd_id, salt, arm_idx + 1])
                     sign = -1.0 if nc_mode is NoiseCancellation.INVERT else 1.0
-                    lam = np.maximum(syn, 0.0) * gain_map
-                    shot_delta = sign * (_draw_poisson_residual(lam, rng_shot) / gain_map)
+                    if include_shot_noise:
+                        lam = np.maximum(syn, 0.0) * gain_map
+                        shot_delta = sign * (_draw_poisson_residual(lam, rng_shot) / gain_map)
+                    else:
+                        shot_delta = 0.0
                     sky_noise = (
                         sign * rng_bg.normal(0.0, np.sqrt(var_0), size=(ny, nx))
                         if var_0 > 0.0
@@ -977,16 +1068,34 @@ def inject_arms(
                 else:
                     total = syn
 
-                newly_sat = (total >= sat_adu) if np.isfinite(sat_adu) else np.zeros((ny, nx), dtype=bool)
-                sci_out = (np.minimum(total, sat_adu) if np.isfinite(sat_adu) else total).astype(np.float32)
-                delta_var = (np.maximum(syn, 0.0) / gain_map) if apply_noise else np.zeros((ny, nx), dtype=np.float64)
+                do_sat = clip_saturation and np.isfinite(sat_adu)
+                newly_sat = (total >= sat_adu) if do_sat else np.zeros((ny, nx), dtype=bool)
+                sci_out = (np.minimum(total, sat_adu) if do_sat else total).astype(np.float32)
+                delta_var = (
+                    (np.maximum(syn, 0.0) / gain_map)
+                    if (apply_noise and include_shot_noise and update_variance_plane)
+                    else np.zeros((ny, nx), dtype=np.float64)
+                )
                 var_total = var_0 + delta_var
-                var_out = np.where(~newly_sat, var_total, np.inf).astype(np.float32)
-                wht_out = np.where(
-                    ~newly_sat,
-                    1.0 / np.maximum(var_total, 1e-30) if var_0 > 0.0 else 1.0,
-                    0.0,
-                ).astype(np.float32)
+                good_px = (wht_orig > 0) & (~newly_sat)
+                var_out = np.where(good_px, var_total, np.inf).astype(np.float32)
+                if has_real_wht:
+                    if update_variance_plane:
+                        denom = np.where(var_total > 0.0, var_total, 1.0)
+                        w_scale = np.where(var_0 > 0.0, var_0 / denom, 1.0)
+                        wht_out = np.where(good_px, wht_orig.astype(np.float64) * w_scale, 0.0).astype(
+                            np.float32
+                        )
+                    else:
+                        wht_out = np.where(good_px, wht_orig.astype(np.float64), 0.0).astype(
+                            np.float32
+                        )
+                else:
+                    wht_out = np.where(
+                        good_px,
+                        1.0 / np.maximum(var_total, 1e-30) if var_0 > 0.0 else 1.0,
+                        0.0,
+                    ).astype(np.float32)
 
                 n_sat_px = int(np.count_nonzero(newly_sat))
                 if n_sat_px > 0:
@@ -1071,6 +1180,11 @@ def inject(
     flux_untruncated: bool = False,
     add_noise: bool | None = None,
     background_images: Mapping[tuple[int, int], Any] | None = None,
+    use_real_masks: bool = False,
+    include_shot_noise: bool = True,
+    update_variance_plane: bool = True,
+    clip_saturation: bool = True,
+    apply_lensing_mu: bool = True,
     arm_name: str = "default",
 ) -> ImageSet:
     """Inject one `TruthCatalog` into single exposures using C++ GalSim."""
@@ -1087,4 +1201,9 @@ def inject(
         flux_untruncated=flux_untruncated,
         add_noise=add_noise,
         background_images=background_images,
+        use_real_masks=use_real_masks,
+        include_shot_noise=include_shot_noise,
+        update_variance_plane=update_variance_plane,
+        clip_saturation=clip_saturation,
+        apply_lensing_mu=apply_lensing_mu,
     )[arm_name]

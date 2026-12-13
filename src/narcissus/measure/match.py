@@ -649,6 +649,11 @@ def _compute_baseline_real_flags(
 
     real_xyz = _radec_to_xyz(baseline_real_cat["ra"], baseline_real_cat["dec"])
     real_aper_flux = _extract_aperture_flux(baseline_real_cat, band)
+    real_total_flux = _extract_measured_flux(baseline_real_cat, band)
+    # Compare total truth flux against total real flux (FLUX_AUTO), falling back to
+    # aperture flux only when total flux is absent, while keeping aperture-flux
+    # validity as the trigger for REAL_NAN_APERTURE.
+    real_comp_flux = np.where(np.isfinite(real_total_flux), real_total_flux, real_aper_flux)
     real_tree = cKDTree(real_xyz)
     chord_r = _arcsec_to_chord(radius_arcsec)
 
@@ -657,11 +662,12 @@ def _compute_baseline_real_flags(
         if not nbrs:
             continue
         has_real[i] = True
-        r_flux = real_aper_flux[nbrs]
+        r_aper = real_aper_flux[nbrs]
+        r_tot = real_comp_flux[nbrs]
         # Any NaN/non-finite aperture flux on a real neighbor within r2 is flagged automatically.
-        if not np.all(np.isfinite(r_flux)):
+        if not np.all(np.isfinite(r_aper)):
             match_flag[i] = int(BaselineMatchFlag.REAL_NAN_APERTURE)
-        elif np.isfinite(truth_eff_flux[i]) and truth_eff_flux[i] > float(np.max(r_flux)):
+        elif np.isfinite(truth_eff_flux[i]) and truth_eff_flux[i] > float(np.max(r_tot)):
             match_flag[i] = int(BaselineMatchFlag.INJECTED_DOMINATES)
         else:
             match_flag[i] = int(BaselineMatchFlag.REAL_DOMINATES)

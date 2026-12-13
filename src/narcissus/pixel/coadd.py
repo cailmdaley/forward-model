@@ -122,8 +122,10 @@ def _write_exposure_mefs(
     exp_dir: Path,
     *,
     band: str,
+    prefix: str = "inj",
+    write_flags: bool = False,
 ) -> tuple[list[int], list[Path], list[Path]]:
-    """Assemble per-exposure multi-extension science & weight FITS inside `exp_dir`."""
+    """Assemble per-exposure multi-extension science, weight, and optional flag FITS inside `exp_dir`."""
     exp_dir.mkdir(parents=True, exist_ok=True)
     by_exp: dict[int, list[InjectedExposure]] = {}
     for (_, _, b), item in image_set.exposures.items():
@@ -162,6 +164,9 @@ def _write_exposure_mefs(
             wht_hdus: list[fits.hdu.base.ExtensionHDU | fits.PrimaryHDU] = [
                 fits.PrimaryHDU(header=primary_hdr)
             ]
+            flg_hdus: list[fits.hdu.base.ExtensionHDU | fits.PrimaryHDU] = [
+                fits.PrimaryHDU(header=primary_hdr)
+            ]
             for ccd in ccds:
                 hdr = fits.Header.fromstring(ccd.header, sep="\n")
                 sci_hdus.append(
@@ -170,11 +175,21 @@ def _write_exposure_mefs(
                 wht_hdus.append(
                     fits.ImageHDU(data=np.ascontiguousarray(ccd.weight, dtype=np.float32), header=hdr)
                 )
+                if write_flags:
+                    flg_arr = (
+                        np.ascontiguousarray(ccd.flag, dtype=np.int16)
+                        if ccd.flag is not None
+                        else np.zeros(ccd.science.shape, dtype=np.int16)
+                    )
+                    flg_hdus.append(fits.ImageHDU(data=flg_arr, header=hdr))
 
-            sci_file = exp_dir / f"inj_image-{exp_id}.fits"
-            wht_file = exp_dir / f"inj_weight-{exp_id}.fits"
+            sci_file = exp_dir / f"{prefix}_image-{exp_id}.fits"
+            wht_file = exp_dir / f"{prefix}_weight-{exp_id}.fits"
             fits.HDUList(sci_hdus).writeto(sci_file, overwrite=True)
             fits.HDUList(wht_hdus).writeto(wht_file, overwrite=True)
+            if write_flags:
+                flg_file = exp_dir / f"{prefix}_flag-{exp_id}.fits"
+                fits.HDUList(flg_hdus).writeto(flg_file, overwrite=True)
             sci_paths.append(sci_file)
             wht_paths.append(wht_file)
 
@@ -210,6 +225,8 @@ def coadd(
     nthreads: int = 4,
     subtract_back: bool | None = None,
     keep_intermediates: bool = False,
+    shapepipe_naming: bool = False,
+    exp_outdir: str | Path | None = None,
 ) -> CoaddSet:
     """Coadd single-exposure injected CCDs onto the UNIONS tile grid via `SWarp`.
 
@@ -272,14 +289,25 @@ def coadd(
     dest_dir = Path(outdir) if outdir is not None else work_path
     dest_dir.mkdir(parents=True, exist_ok=True)
 
+    mef_prefix = "simu" if shapepipe_naming else "inj"
+    mef_dir = Path(exp_outdir) if exp_outdir is not None else exp_dir
     ordered_exps, sci_mefs, wht_mefs = _write_exposure_mefs(
-        image_set, cond, exp_dir, band=band
+        image_set,
+        cond,
+        mef_dir,
+        band=band,
+        prefix=mef_prefix,
+        write_flags=bool(shapepipe_naming or exp_outdir is not None),
     )
 
     tile_tag = str(resolved_tile_id).replace(".", "-")
-    arm_tag = f"-{image_set.arm_name}" if image_set.arm_name and image_set.arm_name != "default" else ""
-    sci_tmp = stage_dir / f"CFIS_inj_image-{tile_tag}{arm_tag}.fits"
-    wht_tmp = stage_dir / f"CFIS_inj_weight-{tile_tag}{arm_tag}.fits"
+    if shapepipe_naming:
+        sci_tmp = stage_dir / f"CFIS_simu_image-{tile_tag}.fits"
+        wht_tmp = stage_dir / f"CFIS_simu_weight-{tile_tag}.fits"
+    else:
+        arm_tag = f"-{image_set.arm_name}" if image_set.arm_name and image_set.arm_name != "default" else ""
+        sci_tmp = stage_dir / f"CFIS_inj_image-{tile_tag}{arm_tag}.fits"
+        wht_tmp = stage_dir / f"CFIS_inj_weight-{tile_tag}{arm_tag}.fits"
     head_path = sci_tmp.with_suffix(".head")
     head_path.write_text(_build_tile_swarp_head(resolved_tile_hdr), encoding="utf-8")
 
@@ -345,7 +373,7 @@ def coadd(
         h.remove("HISTORY", ignore_missing=True, remove_all=True)
         for eid in ordered_exps:
             n_ext = sum(1 for (e, _, b) in image_set.exposures if e == eid and b == band)
-            h.add_history(f"input image inj_image-{eid}.fits {n_ext} extension(s)")
+            h.add_history(f"input image {mef_prefix}_image-{eid}.fits {n_ext} extension(s)")
 
     sci_out = dest_dir / sci_tmp.name
     wht_out = dest_dir / wht_tmp.name
