@@ -50,10 +50,10 @@ def _dcsbi_conditional_mean(cov_ell, lmax, constrained_lmax, d_lm_obs, w_partner
 
 
 def test_iternorm_covariance_matches_band_truncated_gls():
-    """Verify `lognormal._iternorm_weights` realizes exact band-truncated covariance `L L^T`."""
+    """Verify `lognormal.iternorm_weights` realizes exact band-truncated covariance `L L^T`."""
     n_shells, lmax, ncorr = 6, 20, 2
     gls = jnp.asarray(_toy_shell_cls(n_shells, lmax, ncorr=ncorr))
-    weights = lognormal._iternorm_weights(gls, ncorr)
+    weights = lognormal.iternorm_weights(gls, ncorr)
     # Build dense L per ell
     l_mat = np.zeros((lmax + 1, n_shells, n_shells), dtype=np.float64)
     for i, w_i in enumerate(weights):

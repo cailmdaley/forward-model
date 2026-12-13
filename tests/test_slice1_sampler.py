@@ -447,3 +447,40 @@ def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
     )
     np.testing.assert_array_equal(arms["mag_p"]["hlr"], base["hlr"])
     np.testing.assert_allclose(arms["mag_p"].magnification()[is_gal], 1.0 / (0.99**2), rtol=1e-6)
+
+
+def test_paired_arms_fixed_positions_and_g2_arms() -> None:
+    """Verify shear_positions=False locks coordinates for CRN Balrog and include_g2_arms adds 2p/2m."""
+    tile = _make_synthetic_tile(naxis=4000)
+    galaxies, stars = _make_synthetic_pools(n_gal=4_000, n_star=500)
+    base = sample_tile_balrog(tile, galaxies, stars, seed=101)
+    is_gal = base["object_type"] == int(ObjectType.GALAXY)
+
+    arms = make_paired_arms(
+        base,
+        tangent_center=tile.tangent_center,
+        dg1=0.025,
+        shear_positions=False,
+        include_g2_arms=True,
+    )
+    assert set(arms.keys()) == {"noshear", "1p", "1m", "2p", "2m", "mag_p", "dark"}
+    for name, (eg1, eg2) in (("1p", (0.025, 0.0)), ("1m", (-0.025, 0.0)), ("2p", (0.0, 0.025)), ("2m", (0.0, -0.025))):
+        np.testing.assert_array_equal(arms[name]["ra"], base["ra"])
+        np.testing.assert_array_equal(arms[name]["dec"], base["dec"])
+        np.testing.assert_allclose(arms[name]["gamma1"][is_gal], eg1, atol=1e-7)
+        np.testing.assert_allclose(arms[name]["gamma2"][is_gal], eg2, atol=1e-7)
+
+    # Also works together with z_slice.
+    sliced = make_paired_arms(
+        base,
+        tangent_center=tile.tangent_center,
+        dg1=0.025,
+        z_slice=(0.4, 0.8),
+        shear_positions=False,
+        include_g2_arms=True,
+    )
+    assert set(sliced.keys()) == {"noshear", "1p", "1m", "2p", "2m", "mag_p", "dark"}
+    in_slice = is_gal & (base["z_true"] >= 0.4) & (base["z_true"] < 0.8)
+    np.testing.assert_array_equal(sliced["2p"]["ra"], base["ra"])
+    np.testing.assert_allclose(sliced["2p"]["gamma2"][in_slice], 0.025, atol=1e-7)
+    np.testing.assert_allclose(sliced["2p"]["gamma2"][~in_slice], 0.0, atol=1e-7)

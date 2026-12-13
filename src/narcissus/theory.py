@@ -38,6 +38,9 @@ _OMEGA_GAMMA_H2_REF = 2.47282e-5
 _NU_FACTOR = 0.22710731766
 # m_nu [eV] / (Omega_nu * h^2) for a single massive neutrino species
 _MNU_TO_OMEGAH2 = 93.14
+# C_1 rho_crit of the nonlinear-alignment model: C_1 = 5e-14 h^-2 Msun^-1 Mpc^3 (Brown et al.
+# 2002) times rho_crit = 2.77536627e11 h^2 Msun Mpc^-3, dimensionless; CCL's and GLASS's value
+C1_RHO_CRIT = 5e-14 * 2.77536627e11
 
 
 @jax.tree_util.register_pytree_node_class
@@ -224,7 +227,7 @@ def _solve_growth_ode(
 
     Uses the matter + dark-energy expansion rate (matching EH98/CAMB matter-era
     normalization `D_raw(a) -> a` as `a -> 0`).
-    Returns `(ln_a_grid, D_raw_grid)`.
+    Returns `(ln_a_grid, D_raw_grid, dD_raw_dln_a_grid)`.
     """
     om = jnp.asarray(cosmo.omega_m, dtype=dtype)
     w0 = jnp.asarray(cosmo.w0, dtype=dtype)
@@ -253,13 +256,14 @@ def _solve_growth_ode(
         k4_d, k4_p = rhs(ln_a + dln_a, (d + dln_a * k3_d, dp + dln_a * k3_p))
         d_next = d + (dln_a / 6.0) * (k1_d + 2.0 * k2_d + 2.0 * k3_d + k4_d)
         dp_next = dp + (dln_a / 6.0) * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
-        return (d_next, dp_next), d_next
+        return (d_next, dp_next), (d_next, dp_next)
 
     a0 = jnp.asarray(a_min, dtype=dtype)
-    _, d_steps = jax.lax.scan(rk4_step, (a0, a0), jnp.arange(n_steps, dtype=dtype))
+    _, (d_steps, dp_steps) = jax.lax.scan(rk4_step, (a0, a0), jnp.arange(n_steps, dtype=dtype))
     d_grid = jnp.concatenate([jnp.array([a0], dtype=dtype), d_steps])
+    dp_grid = jnp.concatenate([jnp.array([a0], dtype=dtype), dp_steps])
     ln_a_grid = jnp.linspace(ln_a0, 0.0, n_steps + 1, dtype=dtype)
-    return ln_a_grid, d_grid
+    return ln_a_grid, d_grid, dp_grid
 
 
 def linear_growth(
@@ -268,12 +272,21 @@ def linear_growth(
     """Linear growth factor `D(z)` (`D(0) = 1` when `normalized=True`, else `D(a) -> a`)."""
     z = jnp.asarray(z)
     dtype = jnp.result_type(z, jnp.asarray(cosmo.omega_m))
-    ln_a_grid, d_grid = _solve_growth_ode(cosmo, dtype=dtype)
+    ln_a_grid, d_grid, _ = _solve_growth_ode(cosmo, dtype=dtype)
     ln_a = -jnp.log1p(z.astype(dtype))
     d_raw = jnp.interp(ln_a, ln_a_grid, d_grid)
     if normalized:
         return d_raw / d_grid[-1]
     return d_raw
+
+
+def growth_rate(cosmo: Cosmology, z: jax.Array) -> jax.Array:
+    """Linear growth rate `f(z) = d ln D / d ln a` from the same growth ODE as `linear_growth`."""
+    z = jnp.asarray(z)
+    dtype = jnp.result_type(z, jnp.asarray(cosmo.omega_m))
+    ln_a_grid, d_grid, dp_grid = _solve_growth_ode(cosmo, dtype=dtype)
+    ln_a = -jnp.log1p(z.astype(dtype))
+    return jnp.interp(ln_a, ln_a_grid, dp_grid / d_grid)
 
 
 def distance_grid(
@@ -566,7 +579,7 @@ def linear_matter_power(
     d_h = jnp.asarray(C_KMS / 100.0, dtype=dtype) / h
 
     # Growth factor on z_1d and at z = 0
-    ln_a_grid, d_grid = _solve_growth_ode(cosmo, dtype=dtype)
+    ln_a_grid, d_grid, _ = _solve_growth_ode(cosmo, dtype=dtype)
     d_raw_0 = d_grid[-1]
     d_raw_z = jnp.interp(-jnp.log1p(z_1d), ln_a_grid, d_grid)
 
@@ -1419,6 +1432,63 @@ def make_cloelib_pk(
         cast_float32=cast_float32,
         correction_reference=correction_reference,
     )
+
+
+class TabulatedPowerSpectrum:
+    """`P(k, z)` interpolated from a table, matching the `shell_cls_from_pk` `pk_fn` contract.
+
+    The table is resampled once by cubic splines in `(z, ln k)` onto a grid four times finer
+    in `ln k` and spaced `dz` in redshift, and evaluated by four-point Lagrange interpolation
+    of `ln P` on that grid (as `CloelibPowerSpectrum`); beyond the tabulated `k` range
+    `ln P` continues linearly in `ln k`, and redshifts are clamped to the table. The
+    resampling is linear in `ln P`, so the result is differentiable with respect to the
+    table values (not with respect to `cosmo`, which is accepted and ignored).
+
+    Parameters
+    ----------
+    k
+        Wavenumbers in Mpc^-1, shape `(nk,)`, increasing.
+    z
+        Redshifts, shape `(nz,)`, increasing.
+    pk
+        Power spectrum in Mpc^3, shape `(nz, nk)`.
+    dz
+        Redshift spacing of the resampled table.
+
+    Attributes
+    ----------
+    z_max
+        Largest tabulated redshift; `narcissus.spectra` extrapolates beyond it with linear growth.
+    """
+
+    def __init__(self, k: np.ndarray, z: np.ndarray, pk: jax.Array, *, dz: float = 0.02):
+        ln_k = np.log(np.asarray(k, dtype=np.float64))
+        z = np.asarray(z, dtype=np.float64)
+        self._lnk = np.linspace(ln_k[0], ln_k[-1], 4 * len(ln_k) - 3)
+        self._z = np.linspace(z[0], z[-1], max(int(math.ceil((z[-1] - z[0]) / dz)) + 1, 4))
+        m_k = jnp.asarray(_spline_matrix(ln_k, self._lnk))
+        m_z = jnp.asarray(_spline_matrix(z, self._z))
+        self._table = m_z @ jnp.log(jnp.asarray(pk, dtype=jnp.float64)) @ m_k.T
+        self.z_max = float(z[-1])
+
+    def __call__(self, cosmo: Cosmology, k: jax.Array, z: jax.Array) -> jax.Array:
+        """Evaluate `P(k, z)` in Mpc^3; `k` `(nk,)` or `(nz, nk)`, `z` scalar or `(nz,)`."""
+        z = jnp.asarray(z, dtype=jnp.float64)
+        scalar_z = z.ndim == 0
+        z_1d = jnp.atleast_1d(z)
+        lnk = jnp.log(jnp.asarray(k, dtype=jnp.float64))
+        lnk = jnp.broadcast_to(lnk, (z_1d.shape[0], lnk.shape[-1]))
+
+        xz = jnp.clip((z_1d - self._z[0]) / (self._z[1] - self._z[0]), 0.0, len(self._z) - 1.0)
+        rows = _interp_z_lagrange4(self._table, xz)  # (nz, nk_fine)
+
+        lnk0, lnk1 = float(self._lnk[0]), float(self._lnk[-1])
+        dlnk = float(self._lnk[1] - self._lnk[0])
+        val = _lagrange4(rows, (jnp.clip(lnk, lnk0, lnk1) - lnk0) / dlnk)
+        slope_hi = (rows[:, -1] - rows[:, -2])[:, None] / dlnk
+        slope_lo = (rows[:, 1] - rows[:, 0])[:, None] / dlnk
+        pk = jnp.exp(val + slope_hi * jnp.maximum(lnk - lnk1, 0.0) + slope_lo * jnp.minimum(lnk - lnk0, 0.0))
+        return pk[0] if scalar_z else pk
 
 
 # ---------------------------------------------------------------------------

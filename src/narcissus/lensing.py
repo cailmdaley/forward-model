@@ -734,6 +734,7 @@ def _stream_born_convergence_from_keys(
     dtype=None,
     checkpoint: bool = True,
     nthreads: int = 1,
+    generator: str = "philox",
 ) -> jax.Array:
     """Core ring-buffered streaming synthesis given pre-split per-shell PRNG `keys`."""
     gls = jnp.asarray(gls)
@@ -759,7 +760,6 @@ def _stream_born_convergence_from_keys(
     ell, _ = sht.alm_ell_m(gen_lmax_eff)
     ell_j = jnp.asarray(ell)
     nalm_gen = sht.nalm(gen_lmax_eff)
-    n_real = 2 * nalm_gen - gen_lmax_eff - 1
 
     if use_low_splice:
         low_idx = np.flatnonzero(ell < l_cut)
@@ -791,7 +791,7 @@ def _stream_born_convergence_from_keys(
     def _step(carry, xs):
         kappa_acc, u_prev, u_low_buf = carry
         i, key_i, w_self_i, w_slot_i, chol_low_i, var_i, shift_i, w_i = xs
-        z_i = jax.random.normal(key_i, (n_real,), dtype=rdtype)
+        z_i = lognormal.white_noise_latents(key_i, gen_lmax_eff, dtype=rdtype, generator=generator)
         u_i = sht.real_to_complex_alm(z_i, gen_lmax_eff)
         alm_i = u_i * w_self_i[ell_j]
         if k > 0:
@@ -846,6 +846,7 @@ def stream_born_convergence_from_key(
     dtype=None,
     checkpoint: bool = True,
     nthreads: int = 1,
+    generator: str = "philox",
 ) -> jax.Array:
     """Draw, correlate, lognormal-transform and sum shells from a PRNG `key` with an `O(ncorr + 1)` ring buffer.
 
@@ -880,6 +881,7 @@ def stream_born_convergence_from_key(
         gls, keys, weights, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
         variances=variances, nside=nside, lmax=lmax, gen_lmax=gen_lmax, shifts=shifts,
         grid=grid, gl_oversample=gl_oversample, dtype=dtype, checkpoint=checkpoint, nthreads=nthreads,
+        generator=generator,
     )
 
 
@@ -982,6 +984,7 @@ def stream_born_lensing_from_key(
     tail_key: jax.Array | None = None,
     checkpoint: bool = True,
     nthreads: int = 1,
+    generator: str = "philox",
 ) -> BornLensingResult:
     """`stream_born_lensing` directly from Gaussian shell spectra `gls` and a PRNG `key`.
 
@@ -1015,7 +1018,7 @@ def stream_born_lensing_from_key(
         gls, keys, w_all, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
         variances=variances, nside=nside, lmax=lmax_eff, gen_lmax=gen_lmax_eff,
         shifts=shifts_arr, grid=grid, gl_oversample=gl_oversample, dtype=rdtype,
-        checkpoint=checkpoint, nthreads=nthreads,
+        checkpoint=checkpoint, nthreads=nthreads, generator=generator,
     )
     kappa_sources = None
     if n_src:

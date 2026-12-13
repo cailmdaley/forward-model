@@ -430,44 +430,63 @@ def make_paired_arms(
     dg2: float = 0.0,
     dkappa: float = 0.01,
     z_slice: tuple[float, float] | None = None,
+    shear_positions: bool = True,
+    include_g2_arms: bool = False,
 ) -> dict[str, TruthCatalog]:
-    """Build the five CRN paired Balrog arms: `noshear`, `1p`, `1m`, `mag_p`, and `dark`.
+    """Build CRN paired Balrog arms (`noshear`, `1p`, `1m`, optional `2p`/`2m`, `mag_p`, `dark`).
 
-    - `1p` / `1m`: extragalactic shear `(±dg1, ±dg2)` with gnomonic position shearing around
-      `tangent_center` (stars strictly unmoved and unsheared). When `z_slice=(z_lo, z_hi)`
-      is given, only galaxies with `z_lo <= z_true < z_hi` receive the shear and position
-      displacement, and `shear_slice` is recorded (`0` inside the slice, `-1` outside/stars).
+    - `1p` / `1m`: extragalactic shear `(±dg1, ±dg2)` with optional gnomonic position shearing
+      around `tangent_center` (set `shear_positions=False` for exact real-sky CRN cancellation;
+      stars are always unmoved and unsheared). When `z_slice=(z_lo, z_hi)` is given, only galaxies
+      with `z_lo <= z_true < z_hi` receive the shear and position displacement, and `shear_slice`
+      is recorded (`0` inside the slice, `-1` outside/stars).
+    - `2p` / `2m` (when `include_g2_arms=True`): orthogonal shear `(0, ±dg1)` for isotropic `m_iso`.
     - `mag_p`: extragalactic `dkappa` added while keeping pre-magnification `flux_<band>` and
       `hlr` unmutated so `pixel.render` applies magnification once without double-counting.
     - `dark`: zero flux in all bands with locked positions, IDs, and CRN `seed_manifest`.
     """
+    g2_amp = dg1 if dg2 == 0.0 else dg2
     if z_slice is None:
-        arm_1p = truth_base.with_added_shear(
-            +dg1, +dg2, shear_positions=True, tangent_center=tangent_center
-        )
-        arm_1m = truth_base.with_added_shear(
-            -dg1, -dg2, shear_positions=True, tangent_center=tangent_center
-        )
-        return {
+        arms: dict[str, TruthCatalog] = {
             "noshear": truth_base,
-            "1p": arm_1p,
-            "1m": arm_1m,
-            "mag_p": truth_base.with_magnification(dkappa),
-            "dark": with_zero_flux(truth_base),
+            "1p": truth_base.with_added_shear(
+                +dg1, +dg2, shear_positions=shear_positions, tangent_center=tangent_center
+            ),
+            "1m": truth_base.with_added_shear(
+                -dg1, -dg2, shear_positions=shear_positions, tangent_center=tangent_center
+            ),
         }
+        if include_g2_arms:
+            arms["2p"] = truth_base.with_added_shear(
+                0.0, +g2_amp, shear_positions=shear_positions, tangent_center=tangent_center
+            )
+            arms["2m"] = truth_base.with_added_shear(
+                0.0, -g2_amp, shear_positions=shear_positions, tangent_center=tangent_center
+            )
+        arms["mag_p"] = truth_base.with_magnification(dkappa)
+        arms["dark"] = with_zero_flux(truth_base)
+        return arms
 
     base = _with_shear_slice(truth_base, assign_shear_slices(truth_base, [z_slice]))
-    return {
+    arms = {
         "noshear": base,
         "1p": with_slice_shear(
-            base, z_slice, +dg1, +dg2, shear_positions=True, tangent_center=tangent_center
+            base, z_slice, +dg1, +dg2, shear_positions=shear_positions, tangent_center=tangent_center
         ),
         "1m": with_slice_shear(
-            base, z_slice, -dg1, -dg2, shear_positions=True, tangent_center=tangent_center
+            base, z_slice, -dg1, -dg2, shear_positions=shear_positions, tangent_center=tangent_center
         ),
-        "mag_p": base.with_magnification(dkappa),
-        "dark": with_zero_flux(base),
     }
+    if include_g2_arms:
+        arms["2p"] = with_slice_shear(
+            base, z_slice, 0.0, +g2_amp, shear_positions=shear_positions, tangent_center=tangent_center
+        )
+        arms["2m"] = with_slice_shear(
+            base, z_slice, 0.0, -g2_amp, shear_positions=shear_positions, tangent_center=tangent_center
+        )
+    arms["mag_p"] = base.with_magnification(dkappa)
+    arms["dark"] = with_zero_flux(base)
+    return arms
 
 
 def make_zslice_arms(

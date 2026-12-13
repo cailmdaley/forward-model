@@ -4,6 +4,7 @@
 
 `sht` moves fields between harmonic coefficients $a_{\ell m}$ and the sphere, for spin 0 (density, convergence) and spin 2 (shear), on three kinds of points: full or partial HEALPix maps, Gauss-Legendre grids, and arbitrary positions such as real galaxies.
 Every transform is a JAX function backed by `ducc0`, with its exact adjoint registered as the derivative, so it works under `jax.jit`, `jax.grad` and `jax.vmap` in `float64` or `float32`.
+Spin-0 transforms on Gauss-Legendre grids can instead run on SHTns, on a GPU when SHTns is built with CUDA.
 The other tools build on it; you call it directly to make maps, measure spectra, or write your own transform-based statistic.
 
 Conventions throughout: HEALPix `m`-major triangular $a_{\ell m}$ packing, RING ordering, spin-2 arrays as `[E, B]` in harmonic space and `[gamma1, gamma2]` (HEALPix sign convention) on the sphere, `(ra, dec)` in degrees.
@@ -19,6 +20,7 @@ w = sht.load_pixel_weights(nside)                                 # HEALPix pixe
 
 g = sht.alm2map_gl(alm, lmax, spin=0, oversample=1.0)             # Gauss-Legendre grid, shape sht.gl_shape(lmax)
 alm = sht.map2alm_gl(g, lmax, spin=0)                             # exact in one pass
+g = sht.alm2map_gl(alm, lmax, backend="shtns")                    # spin 0 on SHTns (GPU if built with CUDA)
 
 vals = sht.synthesis_points(alm, ra, dec, lmax, spin=2)           # (2, N) at galaxy positions, no pixel window
 alm_t = sht.adjoint_synthesis_points(vals, ra, dec, lmax, spin=2) # its exact transpose
@@ -37,6 +39,11 @@ Every map-side function has its adjoint (`adjoint_alm2map`, `adjoint_map2alm`, `
 HEALPix pixel centres are not a quadrature grid, so `map2alm` runs `niter` steps of Richardson iteration, each costing one synthesis and one adjoint synthesis, with uniform weights by default or pixel weights if you pass `weights=`.
 Its derivative is the exact transpose of the operator actually evaluated, at the same cost.
 On a Gauss-Legendre grid (`ntheta ≥ lmax + 1`), `map2alm_gl` is exact in one pass, which is why the lightcone can run internally on that grid; see [speed](../validation/speed.md).
+`gl_shape` rounds the ring count up to a multiple of four and the number of longitudes to an even FFT-friendly length, so the same grid runs on SHTns's GPU transforms, which need both.
+
+**Which transform library.** On CPUs `ducc0` is the fastest library for HEALPix grids and for spin 2, and SHTns matches it on Gauss-Legendre grids.
+On an A100, SHTns is faster than `ducc0` on 32 cores for spin-0 Gauss-Legendre transforms at every band limit we use; `backend="shtns"` uses it (and `lognormal_shells(..., sht_backend="shtns")` puts the shell syntheses there).
+The measurements, with `healpy`, `jax-healpy`, `s2fft` and `torch-harmonics`, are on the [landscape page](../validation/landscape/engine.md#spherical-harmonic-transforms).
 
 `load_pixel_weights` looks in its `datapath` argument, `HEALPY_DATAPATH`, `<repo>/.healpy_data`, `~/.healpy` and the astropy download cache; `has_pixel_weights(nside)` says whether a file was found.
 
@@ -51,6 +58,8 @@ On a Gauss-Legendre grid (`ntheta ≥ lmax + 1`), `map2alm_gl` is exact in one p
 | `alm2map_rings` on a cap and a Galactic cut | full-sky synthesis | below 1.9e-12 | `results/speed_validation.json` |
 | `cosine_taper` on a point source, `nside = 64`, `l_cut = 96`, `l_width = 32` | hard cut at the same $\ell$ | ringing beyond 15° down 7.5× in RMS and 12.5× in peak; window matches the analytic form to 1e-14 | `tests/test_sht.py` |
 | `alm2map`, `map2alm` for every spin and `niter`; adjoints; gradients through a nonlinearity | `healpy`; dot-product identities; finite differences | to test tolerance | `tests/test_sht.py` |
+| Transform speed and accuracy, `lmax` 512 to 8192, 32 cores and an A100 | `healpy`, `jax-healpy`, SHTns, `s2fft`, `torch-harmonics` | all agree with `ducc0` to $2 \times 10^{-10}$ or better; `ducc0` fastest on CPUs except SHTns on GL grids (up to 1.5× faster at `lmax = 2048`, level at 8192) | [landscape](../validation/landscape/engine.md#spherical-harmonic-transforms) |
+| `backend="shtns"`: synthesis, analysis, both adjoints and a gradient, `lmax = 64` | `ducc0` | $10^{-10}$ relative; gradients to $10^{-9}$ | `tests/test_sht.py` |
 
 All measurements above used `ducc0 0.42.0`.
 
@@ -64,4 +73,5 @@ All measurements above used `ducc0 0.42.0`.
 - **Pixel-weight files stop at `nside = 4096`.** Above that, pass uniform weights with iteration.
 - **Positions are not differentiable.** `synthesis_points` differentiates with respect to $a_{\ell m}$ only; `(ra, dec)` are fixed inputs.
 - **Off-grid accuracy is set by `epsilon`**, `1e-10` by default in `float64` and `1e-5` in `float32` (`ducc0` will not go below about `1e-6` in single precision).
-- **Triangular coefficients only** (`mmax = lmax`), and CPU only: `ducc0` has no GPU path.
+- **Triangular coefficients only** (`mmax = lmax`).
+- **GPUs for spin-0 Gauss-Legendre transforms only.** `ducc0` has no GPU path; `backend="shtns"` runs spin-0 GL transforms on an A100 2.1× faster than `ducc0` on 32 cores at `lmax = 8192` (0.28 s against 0.58 s), but HEALPix and spin-2 transforms stay on the CPU. SHTns must be built with CUDA (it has no Alliance wheel), compiles its kernels on first use (10 to 40 s), and agrees with `ducc0` to $2 \times 10^{-10}$ at `lmax = 8192` on the GPU.

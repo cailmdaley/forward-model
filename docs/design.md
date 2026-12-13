@@ -12,7 +12,7 @@ A covariance mock uses `theory`, `lognormal`, `lensing` and `catalog`; a Balrog-
 The lightcone engine is written from scratch in JAX rather than wrapped around GLASS, so that gradients flow through it.
 GLASS is kept as the test oracle that every lightcone tool is compared with ([validation](validation/glass.md)).
 All spherical harmonic transforms go through `ducc0`, wrapped as JAX primitives with exact adjoints ([`sht`](tools/sht.md)); there is no second backend.
-Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the projection onto thin shells, without the Limber approximation, is ours ([`theory`](tools/theory.md)).
+Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the projection onto thin shells, without the Limber approximation, is ours ([`theory`](tools/theory.md)), and so is the tomographic theory data vector of a 3×2pt or 6×2pt analysis ([`spectra`](tools/spectra.md)). The estimators that measure two-point statistics from data, and the likelihoods that compare them with theory, stay outside the package.
 
 ## What flows between tools
 
@@ -22,6 +22,8 @@ flowchart TD
     theory -- "shell spectra" --> lognormal
     lognormal -- "matter shells" --> lensing
     lognormal --> condition
+    cosmo --> nbody
+    nbody -- "matter shells" --> lensing
     lensing -- "convergence, shear" --> sky[("SkyFields")]
     condition --> sky
     lensing --> cmb
@@ -30,9 +32,11 @@ flowchart TD
     catalog -- "shear at galaxy positions" --> truth[("TruthCatalog")]
     sampling -- "paired arms" --> truth
     surveys --> cond[("SurveyConditions")]
+    surveys -- "exposures, CCDs" --> skymaps["skymaps: depth, seeing, dust, footprint"]
+    psf -- "true and modelled PSF" --> cond
     truth --> pixel["pixel: render, inject, coadd"]
     cond --> pixel
-    pixel -- "images" --> measure["measure: SExtractor, ShapePipe"]
+    pixel -- "images" --> measure["measure: SExtractor, ShapePipe, metadetect, Tractor, genshear"]
     measure --> meas[("MeasuredCatalog")]
     meas --> match["measure.match"]
     truth --> match
@@ -61,14 +65,14 @@ Downstream, **`MeasuredCatalog`** is what a measurement code returned and **`Mat
 
 ## What exists
 
-Built and checked: [`theory`](tools/theory.md), [`lognormal`](tools/lognormal.md), [`lensing`](tools/lensing.md), [`cmb`](tools/cmb.md), [`condition`](tools/condition.md), [`catalog`](tools/catalog.md) (painting sources and systematics), [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`sampling`](tools/sampling.md), [`surveys`](tools/surveys.md) (UNIONS) and [`measure`](tools/measure.md) (SExtractor, ShapePipe, matching).
+Built and checked: [`theory`](tools/theory.md), [`spectra`](tools/spectra.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`lensing`](tools/lensing.md), [`raytrace`](tools/raytrace.md) (multi-plane ray tracing), [`cmb`](tools/cmb.md), [`condition`](tools/condition.md), [`catalog`](tools/catalog.md) (painting sources and systematics), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane and atmospheric models, Piff/PSFEx wrappers, physical phase-screen simulation), [`surveys`](tools/surveys.md) (UNIONS tiles, exposures and CADC/Maunakea site metadata), [`skymaps`](tools/skymaps.md) (sky-level conditions: depth, seeing, exposure and extinction maps, footprints and randoms) and [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor and genshear adapters, matching).
 
 Designed but not built:
 
 - **The transfer-function emulator**, which maps a truth catalogue to a measured one without pixels. Its design is a non-Gaussian joint emulator: a calibrated detection probability that depends on local blending (neighbour brightness and distance), a conditional normalising flow for the measured fluxes and sizes, and an explicit spin-2 shear-response layer ($m$, $c$, PSF leakage) fitted from the paired injection arms. Only its interface (`TransferFunction`) and a parametric placeholder (`ParametricTransferBaseline`) exist, in `contracts.transfer`. Fitting it, and applying it to a catalogue, are not built.
 - **Sampling galaxies from a lightcone** into a `TruthCatalog` (rather than painting shear onto existing positions).
-- **Calum Murray's lines**: physical and empirical PSF models, and measurement adapters for metadetect, Tractor and AnaCal.
-- Sky-level conditions (depth, seeing and extinction maps) and a Euclid conditions loader.
+- **An AnaCal measurement adapter.**
+- A Euclid conditions loader.
 
 ## Scope of the pixel work
 

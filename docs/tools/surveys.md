@@ -5,12 +5,16 @@
 `narcissus.surveys` reads a real survey's observing conditions into the [`contracts`](contracts.md) formats, so the injection and measurement tools never parse survey files themselves.
 It implements UNIONS: the $r$-band CFIS MegaCam data, organised in 0.5 deg tiles (10,000 × 10,000 pixel coadds), each built from a handful of single exposures of 40 CCDs.
 
-It has two parts.
+It has four parts.
 
 - **Tile geometry and parent populations** (`surveys.unions_tiles`): the tile's TAN WCS, sky bounds and contributing exposures (`TileGeometry`); a coverage check that picks a clean interior tile with all its exposures and PSF models present (`TileCoverage`); and the two populations [`sampling`](sampling.md) draws from, SKiLLS galaxies and TRILEGAL stars.
 - **Exposure conditions and PSF** (`surveys.unions_conditions`): for one tile, an [`ExposureTable`](contracts.md) row for every CCD that overlaps it, read from the raw MegaCam headers with the overscan trimmed (TPV WCS, zeropoint, per-amplifier gains, saturation at 32,600 ADU, sky level and 3σ-clipped noise variance measured from the pixels, image paths), and a `PsfExField` that evaluates the survey's PSFEx model of each CCD at any position. The result is a `UnionsTileConditions`, which satisfies the `SurveyConditions` protocol that [`pixel.inject`](pixel.md) consumes.
+- **Exposure telemetry and site seeing** (`surveys.site_metadata`): resumable HTTP Range fetcher and parser for CFHT/MegaCam CADC primary headers (`fetch_cadc_headers`, `parse_fits_primary_header`, `load_cadc_headers`), batched CADC CAOM2 TAP metadata (`fetch_cadc_tap_metadata`, `load_cadc_tap_metadata`), and Maunakea MKAM DIMM/MASS zenith seeing time series (`fetch_maunakea_seeing`, `load_maunakea_seeing`, `MaunakeaSeeing.seeing_at`). `attach_site_metadata` joins telemetry and windowed median DIMM/MASS seeing directly onto an `ExposureTable`. For sky-level maps, `fetch_cadc_exposure_ids` lists a programme's exposures, the TAP metadata carry each exposure's pointing and footprint polygon, `megacam_focal_plane` builds the MegaCam `FocalPlaneLayout` from one exposure's public headers, and `cadc_exposure_table` places it at every pointing as an `ExposureTable` with CCD corners for [`skymaps`](skymaps.md).
+- **Legacy Surveys CCD tables** (`surveys.legacy_surveys`): the DESI Legacy Surveys `ccds-annotated` tables in the `ExposureTable` vocabulary with CCD corners, for [`skymaps`](skymaps.md) property maps.
 
 The PSFEx models are the ones the UNIONS shape pipeline (ShapePipe) fitted per exposure and CCD. `PsfExField` shifts their polynomial origin by the 32-pixel overscan trim, resamples the basis to native pixels with a Lanczos-3 kernel, and returns unit-sum stamps that already include the pixel response (`includes_pixel=True`), so [`pixel`](pixel.md) draws with `method="no_pixel"`.
+
+- **Real stars** (`surveys.stars`): Gaia DR3 sources from the ESA archive (`fetch_gaia_dr3`, queried in Dec strips under the 50,000-row cap), r magnitudes from G and BP − RP (`gaia_r_mag`, Riello et al. 2021 plus a survey offset from `fit_r_offset`), proper motions carried to the exposures' epoch (`propagate`), the survey's own point-like detections fainter than Gaia (`sky_stars`), and star rows of a `TruthCatalog` (`star_truth`) with Gaia's `source_id` as `parent_id` and a shared `pair_id` for stars closer than 2″, so resolved binaries stay two stars of one system.
 
 ## Use it
 
@@ -47,7 +51,11 @@ The real-tile numbers were measured on UNIONS tile 253.246 on the Nibi cluster a
 The end-to-end check of these conditions is the injection they drive: injecting nothing into the 8 exposures returns them bit-identical, and injected bright sources come back with 0.0122 px centroid rms (see [`pixel`](pixel.md)).
 No figure yet.
 
+Real stars, on the 101 tiles of UNIONS g2-253-246 (25.25 deg², Nibi, `scripts/build_star_truth.py` in the megacam-faithful-stars thread): every UNIONS point-like detection (|T/T_PSF| < 0.15) brighter than r = 20.5 has a Gaia DR3 counterpart within 1″, half do at 21–21.5; UNIONS `MAG_AUTO` − Gaia-derived r_SDSS = −0.068 (median, 17 < r < 20). Gaia gives 136–195 stars deg⁻² per 0.5 mag at r = 17.5–19, where the MultiBand_ImSim Milky Way model gives 199–292, and the model has no stars brighter than r = 17.5. 3.1% of Gaia sources have RUWE > 1.4 and 2.1% have a neighbour within 2″.
+
 ## Limits
+
+- Real stars: unresolved Gaia binaries (high RUWE) are rendered as single point sources; point-like detections fainter than Gaia include compact galaxies.
 
 - UNIONS $r$ band only (`cfis_megacam_r`); other bands and other surveys need their own loader.
 - Expects the directory layout of the UNIONS image-simulation campaign `g2-253-246` under `root` (`fields/<campaign>/tiles/`, `exp_psf/`); the real-data tests read that root from `$UNIONS_IMAGE_SIMS_ROOT`.

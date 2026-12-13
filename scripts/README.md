@@ -10,7 +10,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_theory_cloelib.py` | The `cloelib@cmbx` $P(k, z)$ source against CAMB | [`theory`](../docs/tools/theory.md) |
 | `validate_glass.py` | Lognormal shells, Born lensing and shear against GLASS, map for map and in ensembles; end-to-end gradients | [GLASS](../docs/validation/glass.md) |
 | `validate_speed.py`, `validate_thin_shells.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing (including thin shells at $\ell_{\max} = 8192$), `float32` | [speed](../docs/validation/speed.md) |
-| `bench_speed.py`, `bench_speed.sh`, `bench_stream_4096.py` | Wall time and memory per realisation against GLASS; streamed 20-shell gradient at `nside` 4096 | [speed](../docs/validation/speed.md), [GLASS](../docs/validation/glass.md) |
+| `bench_speed.py`, `bench_speed.sh`, `bench_stream_4096.py` | Seed-to-shear wall time and memory per realisation against GLASS (also with JAX arrays), a `healpy` pipeline, FLASK, CoLoRe and `jax-fli`, including the streamed mode and `--sht-backend`; streamed 20-shell gradient at `nside` 4096 | [speed](../docs/validation/speed.md), [GLASS](../docs/validation/glass.md), [lightcone engines](../docs/validation/landscape/engine.md) |
 | `bench_stream_key.py` | UNIONS-scale wall time and peak RSS for ring-buffered `stream_born_lensing_from_key` | [`lensing`](../docs/tools/lensing.md) |
 | `plot_speed.py` | Figures for the speed page | [speed](../docs/validation/speed.md) |
 | `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/validation/scaling.md) |
@@ -34,3 +34,26 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`redshift`](../docs/tools/redshift.md) |
 | `run_desy6_som.py`, `validate_desy6.py` | DES Y6 public-data SOMPZ reproduction, 18 ablations, 3sDir/ZPU/RU uncertainty budget and WL-modes | [DES Y6](../docs/validation/des-y6.md) |
 | `validate_unions_photometry.py` | UNIONS DR6 `ugriz` + CANFAR `zensus/20261122` SOM direct calibration, ZP autodiff, WL-modes, and SDSS/DESI clustering-redshift ablations | [UNIONS photometry](../docs/validation/unions-photometry.md) |
+| `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |
+| `bench_nbody.py` | Box and lightcone wall time, memory and accuracy against JaxPM, `pmwd`, DISCO-DJ, `jax-fli` and FastPM | [particle lightcones](../docs/validation/landscape/beyond-lognormal.md) |
+| `plot_nbody.py` | Figures for the `nbody` and particle-lightcone pages | [`nbody`](../docs/tools/nbody.md), [particle lightcones](../docs/validation/landscape/beyond-lognormal.md) |
+| `bench_sht.py`, `bench_sht.sh` | Spherical harmonic transform libraries (`ducc0`, `healpy`, `jax-healpy`, SHTns, `s2fft`, `torch-harmonics`) on CPUs and an A100 | [lightcone engines](../docs/validation/landscape/engine.md) |
+| `bench_cmb.py` | Gaussian CMB-lensing planes against `lenspyx`, `pixell` and `healpy` | [lightcone engines](../docs/validation/landscape/engine.md) |
+| `validate_lognormal.py`, `bench_lognormal.py` | Latent draw speed and reproducibility, and lognormal shell statistics against input spectra | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/validation/landscape/engine.md) |
+| `plot_lognormal.py` | Figures for the `lognormal` page and the lightcone-engine benchmark | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/validation/landscape/engine.md) |
+| `validate_spectra.py` | Tomographic spectra against the N5K benchmark, CCL (including TATT and one-loop bias) and CAMB, and against lognormal mocks | [`spectra`](../docs/tools/spectra.md) |
+| `bench_spectra.py`, `bench_spectra.sh`, `bench_spectra_limberjack.jl` | Data-vector and Jacobian wall time, memory and N5K accuracy against CCL, LimberJack and the other codes | [angular power spectra](../docs/validation/landscape/spectra.md) |
+| `bench_spectra_n5k_entries.py`, `bench_spectra_n5k_entries.sh` | The N5K challenge entries rerun on the same problem | [angular power spectra](../docs/validation/landscape/spectra.md) |
+| `plot_spectra.py` | Figures for the `spectra` pages | [`spectra`](../docs/tools/spectra.md), [angular power spectra](../docs/validation/landscape/spectra.md) |
+| `validate_skymaps.py` | Survey-property maps against `decasu`, foreground maps against `dustmaps`, footprints and randoms against HealSparse | [`skymaps`](../docs/tools/skymaps.md) |
+| `bench_skymaps.py` | Map-making wall time and memory against `decasu` and HealSparse, from Legacy Surveys BASS CCDs | [survey-property maps](../docs/validation/landscape/survey-maps.md) |
+| `plot_skymaps.py` | Figures for the `skymaps` pages | [`skymaps`](../docs/tools/skymaps.md), [survey-property maps](../docs/validation/landscape/survey-maps.md) |
+| `validate_unions_exposures.py` | UNIONS exposure lists, CCD headers and site seeing, SkyProbe and air mass against the CADC archive | [`skymaps`](../docs/tools/skymaps.md), [`surveys`](../docs/tools/surveys.md) |
+| `plot_unions_exposures.py` | UNIONS depth and seeing maps built from the archive exposures | [`skymaps`](../docs/tools/skymaps.md) |
+| `validate_selection.py` | Expected spectra against contaminated mocks and NaMaster, the physical selection against DESI ELG trends on DR9, randoms, and CARDiAC's variable-depth prediction | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/validation/selection.md) |
+| `validate_selection_mitigation.py` | Closure of forward-modelled contamination with the field's mitigation codes | [DR9 selection](../docs/validation/selection.md) |
+| `bench_selection.py` | Wall time and memory against NaMaster, `photerr`, `sys_mapping`, `regressis` and CARDiAC | [clustering-systematics selection](../docs/validation/landscape/selection.md) |
+| `plot_selection.py` | Figures for the selection pages | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/validation/selection.md) |
+| `validate_raytrace.py` | Born against full ray tracing through true-frame particle-mesh and lognormal shells and the Takahashi et al. (2017) image-frame shells; painting positions; tomography and CMB lensing | [`raytrace`](../docs/tools/raytrace.md), [Born against ray tracing](../docs/validation/raytrace.md) |
+| `bench_raytrace.py`, `bench_raytrace.sh` | Wall time, memory and accuracy against Dorian, jax-fli, UFalcon and BornRaytrace on the same shells | [ray tracing](../docs/validation/landscape/raytrace.md) |
+| `plot_raytrace.py` | Figures for the ray-tracing pages | [`raytrace`](../docs/tools/raytrace.md), [Born against ray tracing](../docs/validation/raytrace.md) |

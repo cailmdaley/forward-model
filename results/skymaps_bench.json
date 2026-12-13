@@ -1,0 +1,172 @@
+{
+ "decasu_version": "0.8.1.dev22+gb5f63555d",
+ "healsparse_version": "1.16.0",
+ "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
+ "full": {
+  "n_ccd": 66741,
+  "n_nside8_regions": 136,
+  "decasu_nside": 4096,
+  "decasu_wall_s": 1680.6832297719084,
+  "decasu_rss_mb": 315.61328125,
+  "narcissus_wall_s": 170.83447040989995,
+  "narcissus_rss_mb": 1238.1875,
+  "narcissus_log": {
+   "total_s": 162.7210415750742,
+   "regions": 138,
+   "K_total": 90820056,
+   "K_largest_region": 1140551,
+   "P": 27079363
+  },
+  "accuracy": {
+   "nexp_sum": {
+    "n_ours": 27079363,
+    "n_decasu": 27033524,
+    "n_common": 27033524,
+    "max_abs": 3.828125,
+    "p99_abs": 0.625,
+    "max_abs_fully_covered": 3.828125,
+    "frac_exact_1e-6": 0.6971217293017367
+   },
+   "exptime_sum": {
+    "n_ours": 27079363,
+    "n_decasu": 27033524,
+    "n_common": 27033524,
+    "max_abs": 690.7029468311983,
+    "p99_abs": 100.625,
+    "max_abs_fully_covered": 625.78125,
+    "frac_exact_1e-6": 0.692445646375959
+   },
+   "maglim_wmean": {
+    "n_ours": 27079363,
+    "n_decasu": 27033524,
+    "n_common": 27033524,
+    "max_abs": 2.5789978393018878,
+    "p99_abs": 0.12951722291886456,
+    "max_abs_fully_covered": 2.5789978393018878,
+    "frac_exact_1e-6": 0.6923163254631546
+   },
+   "fwhm_wmean": {
+    "n_ours": 27079363,
+    "n_decasu": 27033524,
+    "n_common": 27033524,
+    "max_abs": 1.1324338644265062,
+    "p99_abs": 0.07577173476846133,
+    "max_abs_fully_covered": 0.9917501954689283,
+    "frac_exact_1e-6": 0.6923587912548879
+   },
+   "fwhm_min": {
+    "n_ours": 27079363,
+    "n_decasu": 27033524,
+    "n_common": 27033524,
+    "max_abs": 1.8705320151341454,
+    "p99_abs": 0.2533161012006815,
+    "max_abs_fully_covered": 1.8705320151341454,
+    "frac_exact_1e-6": 0.9465919796471965
+   },
+   "fwhm_max": {
+    "n_ours": 27079363,
+    "n_decasu": 27033524,
+    "n_common": 27033524,
+    "max_abs": 1.8812704370952673,
+    "p99_abs": 0.40677710493932295,
+    "max_abs_fully_covered": 1.8812704370952673,
+    "frac_exact_1e-6": 0.9485678966604576
+   }
+  }
+ },
+ "randoms": {
+  "area_deg2": 839.1282863313608,
+  "n": 10000000,
+  "narcissus_s": 0.9046171861700714,
+  "healsparse_fast_s": 0.9984075161628425,
+  "healsparse_exact_s_extrapolated": 2.187106148339808,
+  "narcissus_children": [
+   0.2500588477990923,
+   0.24990425358091609,
+   0.2500301488724322,
+   0.25000674974755943
+  ],
+  "healsparse_fast_children": [
+   0.2499856,
+   0.2500109,
+   0.2499117,
+   0.2500918
+  ],
+  "narcissus_n": 10000374
+ },
+ "dust": {
+  "narcissus_s": 21.95492057899901,
+  "dustmaps_s": 22.292478835999646,
+  "max_abs_diff": 1.0365444182980355e-05
+ },
+ "patch": {
+  "n_ccd": 990,
+  "nside8_pixel": 99,
+  "decasu_wall_s": 1970.2582016350007,
+  "decasu_rss_mb": 9467.0234375,
+  "narcissus_wall_s": 18.894683960999828,
+  "narcissus_rss_mb": 6315.4921875,
+  "narcissus_log": {
+   "coverage_s": 9.304089440000098,
+   "total_s": 14.10422145800112,
+   "K": 80485536,
+   "P": 21488118
+  },
+  "accuracy": {
+   "nexp_sum": {
+    "n_ours": 21488118,
+    "n_decasu": 21488118,
+    "n_common": 21488118,
+    "max_abs": 0.0,
+    "p99_abs": 0.0,
+    "max_abs_fully_covered": 0.0,
+    "frac_exact_1e-6": 1.0
+   },
+   "exptime_sum": {
+    "n_ours": 21488118,
+    "n_decasu": 21488118,
+    "n_common": 21488118,
+    "max_abs": 0.0,
+    "p99_abs": 0.0,
+    "max_abs_fully_covered": 0.0,
+    "frac_exact_1e-6": 1.0
+   },
+   "maglim_wmean": {
+    "n_ours": 21488118,
+    "n_decasu": 21488118,
+    "n_common": 21488118,
+    "max_abs": 3.552713678800501e-15,
+    "p99_abs": 3.552713678800501e-15,
+    "max_abs_fully_covered": 3.552713678800501e-15,
+    "frac_exact_1e-6": 1.0
+   },
+   "fwhm_wmean": {
+    "n_ours": 21488118,
+    "n_decasu": 21488118,
+    "n_common": 21488118,
+    "max_abs": 0.0,
+    "p99_abs": 0.0,
+    "max_abs_fully_covered": 0.0,
+    "frac_exact_1e-6": 1.0
+   },
+   "fwhm_min": {
+    "n_ours": 21488118,
+    "n_decasu": 21488118,
+    "n_common": 21488118,
+    "max_abs": 0.0,
+    "p99_abs": 0.0,
+    "max_abs_fully_covered": 0.0,
+    "frac_exact_1e-6": 1.0
+   },
+   "fwhm_max": {
+    "n_ours": 21488118,
+    "n_decasu": 21488118,
+    "n_common": 21488118,
+    "max_abs": 0.0,
+    "p99_abs": 0.0,
+    "max_abs_fully_covered": 0.0,
+    "frac_exact_1e-6": 1.0
+   }
+  }
+ }
+}

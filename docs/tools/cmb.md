@@ -32,7 +32,7 @@ Passing `cl_cmb_full` and `shell_cls` (with the `ncorr` and `ncorr_full_below_el
 `chi_cmb` is $D_M(z_*)$ in units of $c/H_0$, like `chi`.
 `lensing.flat_lcdm_background(z, omega_m0, omega_r0=...)` computes it, integrating in $u = (1+z)^{-1/2}$ so 32 quadrature points stay accurate up to recombination.
 `lensing.born_cmb_convergence` gives the CMB plane alone.
-`cmb.tail_power_spectrum(cl_full, cls_shells, w_cmb, ncorr=..., ncorr_full_below_ell=...)`, `cmb.white_noise_latents(key, lmax)`, `cmb.gaussian_alm(cl, latents=...)` and `cmb.gaussian_map(cl, nside, latents=...)` are the building blocks behind the tail and the noise; derivatives are zero where $C_\ell \le 0$.
+`cmb.tail_power_spectrum(cl_full, cls_shells, w_cmb, ncorr=..., ncorr_full_below_ell=...)`, `lognormal.white_noise_latents(key, lmax)`, `cmb.gaussian_alm(cl, latents=...)` and `cmb.gaussian_map(cl, nside, latents=...)` are the building blocks behind the tail and the noise; derivatives are zero where $C_\ell \le 0$.
 
 ## Checked against
 

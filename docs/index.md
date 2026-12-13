@@ -13,31 +13,39 @@ Start with the design, then read the page of the tool you need. Every tool page 
 From cosmology to catalogue, in the order the data flows:
 
 1. [`theory`](tools/theory.md): shell power spectra.
-2. [`lognormal`](tools/lognormal.md): matter shells.
-3. [`lensing`](tools/lensing.md): convergence and shear.
-4. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
-5. [`condition`](tools/condition.md): realisations constrained by data.
-6. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
-7. [`catalog`](tools/catalog.md): shear at galaxy positions.
-8. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-9. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+2. [`spectra`](tools/spectra.md): the tomographic 3×2pt and 6×2pt theory data vector, without the Limber approximation.
+3. [`lognormal`](tools/lognormal.md): matter shells.
+4. [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
+5. [`lensing`](tools/lensing.md): convergence and shear.
+6. [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.
+7. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
+8. [`condition`](tools/condition.md): realisations constrained by data.
+9. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+10. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
+11. [`catalog`](tools/catalog.md): shear at galaxy positions.
+12. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+13. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 
 1. [`sampling`](tools/sampling.md): paired truth catalogues for a UNIONS tile.
-2. [`pixel`](tools/pixel.md): images, injected into real exposures and coadded.
-3. [`measure`](tools/measure.md): SExtractor and ShapePipe, matched back to the truth.
-4. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+2. [`psf`](tools/psf.md): focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and physical `psf_true` simulations.
+3. [`pixel`](tools/pixel.md): images, injected into real exposures and coadded.
+4. [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
+5. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
-Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats) and [`surveys`](tools/surveys.md) (UNIONS observing conditions).
+Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats), [`surveys`](tools/surveys.md) (UNIONS observing conditions) and [`skymaps`](tools/skymaps.md) (depth, seeing, extinction and footprint maps).
 
 ## Validation
 
+- [Against the field](validation/landscape.md): each stage measured against the established codes for accuracy, wall time, memory and capability.
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
-- [Speed](validation/speed.md) and [scaling](validation/scaling.md): wall time and memory up to `nside = 8192`.
+- [Speed](validation/speed.md) and [scaling](validation/scaling.md): from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; wall time and memory up to `nside = 8192`.
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.
+- [Born against ray tracing](validation/raytrace.md): where the Born approximation holds (two-point statistics) and where it does not (skewness and PDF at $z = 2$, and painting positions).
 - [Massive neutrinos](validation/neutrinos.md): why lensing shells need total matter, and what it costs to get it wrong.
 - [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.
+- [Selection on the DESI Legacy Imaging footprint](validation/selection.md): expected spectra against contaminated mocks, the physical selection against DESI ELG density trends, randoms, and closure with the field's mitigation codes.
 - [UNIONS photometry and HATS spec-z](validation/unions-photometry.md): real-sky SOM direct calibration, zero-point gradients, WL-modes, and SDSS/DESI clustering redshifts on 199 deg² of UNIONS DR6.
 
 ## Working here

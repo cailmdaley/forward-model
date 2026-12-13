@@ -296,6 +296,7 @@ EXPOSURE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
 EXPOSURE_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("amp_gains", pa.list_(pa.float32())),
     ("gain_is_empirical", pa.bool_()),
+    ("psf_fwhm", pa.float32()),
 )
 
 

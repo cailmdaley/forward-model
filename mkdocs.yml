@@ -58,27 +58,42 @@ nav:
   - Design: design.md
   - Tools:
       - theory: tools/theory.md
+      - spectra: tools/spectra.md
       - lognormal: tools/lognormal.md
+      - nbody: tools/nbody.md
       - lensing: tools/lensing.md
+      - raytrace: tools/raytrace.md
       - cmb: tools/cmb.md
       - condition: tools/condition.md
       - galaxies: tools/galaxies.md
+      - selection: tools/selection.md
       - catalog: tools/catalog.md
       - redshift: tools/redshift.md
       - redshift_clustering: tools/redshift_clustering.md
       - sampling: tools/sampling.md
+      - psf: tools/psf.md
       - pixel: tools/pixel.md
       - measure: tools/measure.md
       - blending: tools/blending.md
       - sht: tools/sht.md
       - contracts: tools/contracts.md
       - surveys: tools/surveys.md
+      - skymaps: tools/skymaps.md
   - Validation:
+      - Against the field: validation/landscape.md
       - Against GLASS: validation/glass.md
       - Speed: validation/speed.md
       - Scaling: validation/scaling.md
       - Gradients: validation/gradients.md
       - Massive neutrinos: validation/neutrinos.md
+      - Born against ray tracing: validation/raytrace.md
       - DES Y6 source redshifts: validation/des-y6.md
       - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
+      - Selection on the DESI Legacy Imaging footprint: validation/selection.md
+      - "Against the field: lightcone engines and transforms": validation/landscape/engine.md
+      - "Against the field: particle lightcones": validation/landscape/beyond-lognormal.md
+      - "Against the field: angular power spectra": validation/landscape/spectra.md
+      - "Against the field: survey-property maps": validation/landscape/survey-maps.md
+      - "Against the field: clustering-systematics selection": validation/landscape/selection.md
+      - "Against the field: ray tracing": validation/landscape/raytrace.md
   - Development: development.md

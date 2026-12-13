@@ -1,22 +1,41 @@
 #!/bin/bash
 # Head-to-head speed sweep of narcissus against GLASS, one fresh process per case.
-# Usage (from the repository root, inside slurm/run.sh): bash scripts/bench_speed.sh {main|1024|2048|4096|4core}
+# Usage (from the repository root, inside slurm/run.sh): bash scripts/bench_speed.sh {main|1024|2048|4096|4core|field_1024|field_2048|field_4096|field_threads|field_glass_jax}
 # `main` writes results/bench_main_{4core,32core,stream_4096}.jsonl (the speed page's head-to-head);
-# the other sets write results/bench_speed_<set>.jsonl.
+# the other sets write results/bench_speed_<set>.jsonl. The `field_*` sets run every lightcone code
+# (GLASS, a healpy pipeline, FLASK at $FLASK_BIN, narcissus) and write
+# results/landscape/engine_<set>.jsonl.
 set -euo pipefail
 set_name=$1
 out=results/bench_speed_${set_name}.jsonl
 
-run() {
+first_cores() {  # the first $1 cores this job may use, as a taskset list
+    python3 -c "import os; print(','.join(map(str, sorted(os.sched_getaffinity(0))[:$1])))"
+}
+
+run() {  # pinned to the first $nt cores, so XLA's thread pool matches the thread count too
     local tag=$1 nt=$2
     shift 2
     OMP_NUM_THREADS=$nt XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=$nt" \
-        python scripts/bench_speed.py --nthreads "$nt" "$@" | tail -n 1 \
+        taskset -c "$(first_cores "$nt")" python scripts/bench_speed.py --nthreads "$nt" "$@" | grep '^{' | tail -n 1 \
         | python -c "import sys, json; d = json.loads(sys.stdin.read()); d['tag'] = '$tag'; print(json.dumps(d))" \
-        | tee -a "$out"
+        | tee -a "$out" || echo "case $tag failed" >&2
 }
 
 modes="hpx_pix1_f64 gl_to_hpx_f64 gl_to_alm_f64 gl_to_hpx_f32 gl_to_alm_f32"
+field_modes="gl_to_hpx_f64 gl_to_hpx_f32 gl_to_alm_f32 stream_to_hpx_f64 stream_to_hpx_f32 stream_to_alm_f32 gl_to_hpx_allplanes_f64"
+
+field() {  # every code at one nside and thread count
+    local ns=$1 nt=$2 nruns=$3
+    run "glass_${ns}_${nt}" "$nt" --code glass --nside "$ns" --nruns "$nruns" --skip-solve
+    run "healpy_${ns}_${nt}" "$nt" --code healpy --nside "$ns" --nruns "$nruns"
+    run "flask_${ns}_${nt}" "$nt" --code flask --nside "$ns" --nruns "$nruns"
+    run "gl_to_hpx_f64_jaxnormal_${ns}_${nt}" "$nt" --code narcissus --mode gl_to_hpx_f64 --latents jax_normal \
+        --nside "$ns" --nruns "$nruns" --skip-solve --no-grad
+    for m in $field_modes; do
+        run "${m}_${ns}_${nt}" "$nt" --code narcissus --mode "$m" --nside "$ns" --nruns "$nruns" --skip-solve --no-grad
+    done
+}
 case $set_name in
     main)
         out=results/bench_main_4core.jsonl; : > "$out"
@@ -57,6 +76,23 @@ case $set_name in
                 run "gl125_to_hpx_f64_$ns" "$nt" --code narcissus --mode gl125_to_hpx_f64 --nside "$ns" --nruns "$nruns" --skip-solve
             fi
         done
+        ;;
+    field_1024|field_2048|field_4096)
+        ns=${set_name#field_}
+        out=results/landscape/engine_${set_name}.jsonl; mkdir -p results/landscape; : > "$out"
+        nruns=$([ "$ns" -eq 4096 ] && echo 2 || echo 3)
+        field "$ns" 32 "$nruns"
+        ;;
+    field_threads)
+        out=results/landscape/engine_field_threads.jsonl; mkdir -p results/landscape; : > "$out"
+        for nt in 8 32 64; do
+            field 2048 "$nt" 3
+        done
+        ;;
+    field_glass_jax)  # GLASS with JAX arrays; one realisation at nside 2048 takes about 17 minutes
+        out=results/landscape/engine_field_glass_jax.jsonl; mkdir -p results/landscape; : > "$out"
+        run glass_jax_1024_32 32 --code glass_jax --nside 1024 --nruns 3 --skip-solve
+        run glass_jax_2048_32 32 --code glass_jax --nside 2048 --nruns 1 --skip-solve
         ;;
     4core)
         : > "$out"

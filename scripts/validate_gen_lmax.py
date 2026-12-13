@@ -92,8 +92,8 @@ def _run_gen_lmax_ensemble(nside: int, n_ens: int, nthreads: int) -> dict:
 
     def _draw_alms(key):
         k_lo, k_gen = jax.random.split(key)
-        z_lo = cmb.white_noise_latents(k_lo, lmax, shape=(n_shells,))
-        z_gen = cmb.white_noise_latents(k_gen, gen_lmax, shape=(n_shells,))
+        z_lo = lognormal.white_noise_latents(k_lo, lmax, shape=(n_shells,))
+        z_gen = lognormal.white_noise_latents(k_gen, gen_lmax, shape=(n_shells,))
         return (
             lognormal.correlate_latents(gls_lo, z_lo, lmax=lmax, ncorr=2),
             lognormal.correlate_latents(gls_gen, z_gen, lmax=gen_lmax, ncorr=2),

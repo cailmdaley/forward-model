@@ -11,19 +11,25 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | Tool | What it does | Differentiable | Checked against |
 |---|---|---|---|
 | [`theory`](docs/tools/theory.md) | Angular power spectra of matter shells, exact at low $\ell$ where Limber fails | yes | CAMB |
+| [`spectra`](docs/tools/spectra.md) | Tomographic 3×2pt and 6×2pt angular spectra, non-Limber, with TATT alignments and one-loop bias | yes | N5K challenge benchmark, CCL, CAMB |
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells with those spectra | yes | GLASS |
+| [`nbody`](docs/tools/nbody.md) | Matter shells from 2LPT or particle-mesh lightcones in a tiled periodic box | yes | Takahashi et al. (2017) N-body lightcones, `pmwd`, `jax-fli` |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB | yes | GLASS, CAMB |
+| [`raytrace`](docs/tools/raytrace.md) | Full-sky multi-plane ray tracing through matter shells, and lensed galaxy positions | yes | Takahashi et al. (2017) GRayTrix maps, Dorian |
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
 | [`galaxies`](docs/tools/galaxies.md) | Clustered galaxy positions and redshifts from matter shells, with optional magnification | no | GLASS, input theory |
+| [`selection`](docs/tools/selection.md) | Photometric clustering systematics: template contamination, physically derived selection, expected spectra including spin-2, and randoms | template selection and expected spectra | NaMaster, CARDiAC, `photerr`, `sys_mapping`, `regressis`, DR9 mocks |
 | [`catalog`](docs/tools/catalog.md) | Shear evaluated at real galaxy positions, no pixel window | yes | healpy, `sp_validation` |
 | [`redshift`](docs/tools/redshift.md) | SOMs, single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | `sp_validation`, `sompz_y6`, CAMB, analytic 3sDir |
 | [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance and DES Y6-style $n(z)$ likelihood | likelihood only | `yet_another_wizz`, 12-sky mocks |
 | [`sampling`](docs/tools/sampling.md) | Paired truth catalogues to inject into a UNIONS tile | no | astropy, GalSim |
+| [`psf`](docs/tools/psf.md) | Focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and physical `psf_true` phase-screen simulations | no | synthetic recoveries, GalSim |
 | [`pixel`](docs/tools/pixel.md) | Galaxy and star images, injected into real exposures and coadded | with the JAX renderer | GalSim, real UNIONS exposures |
-| [`measure`](docs/tools/measure.md) | SExtractor and ShapePipe on the images, matched back to the truth | no | repeat runs on a real UNIONS tile |
+| [`measure`](docs/tools/measure.md) | SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, matched back to the truth | no | repeat runs on a real UNIONS tile, unit tests |
 | [`blending`](docs/tools/blending.md) | Joint calibration of shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | `sp_validation`, synthetic matched tables |
-| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions and PSF models | no | ShapePipe's PSFEx interpolation |
+| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions, CADC/Maunakea site metadata, and PSFEx models | no | ShapePipe's PSFEx interpolation, unit tests |
+| [`skymaps`](docs/tools/skymaps.md) | Survey-property maps (depth, seeing, exposure) from CCD polygons, dust and star foregrounds, footprints, randoms and a synthetic survey | property maps, w.r.t. per-CCD quantities | `decasu`, HealSparse, `dustmaps`, UNIONS archive metadata |
 | [`sht`](docs/tools/sht.md) | The spherical harmonic transforms underneath, with exact adjoints | yes | healpy |
 | [`contracts`](docs/tools/contracts.md) | The table formats tools exchange: truth, survey conditions, measurements | n/a | round-trip tests |
 
@@ -75,7 +81,7 @@ On clusters with offline compute nodes, and for running tests and scripts throug
 ## Where to read next
 
 - [`docs/`](docs/index.md) is the map: the design, one page per tool, and the validation.
-- [`docs/validation/`](docs/validation/glass.md) holds the head-to-head against GLASS, the speed and scaling measurements, and the massive-neutrino correction to lensing mocks.
+- [`docs/validation/`](docs/validation/glass.md) holds the head-to-head against GLASS, the speed and scaling measurements (from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096), the benchmarks against the field's other codes, and the massive-neutrino correction to lensing mocks.
 - [`AGENTS.md`](AGENTS.md) says how we work in this repository.
 
 Licence: GPL-3.0-or-later.
