@@ -1,0 +1,36 @@
+{
+ "nside": 256,
+ "lmax": 512,
+ "n_sims": 100,
+ "ngal_arcmin2": 0.3,
+ "cases": {
+  "linear": {
+   "chi2_per_ell": 1.0240376063235448,
+   "chi2_per_ell_no_cross_term": 2.078494884037814,
+   "n_ell": 511,
+   "mean_ratio_2_512": 1.0006762985769435,
+   "max_abs_binned_ratio_minus_1": 0.013752500920027444,
+   "cross_term_fraction_ell_lt_50": 0.003151818163441482,
+   "cross_term_fraction_ell_50_512": 0.008345435287991346,
+   "vs_namaster_max_rel": 5.824896120998346e-12,
+   "time_expected_cls_s": 1.7416605949401855,
+   "time_namaster_mcm_s": 0.3168447017669678,
+   "time_per_sim_s": 1.7655384039878845,
+   "shot_noise": 9.54114327440828e-08
+  },
+  "nonlinear": {
+   "chi2_per_ell": 1.0910716819893451,
+   "chi2_per_ell_no_cross_term": 2.564829394676701,
+   "n_ell": 511,
+   "mean_ratio_2_512": 0.9998922331402338,
+   "max_abs_binned_ratio_minus_1": 0.013252060161499823,
+   "cross_term_fraction_ell_lt_50": 0.0032614671158052284,
+   "cross_term_fraction_ell_50_512": 0.008891509214111203,
+   "vs_namaster_max_rel": 5.70898883722748e-12,
+   "time_expected_cls_s": 0.27634286880493164,
+   "time_namaster_mcm_s": 0.2765953540802002,
+   "time_per_sim_s": 1.8809497022628785,
+   "shot_noise": 8.771709232816991e-08
+  }
+ }
+}
