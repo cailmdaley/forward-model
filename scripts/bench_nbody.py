@@ -123,6 +123,21 @@ def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
 
         return simulate
 
+    if code in ("discodj", "discodj-fastpm"):
+        from discodj import DiscoDJ
+
+        cosmo = dict(Omega_c=OMEGA_M - OMEGA_B, Omega_b=OMEGA_B, h=H, sigma8=SIGMA_8, n_s=N_S, Omega_k=0.0, w0=-1.0, wa=0.0)
+        dj = DiscoDJ(dim=3, res=n, boxsize=box_mpc_h, cosmo=cosmo).with_timetables()
+        stepper = "bullfrog" if code == "discodj" else "fastpm"
+
+        def simulate(delta):
+            sim = dj.with_external_ics(delta=delta).with_lpt(n_order=2)
+            x, _, _ = sim.run_nbody(a_ini=A_INIT, a_end=1.0, n_steps=steps, res_pm=mesh * n, stepper=stepper,
+                                    time_var="D" if code == "discodj" else "a")
+            return x.reshape(-1, 3)
+
+        return simulate
+
     raise ValueError(code)
 
 
@@ -131,18 +146,24 @@ def stage_run(args) -> None:
     import jax.numpy as jnp
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import nbody
+    from narcissus import nbody, theory
 
     k, pk = linear_pk_mpc()
     box = args.box / H
     latents = jax.random.normal(jax.random.key(args.seed), (args.n,) * 3, dtype=jnp.float32)
-    simulate = build(args.code, args.n, args.mesh, args.steps, args.box)
+    simulate = None if args.lightcone else build(args.code, args.n, args.mesh, args.steps, args.box)
 
     def density(lat):
         delta = nbody.linear_field(lat, box, jnp.asarray(k), jnp.asarray(pk))
+        if args.lightcone:
+            return nbody.pm_shells(
+                theory.Cosmology(omega_m=OMEGA_M, omega_b=OMEGA_B, h=H, n_s=N_S, sigma_8=SIGMA_8, A_s=None, m_nu=0.0),
+                delta, box_size=box, chi_edges=np.arange(21) * 150.0 / H, nside=args.nside, mesh_factor=args.mesh,
+            )
         return cic_density(simulate(delta), args.n, args.box)
 
-    weights = jax.random.normal(jax.random.key(args.seed + 1), (args.n,) * 3, dtype=jnp.float32)
+    out_shape = (20, 12 * args.nside**2) if args.lightcone else (args.n,) * 3
+    weights = jax.random.normal(jax.random.key(args.seed + 1), out_shape, dtype=jnp.float32)
     fn = jax.jit(jax.grad(lambda lat: jnp.sum(weights * density(lat)))) if args.grad else jax.jit(density)
     times = []
     for _ in range(args.repeats + 1):
@@ -151,6 +172,8 @@ def stage_run(args) -> None:
         times.append(time.perf_counter() - t0)
     stats = jax.devices()[0].memory_stats() or {}
     name = f"{args.code}-n{args.n}-m{args.mesh}-s{args.steps}" + ("-grad" if args.grad else "")
+    if args.lightcone:
+        name = f"lightcone-{args.code}-n{args.n}-m{args.mesh}-nside{args.nside}" + ("-grad" if args.grad else "")
     record = dict(
         code=args.code,
         n=args.n,
@@ -158,6 +181,8 @@ def stage_run(args) -> None:
         steps=args.steps,
         box_mpc_h=args.box,
         grad=args.grad,
+        lightcone=args.lightcone,
+        nside=args.nside if args.lightcone else None,
         first_call_s=times[0],
         steady_s=float(np.median(times[1:])),
         peak_bytes=stats.get("peak_bytes_in_use"),
@@ -167,13 +192,15 @@ def stage_run(args) -> None:
     print(json.dumps(record), flush=True)
     WORK.mkdir(parents=True, exist_ok=True)
     (WORK / f"{name}.json").write_text(json.dumps(record, indent=1))
-    if not args.grad:
+    if not args.grad and not args.lightcone:
         np.save(WORK / f"{name}_density.npy", np.asarray(out, dtype=np.float32))
 
 
 def _version(code: str) -> str:
     from importlib.metadata import version
 
+    if code.startswith("discodj"):
+        return "discodj " + version("discodj")
     return {"narcissus": "beyond-lognormal", "jaxpm": version("jaxpm"), "pmwd": version("pmwd")}[code]
 
 
@@ -203,14 +230,15 @@ def power(delta: np.ndarray, box: float, other: np.ndarray | None = None, n_bins
 def stage_compare(args) -> None:
     ref = np.load(WORK / f"{args.reference}_density.npy")
     k, p_ref = power(ref, args.box)
-    out = {"k_h_mpc": k.tolist(), "reference": args.reference, "runs": {}}
+    path = WORK / f"compare_{args.reference}.json"
+    out = json.loads(path.read_text()) if path.exists() else {"k_h_mpc": k.tolist(), "reference": args.reference, "runs": {}}
     for name in args.runs:
         d = np.load(WORK / f"{name}_density.npy")
         _, p = power(d, args.box)
         _, x = power(d, args.box, ref)
         out["runs"][name] = dict(ratio=(p / p_ref).tolist(), r=(x / np.sqrt(p * p_ref)).tolist())
         print(name, "P/Pref at k~0.1,0.5,1 h/Mpc:", [round(float(np.interp(kk, k, p / p_ref)), 4) for kk in (0.1, 0.5, 1.0)])
-    (WORK / f"compare_{args.reference}.json").write_text(json.dumps(out))
+    path.write_text(json.dumps(out))
 
 
 def stage_lognormal(args) -> None:
@@ -243,15 +271,24 @@ def stage_lognormal(args) -> None:
         alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=50)
         jax.block_until_ready(lognormal.gaussian_alms_to_lognormal_shells(alms, variances, nside, lmax=lmax, nthreads=args.threads))
         rows.append(("narcissus", "generate", time.perf_counter() - t0))
+        print(rows[-1], flush=True)
 
     fields = glass.lognormal_fields(shells)
     cls_glass = [cls[i, j] if i - j <= ncorr else np.array([]) for i in range(n_shells) for j in range(i, -1, -1)]
     t0 = time.perf_counter()
     gls_glass = glass.solve_gaussian_spectra(fields, cls_glass)
     rows.append(("glass", "solve", time.perf_counter() - t0))
+    try:
+        list(glass.generate(fields, gls_glass, nside, ncorr=ncorr, rng=np.random.default_rng(0)))
+    except ValueError as err:
+        print(f"GLASS cannot generate from its own solution: {err}", flush=True)
+        rows.append(("glass", f"generate from its own solve fails: {err}", float("nan")))
+    # Time GLASS generation on narcissus' positive-definite Gaussian spectra.
+    gls_np = np.asarray(gls)
+    gls_glass = [gls_np[i, j] if i - j <= ncorr else np.array([]) for i in range(n_shells) for j in range(i, -1, -1)]
     for rep in range(2):
         t0 = time.perf_counter()
-        maps = list(glass.generate(fields, gls_glass, nside, ncorr=ncorr, rng=np.random.default_rng(rep)))
+        list(glass.generate(fields, gls_glass, nside, ncorr=ncorr, rng=np.random.default_rng(rep)))
         rows.append(("glass", "generate", time.perf_counter() - t0))
     for row in rows:
         print(row, flush=True)
@@ -259,22 +296,119 @@ def stage_lognormal(args) -> None:
     (WORK / "lognormal_timing.json").write_text(json.dumps([dict(code=c, part=p, seconds=t) for c, p, t in rows]))
 
 
+def stage_rows(args) -> None:
+    """Collect every measured row into `results/landscape/beyond-lognormal.json`."""
+    import glob
+    import re
+
+    scratch = Path("/scratch/cdaley/narcissus-campaign/beyond-lognormal")
+    gpu = "NVIDIA A100-SXM4-40GB (Narval GPU node), one device"
+    rows = []
+
+    def row(stage, code, version, problem, metric, value, units, hardware, command, note=""):
+        rows.append(dict(stage=stage, code=code, version=version, problem=problem, metric=metric, value=value,
+                         units=units, hardware=hardware, command=command, note=note))
+
+    for f in sorted(glob.glob(str(WORK / "*.json"))):
+        if "compare" in f or "lognormal_timing" in f:
+            continue
+        d = json.loads(Path(f).read_text())
+        if d.get("lightcone"):
+            problem = (f"lightcone: {d['n']}^3 particles, {d['box_mpc_h']:g} Mpc/h box tiled, 2LPT at a = 0.1 + 24 PM steps, "
+                       f"20 shells of 150 Mpc/h to z = 1.42, HEALPix nside {d['nside']}, mesh {d['mesh']}x")
+            command = f"slurm/run.sh python scripts/bench_nbody.py run --lightcone --box {d['box_mpc_h']:g} --code {d['code']} --n {d['n']} --mesh {d['mesh']} --nside {d['nside']}" + (" --grad" if d["grad"] else "")
+        else:
+            problem = f"box: {d['n']}^3 particles, {d['box_mpc_h']:g} Mpc/h, 2LPT at a = 0.1 + {d['steps']} PM steps to a = 1, mesh {d['mesh']}x"
+            command = f"slurm/run.sh python scripts/bench_nbody.py run --box {d['box_mpc_h']:g} --code {d['code']} --n {d['n']} --mesh {d['mesh']} --steps {d['steps']}" + (" --grad" if d["grad"] else "")
+        what = "gradient of a scalar of the output with respect to the white noise" if d["grad"] else "forward"
+        row("lightcone" if d.get("lightcone") else "box", d["code"], d["version"], problem, f"wall time, {what}, steady state", d["steady_s"], "s", gpu, command)
+        row("lightcone" if d.get("lightcone") else "box", d["code"], d["version"], problem, f"peak device memory, {what}", d["peak_bytes"] / 2**30, "GiB", gpu, command)
+        row("lightcone" if d.get("lightcone") else "box", d["code"], d["version"], problem, f"wall time, {what}, first call with compilation", d["first_call_s"], "s", gpu, command)
+
+    for f in sorted(glob.glob(str(WORK / "compare_*.json"))):
+        d = json.loads(Path(f).read_text())
+        k = np.asarray(d["k_h_mpc"])
+        for name, r in d["runs"].items():
+            code = name.split("-")[0]
+            for kk in (0.3, 1.0):
+                row("box", code, "", f"box {name}: same white noise and linear field as the reference {d['reference']}",
+                    f"P(k) / P_reference at k = {kk} h/Mpc", float(np.interp(kk, k, r["ratio"])), "ratio", gpu,
+                    f"slurm/run.sh python scripts/bench_nbody.py compare --box 500 --reference {d['reference']} --runs {name}",
+                    "reference: narcissus with 100 steps and a 2x mesh; pmwd with the same settings agrees to the listed ratio")
+
+    for f in sorted(glob.glob(str(scratch / "models" / "*_timing.json"))):
+        d = json.loads(Path(f).read_text())
+        if d["name"].endswith("test"):
+            continue
+        code = "jax-fli" if d["model"] == "jaxfli" else "narcissus"
+        steps = "2LPT only" if d["model"] == "lpt" else f"2LPT at a = 0.1 + {d['steps_init']} + {20 // d['shells_per_step']} PM steps"
+        mesh = "mesh = particle grid" if d["model"] == "jaxfli" else f"mesh {d['mesh_factor']}x"
+        problem = (f"lightcone: {d['n']}^3 particles, {d['box_mpc_h']:g} Mpc/h box, {steps}, {mesh}, "
+                   f"20 shells of 150 Mpc/h to z = 1.42, painted at nside {d['nside_paint']}")
+        command = f"slurm/run.sh python scripts/validate_nbody.py simulate --name {d['name']} --model {d['model']} --n {d['n']} --box {d['box_mpc_h']:g}"
+        row("lightcone", code, "jax-fli ce8ad29" if code == "jax-fli" else "beyond-lognormal", problem, "wall time, forward, steady state", d["steady_s"], "s", gpu, command)
+        if d["peak_bytes"]:
+            row("lightcone", code, "jax-fli ce8ad29" if code == "jax-fli" else "beyond-lognormal", problem, "peak device memory, forward", d["peak_bytes"] / 2**30, "GiB", gpu, command)
+
+    val = json.loads((ROOT / "results" / "nbody_validation.json").read_text())
+    for name, e in val["models"].items():
+        code = "jax-fli" if name.startswith("jaxfli") else "narcissus"
+        for survey, k in e["kappa"].items():
+            problem = f"lightcone {name} ({e['label']}) against Takahashi et al. (2017), Born convergence at the {survey} source plane"
+            command = f"slurm/run.sh python scripts/validate_nbody.py compare --name {name}; python scripts/plot_nbody.py"
+            ell = np.asarray(val["ell"])
+            for target in (455, 911):
+                i = int(np.argmin(np.abs(ell - target)))
+                row("accuracy", code, "", problem, f"convergence power / reference at ell = {int(ell[i])}", k["cl_ratio"][i], "ratio", gpu, command)
+            for key in ("2arcmin", "5arcmin", "10arcmin"):
+                m = k["maps"][key]
+                row("accuracy", code, "", problem, f"convergence skewness / reference, {key} smoothing, noise-free", m["s3"] / m["s3_truth"], "ratio", gpu, command)
+            row("accuracy", code, "", problem, "largest peak-count deviation, 5 arcmin with shape noise", k["maps"]["5arcmin+noise"]["peaks_dev_sigma_max"], "survey sigma", gpu, command)
+
+    lt = scratch / "bench" / "lognormal_timing.json"
+    if lt.exists():
+        for r in json.loads(lt.read_text()):
+            row("lightcone", r["code"], "", "lognormal shells from the reference spectra: 20 shells, nside 1024, lmax 2048, ncorr 3",
+                f"wall time, {r['part']}", r["seconds"], "s", "Narval CPU node, 8 threads", "slurm/run.sh python scripts/bench_nbody.py lognormal --threads 8")
+
+    for line in (scratch / "fastpm_runs").glob("run_*.out"):
+        for m in re.finditer(r"n=(\d+) rep=2 wall_s=([0-9.]+)", line.read_text()):
+            n = int(m.group(1))
+            row("box", "FastPM", "fastpm (C) master", f"box: {n}^3 particles, 500 Mpc/h, 2LPT at a = 0.1 + 10 PM steps to a = 1, mesh 2x",
+                "wall time, forward, including initial conditions and start-up", float(m.group(2)), "s",
+                "Narval CPU node, 64 MPI ranks (AMD EPYC 7532)", "sbatch fastpm_runs/run.sh (box_n%d.lua)" % n,
+                "different hardware from the GPU rows")
+        steps = re.findall(r"\.(\d)\|[0-9:]+\|(\d+)K\|\d+\|(\d+)", line.read_text())
+        for step, rss_k, ntasks in steps:
+            if step in ("1", "3"):
+                n = 256 if step == "1" else 512
+                row("box", "FastPM", "fastpm (C) master", f"box: {n}^3 particles, 500 Mpc/h, 2LPT at a = 0.1 + 10 PM steps to a = 1, mesh 2x",
+                    "peak memory, all ranks (ranks x largest rank resident set)", int(rss_k) * int(ntasks) / 2**20, "GiB",
+                    "Narval CPU node, 64 MPI ranks (AMD EPYC 7532)", "sbatch fastpm_runs/run.sh (box_n%d.lua)" % n)
+    out = ROOT / "results" / "landscape" / "beyond-lognormal.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps(rows, indent=1))
+    print(f"wrote {len(rows)} rows to {out}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["run", "compare", "lognormal"])
-    parser.add_argument("--code", choices=["narcissus", "jaxpm", "pmwd"], default="narcissus")
+    parser.add_argument("stage", choices=["run", "compare", "lognormal", "rows"])
+    parser.add_argument("--code", choices=["narcissus", "jaxpm", "pmwd", "discodj", "discodj-fastpm"], default="narcissus")
     parser.add_argument("--n", type=int, default=256)
     parser.add_argument("--mesh", type=int, default=1)
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--box", type=float, default=500.0, help="box side in Mpc/h")
     parser.add_argument("--grad", action="store_true")
+    parser.add_argument("--lightcone", action="store_true", help="time pm_shells (narcissus) on the 20 reference shells, box --box")
+    parser.add_argument("--nside", type=int, default=1024)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--runs", nargs="*", default=[])
     parser.add_argument("--reference", default="")
     parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
-    parser_stages = {"run": stage_run, "compare": stage_compare, "lognormal": stage_lognormal}
+    parser_stages = {"run": stage_run, "compare": stage_compare, "lognormal": stage_lognormal, "rows": stage_rows}
     parser_stages[args.stage](args)
 
 

@@ -288,11 +288,16 @@ def _map_statistics(m: np.ndarray, sigma_ref: float, neighbours: np.ndarray, pat
     return out
 
 
-def _kappa_statistics(kappa: np.ndarray, survey: str, setup: dict) -> dict:
-    """Convergence spectrum and smoothed-map statistics, noise-free and with survey shape noise."""
+def _kappa_statistics(kappa: np.ndarray, survey: str, setup: dict, transfer: np.ndarray | None = None) -> dict:
+    """Convergence spectrum and smoothed-map statistics, noise-free and with survey shape noise.
+
+    `transfer`, if given, multiplies the convergence harmonic coefficients first.
+    """
     import healpy as hp
 
     alm = hp.map2alm(kappa, lmax=LMAX, iter=1)
+    if transfer is not None:
+        alm = hp.almxfl(alm, transfer)
     out = {"cl": _binned_cl(hp.alm2cl(alm)).tolist()}
     for th, b in setup["beams"].items():
         for noisy in (False, True):
@@ -301,6 +306,21 @@ def _kappa_statistics(kappa: np.ndarray, survey: str, setup: dict) -> dict:
             sigma = setup["sigma_ref"].setdefault(f"{survey}|{key}", float(np.std(m)))
             out[key] = _map_statistics(m, sigma, setup["neighbours"], setup["patch"])
     return out
+
+
+def _painting_transfer() -> np.ndarray:
+    """Harmonic transfer of `nbody` painting relative to the reference pixelisation.
+
+    Measured by painting 10^8 uniform random points bilinearly at `nside` 2048 and with
+    nearest-pixel assignment at `nside` 4096 (the reference), both averaged to `nside`
+    1024: the square root of the ratio of their shot-noise spectra, smoothed over 101
+    multipoles. A smooth signal painted the same way is filtered by the same kernel.
+    """
+    w = np.load(WORK / "diag" / "window.npz")
+    ratio = w["bilinear2048"] / w["ngp4096"]
+    ratio[:2] = 1.0
+    smooth = np.convolve(np.pad(ratio, 50, mode="edge"), np.ones(101) / 101, mode="valid")
+    return np.sqrt(smooth[: LMAX + 1])
 
 
 def _compare_setup() -> dict:
@@ -342,7 +362,8 @@ def stage_compare(args) -> None:
             records.append(rec)
             print(f"raytrace r{r:03d} done", flush=True)
     else:
-        files = [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"] if args.name == "truth" else [
+        transfer = _painting_transfer() if args.name == "truth-painted" else None
+        files = [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"] if args.name.startswith("truth") else [
             WORK / "models" / f"{args.name}_seed{seed}_nside{NSIDE}.npy" for seed in range(args.seed, args.seed + args.n_seeds)
         ]
         for f in files:
@@ -350,12 +371,13 @@ def stage_compare(args) -> None:
             rec = {"shell_cl": {}, "shell_s3": {}, "kappa": {}}
             for s in SHELLS_SHOWN:
                 d = np.asarray(shells[s], dtype=np.float64)
-                rec["shell_cl"][s] = _binned_cl(hp.anafast(d, lmax=LMAX, iter=1)).tolist()
+                cl = hp.anafast(d, lmax=LMAX, iter=1)
+                rec["shell_cl"][s] = _binned_cl(cl if transfer is None else cl * transfer**2).tolist()
                 sm = hp.smoothing(d, fwhm=np.radians(10.0 / 60.0), iter=1)
                 rec["shell_s3"][s] = [float(np.mean(d**3) / np.var(d) ** 2), float(np.mean((sm - sm.mean()) ** 3) / np.var(sm) ** 2)]
             for sname, w in zip(SURVEYS, setup["weights"]):
                 kappa = np.tensordot(w, np.asarray(shells, dtype=np.float64), axes=(0, 0))
-                rec["kappa"][sname] = _kappa_statistics(kappa, sname, setup)
+                rec["kappa"][sname] = _kappa_statistics(kappa, sname, setup, transfer)
             records.append(rec)
             print(f"{args.name} {f.name} done", flush=True)
     if args.name == "truth":
@@ -371,9 +393,43 @@ def stage_compare(args) -> None:
     (out_dir / f"{args.name}.json").write_text(json.dumps(result))
 
 
+def stage_window(args) -> None:
+    """Shot-noise spectra of 10^8 uniform random points painted as `nbody` paints (bilinear,
+    `nside` 2048) and as the reference is pixelised (nearest pixel, `nside` 4096), both
+    averaged to `nside` 1024; their ratio is the painting kernel's harmonic transfer squared."""
+    import healpy as hp
+    import jax
+    import jax.numpy as jnp
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import nbody
+
+    rng = np.random.default_rng(1)
+    n_points = 10**8
+    spectra = {}
+    for name, nside, bilinear in (("bilinear2048", 2048, True), ("ngp4096", 4096, False)):
+        counts = np.zeros(12 * nside**2)
+        for _ in range(10):
+            theta = np.arccos(rng.uniform(-1, 1, n_points // 10))
+            phi = rng.uniform(0, 2 * np.pi, n_points // 10)
+            if bilinear:
+                pix, w = nbody.healpix_interp_weights(jnp.asarray(theta), jnp.asarray(phi), nside)
+                counts += np.bincount(np.asarray(pix).ravel(), np.asarray(w).ravel(), counts.size)
+            else:
+                counts += np.bincount(hp.ang2pix(nside, theta, phi), minlength=counts.size)
+        cl = hp.anafast(hp.ud_grade(counts / counts.mean() - 1.0, NSIDE), lmax=LMAX, iter=1)
+        spectra[name] = cl / (4 * np.pi / n_points)
+    (WORK / "diag").mkdir(exist_ok=True)
+    np.savez(WORK / "diag" / "window.npz", **spectra)
+    ratio = spectra["bilinear2048"] / spectra["ngp4096"]
+    summary = {f"ell_{ell}": float(np.mean(ratio[ell - 50 : ell + 50])) for ell in (250, 500, 1000, 1500, 2000)}
+    (ROOT / "results" / "nbody_painting_window.json").write_text(json.dumps(summary, indent=1))
+    print(summary)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["truth", "simulate", "lognormal", "compare"])
+    parser.add_argument("stage", choices=["truth", "simulate", "lognormal", "window", "compare"])
     parser.add_argument("--name", default="pm")
     parser.add_argument("--model", choices=["lpt", "pm", "jaxfli"], default="pm")
     parser.add_argument("--n", type=int, default=256, help="particles per axis")
@@ -388,7 +444,13 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--n-seeds", type=int, default=2, help="realisations per model to compare")
     args = parser.parse_args()
-    stages = {"truth": stage_truth, "simulate": stage_simulate, "lognormal": stage_lognormal, "compare": stage_compare}
+    stages = {
+        "truth": stage_truth,
+        "simulate": stage_simulate,
+        "lognormal": stage_lognormal,
+        "window": stage_window,
+        "compare": stage_compare,
+    }
     stages[args.stage](args)
 
 
