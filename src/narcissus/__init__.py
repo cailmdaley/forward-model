@@ -25,6 +25,7 @@ _SUBMODULES = frozenset(
         "redshift_clustering",
         "sht",
         "theory",
+        "wsys",
     }
 )
 
@@ -46,6 +47,7 @@ __all__ = [
     "stream_born_lensing",
     "stream_born_lensing_from_key",
     "theory",
+    "wsys",
 ]
 
 
