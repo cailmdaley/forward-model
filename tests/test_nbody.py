@@ -168,3 +168,16 @@ def test_pm_particles_gradient():
     np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-4)
     fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
     np.testing.assert_allclose(g_om, fd_om, rtol=1e-4)
+
+
+def test_pm_force_adjoint():
+    """The hand-written force adjoint agrees with finite differences of the force."""
+    n_mesh, box = 16, 100.0
+    x = jax.random.uniform(jax.random.key(9), (500, 3), maxval=box)
+    w = jax.random.normal(jax.random.key(10), (500, 3))
+    loss = lambda x: jnp.sum(w * nbody._pm_force(x, n_mesh, box))  # noqa: E731
+    g = jax.grad(loss)(x)
+    d = jax.random.normal(jax.random.key(11), x.shape)
+    eps = 1e-6
+    fd = (loss(x + eps * d) - loss(x - eps * d)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g, d), fd, rtol=1e-6)

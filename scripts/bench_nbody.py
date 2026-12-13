@@ -41,8 +41,9 @@ def cic_density(x: "jax.Array", n: int, box: float) -> "jax.Array":
 
     from narcissus import nbody
 
-    idx, w = nbody._cic_indices(jnp.mod(x, box), n, box / n)
-    counts = jnp.zeros(n**3, x.dtype).at[idx.ravel()].add(w.ravel())
+    counts = jnp.zeros(n**3, x.dtype)
+    for idx, w, _ in nbody._cic_corners(jnp.mod(x, box), n, box / n):
+        counts = counts.at[idx].add(w)
     return counts.reshape(n, n, n) * (n**3 / x.shape[0]) - 1.0
 
 
@@ -99,7 +100,7 @@ def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
         return simulate
 
     if code == "pmwd":
-        from pmwd import Configuration, Cosmology, boltzmann, lpt, nbody as pmwd_nbody
+        from pmwd import Configuration, Cosmology, boltzmann, growth, lpt, nbody as pmwd_nbody
 
         conf = Configuration(
             box_mpc_h / n,
@@ -112,8 +113,12 @@ def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
         )
         cosmo = boltzmann(Cosmology.from_sigma8(conf, SIGMA_8, n_s=N_S, Omega_m=OMEGA_M, Omega_b=OMEGA_B, h=H), conf)
 
+        # pmwd's growth is normalised to D = a in matter domination, and its LPT takes
+        # modes at unit growth.
+        growth_today = growth(1.0, cosmo, conf)
+
         def simulate(delta):
-            modes = jnp.fft.rfftn(delta) * conf.ptcl_cell_vol
+            modes = jnp.fft.rfftn(delta) * conf.ptcl_cell_vol / growth_today
             ptcl, obsvbl = lpt(modes, cosmo, conf)
             ptcl, _ = pmwd_nbody(ptcl, obsvbl, cosmo, conf)
             return ptcl.pos(dtype=delta.dtype).reshape(-1, 3)

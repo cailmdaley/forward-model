@@ -26,6 +26,7 @@ particle-mesh adjoint reconstructs earlier states by integrating backwards in ti
 from __future__ import annotations
 
 import math
+from functools import partial
 from typing import Callable, NamedTuple, Sequence
 
 import jax
@@ -144,7 +145,7 @@ def background(cosmo: Cosmology, *, n: int = 4096, a_min: float = 1e-3) -> Backg
         return y, y
 
     y0 = jnp.asarray([a_min, a_min, -3.0 / 7.0 * a_min**2, -6.0 / 7.0 * a_min**2, 0.0], dtype=dtype)
-    _, ys = jax.lax.scan(rk4, y0, jnp.arange(n, dtype=dtype))
+    _, ys = jax.lax.scan(rk4, y0, jnp.arange(n, dtype=dtype), unroll=32)
     ys = jnp.concatenate([y0[None], ys], axis=0)
     ln_a = jnp.linspace(ln_a0, 0.0, n + 1, dtype=dtype)
     chi = d_hubble * (ys[-1, 4] - ys[:, 4])
@@ -591,43 +592,82 @@ def _lpt_state(bg: Background, q: jax.Array, psi1: jax.Array, psi2: jax.Array, a
     return x, p
 
 
-def _cic_indices(x: jax.Array, n_mesh: int, cell: float) -> tuple[jax.Array, jax.Array]:
-    """Flattened mesh indices `(8, N)` and cloud-in-cell weights `(8, N)` of positions `(N, 3)`."""
+def _cic_corners(x: jax.Array, n_mesh: int, cell: float):
+    """The 8 cloud-in-cell corners of positions `(N, 3)`: flat mesh index, weight and weight gradient."""
     u = x / cell
     i0 = jnp.floor(u)
     frac = u - i0
     i0 = i0.astype(jnp.int32)
-    idx, wgt = [], []
-    for dx in (0, 1):
-        for dy in (0, 1):
-            for dz in (0, 1):
-                off = jnp.asarray([dx, dy, dz], dtype=jnp.int32)
-                ii = jnp.mod(i0 + off, n_mesh)
-                idx.append((ii[:, 0] * n_mesh + ii[:, 1]) * n_mesh + ii[:, 2])
-                wgt.append(jnp.prod(jnp.where(off == 1, frac, 1.0 - frac), axis=-1))
-    return jnp.stack(idx), jnp.stack(wgt)
+    for corner in range(8):
+        off = np.array([(corner >> 2) & 1, (corner >> 1) & 1, corner & 1])
+        ii = jnp.mod(i0 + jnp.asarray(off, dtype=jnp.int32), n_mesh)
+        f = jnp.where(jnp.asarray(off == 1), frac, 1.0 - frac)
+        sign = jnp.asarray(np.where(off == 1, 1.0, -1.0) / cell, dtype=x.dtype)
+        grad = sign * jnp.stack([f[:, 1] * f[:, 2], f[:, 0] * f[:, 2], f[:, 0] * f[:, 1]], axis=-1)
+        yield (ii[:, 0] * n_mesh + ii[:, 1]) * n_mesh + ii[:, 2], f[:, 0] * f[:, 1] * f[:, 2], grad
 
 
+def _force_kernels(n_mesh: int, box_size: float, dtype) -> list[jax.Array]:
+    """Fourier kernels `G_i` mapping density contrast to force component `i`: `i k_i / k^2`.
+
+    `k_i` is the fourth-order finite-difference derivative `(8 sin(k h) - sin(2 k h)) / (6 h)`.
+    """
+    cell = box_size / n_mesh
+    kvec = _wavevectors(n_mesh, box_size, dtype)
+    k2 = sum(k**2 for k in kvec)
+    inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
+    return [1j * (8.0 * jnp.sin(k * cell) - jnp.sin(2.0 * k * cell)) / (6.0 * cell) * inv_k2 for k in kvec]
+
+
+def _density_k(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
+    """Fourier transform of the cloud-in-cell density contrast of positions `(N, 3)`."""
+    counts = jnp.zeros(n_mesh**3, dtype=x.dtype)
+    for idx, w, _ in _cic_corners(x, n_mesh, box_size / n_mesh):
+        counts = counts.at[idx].add(w)
+    return jnp.fft.rfftn(counts.reshape((n_mesh,) * 3) * (n_mesh**3 / x.shape[0]) - 1.0)
+
+
+@partial(jax.custom_vjp, nondiff_argnums=(1, 2))
 def _pm_force(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
     """Force `-grad(laplacian^-1 delta)` (Mpc) at particle positions `(N, 3)`.
 
     Cloud-in-cell assignment to an `n_mesh^3` periodic mesh, exact inverse Laplacian,
-    fourth-order finite-difference gradient, cloud-in-cell readout.
+    fourth-order finite-difference gradient, cloud-in-cell readout. The adjoint is
+    written by hand so that reverse mode holds one mesh component at a time.
     """
-    dtype = x.dtype
-    cell = box_size / n_mesh
-    idx, wgt = _cic_indices(x, n_mesh, cell)
-    counts = jnp.zeros(n_mesh**3, dtype=dtype).at[idx.ravel()].add(wgt.ravel())
-    delta = counts.reshape(n_mesh, n_mesh, n_mesh) * (n_mesh**3 / x.shape[0]) - 1.0
-    kvec = _wavevectors(n_mesh, box_size, dtype)
-    k2 = sum(k**2 for k in kvec)
-    phi_k = -jnp.fft.rfftn(delta) * jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
+    shape = (n_mesh,) * 3
+    delta_k = _density_k(x, n_mesh, box_size)
     force = []
-    for k in kvec:
-        k_fd = (8.0 * jnp.sin(k * cell) - jnp.sin(2.0 * k * cell)) / (6.0 * cell)
-        f_mesh = jnp.fft.irfftn(-1j * k_fd * phi_k, s=delta.shape).ravel()
-        force.append(jnp.sum(f_mesh[idx] * wgt, axis=0))
+    for g in _force_kernels(n_mesh, box_size, x.dtype):
+        mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
+        force.append(sum(mesh[idx] * w for idx, w, _ in _cic_corners(x, n_mesh, box_size / n_mesh)))
     return jnp.stack(force, axis=-1)
+
+
+def _pm_force_fwd(x, n_mesh, box_size):
+    return _pm_force(x, n_mesh, box_size), x
+
+
+def _pm_force_bwd(n_mesh, box_size, x, force_bar):
+    shape = (n_mesh,) * 3
+    cell = box_size / n_mesh
+    delta_k = _density_k(x, n_mesh, box_size)
+    x_bar = jnp.zeros_like(x)
+    delta_bar_k = jnp.zeros_like(delta_k)
+    for i, g in enumerate(_force_kernels(n_mesh, box_size, x.dtype)):
+        mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
+        mesh_bar = jnp.zeros(n_mesh**3, dtype=x.dtype)
+        for idx, w, grad in _cic_corners(x, n_mesh, cell):
+            x_bar = x_bar + (force_bar[:, i] * mesh[idx])[:, None] * grad
+            mesh_bar = mesh_bar.at[idx].add(force_bar[:, i] * w)
+        delta_bar_k = delta_bar_k + jnp.conj(g) * jnp.fft.rfftn(mesh_bar.reshape(shape))
+    counts_bar = jnp.fft.irfftn(delta_bar_k, s=shape).ravel() * (n_mesh**3 / x.shape[0])
+    for idx, _, grad in _cic_corners(x, n_mesh, cell):
+        x_bar = x_bar + counts_bar[idx][:, None] * grad
+    return (x_bar,)
+
+
+_pm_force.defvjp(_pm_force_fwd, _pm_force_bwd)
 
 
 # ---------------------------------------------------------------------------
