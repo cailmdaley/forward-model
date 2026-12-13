@@ -9,7 +9,8 @@ Problems (Legacy Surveys DR9 BASS r band, 66,741 CCDs passing `ccd_cuts`):
 - `full`: the whole band at nside 4096. decasu assigns each nside-4096 pixel
   to the CCDs containing its centre (rendering at 32768 and degrading costs
   about the patch time per nside-8 region, too long to run); narcissus
-  renders at 32768 and accumulates coverage fractions at 4096.
+  renders at 32768, accumulates coverage fractions at 4096, and streams
+  nside-8 regions as decasu does (`ccd_coverage_by_region`).
 - `randoms`: 10^7 uniform randoms in a HealSparse footprint (narcissus
   `uniform_randoms` against `healsparse.make_uniform_randoms_fast`).
 - `dust`: an nside-1024 SFD map (narcissus `pixel_average(sfd_ebv)` with 2x2
@@ -148,6 +149,7 @@ def run_decasu(fits_path, outdir, *, nside, pixels=None):
 # --- narcissus worker (runs in its own process) -------------------------------------------
 
 def narcissus_worker(problem, nside, nside_render, out):
+    """Map `problem` with narcissus; the whole band streams nside-8 regions with `ccd_coverage_by_region`."""
     import jax
 
     jax.config.update("jax_enable_x64", True)
@@ -156,24 +158,37 @@ def narcissus_worker(problem, nside, nside_render, out):
     cols, ra, dec = load()
     rows = patch_rows(ra, dec)[0] if problem == "patch" else np.arange(ra.shape[0])
     sub = {k: v[rows] for k, v in cols.items()}
-    t0 = time.perf_counter()
-    cov = skymaps.ccd_coverage(ra[rows], dec[rows], nside=nside, nside_render=nside_render)
-    t_cov = time.perf_counter() - t0
     pixel_ivar = 10.0 ** (0.8 * (sub["zeropoint"] - 22.5)) / sub["noise_var"]
-    ap = skymaps.flux_ivar(sub["zeropoint"], sub["noise_var"], pixel_scale=PIXSCALE, aperture_diameter=APERTURE)
     # decasu's aperture depth uses its configured plate scale, not the per-CCD one.
-    maps = {
-        "nexp_sum": skymaps.coverage_sum(cov, np.ones(rows.size)),
-        "exptime_sum": skymaps.coverage_sum(cov, sub["exptime"]),
-        "maglim_wmean": skymaps.depth_mag(skymaps.coverage_sum(cov, ap), nsigma=NSIG),
-        "fwhm_wmean": skymaps.coverage_mean(cov, sub["psf_fwhm"], weights=pixel_ivar),
-        "fwhm_min": skymaps.coverage_min(cov, sub["psf_fwhm"]),
-        "fwhm_max": skymaps.coverage_max(cov, sub["psf_fwhm"]),
-    }
-    maps = {k: np.asarray(jax.block_until_ready(v)) for k, v in maps.items()}
+    ap = skymaps.flux_ivar(sub["zeropoint"], sub["noise_var"], pixel_scale=PIXSCALE, aperture_diameter=APERTURE)
+
+    def maps_of(cov):
+        m = {
+            "nexp_sum": skymaps.coverage_sum(cov, np.ones(rows.size)),
+            "exptime_sum": skymaps.coverage_sum(cov, sub["exptime"]),
+            "maglim_wmean": skymaps.depth_mag(skymaps.coverage_sum(cov, ap), nsigma=NSIG),
+            "fwhm_wmean": skymaps.coverage_mean(cov, sub["psf_fwhm"], weights=pixel_ivar),
+            "fwhm_min": skymaps.coverage_min(cov, sub["psf_fwhm"]),
+            "fwhm_max": skymaps.coverage_max(cov, sub["psf_fwhm"]),
+        }
+        return {"pixels": cov.pixels, "fracarea": cov.fracarea, **{k: np.asarray(v) for k, v in m.items()}}
+
+    t0 = time.perf_counter()
+    if problem == "patch":
+        covs = [skymaps.ccd_coverage(ra[rows], dec[rows], nside=nside, nside_render=nside_render)]
+    else:
+        covs = skymaps.ccd_coverage_by_region(ra, dec, nside=nside, nside_render=nside_render, nside_region=8)
+    # Like decasu, write each region's maps to disk as it is finished.
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    n, k_max, k_tot, p_tot = 0, 0, 0, 0
+    for cov in covs:
+        k_max, k_tot, p_tot = max(k_max, cov.row.size), k_tot + cov.row.size, p_tot + cov.pixels.size
+        np.savez(out / f"region_{n:04d}.npz", **maps_of(cov))
+        n += 1
     t_all = time.perf_counter() - t0
-    np.savez(out, pixels=cov.pixels, fracarea=cov.fracarea, **maps)
-    print(json.dumps({"coverage_s": t_cov, "total_s": t_all, "K": int(cov.row.size), "P": int(cov.pixels.size)}))
+    print(json.dumps({"total_s": t_all, "regions": n, "K_total": int(k_tot), "K_largest_region": int(k_max),
+                      "P": int(p_tot)}))
 
 
 def run_narcissus(problem, nside, nside_render, out):
@@ -192,8 +207,9 @@ def read_decasu(outdir, name, nside_out=None):
     return pix, m[pix]
 
 
-def compare(ours_npz, outdir, nside_out=None):
-    o = np.load(ours_npz)
+def compare(ours_dir, outdir, nside_out=None):
+    parts = [np.load(f) for f in sorted(Path(ours_dir).glob("region_*.npz"))]
+    o = {k: np.concatenate([p[k] for p in parts]) for k in parts[0].files}
     res = {}
     for name in MAPS:
         pix, ref = read_decasu(outdir, name, nside_out)
@@ -273,18 +289,18 @@ def stage_patch(cols, ra, dec):
     rows, target = patch_rows(ra, dec)
     write_decasu_input(cols, ra, dec, rows, WORK / "patch.fits")
     wall_d, rss_d, _ = run_decasu(WORK / "patch.fits", WORK / "decasu_patch", nside=32768, pixels=[target])
-    wall_n, rss_n, log = run_narcissus("patch", 32768, 32768, WORK / "narc_patch.npz")
+    wall_n, rss_n, log = run_narcissus("patch", 32768, 32768, WORK / "narc_patch")
     return {"n_ccd": int(rows.size), "nside8_pixel": target, "decasu_wall_s": wall_d, "decasu_rss_mb": rss_d,
             "narcissus_wall_s": wall_n, "narcissus_rss_mb": rss_n,
             "narcissus_log": json.loads(log.strip().splitlines()[-1]),
-            "accuracy": compare(WORK / "narc_patch.npz", WORK / "decasu_patch")}
+            "accuracy": compare(WORK / "narc_patch", WORK / "decasu_patch")}
 
 
 def stage_full(cols, ra, dec):
     """Whole band at nside 4096: decasu with pixel-centre membership at 4096, narcissus with fractional coverage."""
     write_decasu_input(cols, ra, dec, np.arange(ra.shape[0]), WORK / "full.fits")
     wall_d, rss_d, _ = run_decasu(WORK / "full.fits", WORK / "decasu_full", nside=4096)
-    wall_n, rss_n, log = run_narcissus("full", 4096, 32768, WORK / "narc_full.npz")
+    wall_n, rss_n, log = run_narcissus("full", 4096, 32768, WORK / "narc_full")
     import hpgeom as hpg
 
     n_regions = np.unique(hpg.angle_to_pixel(8, ra.mean(1), dec.mean(1), nest=True)).size
@@ -292,7 +308,7 @@ def stage_full(cols, ra, dec):
             "decasu_wall_s": wall_d, "decasu_rss_mb": rss_d,
             "narcissus_wall_s": wall_n, "narcissus_rss_mb": rss_n,
             "narcissus_log": json.loads(log.strip().splitlines()[-1]),
-            "accuracy": compare(WORK / "narc_full.npz", WORK / "decasu_full")}
+            "accuracy": compare(WORK / "narc_full", WORK / "decasu_full")}
 
 
 STAGES = {"patch": stage_patch, "full": stage_full}

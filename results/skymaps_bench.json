@@ -1,19 +1,20 @@
 {
  "decasu_version": "0.8.1.dev22+gb5f63555d",
  "healsparse_version": "1.16.0",
- "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+ "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
  "full": {
   "n_ccd": 66741,
   "n_nside8_regions": 136,
   "decasu_nside": 4096,
-  "decasu_wall_s": 593.8315635160543,
-  "decasu_rss_mb": 315.8046875,
-  "narcissus_wall_s": 107.1560230711475,
-  "narcissus_rss_mb": 6639.8359375,
+  "decasu_wall_s": 1680.6832297719084,
+  "decasu_rss_mb": 315.61328125,
+  "narcissus_wall_s": 170.83447040989995,
+  "narcissus_rss_mb": 1238.1875,
   "narcissus_log": {
-   "coverage_s": 95.18798748636618,
-   "total_s": 100.92529868101701,
-   "K": 90820056,
+   "total_s": 162.7210415750742,
+   "regions": 138,
+   "K_total": 90820056,
+   "K_largest_region": 1140551,
    "P": 27079363
   },
   "accuracy": {

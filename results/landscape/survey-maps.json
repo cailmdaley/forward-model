@@ -7,7 +7,7 @@
   "metric": "wall time",
   "value": 1970.2582016350007,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "8 worker processes"
  },
@@ -19,7 +19,7 @@
   "metric": "peak memory",
   "value": 9467.0234375,
   "units": "MB",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "largest single process"
  },
@@ -31,7 +31,7 @@
   "metric": "wall time",
   "value": 18.894683960999828,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "single process"
  },
@@ -43,7 +43,7 @@
   "metric": "peak memory",
   "value": 6315.4921875,
   "units": "MB",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": ""
  },
@@ -53,9 +53,9 @@
   "version": "0.8.1.dev22+gb5f63555d",
   "problem": "66741 BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; narcissus: coverage fractions rendered at 32768)",
   "metric": "wall time",
-  "value": 593.8315635160543,
+  "value": 1680.6832297719084,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "8 worker processes"
  },
@@ -65,9 +65,9 @@
   "version": "0.8.1.dev22+gb5f63555d",
   "problem": "66741 BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; narcissus: coverage fractions rendered at 32768)",
   "metric": "peak memory",
-  "value": 315.8046875,
+  "value": 315.61328125,
   "units": "MB",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "largest single process"
  },
@@ -77,9 +77,9 @@
   "version": "survey-maps",
   "problem": "66741 BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; narcissus: coverage fractions rendered at 32768)",
   "metric": "wall time",
-  "value": 107.1560230711475,
+  "value": 170.83447040989995,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "single process"
  },
@@ -89,9 +89,9 @@
   "version": "survey-maps",
   "problem": "66741 BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; narcissus: coverage fractions rendered at 32768)",
   "metric": "peak memory",
-  "value": 6639.8359375,
+  "value": 1238.1875,
   "units": "MB",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": ""
  },
@@ -103,7 +103,7 @@
   "metric": "max |diff| nexp_sum",
   "value": 0.0,
   "units": "map units",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "21488118 common pixels"
  },
@@ -115,7 +115,7 @@
   "metric": "max |diff| exptime_sum",
   "value": 0.0,
   "units": "map units",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "21488118 common pixels"
  },
@@ -127,7 +127,7 @@
   "metric": "max |diff| maglim_wmean",
   "value": 3.552713678800501e-15,
   "units": "map units",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "21488118 common pixels"
  },
@@ -139,7 +139,7 @@
   "metric": "max |diff| fwhm_wmean",
   "value": 0.0,
   "units": "map units",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "21488118 common pixels"
  },
@@ -151,7 +151,7 @@
   "metric": "max |diff| fwhm_min",
   "value": 0.0,
   "units": "map units",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "21488118 common pixels"
  },
@@ -163,7 +163,7 @@
   "metric": "max |diff| fwhm_max",
   "value": 0.0,
   "units": "map units",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "21488118 common pixels"
  },
@@ -175,7 +175,7 @@
   "metric": "wall time",
   "value": 0.9046171861700714,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "exact equal-area in-pixel sampling"
  },
@@ -187,7 +187,7 @@
   "metric": "wall time",
   "value": 0.9984075161628425,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "make_uniform_randoms_fast"
  },
@@ -199,7 +199,7 @@
   "metric": "wall time",
   "value": 2.187106148339808,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "make_uniform_randoms, timed on 1e6 and scaled by 10"
  },
@@ -211,7 +211,7 @@
   "metric": "wall time",
   "value": 21.95492057899901,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": ""
  },
@@ -223,7 +223,7 @@
   "metric": "wall time",
   "value": 22.292478835999646,
   "units": "s",
-  "hardware": "Narval nc10152 AMD EPYC 7532, 8 cores",
+  "hardware": "Narval nc10906 AMD EPYC 7532, 8 cores",
   "command": "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py",
   "note": "same sub-pixel centres; max |diff| 1.0e-05 mag"
  }
