@@ -140,10 +140,11 @@ def _sysnet_weight(counts, t, pix):
         table["label"], table["hpix"], table["features"], table["fracgood"] = counts[pix], pix, t[:, pix].T, 1.0
         path = os.path.join(tmp, "in.fits")
         fitsio.write(path, table, clobber=True)
-        # DESI Y1 settings (desihub/LSS scripts/run_sysnet.sh): 4 x 20 network, Poisson likelihood,
-        # 5-fold, 5 chains, 200 epochs, batch 1024, learning rate 0.003 from their range test.
+        # DESI Y1 settings (desihub/LSS scripts/run_sysnet.sh: 4 x 20 network, Poisson likelihood, 5-fold,
+        # 5 chains, batch 1024, learning rate 0.003 from their range test) with the 70 epochs of
+        # Rezaie et al. 2024; 200 epochs cost 2.5 GPU-hours per mock.
         cmd = [sys.executable, "-m", "sysnet", "-i", path, "-o", os.path.join(tmp, "out"), "-ax",
-               *[str(k) for k in range(t.shape[0])], "-k", "-ne", "200", "-nc", "5", "-bs", "1024",
+               *[str(k) for k in range(t.shape[0])], "-k", "-ne", "70", "-nc", "5", "-bs", "1024",
                "--model", "dnnp", "--loss", "pnll", "--nn_structure", "4", "20", "-lr", "0.003",
                "--eta_min", "1e-5"]
         subprocess.run(cmd, check=True, capture_output=True)
@@ -261,12 +262,16 @@ def collect() -> None:
                 continue
             diff = np.concatenate(diffs)
             low = ell < 100
+            rz = (ell > 15) & (ell < 108)
             mean, err = diff.mean(0), diff.std(0) / math.sqrt(len(diff))
             recs = np.concatenate([d[f"rec_{m}"] for d in data if f"rec_{m}" in d]) if m != "namaster" else None
             frac = (diff[:, low] / np.mean(clean_all, 0)[low]).mean(1)  # per mock, averaged over l < 100
             summary[sc]["methods"][m] = {
                 "n_mocks": int(len(diff)),
                 "frac_bias_ell_lt_100_err": float(frac.std() / math.sqrt(len(frac))),
+                # Rezaie et al. (2020) null-mock statistic: chi2 of the mean bias over six bandpowers above l = 12,
+                # in units of the error on the mean of 100 mocks (dof 6, here 16 <= l < 108).
+                "chi2_rezaie2020": float(np.sum((mean[rz] / (sigma[rz] / 10.0)) ** 2)),
                 "bias_over_sigma_ell_lt_100": (mean[low] / sigma[low]).tolist(),
                 "max_abs_bias_over_sigma_ell_lt_100": float(np.max(np.abs(mean[low] / sigma[low]))),
                 "chi2_bias_all_bins": float(np.sum((mean / sigma) ** 2)),

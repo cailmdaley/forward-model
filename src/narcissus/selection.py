@@ -836,13 +836,21 @@ def sample_randoms(
         return ra, dec, None
     nz = np.asarray(nz, dtype=np.float64)
     z_edges = np.asarray(z_edges, dtype=np.float64)
-    pdf = nz[_pixel_index(sht.npix2nside(nz.shape[0]), ra, dec)] * np.diff(z_edges)
+    n_bin = nz.shape[1]
+    # Per-pixel CDFs stacked as one increasing sequence `pixel + F_p(z)`, so a single
+    # search places every random in its own pixel's distribution (memory O(npix Z + N)).
+    pdf = nz * np.diff(z_edges)
     cdf = np.cumsum(pdf, axis=1)
-    u = np.asarray(jax.random.uniform(k_z, (ra.shape[0],), dtype=jnp.float64)) * cdf[:, -1]
-    j = np.minimum((cdf < u[:, None]).sum(axis=1), nz.shape[1] - 1)
-    below = np.where(j > 0, np.take_along_axis(cdf, np.maximum(j - 1, 0)[:, None], axis=1)[:, 0], 0.0)
-    frac = (u - below) / np.maximum(pdf[np.arange(j.size), j], 1e-300)
-    return ra, dec, z_edges[j] + np.clip(frac, 0.0, 1.0) * np.diff(z_edges)[j]
+    cdf = cdf / np.where(cdf[:, -1:] > 0, cdf[:, -1:], 1.0)
+    stacked = (np.arange(nz.shape[0])[:, None] + cdf).ravel()
+    ipix = _pixel_index(sht.npix2nside(nz.shape[0]), ra, dec)
+    u = np.asarray(jax.random.uniform(k_z, (ra.shape[0],), dtype=jnp.float64))
+    flat = np.minimum(np.searchsorted(stacked, ipix + u, side="left"), stacked.size - 1)
+    j = np.clip(flat - ipix * n_bin, 0, n_bin - 1)
+    below = np.where(j > 0, cdf[ipix, np.maximum(j - 1, 0)], 0.0)
+    width = cdf[ipix, j] - below
+    t = np.clip((u - below) / np.where(width > 0, width, 1.0), 0.0, 1.0)
+    return ra, dec, z_edges[j] + t * np.diff(z_edges)[j]
 
 
 def organised_visibility(

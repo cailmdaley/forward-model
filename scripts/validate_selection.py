@@ -509,9 +509,11 @@ def trend() -> None:
     ax.plot(zc, nz_dec[order[-order.size // 10:]].mean(0) / frac[~des].mean(), label="deepest 10% in g (DECaLS)")
     ax.set_xlabel("redshift $z$")
     ax.set_ylabel(r"predicted $n(z)$ / mean selected fraction")
-    ax.legend(fontsize=7)
-    axes.flat[0].legend(fontsize=7)
-    fig.tight_layout()
+    ax.set_ylim(0, 1.25 * ax.get_ylim()[1])
+    ax.legend(fontsize=7, loc="upper left")
+    handles, labels = axes.flat[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=3, fontsize=8)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(FIGURES / "selection_desi_elg_trends.png", dpi=130)
     np.savez(RESULTS / "selection_desi_elg_trend.npz", pix=pix, frac=frac, nz=nz, z_edges=z_edges, obs=density_obs,
              star_rel=star_density / (keep.sum() / pop["area"]))
@@ -560,7 +562,12 @@ def _shell_setup(lmax: int, zmax: float = 2.0, nshell: int = 20) -> dict:
         return np.asarray(lensing.born_source_weights(jnp.asarray(nz_shell), jnp.asarray(zeff), jnp.asarray(w_lens),
                                                       chi, hz, om0))
 
-    return dict(shells=shells, cls=cls, source_weights=source_weights)
+    def born_at(z):
+        """Born weights `(len(z), S)` of sources at redshifts `z`."""
+        chi_z, _ = lensing.flat_lcdm_background(jnp.asarray(z), om0)
+        return np.asarray(lensing.born_weights(chi_z, jnp.asarray(zeff), jnp.asarray(w_lens), chi, hz, om0))
+
+    return dict(shells=shells, cls=cls, source_weights=source_weights, born_at=born_at)
 
 
 def _upgrade_rows(values: np.ndarray, nside_in: int, pix_in: np.ndarray, nside_out: int) -> np.ndarray:
@@ -922,10 +929,187 @@ def cardiac() -> None:
     _dump("selection_vs_cardiac.json", res)
 
 
+# ---------------------------------------------------------------------------
+# shear: spin-2 pseudo-spectra of a variable-depth source sample
+# ---------------------------------------------------------------------------
+
+
+def shear() -> None:
+    """Shear EE/BB and lens-shear cross pseudo-spectra under varying source n(z), against NaMaster and shell mocks.
+
+    Sources are drawn as unclustered randoms with redshifts from the per-pixel
+    n(z) of the S/N > 10 DR9 sample; each carries the shear of every matter
+    shell weighted by its own Born weights; the pixel sum of their shears is the
+    observed field. Its expectation is `sum_s lambda_p qbar_s(p) gamma_s(p)`.
+    """
+    import pymaster as nmt
+    from narcissus import lensing
+
+    plt = _plt()
+    nside, lmax = 256, 512
+    lmax_sim = 3 * nside - 1
+    npix = 12 * nside**2
+    setup = _shell_setup(lmax_sim)
+    shells, cls = setup["shells"], setup["cls"]
+    nshell = len(shells)
+    fl = np.asarray(lensing.kappa_to_shear_factor(lmax_sim))
+    cls_ee, cls_ge = cls * fl**2, cls * fl
+
+    # Lenses: the DESI-ELG selection with varying n(z) and stars, as in `variable-depth`.
+    tr = np.load(RESULTS / "selection_desi_elg_trend.npz")
+    z_edges = tr["z_edges"]
+    zc = 0.5 * (z_edges[1:] + z_edges[:-1])
+    pop = population()
+    fib = _fiber_fraction(pop["hlr"])
+    gal = (pop["mag"][:, 0] - 2.5 * np.log10(fib) < 25.0) & ~pop["star"]
+    nz_parent = np.histogram(pop["z"][gal], z_edges)[0] / gal.sum() / np.diff(z_edges)
+    geo = dr9_south(nside)
+    mask = geo["mask"] * (_upgrade_rows(np.ones(tr["pix"].size), 128, tr["pix"], nside) > 0)
+    nz_lens = _upgrade_rows(tr["nz"], 128, tr["pix"], nside) * mask[:, None]
+    star_rel = _upgrade_rows(tr["star_rel"], 128, tr["pix"], nside) * mask
+    vis = np.asarray(selection.shell_visibility(nz_lens, nz_parent, z_edges, shells)) * mask
+    f_s = np.array([np.trapezoid(n, z) for z, n in (galaxies.restrict_nz(zc, nz_parent, s) for s in shells)])
+    f_s /= f_s.sum()
+    w_lens, c_lens = selection.overdensity_weights(jnp.asarray(vis), jnp.asarray(mask), shell_fractions=jnp.asarray(f_s),
+                                                   additive=jnp.asarray(star_rel))
+    ngal_lens = 0.6 / (np.sum(mask * (f_s @ vis + star_rel)) / np.sum(mask))
+
+    # Sources: per-pixel n(z); Born weights averaged within each redshift bin.
+    src = np.load(RESULTS / "selection_sources_nz.npz")
+    nz_src = _upgrade_rows(src["nz"], 128, src["pix"], nside) * mask[:, None]
+    frac_src = nz_src @ np.diff(z_edges)
+    sub = z_edges[:-1, None] + np.diff(z_edges)[:, None] * (np.arange(16) + 0.5)[None] / 16
+    qbin = setup["born_at"](sub.ravel()).reshape(sub.shape + (nshell,)).mean(1)  # (Z, S)
+    ngal_src = 0.3  # arcmin^-2 where frac_src = 1
+    lam = ngal_src * galaxies.ARCMIN2_SPHERE / npix
+    w_src = (lam * (nz_src * np.diff(z_edges)) @ qbin).T  # (S, npix)
+    ztab = np.linspace(0.0, 2.0, 2001)
+    qtab = setup["born_at"](ztab)
+
+    t0 = time.time()
+    exp_ee = np.asarray(selection.expected_cls(jnp.asarray(cls_ee), jnp.asarray(w_src), lmax=lmax, spins=(2, 2),
+                                               nthreads=NTHREADS))
+    exp_ge = np.asarray(selection.expected_cls(jnp.asarray(cls_ge), w_lens, jnp.asarray(w_src), lmax=lmax,
+                                               spins=(0, 2), nthreads=NTHREADS))
+    t_exp = time.time() - t0
+    mean_q = np.full_like(w_src, 0.0)
+    pix_in = mask > 0
+    q_mean_nz = (np.sum(nz_src[pix_in] * np.diff(z_edges), 0) @ qbin) / np.sum(frac_src[pix_in])
+    mean_q[:, pix_in] = lam * frac_src[pix_in][None] * q_mean_nz[:, None]
+    iso_ee = np.asarray(selection.expected_cls(jnp.asarray(cls_ee), jnp.asarray(mean_q), lmax=lmax, spins=(2, 2),
+                                               nthreads=NTHREADS))
+    iso_ge = np.asarray(selection.expected_cls(jnp.asarray(cls_ge), w_lens, jnp.asarray(mean_q), lmax=lmax,
+                                               spins=(0, 2), nthreads=NTHREADS))
+
+    # NaMaster spin-2 and spin-0 x spin-2 coupling for one pair of shell windows.
+    s1, s2 = 9, 14
+    one_ee = np.asarray(selection.expected_cls(jnp.asarray(cls_ee[[s1]][:, [s2]]), jnp.asarray(w_src[[s1]]),
+                                               jnp.asarray(w_src[[s2]]), lmax=lmax, spins=(2, 2), nthreads=NTHREADS))
+    one_ge = np.asarray(selection.expected_cls(jnp.asarray(cls_ge[[s1]][:, [s2]]), w_lens[s1:s1 + 1],
+                                               jnp.asarray(w_src[[s2]]), lmax=lmax, spins=(0, 2), nthreads=NTHREADS))
+    b1 = nmt.NmtBin.from_nside_linear(nside, 1)
+    f2a = nmt.NmtField(w_src[s1], None, spin=2, lmax=lmax_sim, lmax_mask=lmax_sim)
+    f2b = nmt.NmtField(w_src[s2], None, spin=2, lmax=lmax_sim, lmax_mask=lmax_sim)
+    f0 = nmt.NmtField(np.asarray(w_lens[s1]), None, spin=0, lmax=lmax_sim, lmax_mask=lmax_sim)
+    t0 = time.time()
+    c22 = nmt.NmtWorkspace.from_fields(f2a, f2b, b1).couple_cell([cls_ee[s1, s2], 0 * fl, 0 * fl, 0 * fl])
+    c02 = nmt.NmtWorkspace.from_fields(f0, f2b, b1).couple_cell([cls_ge[s1, s2], 0 * fl])
+    t_nmt = time.time() - t0
+    sl = slice(2, lmax + 1)
+    nmt_diff = {"EE": float(np.max(np.abs(one_ee[0, sl] / c22[0, sl] - 1))),
+                "BB": float(np.max(np.abs(one_ee[1, sl] - c22[3, sl])) / np.max(np.abs(c22[3, sl]))),
+                "gE": float(np.max(np.abs(one_ge[sl] / c02[0, sl] - 1)))}
+    print("NaMaster comparison", nmt_diff, flush=True)
+
+    n_sims = int(os.environ.get("N_SIMS", "20"))
+    n_real = 2 * sht.nalm(lmax_sim) - lmax_sim - 1
+    meas = {"ee": [], "bb": [], "ge": [], "gb": [], "noise_ee": [], "noise_bb": []}
+    t0 = time.time()
+    for i in range(n_sims):
+        key = jax.random.key(700 + i)
+        kd, kl, ks, kr = jax.random.split(key, 4)
+        deltas = np.asarray(lognormal.lognormal_shells(jnp.asarray(cls), jax.random.normal(kd, (nshell, n_real)),
+                                                       nside, nthreads=NTHREADS))
+        gamma = np.stack([np.asarray(lensing.kappa_to_shear(jnp.asarray(d), lmax=lmax_sim, nthreads=NTHREADS))
+                          for d in deltas])  # (S, 2, npix)
+        cat = galaxies.sample_galaxies(deltas, shells, zc, nz_parent, ngal_lens, kl, visibility=vis)
+        rs, ds, _ = galaxies.sample_uniform_randoms(ngal_lens, jax.random.fold_in(kl, 1), visibility=star_rel)
+        counts = np.bincount(selection._pixel_index(nside, np.r_[cat.ra, rs], np.r_[cat.dec, ds]), minlength=npix)
+        dg = mask * (counts / (np.sum(counts * mask) / np.sum(mask)) - 1.0)
+        ra, dec, zs = selection.sample_randoms(ngal_src, ks, visibility=frac_src, nz=nz_src, z_edges=z_edges)
+        ip = selection._pixel_index(nside, ra, dec)
+        g = np.zeros((2, npix))
+        gn = np.zeros((2, npix))
+        phase = np.asarray(jax.random.uniform(kr, (ra.size,), maxval=2 * np.pi))
+        for a in range(0, ra.size, 2_000_000):
+            sl_ = slice(a, a + 2_000_000)
+            q = np.stack([np.interp(zs[sl_], ztab, qtab[:, k]) for k in range(nshell)])  # (S, n)
+            g1 = np.einsum("sn,sn->n", q, gamma[:, 0, ip[sl_]])
+            g2 = np.einsum("sn,sn->n", q, gamma[:, 1, ip[sl_]])
+            c, s_ = np.cos(phase[sl_]), np.sin(phase[sl_])
+            for comp, val in enumerate((g1, g2)):
+                g[comp] += np.bincount(ip[sl_], weights=val, minlength=npix)
+            gn[0] += np.bincount(ip[sl_], weights=c * g1 - s_ * g2, minlength=npix)
+            gn[1] += np.bincount(ip[sl_], weights=s_ * g1 + c * g2, minlength=npix)
+        cl = hp.anafast([dg, g[0], g[1]], lmax=lmax, iter=3, pol=True)
+        cln = hp.anafast([dg, gn[0], gn[1]], lmax=lmax, iter=3, pol=True)
+        meas["ee"].append(cl[1]), meas["bb"].append(cl[2]), meas["ge"].append(cl[3]), meas["gb"].append(cl[5])
+        meas["noise_ee"].append(cln[1]), meas["noise_bb"].append(cln[2])
+        print(f"sim {i}: {ra.size} sources", flush=True)
+    t_sim = (time.time() - t0) / n_sims
+    m = {k: np.asarray(v) for k, v in meas.items()}
+    noise = 0.5 * (m["noise_ee"].mean(0) + m["noise_bb"].mean(0))
+
+    bins = np.unique(np.geomspace(2, lmax + 1, 21).astype(int))
+    lb = 0.5 * (bins[:-1] + bins[1:])
+
+    def binned(x):
+        return np.array([x[a:b].mean() for a, b in zip(bins[:-1], bins[1:])])
+
+    out = {"n_sims": n_sims, "nside": nside, "lmax": lmax, "time_expected_cls_s": t_exp, "time_namaster_one_pair_s": t_nmt,
+           "time_per_sim_s": t_sim, "namaster_one_pair_max_rel_diff": nmt_diff, "spectra": {}}
+    fig, axes = plt.subplots(2, 3, figsize=(15, 7), sharex=True, gridspec_kw={"height_ratios": [2, 1]})
+    for j, (name, model, iso, label) in enumerate([
+        ("ee", exp_ee[0] + noise, iso_ee[0] + noise, "shear EE"),
+        ("bb", exp_ee[1] + noise, iso_ee[1] + noise, "shear BB (E-to-B leakage)"),
+        ("ge", exp_ge, iso_ge, "lens density x shear E"),
+    ]):
+        x = m[name]
+        mean, err = x.mean(0), x.std(0) / math.sqrt(n_sims)
+        sl2 = slice(2, lmax + 1)
+        mb, eb, tb, ib = binned(mean), np.sqrt(binned(err**2) / np.diff(bins)), binned(model), binned(iso)
+        out["spectra"][name] = {"chi2_per_ell": float(np.mean(((mean - model)[sl2] / err[sl2]) ** 2)),
+                                "ell": lb.tolist(), "binned_mocks": mb.tolist(), "binned_err": eb.tolist(),
+                                "binned_expected": tb.tolist(), "binned_mean_nz": ib.tolist()}
+        ax, axr = axes[0, j], axes[1, j]
+        sign = -1.0 if name == "ge" else 1.0
+        ax.errorbar(lb, sign * mb, eb, fmt="o", ms=3, label=f"{n_sims} shell mocks, shear at source positions")
+        ax.loglog(lb, sign * tb, label="expected, varying source $n(z)$")
+        ax.loglog(lb, sign * ib, ls="--", label="expected, mean source $n(z)$")
+        if name != "ge":
+            ax.loglog(lb, binned(noise + 0 * mean), ls=":", color="0.5", label="noise (randomised orientations)")
+        ax.set_title(label + (" (sign flipped)" if name == "ge" else ""))
+        ax.set_ylabel(r"pseudo-$C_\ell$")
+        axr.axhline(0, color="k", lw=0.5)
+        ref = tb if name != "bb" else binned(exp_ee[0] + noise)
+        axr.errorbar(lb, (mb - tb) / ref, eb / ref, fmt="o", ms=3)
+        axr.plot(lb, (ib - tb) / ref, ls="--", color="C2")
+        axr.set_xscale("log")
+        axr.set_ylim(-0.1, 0.1)
+        axr.set_xlabel(r"multipole $\ell$")
+        axr.set_ylabel("(x - expected) / " + ("expected" if name != "bb" else "EE"))
+    gb = m["gb"]
+    out["spectra"]["gb_mean_over_err"] = float(np.mean(gb.mean(0)[2:] / (gb.std(0)[2:] / math.sqrt(n_sims))))
+    axes[0, 0].legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "selection_shear.png", dpi=130)
+    _dump("selection_shear.json", out)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     commands = {"stage": stage, "closed-form": closed_form, "trend": trend, "sources-nz": sources_nz,
-                "variable-depth": variable_depth, "randoms": randoms, "cardiac": cardiac}
+                "variable-depth": variable_depth, "randoms": randoms, "cardiac": cardiac, "shear": shear}
     p.add_argument("command", choices=list(commands))
     commands[p.parse_args().command]()
 
