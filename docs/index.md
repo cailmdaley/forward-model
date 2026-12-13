@@ -23,6 +23,10 @@ From cosmology to catalogue, in the order the data flows:
 9. [`catalog`](tools/catalog.md): shear at galaxy positions.
 10. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
 11. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+12. [`beyond2pt`](tools/beyond2pt.md): differentiable 2pt + tomographic beyond-2pt statistics (peaks, 1-pt PDF, wavelets) and Balrog crowding forward model.
+13. [`eft`](tools/eft.md): pure-JAX 1-loop EFT galaxy bias and 3×2pt spectra.
+14. [`transfer`](tools/transfer.md): Balrog joint detection/property/shear transfer emulator.
+15. [`unions_mocks`](tools/unions_mocks.md): UNIONS v2.0.0 survey mirror, Wiener PSF filtering, and HEALPix pixel geometry.
 
 Injection into real images, in the order the data flows:
 

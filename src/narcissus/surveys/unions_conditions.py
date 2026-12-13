@@ -355,6 +355,7 @@ class PsfExModel:
         y0: np.ndarray | Sequence[float],
         *,
         resample_to_native: bool = True,
+        render_mode: RenderMode = RenderMode.CENTRED,
     ) -> np.ndarray:
         """Evaluate unit-sum PSF stamps at 0-based trimmed CCD pixel coordinates `(x0, y0)`."""
         xa = np.atleast_1d(np.asarray(x0, dtype=np.float64))
@@ -380,7 +381,12 @@ class PsfExModel:
             stamps = np.tensordot(coeffs, self.basis, axes=([1], [0]))
 
         if resample_to_native and not np.isclose(self.psf_samp, 1.0):
-            stamps = _resample_psfex_to_native(stamps, self.psf_samp)
+            offsets = None
+            if render_mode is RenderMode.POSITION:
+                dx = xa - np.round(xa)
+                dy = ya - np.round(ya)
+                offsets = np.column_stack([dx, dy])
+            stamps = _resample_psfex_to_native(stamps, self.psf_samp, offsets=offsets)
 
         sums = stamps.sum(axis=(1, 2), keepdims=True)
         return stamps / np.where(sums != 0.0, sums, 1.0)
@@ -494,7 +500,7 @@ class PsfExField:
         render_mode: RenderMode = RenderMode.POSITION,
     ) -> PsfStamp:
         """Evaluate a unit-sum `PsfStamp` at ICRS `(ra, dec)` on `(exp_id, ccd_id)`."""
-        del band, sed_id, flux, color, render_mode
+        del band, sed_id, flux, color
         key = (int(exp_id), int(ccd_id))
         if key not in self._wcs_cache:
             raise KeyError(
@@ -502,15 +508,25 @@ class PsfExField:
             )
         wcs = self._wcs_cache[key]
         x0, y0 = wcs.all_world2pix(float(ra), float(dec), 0)
+        x0_f, y0_f = float(x0), float(y0)
         model = self.get_model(exp_id, ccd_id)
-        stamp = model.evaluate(np.array([float(x0)]), np.array([float(y0)]), resample_to_native=True)[0]
+        stamp = model.evaluate(
+            np.array([x0_f]),
+            np.array([y0_f]),
+            resample_to_native=True,
+            render_mode=render_mode,
+        )[0]
+        if render_mode is RenderMode.POSITION and not np.isclose(model.psf_samp, 1.0):
+            offset = (float(x0_f - np.round(x0_f)), float(y0_f - np.round(y0_f)))
+        else:
+            offset = (0.0, 0.0)
         return PsfStamp(
             image=stamp,
             pixel_scale=self._scale_cache.get(key, 0.187),
             includes_pixel=True,
             stamp_origin=StampOrigin.TRUE_CENTER,
             interpolant=self.interpolant,
-            offset=(0.0, 0.0),
+            offset=offset,
         )
 
 
