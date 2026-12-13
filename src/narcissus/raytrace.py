@@ -168,8 +168,10 @@ def raytrace(
         Curvature density parameter.
     deflect_rays
         If `False`, every plane is evaluated along the undeflected direction while the
-        distortion matrix is still propagated: lens-lens coupling without the Born
-        correction (the convention of the published Takahashi et al. 2017 maps).
+        distortion matrix is still propagated. Use it for shells already stored in the
+        image frame (the density each observed ray met, as in the published Takahashi
+        et al. 2017 shells), where deflecting the rays again would apply the remapping
+        twice; on true-frame shells it isolates lens-lens coupling.
     epsilon, nthreads
         Accuracy of the off-grid synthesis (default `1e-10` in `float64`, `1e-5`
         in `float32` shells) and `ducc0` threads.

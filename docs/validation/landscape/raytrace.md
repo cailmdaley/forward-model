@@ -18,7 +18,7 @@ Accuracy is the convergence power against the published ray-traced map of the sa
 | GLASS 2026.5 `MultiPlaneConvergence` | Born recurrence, plane centres | 4.40 s | 5.0 GB | 0.9997 / 0.9999 | no |
 
 Peak memory includes the 3.2 GB of input shells (6.4 GB transiently for JAX codes, which copy them into device arrays).
-Against the published GRayTrix map, every Born code with plane-centre weights has residual power $C_\ell^{\Delta\kappa}/C_\ell^\kappa = 4 \times 10^{-5}$ to $8 \times 10^{-5}$, and both ray tracers have $5 \times 10^{-3}$ to $10^{-1}$: the published maps omit the Born correction ([validation](../raytrace.md#the-published-maps-omit-the-born-correction)), so they test lens-lens coupling, not full ray tracing.
+The published Takahashi shells are stored in the image frame (the density each observed ray met; [validation](../raytrace.md)), so full ray tracing through them, by `narcissus` or Dorian, applies the remapping twice. That does not affect this comparison, which feeds every code the same input; for absolute Born-versus-ray-tracing numbers see the true-frame tests on the validation page.
 
 **Gradients** (`scripts/bench_raytrace.py --code narcissus_rt_grad`): the gradient of $\sum \kappa^2$ with respect to every shell pixel through the ray tracer takes 20.3 s and 12.9 GB at `nside` 512 and 69.4 s and 40.8 GB at `nside` 1024 (forward: 5.0 s, 3.6 GB and 14.7 s, 7.0 GB); through the Born sum it takes 0.32 s and 0.78 s.
 

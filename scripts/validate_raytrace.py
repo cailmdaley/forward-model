@@ -16,6 +16,11 @@ calculation from the matter model:
   cmb      ray tracing to the last-scattering surface (z = 1100) through all 42 shells at
            nside 2048: CMB-lensing convergence, rotation and curl against Born and against
            the published rotation map;
+  pm       particle-mesh lightcone shells (`narcissus.nbody.pm_shells`, true frame) on the same
+           150 Mpc/h edges and cosmology, 25 shells to z = 2.05, nside 2048           [GPU];
+  lognormal  lognormal shells (`narcissus.lognormal`) on the same edges from CAMB halofit spectra;
+  trueframe  Born against ray tracing through true-frame shells (PM or lognormal): convergence
+           power, skewness, PDF and peaks at z_s = 1.03 and 2.05, and the painting-position test;
   scatter  Born against ray tracing in several realisations (power, skewness, PDF and peaks at
            z_s = 1.03 and 2.05), from the `born` and `trace` outputs of each;
   theory   the leading-order rotation spectrum (Pratten & Lewis 2016, Eq. 3.8) for the galaxy
@@ -31,6 +36,9 @@ Usage (one stage per Slurm job; see docs/validation/raytrace.md):
     python scripts/validate_raytrace.py trace   --realisation 0
     python scripts/validate_raytrace.py compare --realisation 0
     python scripts/validate_raytrace.py cmb     --realisation 0
+    python scripts/validate_raytrace.py pm --seed 100            (GPU)
+    python scripts/validate_raytrace.py lognormal --seed 100
+    python scripts/validate_raytrace.py trueframe --shells pm_seed100
     python scripts/validate_raytrace.py scatter --realisations 0 1
     python scripts/validate_raytrace.py theory
     python scripts/validate_raytrace.py tracebins --realisation 0
@@ -434,6 +442,158 @@ def stage_compare(realisation: int) -> None:
 
 
 # ---------------------------------------------------------------------------
+# True-frame shells
+# ---------------------------------------------------------------------------
+
+TF_SHELLS = 25
+TF_NSIDE = 2048
+TF_SOURCES = (16, 25)
+TF_LMAX = 2 * TF_NSIDE
+
+
+def _tf_cosmology():
+    from narcissus import theory
+
+    return theory.Cosmology(omega_m=OMEGA_M, omega_b=0.046, h=0.7, n_s=0.97, sigma_8=0.82, A_s=None, m_nu=0.0, w0=-1.0)
+
+
+def stage_pm(seed: int) -> None:
+    """Particle-mesh shells, 512^3 particles in a 1000 Mpc/h box, on the Takahashi shell edges."""
+    import jax
+    import jax.numpy as jnp
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import nbody
+
+    h = 0.7
+    k, pk = np.loadtxt(DATA.parent / "linear_matter_pk.txt", unpack=True)
+    box = 1000.0 / h
+    edges = np.arange(TF_SHELLS + 1) * DCHI / h
+
+    @jax.jit
+    def run(latents):
+        delta = nbody.linear_field(latents, box, jnp.asarray(k * h), jnp.asarray(pk / h**3))
+        return nbody.pm_shells(_tf_cosmology(), delta, box_size=box, chi_edges=edges, nside=TF_NSIDE)
+
+    latents = jax.random.normal(jax.random.key(seed), (512,) * 3, dtype=jnp.float32)
+    t0 = time.perf_counter()
+    shells = np.asarray(jax.block_until_ready(run(latents)), dtype=np.float32)
+    out = WORK / "trueframe"
+    out.mkdir(parents=True, exist_ok=True)
+    np.save(out / f"pm_seed{seed}.npy", shells)
+    print(f"pm seed {seed}: {time.perf_counter() - t0:.0f} s, shell means {shells.mean(axis=1).round(4).tolist()}", flush=True)
+
+
+def stage_lognormal(seed: int, nthreads: int) -> None:
+    """Lognormal shells on the same edges, from CAMB halofit (Takahashi 2012) total-matter spectra."""
+    import camb
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import lensing, lognormal, nbody, sht
+
+    h = 0.7
+    pars = camb.set_params(H0=100 * h, ombh2=0.046 * h**2, omch2=(OMEGA_M - 0.046) * h**2, mnu=0.0,
+                           num_massive_neutrinos=0, ns=0.97, As=2.2e-9, halofit_version="takahashi")
+    pars.set_matter_power(redshifts=[0.0], kmax=10.0)
+    pars.InitPower.set_params(As=2.2e-9 * (0.82 / camb.get_results(pars).get_sigma8_0()) ** 2, ns=0.97)
+    pars.NonLinear = camb.model.NonLinear_both
+    windows = nbody.shell_windows(_tf_cosmology(), np.arange(TF_SHELLS + 1) * DCHI / h)
+    cls = lensing.camb_matter_shell_cls(pars, TF_LMAX, windows)
+    kw = dict(ncorr=3, ncorr_full_below_ell=50)
+    gls = lognormal.solve_gaussian_spectra(cls, nthreads=nthreads, **kw)
+    gls, _ = lognormal.ensure_positive_definite(gls)
+    variances = lognormal.cl2var(jax.numpy.diagonal(gls, axis1=0, axis2=1).T)
+    latents = jax.random.normal(jax.random.key(seed), (TF_SHELLS, 2 * sht.nalm(TF_LMAX) - TF_LMAX - 1))
+    alms = lognormal.correlate_latents(gls, latents, lmax=TF_LMAX, **kw)
+    shells = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, TF_NSIDE, lmax=TF_LMAX, nthreads=nthreads)
+    out = WORK / "trueframe"
+    out.mkdir(parents=True, exist_ok=True)
+    np.save(out / f"lognormal_seed{seed}.npy", np.asarray(shells, dtype=np.float32))
+    print(f"lognormal seed {seed} written", flush=True)
+
+
+def stage_trueframe(name: str, nthreads: int) -> None:
+    """Born (plane centres) against full ray tracing through true-frame shells."""
+    import ducc0
+    import healpy as hp
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import lensing, raytrace
+
+    shells = np.load(WORK / "trueframe" / f"{name}.npy")
+    shells -= shells.mean(axis=1, keepdims=True)  # sample-variance monopoles of the nearest shells
+    chi, z_eff, h_over_h0, w_lens, _, _ = geometry(shell_redshifts(0))
+    chi, z_eff, h_over_h0, w_lens = chi[:TF_SHELLS], z_eff[:TF_SHELLS], h_over_h0[:TF_SHELLS], w_lens[:TF_SHELLS]
+    chi_src = np.asarray(TF_SOURCES) * DCHI / D_H
+    t0 = time.perf_counter()
+    res = raytrace.raytrace(shells, z_eff, w_lens, chi, h_over_h0, OMEGA_M, chi_src, lmax=TF_LMAX, epsilon=1e-6,
+                            nthreads=nthreads)
+    print(f"{name}: traced in {time.perf_counter() - t0:.0f} s", flush=True)
+    w = np.asarray(lensing.born_weights(chi_src, z_eff, w_lens, chi, h_over_h0, OMEGA_M, quadrature=False))
+    ell = np.arange(TF_LMAX + 1)
+    ell_edges = np.unique(np.round(np.geomspace(20, TF_LMAX, 22)).astype(int))
+    alm = lambda m: hp.map2alm(np.asarray(m, np.float64), lmax=TF_LMAX, iter=3)
+    report = {"shells": name, "nside": TF_NSIDE, "lmax": TF_LMAX, "ell_edges": ell_edges.tolist(), "sources": {}}
+    for i, zs in enumerate(TF_SOURCES):
+        born = np.zeros(shells.shape[1])
+        for j in range(TF_SHELLS):
+            if w[i, j] != 0.0:
+                born += w[i, j] * np.asarray(shells[j], dtype=np.float64)
+        rt_k = np.asarray(res.kappa[i], dtype=np.float64)
+        a_b, a_r = alm(born), alm(rt_k)
+        cl_b, cl_r = hp.alm2cl(a_b), hp.alm2cl(a_r)
+        e_rt = hp.map2alm_spin([np.asarray(res.gamma1[i], np.float64), np.asarray(res.gamma2[i], np.float64)], 2, lmax=TF_LMAX)
+        theta, phi = hp.pix2ang(TF_NSIDE, np.arange(shells.shape[1]))
+        d = np.arccos(np.clip(np.sin(theta) * np.sin(np.deg2rad(90 - np.asarray(res.dec[i], np.float64)))
+                              * np.cos(phi - np.deg2rad(np.asarray(res.ra[i], np.float64)))
+                              + np.cos(theta) * np.cos(np.deg2rad(90 - np.asarray(res.dec[i], np.float64))), -1, 1))
+        entry = {
+            "z_source": {16: 1.0334, 25: 2.0548}[zs],
+            "deflection_rms_arcmin": float(np.rad2deg(np.sqrt(np.mean(d**2))) * 60.0),
+            "born_over_raytraced": _bands(ell_edges, ell, cl_b / cl_r),
+            "residual_power": _bands(ell_edges, ell, hp.alm2cl(a_b - a_r) / cl_r),
+            "dchi2_born_lmax3000": _band_dchi2(cl_b, cl_r, cl_r, ell_edges, ell, 3000),
+            "rotation_cl": _bands(ell_edges, ell, hp.alm2cl(alm(res.omega[i]))),
+            "shear_B_cl": _bands(ell_edges, ell, hp.alm2cl(e_rt[1])),
+        }
+        del theta, phi, d
+        tr = {"ra": np.asarray(res.ra[i]), "dec": np.asarray(res.dec[i])}
+        fl = -np.sqrt(np.maximum((ell + 2.0) * (ell - 1.0), 0) / np.maximum(ell * (ell + 1.0), 1))
+        e_born = hp.almxfl(a_b, fl)
+        loc = np.stack([np.deg2rad(90.0 - tr["dec"].astype(np.float64)), np.deg2rad(tr["ra"].astype(np.float64)) % (2 * np.pi)], -1)
+        g_remap = ducc0.sht.synthesis_general(alm=np.stack([e_born, 0 * e_born]).astype(np.complex128), spin=2, lmax=TF_LMAX,
+                                              loc=loc, epsilon=1e-7, nthreads=nthreads)
+        del loc
+        a_remap = hp.map2alm_spin([g_remap[0], g_remap[1]], 2, lmax=TF_LMAX)
+        cl_e = hp.alm2cl(e_rt[0])
+        entry["shearE_remapped_over_raytraced"] = _bands(ell_edges, ell, hp.alm2cl(a_remap[0]) / cl_e)
+        entry["shearE_born_over_raytraced"] = _bands(ell_edges, ell, hp.alm2cl(e_born) / cl_e)
+        entry["dchi2_remapped_lmax3000"] = _band_dchi2(hp.alm2cl(a_remap[0]), cl_e, cl_e, ell_edges, ell, 3000)
+        entry["dchi2_born_shear_lmax3000"] = _band_dchi2(hp.alm2cl(e_born), cl_e, cl_e, ell_edges, ell, 3000)
+        maps = {"narcissus_rt": rt_k, "born_point": born}
+        for noise in (False, True):
+            for smooth in (2.0, 5.0):
+                stats, _, _ = _one_point(maps, smooth, noise, rng_seed=0)
+                ref = stats["narcissus_rt"]
+                err = np.sqrt(np.diag(np.cov(ref["patches"].T) / (FSKY * 192)))
+                dd = stats["born_point"]["full"] - ref["full"]
+                entry[f"{'noisy' if noise else 'noiseless'}_{smooth:g}arcmin"] = {
+                    "skewness_rt": float(ref["full"][2]), "skewness_born": float(stats["born_point"]["full"][2]),
+                    "skewness_shift_sigma": float(dd[2] / err[2]),
+                    "pdf_dchi2": _stat_chi2(dd[4:24], ref["patches"][:, 4:24]),
+                    "peaks_dchi2": _stat_chi2(dd[24:44], ref["patches"][:, 24:44]),
+                }
+        report["sources"][f"zs{zs}"] = entry
+        print(f"{name} zs{zs}: {json.dumps({k: v for k, v in entry.items() if not isinstance(v, list)})}", flush=True)
+    path = ROOT / "results" / "raytrace_trueframe.json"
+    allrep = json.loads(path.read_text()) if path.exists() else {}
+    allrep[name] = report
+    path.write_text(json.dumps(allrep, indent=1))
+
+
+# ---------------------------------------------------------------------------
 # Realisation scatter
 # ---------------------------------------------------------------------------
 
@@ -737,8 +897,10 @@ def stage_bins(realisation: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["born", "trace", "compare", "scatter", "theory", "cmb", "tracebins", "bins"])
+    parser.add_argument("stage", choices=["born", "trace", "compare", "pm", "lognormal", "trueframe", "scatter", "theory", "cmb", "tracebins", "bins"])
     parser.add_argument("--realisation", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--shells", default="pm_seed100")
     parser.add_argument("--realisations", type=int, nargs="+", default=[0, 1])
     parser.add_argument("--lens-lens-only", action="store_true", help="trace with deflect_rays=False")
     parser.add_argument("--nthreads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "1")))
@@ -749,6 +911,12 @@ def main() -> None:
         stage_trace(args.realisation, args.nthreads, not args.lens_lens_only)
     elif args.stage == "compare":
         stage_compare(args.realisation)
+    elif args.stage == "pm":
+        stage_pm(args.seed)
+    elif args.stage == "lognormal":
+        stage_lognormal(args.seed, args.nthreads)
+    elif args.stage == "trueframe":
+        stage_trueframe(args.shells, args.nthreads)
     elif args.stage == "scatter":
         stage_scatter(args.realisations)
     elif args.stage == "theory":

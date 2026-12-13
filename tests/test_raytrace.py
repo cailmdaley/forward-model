@@ -195,3 +195,24 @@ def test_undeflected_rays_keep_lens_lens_coupling_only():
                                lmax=LMAX, deflect_rays=False)
     k1 = sht.alm2map(lensing.kappa_to_alm(w[0, 0] * deltas[0], lmax=LMAX), NSIDE, lmax=LMAX)
     np.testing.assert_allclose(single.kappa[0], k1, atol=1e-9)
+
+
+def test_deflection_sign_against_a_dipole_plane():
+    """A plane with convergence A cos(theta) has potential -A cos(theta) and deflection A sin(theta) e_theta.
+
+    Sources behind it appear displaced away from the overdense pole: a ray seen at colatitude
+    theta comes from theta - xi A sin(theta), with xi = D(chi_k, chi_s) / D(chi_s).
+    """
+    theta, _ = hp.pix2ang(NSIDE, np.arange(hp.nside2npix(NSIDE)))
+    delta = np.cos(theta)[None, :]
+    z_eff, chi, h_over_h0, w_lens = np.array([0.3]), np.array([0.3]), np.array([1.2]), np.array([0.15])
+    chi_src = np.array([0.6])
+    amplitude = float(raytrace.lens_plane_weights(z_eff, w_lens, chi, h_over_h0, 0.3)[0])
+    xi = (chi_src[0] - chi[0]) / chi_src[0]
+    theta_obs = np.deg2rad(np.array([10.0, 45.0, 80.0, 120.0, 170.0]))
+    res = raytrace.raytrace(delta, z_eff, w_lens, chi, h_over_h0, 0.3, chi_src,
+                            ra=np.full(5, 30.0), dec=90.0 - np.rad2deg(theta_obs), lmax=8, epsilon=1e-12)
+    expected = theta_obs - xi * amplitude * np.sin(theta_obs)
+    np.testing.assert_allclose(np.deg2rad(90.0 - res.dec[0]), expected, rtol=0, atol=1e-6 * xi * amplitude)
+    np.testing.assert_allclose(res.ra[0], 30.0, atol=1e-9)
+    np.testing.assert_allclose(res.kappa[0], xi * amplitude * np.cos(theta_obs), atol=1e-6 * xi * amplitude)
