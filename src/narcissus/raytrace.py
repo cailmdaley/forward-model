@@ -229,6 +229,7 @@ def raytrace(
             state, alm, chi_prev, chi[k], jnp.asarray(targets, dtype=chi.dtype), ok0,
             lmax, eps, int(nthreads), bool(deflect_rays), k < n_shells - 1,
         )
+        state = (state[1], state[0], state[2], state[4], state[3])
         for i, m in enumerate(record):
             if nz_weights is None:
                 fields[m] = rec_fields[i].astype(map_dtype)
@@ -318,27 +319,27 @@ def _plane_step_impl(state, alm, chi_prev, chi_k, targets, ok0, lmax, epsilon, n
     `(m, N, 3)` are returned.
     """
     n_prev, n_cur, e1, a_prev, a_cur = state
-    alpha_l, hess_l = _plane_fields(alm, n_cur, lmax, epsilon, nthreads, deflect_rays)
+    alpha_l, (kappa, g1, g2) = _plane_fields(alm, n_cur, lmax, epsilon, nthreads, deflect_rays)
+    h00, h01, h11 = kappa + g1, g2, kappa - g1  # tidal matrix in the local (e_theta, e_phi) basis
     if deflect_rays:
         e_theta, e_phi = _local_basis(n_cur)
-        c = jnp.sum(e1 * e_theta, axis=-1)
+        c = jnp.sum(e1 * e_theta, axis=-1)  # transported frame (e1, n x e1) = local basis rotated by (c, s)
         s = jnp.sum(e1 * e_phi, axis=-1)
-        rot = jnp.stack([jnp.stack([c, -s], -1), jnp.stack([s, c], -1)], -2)  # transported -> local
-        hess = jnp.einsum("nji,njk,nkl->nil", rot, hess_l.astype(jnp.float64), rot)
-        alpha3 = (alpha_l[0, :, None].astype(jnp.float64) * e_theta
-                  + alpha_l[1, :, None].astype(jnp.float64) * e_phi)
+        h00, h01, h11 = (c * c * h00 + 2.0 * c * s * h01 + s * s * h11,
+                         c * s * (h11 - h00) + (c * c - s * s) * h01,
+                         s * s * h00 - 2.0 * c * s * h01 + c * c * h11)
+        alpha3 = alpha_l[0][:, None] * e_theta + alpha_l[1][:, None] * e_phi
         back = _log_map(n_cur, n_prev)
-    else:
-        hess = hess_l.astype(jnp.float64)
-    tidal = jnp.einsum("nij,njk->nik", hess, a_cur)
     d_k = _transverse(jnp.zeros_like(chi_k), chi_k, ok0)
     d_prev_k = _transverse(chi_prev, chi_k, ok0)
+    out_dtype = sht._real_dtype(alm.dtype)
 
     def advance(chi_to):
         d_to = _transverse(jnp.zeros_like(chi_k), chi_to, ok0)
         eta = d_k * _transverse(chi_prev, chi_to, ok0) / (d_to * d_prev_k)
         xi = _transverse(chi_k, chi_to, ok0) / d_to
-        a_to = (1.0 - eta) * a_prev + eta * a_cur - xi * tidal
+        h = jnp.stack([jnp.stack([h00, h01], -1), jnp.stack([h01, h11], -1)], -2)
+        a_to = (1.0 - eta) * a_prev + eta * a_cur - xi * (h[..., :, :, None] * a_cur[..., None, :, :]).sum(-2)
         n_to = _exp_map(n_cur, (1.0 - eta) * back - xi * alpha3) if deflect_rays else n_cur
         return n_to, a_to
 
@@ -346,12 +347,12 @@ def _plane_step_impl(state, alm, chi_prev, chi_k, targets, ok0, lmax, epsilon, n
     rec_fields, rec_n = [], []
     for m in range(n_src):
         n_m, a_m = advance(targets[m])
-        rec_fields.append(_lensing_fields(a_m))
-        rec_n.append(n_m)
+        rec_fields.append(_lensing_fields(a_m).astype(out_dtype))
+        rec_n.append(n_m.astype(out_dtype))
     if advance_rays:
         n_next, a_next = advance(targets[-1])
         e1_next = _transport(e1, n_cur, n_next) if deflect_rays else e1
-        state = (n_cur, n_next, e1_next, a_cur, a_next)
+        state = (n_next, n_cur, e1_next, a_next, a_cur)  # the next plane overwrites the previous one
     return state, rec_fields, rec_n
 
 
@@ -377,7 +378,11 @@ def _transverse(x1, x2, ok0):
 
 
 def _plane_fields(alm, n, lmax, epsilon, nthreads, with_deflection=True):
-    """Deflection `(2, N)` (or `None`) and Hessian `(N, 2, 2)` of a plane's potential at unit vectors `n`, local basis."""
+    """Deflection `(2, N)` (or `None`) and `(kappa, gamma1, gamma2)` of a plane's tidal field at unit vectors `n`.
+
+    Components are in the local `(e_theta, e_phi)` basis; `gamma` here is the traceless part
+    of the Hessian of the potential, the opposite sign to `lensing.kappa_to_shear`.
+    """
     ell = jnp.asarray(sht.alm_ell_m(lmax)[0], dtype=sht._real_dtype(alm.dtype))
     ell_safe = jnp.maximum(ell, 1.0)
     shear_g = jnp.where(ell >= 2, jnp.sqrt((ell_safe + 2.0) * (ell_safe - 1.0) / (ell_safe * (ell_safe + 1.0))), 0.0) * alm
@@ -389,8 +394,7 @@ def _plane_fields(alm, n, lmax, epsilon, nthreads, with_deflection=True):
         alpha = _field(jnp.stack([alpha_g, zeros]), loc, 1, lmax, epsilon, nthreads)
     kappa = _field(alm[None], loc, 0, lmax, epsilon, nthreads)[0]
     g1, g2 = _field(jnp.stack([shear_g, zeros]), loc, 2, lmax, epsilon, nthreads)
-    hess = jnp.stack([jnp.stack([kappa + g1, g2], -1), jnp.stack([g2, kappa - g1], -1)], -2)
-    return alpha, hess
+    return alpha, (kappa, g1, g2)
 
 
 def _deflection(kappa_alm, n, lmax, epsilon, nthreads):
