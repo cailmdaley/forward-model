@@ -29,6 +29,7 @@ Problem: the DR9 south footprint and a linear template selection (8 DR9 maps), t
 
 \* 3 of the 210 shell-pair workspaces timed and scaled; the scaled times vary by node load (the `nside` 512 point exceeds the 1024 one).
 
+For shear, `expected_cls` with `spins=(2, 2)` and `(0, 2)` agrees with NaMaster's spin-2 and spin-0×2 coupling to $3.6\times10^{-6}$ (EE), $4\times10^{-12}$ of the maximum (BB) and $6.6\times10^{-6}$ (density–shear) for one pair of shell windows at `nside` 256 ([validation](../selection.md#spatially-varying-nz-shear)).
 Agreement between the two, one tracer: $1.6\times10^{-5}$ (`nside` 256), $2.6\times10^{-6}$ (512), $4.8\times10^{-7}$ (1024), $1.8\times10^{-7}$ (2048), maximum relative difference over $2 \le \ell \le 2\,$`nside`.
 Where NaMaster wins: memory, by up to 1.4 times at `nside` 256–512 for 20 shells (the window cross-spectra of all shell pairs are held at once), and for many spectra sharing one window, where its coupling matrix, once built, is applied in $O(\ell_{\max}^2)$ like ours; a coupling matrix is also what an estimator needs to decouple, which is analysis and stays NaMaster's.
 
@@ -79,7 +80,7 @@ Problem: CARDiAC's own example (Baleato Lizancos & White 2023): a Gaussian $n(z)
 | $\Delta C_\ell / C_\ell$, $50 \le \ell \le 256$ | 1.37–1.48% | 1.35–1.43% |
 | Method | Limber, mode-coupling and additive terms, Wigner-3j sums | exact pseudo-spectrum of the shell-weighted field, no Limber |
 | Wall time | 71 s (10 multipoles, serial) | 3.3 s (all $\ell \le 256$; CAMB shell spectra precomputed) |
-| Also gives | cosmic shear and galaxy–galaxy lensing for Gaussian $n(z)$ | any per-pixel $n(z)$, masks, lensing weights, gradients |
+| Also gives | cosmic shear and galaxy–galaxy lensing for Gaussian $n(z)$ | any per-pixel $n(z)$, masks, lensing weights, shear EE/BB and density–shear, gradients |
 
 The two agree on the effect, including its template-specific wiggles in $\ell$, to within 0.07 percentage points; narcissus is 3% lower on average, as expected from the triangular shell windows widening the $n(z)$ by $\Delta z^2/6$. The mean-$n(z)$ spectra themselves differ by 5–7% (CARDiAC's Limber projection of its own CAMB set-up against narcissus's shell spectra), which cancels in the ratio. CARDiAC needed three changes to run under SciPy 1.18 and NumPy 2.5 ([upstream notes](selection-upstream.md)); run in parallel after JAX had started threads, its process pool deadlocked, so it runs serially here.
 
