@@ -43,7 +43,7 @@ The published maps do not: they lie $10^{-5}$ from the Born sum, and $2 \times 1
 So the public (shells, maps) pair carries lens-lens coupling but not the Born correction (the maps were made that way, or the shells were stored already remapped).
 For power spectra this is immaterial at $10^{-4}$; for higher-order statistics it is not (next section), and it means the suite tests lens-lens coupling but not full ray tracing.
 
-Two more properties of the published maps: their shear has the opposite sign to the HEALPix Kaiser-Squires convention of `lensing` and GLASS, and their shear B-mode power exceeds their rotation power by 3 to 16 times and is uncorrelated with the lens-lens B modes, so we infer it is numerical. In `narcissus` ray tracing the shear B-mode spectrum equals the rotation spectrum (ratio 0.997–1.000), as it must at leading order. Details in the [upstream notes](landscape/raytrace-upstream.md).
+Two more properties of the published maps: their shear has the opposite sign to the HEALPix Kaiser-Squires convention of `lensing` and GLASS, and their shear B-mode power exceeds their rotation power by 3 to 16 times and is uncorrelated with the lens-lens B modes: numerical E-to-B leakage, as Takahashi et al. (2017, Appendix C) themselves note. In `narcissus` ray tracing the shear B-mode spectrum equals the rotation spectrum (ratio 0.997–1.000), as it must at leading order. Details in the [upstream notes](landscape/raytrace-upstream.md).
 
 ## Higher-order statistics
 
