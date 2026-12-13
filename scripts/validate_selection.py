@@ -527,7 +527,7 @@ def _shell_setup(lmax: int, zmax: float = 2.0, nshell: int = 20) -> dict:
     import camb
 
     shells = theory.linear_windows(np.r_[0.0, 0.05, np.linspace(0.1, zmax, nshell)])
-    path = SCRATCH / "data" / f"shell_cls_{nshell}_{lmax}.npy"
+    path = SCRATCH / "data" / f"shell_cls_{len(shells)}_{zmax}_{lmax}.npy"
     if path.exists():
         cls = np.load(path)
     else:
@@ -676,7 +676,7 @@ def variable_depth() -> None:
         axr.errorbar(lb, mb / tb - 1, eb / tb, fmt="o", ms=3, label="mocks / expected - 1")
         axr.plot(lb, ib / tb - 1, ls="--", color="C2", label="mean $n(z)$ / varying - 1")
         axr.set_xscale("log")
-        axr.set_ylim(-0.06, 0.06)
+        axr.set_ylim(-0.1, 0.1)
         axr.set_xlabel(r"multipole $\ell$")
     axes[0, 0].legend(fontsize=8)
     axes[1, 0].legend(fontsize=8)
@@ -768,15 +768,15 @@ def randoms() -> None:
               "organised": "organised randoms, 100 groups", "organised_coarse": "organised randoms, 10 groups"}
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
     axes[0].plot(theta, clean.mean(0), "k-", label="clean mock, uniform randoms")
-    for k in ["uniform", "truth", "organised", "organised_coarse"]:
+    for i, k in enumerate(["uniform", "truth", "organised", "organised_coarse"]):
         d = np.asarray(res[k]) - clean
         out["methods"][k] = {"mean_diff": d.mean(0).tolist(), "err_diff": (d.std(0) / math.sqrt(n_mocks)).tolist(),
                              "mean_frac_bias_theta_gt_0p5": float(np.mean((d.mean(0) / clean.mean(0))[theta > 0.5])),
                              "mean_frac_bias_theta_lt_0p5": float(np.mean((d.mean(0) / clean.mean(0))[theta < 0.5]))}
-        axes[0].plot(theta, np.asarray(res[k]).mean(0), "o-", ms=3, label=f"contaminated, {labels[k]}")
+        axes[0].plot(theta, np.asarray(res[k]).mean(0), "o-", ms=3, color=f"C{i}", label=f"contaminated, {labels[k]}")
         if k != "uniform":
             axes[1].errorbar(theta, d.mean(0) / clean.mean(0), d.std(0) / math.sqrt(n_mocks) / clean.mean(0),
-                             fmt="o-", ms=3, label=labels[k])
+                             fmt="o-", ms=3, color=f"C{i}", label=labels[k])
     axes[0].set_xscale("log")
     axes[0].set_yscale("log")
     axes[0].set_ylabel(r"$w(\theta)$")
@@ -847,7 +847,7 @@ def cardiac() -> None:
     ells = np.unique(np.geomspace(50, lmax, 10).astype(int))
     t0 = time.time()
     spec = spectrum.Spec(gal, gbias_mode="linear")
-    spec.get_contributions(ells=ells, num_processes=NTHREADS, miniter=256)
+    spec.get_contributions(ells=ells, num_processes=1, miniter=256)
     t_cardiac = time.time() - t0
     d_cardiac = (np.asarray(spec.conv_bias) + np.asarray(spec.additive_bias)) / np.asarray(spec.unbiased_cls)
 
@@ -859,8 +859,8 @@ def cardiac() -> None:
     dchi = np.gradient(chi)
     binmat = np.zeros((chi.size, z_edges.size - 1))
     binmat[np.flatnonzero(ok), jbin[ok]] = dchi[ok]
-    nz = gal.phi_perturbed_array @ binmat / np.diff(z_edges)
-    nz_parent = gal.phi_fid_array @ binmat / np.diff(z_edges)
+    nz = (gal.delta_p_maps + gal.p_fid_array) @ binmat / np.diff(z_edges)
+    nz_parent = gal.p_fid_array @ binmat / np.diff(z_edges)
     zmid = 0.5 * (z_edges[1:] + z_edges[:-1])
 
     shells = theory.linear_windows(np.arange(0.18, 1.0001, 0.02))

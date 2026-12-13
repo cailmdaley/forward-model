@@ -14,8 +14,10 @@ Cases (each run in a fresh process so peak memory is clean):
 - `throughput`: `selection.selection_function` population x pixel x draw rate.
 
 Usage:
-    python scripts/bench_selection.py all            # spawns every case, writes results/landscape/selection.json
-    python scripts/bench_selection.py case <name> <args...>
+    python scripts/bench_selection.py all                     # every CPU case, each in a fresh process
+    python scripts/bench_selection.py case throughput gpu     # in the GPU environment
+    python scripts/bench_selection.py derived                 # capability rows and validation-derived rows
+Every case merges its rows into results/landscape/selection.json.
 """
 
 from __future__ import annotations
@@ -250,10 +252,78 @@ CASES = {"cls": lambda a: case_cls(int(a[0]), a[1], int(a[2])), "contaminate": l
          "photometry": lambda a: case_photometry(), "throughput": lambda a: case_throughput(a[0])}
 
 
+OUT = RESULTS / "landscape" / "selection.json"
+
+# What each code can do, from running it here (marked "measured") or from its documentation and source.
+CAPABILITIES = [
+    ("narcissus.selection", "measured", "template (linear, exponential, quadratic, product), stellar obscuration and contamination; "
+     "physical selection from extinction, depth and seeing through any cut; per-pixel n(z); exact expected pseudo-spectra "
+     "for clustering, galaxy-galaxy lensing and convergence; truth and organised randoms; differentiable throughout except sampling"),
+    ("NaMaster 3.0.1", "measured", "mode-coupling matrices and template deprojection; computes the coupling of any window "
+     "but has no model of how a selection arises; one workspace per window pair, O(lmax^3)"),
+    ("sys_mapping 1.4.7", "measured", "linear additive+multiplicative and per-template nonlinear contamination of an overdensity map, "
+     "GLASS mocks, ISD, ElasticNet, MCMC fits; real-space two-point correction for linear models; no physical selection, no n(z) variation"),
+    ("regressis 1.0.0", "measured", "random-forest, MLP and linear regression of target density on templates (k-fold); "
+     "thins mocks by inverse weights; no physical selection, no n(z) variation"),
+    ("SYSNet (sysnetdev)", "measured", "neural-network regression of density on templates with Poisson likelihood; mitigation only"),
+    ("photerr 1.6.0", "measured", "LSST-style per-object magnitude errors with aperture/GAaP extended-source scaling and per-object depth; "
+     "one PSF size per band (no seeing map); NumPy, not differentiable; no selection or spatial output"),
+    ("CARDiAC 1.1.6", "measured", "Limber prediction of the clustering bias from anisotropic Gaussian n(z) (mean, width, interloper templates); "
+     "full sky; needs SciPy < 1.14 and Numba (patched here)"),
+    ("GLASS", "documentation", "accepts a visibility map when sampling positions; no selection model"),
+    ("Balrog (DES) / Obiwan (DESI)", "documentation", "image-level injection that measures the transfer function and detection "
+     "probability on real images; the most faithful selection but costs CPU-years and is not differentiable; not run here"),
+    ("Euclid visibility mask", "documentation", "detection probability per position and redshift from depth maps and a luminosity "
+     "function (Euclid prep. XCII); the same construction as selection_function, built for the spectroscopic survey; code not public"),
+    ("KiDS organised randoms", "documentation", "SOM-based randoms (Johnston et al. 2021); code not public; reimplemented as "
+     "selection.organised_visibility"),
+]
+
+
+def _merge(new: list[dict]) -> None:
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    rows = json.loads(OUT.read_text()) if OUT.exists() else []
+    keys = {(x["code"], x["problem"], x["metric"], x["hardware"]) for x in new}
+    rows = [x for x in rows if (x["code"], x["problem"], x["metric"], x["hardware"]) not in keys] + new
+    OUT.write_text(json.dumps(rows, indent=1))
+
+
+def derived_rows() -> list[dict]:
+    """Capability rows and the accuracy rows produced by the validation scripts."""
+    rows = [_row("selection forward model", code, "", "capability survey", "capability", text, "", "", how)
+            for code, how, text in CAPABILITIES]
+    mit = RESULTS / "selection_mitigation.json"
+    if mit.exists():
+        cmd = "python scripts/validate_selection_mitigation.py collect"
+        for sc, d in json.loads(mit.read_text()).items():
+            for m, v in d["methods"].items():
+                prob = f"{sc} contamination injected into narcissus mocks, DR9 south templates, nside 256"
+                rows += [_row("mitigation closure", m, "", prob, "max |bias| / sigma, l < 100",
+                              v["max_abs_bias_over_sigma_ell_lt_100"], "", cmd, f"{v['n_mocks']} paired mocks"),
+                         _row("mitigation closure", m, "", prob, "wall time per mock", v["time_s_per_mock"], "s", cmd)]
+    car = RESULTS / "selection_vs_cardiac.json"
+    if car.exists():
+        d = json.loads(car.read_text())
+        prob = f"anisotropic Gaussian n(z), mean-z shift rms {d['shift_rms']}, nside {d['nside']}, l in [50, 256]"
+        cmd = "python scripts/validate_selection.py cardiac"
+        diff = np.abs(np.asarray(d["narcissus_delta_over_c"]) - np.asarray(d["cardiac_delta_over_c"]))
+        rows += [_row("variable n(z) spectrum", "CARDiAC", "1.1.6", prob, "wall time", d["time_cardiac_s"], "s", cmd),
+                 _row("variable n(z) spectrum", "narcissus.selection.expected_cls", "branch selection", prob, "wall time",
+                      d["time_narcissus_s"], "s", cmd, f"{d['n_shells']} shells, includes window transforms"),
+                 _row("variable n(z) spectrum", "narcissus vs CARDiAC", "", prob, "max |Delta C/C difference|",
+                      float(diff.max()), "", cmd)]
+    return rows
+
+
 def main() -> None:
     if sys.argv[1] == "case":
         rows = CASES[sys.argv[2]](sys.argv[3:])
-        print("ROWS " + json.dumps(rows))
+        _merge(rows)
+        for x in rows:
+            print(f"{x['code']:45s} {x['metric']:30s} {x['value']} {x['units']}  [{x['problem'][:60]}]", flush=True)
+        return
+    if sys.argv[1] == "derived":
+        _merge(derived_rows())
         return
     runs = []
     for nside in (256, 512, 1024, 2048):
@@ -263,20 +333,9 @@ def main() -> None:
             runs += [["cls", str(nside), "narcissus", str(nshell)], ["cls", str(nside), "namaster", str(nshell)]]
     runs += [["contaminate", c] for c in ("narcissus", "sys_mapping", "regressis")]
     runs += [["photometry"], ["throughput", "cpu"]]
-    out = RESULTS / "landscape" / "selection.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    rows = json.loads(out.read_text()) if out.exists() else []
     for r in runs:
         res = subprocess.run([sys.executable, __file__, "case", *r], capture_output=True, text=True)
-        new = [json.loads(line[5:]) for line in res.stdout.splitlines() if line.startswith("ROWS ")]
-        if not new:
-            print(f"case {r} failed:\n{res.stderr[-3000:]}", flush=True)
-            continue
-        keys = {(x["code"], x["problem"], x["metric"]) for x in new[0]}
-        rows = [x for x in rows if (x["code"], x["problem"], x["metric"]) not in keys] + new[0]
-        out.write_text(json.dumps(rows, indent=1))
-        for x in new[0]:
-            print(f"{x['code']:45s} {x['metric']:30s} {x['value']} {x['units']}  [{x['problem'][:60]}]", flush=True)
+        print(res.stdout if res.returncode == 0 else f"case {r} failed:\n{res.stderr[-3000:]}", flush=True)
 
 
 if __name__ == "__main__":
