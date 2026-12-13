@@ -1421,10 +1421,14 @@ def _masked_precision(
     raw_c: np.ndarray,
     valid: np.ndarray,
     diagonal_cov: bool,
+    *,
+    n_patch: int | None = None,
+    hartlap: bool = True,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Embed `C_valid^{-1}` into a fixed-shape `(Nz, Nz)` precision matrix (zeros on masked slices)."""
     n_tot = len(raw_d)
     idx = np.flatnonzero(valid)
+    n_d = len(idx)
     d_full = np.where(valid, raw_d, 0.0)
     c_sub = raw_c[np.ix_(idx, idx)].copy()
     if diagonal_cov:
@@ -1432,13 +1436,23 @@ def _masked_precision(
     chol = np.linalg.cholesky(c_sub)
     c_sub_inv = np.linalg.inv(c_sub)
     logdet = float(2.0 * np.sum(np.log(np.diag(chol))))
+    if not diagonal_cov and hartlap and n_patch is not None and n_patch > 1:
+        if n_patch <= n_d + 2:
+            raise ValueError(
+                f"Full covariance for {n_d} slices cannot be inverted from {n_patch} "
+                f"jackknife patches (need n_patch > n_d + 2); pass diagonal_cov=True "
+                f"or increase n_patch."
+            )
+        f_h = float(n_patch - n_d - 2) / float(n_patch - 1)
+        c_sub_inv = f_h * c_sub_inv
+        logdet = logdet - n_d * math.log(f_h)
     cov_inv_full = np.zeros((n_tot, n_tot), dtype=np.float64)
     cov_inv_full[np.ix_(idx, idx)] = c_sub_inv
     return (
         jnp.asarray(d_full, dtype=jnp.float64),
         jnp.asarray(cov_inv_full, dtype=jnp.float64),
         jnp.asarray(logdet, dtype=jnp.float64),
-        jnp.asarray(float(len(idx)), dtype=jnp.float64),
+        jnp.asarray(float(n_d), dtype=jnp.float64),
     )
 
 
@@ -1456,6 +1470,7 @@ def fit_nz_shift_stretch(
     n_dz: int = 41,
     n_stretch: int = 21,
     diagonal_cov: bool = False,
+    hartlap: bool = True,
     **lik_kwargs,
 ) -> ShiftStretchFit:
     """Compute exact 2D posterior over `(dz_shift, ln_stretch)` by grid quadrature in JAX."""
@@ -1474,7 +1489,9 @@ def fit_nz_shift_stretch(
         valid &= np.asarray(slice_mask, dtype=bool)
 
     # Keep fixed full slice shape Nz so slice_mask variations never trigger XLA recompilation
-    d_full, cov_inv_full, logdet_cov, n_eff = _masked_precision(raw_d, raw_c, valid, diagonal_cov)
+    d_full, cov_inv_full, logdet_cov, n_eff = _masked_precision(
+        raw_d, raw_c, valid, diagonal_cov, n_patch=measurement.n_patch, hartlap=hartlap
+    )
     n_tot = len(raw_d)
     if measurement.b_r is None:
         b_r_full = jnp.ones(n_tot, dtype=jnp.float64)
@@ -1664,6 +1681,7 @@ def fit_nz_modes(
     slice_mask: np.ndarray | None = None,
     u_prior_std: float | np.ndarray = 1.0,
     diagonal_cov: bool = False,
+    hartlap: bool = True,
     **lik_kwargs,
 ) -> ModeFit:
     """MAP and Laplace posterior over mode amplitudes `u` using exact JAX gradients."""
@@ -1681,7 +1699,9 @@ def fit_nz_modes(
     if slice_mask is not None:
         valid &= np.asarray(slice_mask, dtype=bool)
 
-    d_full, cov_inv_full, logdet_cov, n_eff = _masked_precision(raw_d, raw_c, valid, diagonal_cov)
+    d_full, cov_inv_full, logdet_cov, n_eff = _masked_precision(
+        raw_d, raw_c, valid, diagonal_cov, n_patch=measurement.n_patch, hartlap=hartlap
+    )
     n_tot = len(raw_d)
     if measurement.b_r is None:
         b_r_full = jnp.ones(n_tot, dtype=jnp.float64)
@@ -1746,7 +1766,15 @@ def fit_nz_modes(
         val, grad = _mode_neg_log_post_val_grad(jnp.asarray(u_np, dtype=jnp.float64), *arr_args, **static_kw)
         return float(val), np.asarray(grad, dtype=np.float64)
 
-    res = minimize(obj, np.zeros(k_dim, dtype=np.float64), method="BFGS", jac=True)
+    bounds = [(-4.0 * float(u_sig[k]), 4.0 * float(u_sig[k])) for k in range(k_dim)]
+    res = minimize(
+        obj,
+        np.zeros(k_dim, dtype=np.float64),
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds,
+        options={"maxiter": 40, "ftol": 1e-7},
+    )
     u_map = np.asarray(res.x, dtype=np.float64)
 
     # Central finite-difference Hessian of exact JAX gradient (fast, zero 2nd-order recompile)

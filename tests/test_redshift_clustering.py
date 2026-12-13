@@ -180,7 +180,7 @@ def test_shift_stretch_and_modes_recovery_noiseless():
         estimator="LS",
         weight_mode="bin",
         r_power=-1.0,
-        n_patch=2,
+        n_patch=0,
     )
 
     # With magnification + bias marginalisation, exact shift and mean redshift are recovered
@@ -242,7 +242,7 @@ def test_shift_stretch_and_modes_recovery_noiseless():
         estimator="LS",
         weight_mode="bin",
         r_power=-1.0,
-        n_patch=2,
+        n_patch=0,
     )
     # Note: for a Gaussian n(z), a linear bias slope c_1*(z - z0) is exactly degenerate with
     # the first-derivative shift mode m_1 = -d(n_fid)/dz; constrain the linear bias slope so u is identifiable.
@@ -259,6 +259,22 @@ def test_shift_stretch_and_modes_recovery_noiseless():
     )
     zm_m_true = float(np.trapezoid(z_grid * nz_m_true, z_grid))
     assert abs(mfit.z_mean_post - zm_m_true) < 0.005
+
+    # Hartlap guard: full covariance with n_patch <= n_d + 2 raises; diagonal_cov=True succeeds
+    meas_few = wz.ClusteringMeasurement(**{**meas.__dict__, "n_patch": 10})
+    with pytest.raises(ValueError, match="diagonal_cov=True"):
+        wz.fit_nz_shift_stretch(meas_few, ops, nz_fid, diagonal_cov=False, hartlap=True)
+    fit_diag = wz.fit_nz_shift_stretch(
+        meas_few,
+        ops,
+        nz_fid,
+        bias_model="powerlaw",
+        alpha_prior=(1.4, 0.5),
+        include_magnification=True,
+        c_mag_u_prior=(0.0, 4.0),
+        diagonal_cov=True,
+    )
+    assert abs(fit_diag.z_mean_post - z_mean_true) < 0.008
 
 
 def test_measure_clustering_matches_yet_another_wizz(tmp_path):

@@ -341,11 +341,20 @@ def make_tomographic_nz_bins(z_grid: np.ndarray) -> list[dict]:
     return bins
 
 
-def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
+def run_closure_test(
+    n_skies: int = 12,
+    num_threads: int = 16,
+    *,
+    sky_start: int = 0,
+    sky_end: int | None = None,
+    chunk_out: Path | None = None,
+) -> dict:
     """Part B: 12-sky UNIONS-footprint WZ closure test, ablations, and DES Y6 diagnosis."""
     import treecorr
 
-    print(f"=== Part B: {n_skies}-sky UNIONS-footprint WZ closure test ===")
+    if sky_end is None:
+        sky_end = n_skies
+    print(f"=== Part B: UNIONS-footprint WZ closure test (skies {sky_start}..{sky_end - 1} of {n_skies}) ===", flush=True)
     t_start = time.perf_counter()
 
     nside = 1024
@@ -430,11 +439,11 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
         m2 = 0.003 * d2
         bin_modes.append(np.stack([m1, m2], axis=0))
 
-    # Shared high-density angular randoms (same footprint for every sky; 32 k-means patches)
+    # Shared high-density angular randoms (same footprint for every sky; 64 k-means patches)
     print(f"Operators ready in {time.perf_counter() - t_start:.1f} s; building randoms & patches...", flush=True)
-    n_patch = 32
+    n_patch = 64
     ra_rand, dec_rand, _ = galaxies.sample_uniform_randoms(
-        0.008, jax.random.key(9999), visibility=vis
+        0.005, jax.random.key(9999), visibility=vis
     )
     base_rand = treecorr.Catalog(
         ra=ra_rand, dec=dec_rand, ra_units="deg", dec_units="deg",
@@ -476,17 +485,19 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
     # Storage for per-sky fit results
     # 1. Baseline 4 bins (alpha_true=1.0, realistic source mag ON)
     rec = {
-        "baseline_des_full": [[] for _ in range(n_bins)],       # DES Y6 marg (b(z)+mag), 1.5-5 cMpc
-        "baseline_des_modes": [[] for _ in range(n_bins)],      # Mode amplitudes marg (b(z)+mag), 1.5-5 cMpc
-        "baseline_unions_full": [[] for _ in range(n_bins)],    # DES Y6 marg (b(z)+mag), 5-15 cMpc
-        "baseline_des_nomag_fit": [[] for _ in range(n_bins)],  # Same mag-ON mock, fit WITHOUT mag
+        "baseline_des_full": [[] for _ in range(n_bins)],            # DES Y6 marg (b(z)+mag), 1.5-5 cMpc, diag JK cov
+        "baseline_des_fullcov_hartlap": [[] for _ in range(n_bins)], # Full 64-patch JK cov + Hartlap
+        "baseline_des_fullcov_nohartlap": [[] for _ in range(n_bins)], # Full 64-patch JK cov, no Hartlap
+        "baseline_des_modes": [[] for _ in range(n_bins)],           # Mode amplitudes marg (b(z)+mag), 1.5-5 cMpc
+        "baseline_unions_full": [[] for _ in range(n_bins)],         # DES Y6 marg (b(z)+mag), 5-15 cMpc
+        "baseline_des_nomag_fit": [[] for _ in range(n_bins)],       # Same mag-ON mock, fit WITHOUT mag
         "baseline_unions_nomag_fit": [[] for _ in range(n_bins)],
-        "baseline_des_unions_recipe": [[] for _ in range(n_bins)],  # UNIONS clustering-alone recipe on 1.5-5 cMpc
-        "baseline_unions_recipe": [[] for _ in range(n_bins)],      # UNIONS clustering-alone recipe on 5-15 cMpc
-        "baseline_des_nowmm": [[] for _ in range(n_bins)],      # Omitting w_mm(z) (w_ur/sqrt(w_rr)) on 1.5-5 cMpc
-        "baseline_des_linwmm": [[] for _ in range(n_bins)],     # Using linear P(k) w_mm on 1.5-5 cMpc
-        "baseline_des_contwmm": [[] for _ in range(n_bins)],    # Using continuous Halofit w_mm (no pixwin) on 1.5-5 cMpc
-        "nomag_mock_des_full": [[] for _ in range(n_bins)],     # Mock with mag OFF, full fit
+        "baseline_des_unions_recipe": [[] for _ in range(n_bins)],   # UNIONS clustering-alone recipe on 1.5-5 cMpc
+        "baseline_unions_recipe": [[] for _ in range(n_bins)],       # UNIONS clustering-alone recipe on 5-15 cMpc
+        "baseline_des_nowmm": [[] for _ in range(n_bins)],           # Omitting w_mm(z) (w_ur/sqrt(w_rr)) on 1.5-5 cMpc
+        "baseline_des_linwmm": [[] for _ in range(n_bins)],          # Using linear P(k) w_mm on 1.5-5 cMpc
+        "baseline_des_contwmm": [[] for _ in range(n_bins)],         # Using continuous Halofit w_mm (no pixwin) on 1.5-5 cMpc
+        "nomag_mock_des_full": [[] for _ in range(n_bins)],          # Mock with mag OFF, full fit
         "nomag_mock_des_nomag_fit": [[] for _ in range(n_bins)],
         # Bias evolution ablation on bins 2 & 3 (index 1, 2): alpha_true in {-0.5, 0.0, 1.0, 2.0}
         "bias_ablation": {
@@ -501,10 +512,15 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
             "bin2_nomag_fit": [], "bin2_marg_with_cmagr": [],
             "bin3_nomag_fit": [], "bin3_marg_with_cmagr": [],
         },
+        # Combined DES Y6 diagnosis: flat source bias (alpha_true=0) + realistic source mag ON
+        "flatbias_mag": {
+            "bin2_unions_recipe": [], "bin2_unions_nowmm": [], "bin2_full_marg": [],
+            "bin3_unions_recipe": [], "bin3_unions_nowmm": [], "bin3_full_marg": [],
+        },
     }
 
-    ngal_ref = 0.015   # ~260k ref galaxies across 24 slices (~11k/slice) over 4800 deg^2
-    ngal_unk = 0.006   # ~104k unk galaxies per bin over 4800 deg^2
+    ngal_ref = 0.020   # ~346k ref galaxies across 24 slices (~14.4k/slice) over 4800 deg^2
+    ngal_unk = 0.012   # ~207k unk galaxies per bin over 4800 deg^2
     nalm = sht.nalm(lmax)
     n_lat = 2 * nalm - (lmax + 1)
 
@@ -522,7 +538,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
             "pull": (fit.z_mean_post - z_true) / max(fit.z_mean_std, 1e-12),
         }
 
-    for i_sky in range(n_skies):
+    for i_sky in range(sky_start, sky_end):
         t_sky = time.perf_counter()
         k_sky = jax.random.key(50000 + i_sky * 100)
         k_lat, k_ref, k_ref_elg = jax.random.split(k_sky, 3)
@@ -545,14 +561,14 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
         # Sample baseline reference catalogue (alpha_r = 1 -> no ref magnification)
         cat_ref = galaxies.sample_galaxies(
             deltas, shells, z_grid, nz_ref, ngal=ngal_ref, key=k_ref,
-            bias=b_ref_fn, bias_model="loglinear", visibility=vis,
+            bias=b_ref_fn, bias_model="linear", visibility=vis,
         )
         p_ref = assign_patches(cat_ref.ra, cat_ref.dec)
 
         # Sample ELG-like magnified reference catalogue (alpha_r = 2.2 for z > 0.8)
         cat_ref_elg = galaxies.sample_galaxies(
             deltas, shells, z_grid, nz_ref, ngal=ngal_ref, key=k_ref_elg,
-            bias=b_ref_fn, bias_model="loglinear",
+            bias=b_ref_fn, bias_model="linear",
             kappa_shells=kappa,
             mag_alpha=lambda z: np.where(z > 0.8, 2.2, 1.0),
             visibility=vis,
@@ -582,7 +598,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 n_rad_bins=10, estimator="DP", weight_mode="bin", r_power=-1.0,
                 compute_ref_auto=need_auto,
                 patch_unk=p_u, patch_ref=pr, patch_rand_ref=patch_rand,
-                bin_slop=0.05, num_threads=num_threads,
+                bin_slop=0.1, num_threads=num_threads,
             )
             if need_auto:
                 assert m.w_rr is not None and m.w_rr_jk is not None
@@ -615,7 +631,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
             # Baseline sample: alpha_true=1.0, realistic source magnification ON
             cat_base = galaxies.sample_galaxies(
                 deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_base,
-                bias=b_fn_base, bias_model="loglinear",
+                bias=b_fn_base, bias_model="linear",
                 kappa_shells=kappa, mag_alpha=b["mag_alpha"], visibility=vis,
             )
             t_b0 = time.perf_counter()
@@ -623,21 +639,40 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
             m_uni = measure_bin(cat_base, scale_unions, w_mm_unions_np, "unions_base")
             t_b_pair = time.perf_counter() - t_b0
 
-            # 1a. Full DES Y6 marginalised likelihood on 1.5-5 cMpc (mock-matched w_mm)
+            # 1a. Full DES Y6 marginalised likelihood on 1.5-5 cMpc (mock-matched w_mm, diag JK cov)
             fit_full = wz.fit_nz_shift_stretch(
                 m_des, ops_des, b["nz"],
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=True, c_mag_u_prior=(0.0, 4.0),
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["baseline_des_full"][b_idx].append(_fit_record(fit_full, z_piv))
+
+            # 1a-cov. Full 64-patch covariance comparison (with and without Hartlap)
+            fit_fc_h = wz.fit_nz_shift_stretch(
+                m_des, ops_des, b["nz"],
+                bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
+                include_magnification=True, c_mag_u_prior=(0.0, 4.0),
+                dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=False, hartlap=True,
+            )
+            rec["baseline_des_fullcov_hartlap"][b_idx].append(_fit_record(fit_fc_h, z_piv))
+            fit_fc_nh = wz.fit_nz_shift_stretch(
+                m_des, ops_des, b["nz"],
+                bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
+                include_magnification=True, c_mag_u_prior=(0.0, 4.0),
+                dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=False, hartlap=False,
+            )
+            rec["baseline_des_fullcov_nohartlap"][b_idx].append(_fit_record(fit_fc_nh, z_piv))
 
             # 1b. Mode-amplitude fit on 1.5-5 cMpc
             mfit = wz.fit_nz_modes(
                 m_des, ops_des, b["nz"], bin_modes[b_idx],
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=True, c_mag_u_prior=(0.0, 4.0),
-                u_prior_std=2.0,
+                u_prior_std=2.0, diagonal_cov=True,
             )
             rec["baseline_des_modes"][b_idx].append(
                 {
@@ -654,6 +689,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=True, c_mag_u_prior=(0.0, 4.0),
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["baseline_unions_full"][b_idx].append(_fit_record(fit_uni, z_piv))
 
@@ -663,6 +699,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["baseline_des_nomag_fit"][b_idx].append(_fit_record(fit_nomag_d, z_piv))
 
@@ -671,6 +708,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["baseline_unions_nomag_fit"][b_idx].append(_fit_record(fit_nomag_u, z_piv))
 
@@ -681,6 +719,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                diagonal_cov=True,
             )
             rec["baseline_des_unions_recipe"][b_idx].append(_fit_record(fit_ur_des, z_piv))
 
@@ -689,6 +728,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                diagonal_cov=True,
             )
             rec["baseline_unions_recipe"][b_idx].append(_fit_record(fit_ur_uni, z_piv))
 
@@ -700,6 +740,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                diagonal_cov=True,
             )
             rec["baseline_des_nowmm"][b_idx].append(_fit_record(fit_nowmm, z_piv))
 
@@ -710,6 +751,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                diagonal_cov=True,
             )
             rec["baseline_des_linwmm"][b_idx].append(_fit_record(fit_lin, z_piv))
 
@@ -720,13 +762,14 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=True, c_mag_u_prior=(0.0, 4.0),
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["baseline_des_contwmm"][b_idx].append(_fit_record(fit_cont, z_piv))
 
             # 5. Magnification-OFF mock (alpha_u = 1.0)
             cat_nomag = galaxies.sample_galaxies(
                 deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_nomag,
-                bias=b_fn_base, bias_model="loglinear", visibility=vis,
+                bias=b_fn_base, bias_model="linear", visibility=vis,
             )
             m_nm = measure_bin(cat_nomag, scale_des, w_mm_des_np, "des_base")
             fit_nm_full = wz.fit_nz_shift_stretch(
@@ -734,6 +777,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=True, c_mag_u_prior=(0.0, 4.0),
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["nomag_mock_des_full"][b_idx].append(_fit_record(fit_nm_full, z_piv))
             fit_nm_nm = wz.fit_nz_shift_stretch(
@@ -741,10 +785,11 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                 bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                 include_magnification=False,
                 dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                diagonal_cov=True,
             )
             rec["nomag_mock_des_nomag_fit"][b_idx].append(_fit_record(fit_nm_nm, z_piv))
 
-            # 6. Detailed bias-evolution & ELG-ref-magnification ablations on bins 2 and 3
+            # 6. Detailed bias-evolution, ELG-ref-mag, and combined flat-bias+mag ablations on bins 2 and 3
             if b_idx in (1, 2):
                 btag = f"bin{b_idx + 1}"
                 # ELG ref magnification check (using baseline source bin with mag ON)
@@ -754,6 +799,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                     bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                     include_magnification=False,
                     dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                    diagonal_cov=True,
                 )
                 f_elg_m = wz.fit_nz_shift_stretch(
                     m_elg, ops_des, b["nz"],
@@ -761,9 +807,44 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                     include_magnification=True, c_mag_u_prior=(0.0, 4.0),
                     c_mag_r=c_mag_r_elg,
                     dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                    diagonal_cov=True,
                 )
                 rec["elg_ref_mag"][f"{btag}_nomag_fit"].append(_fit_record(f_elg_nm, z_piv))
                 rec["elg_ref_mag"][f"{btag}_marg_with_cmagr"].append(_fit_record(f_elg_m, z_piv))
+
+                # Combined flat-bias (alpha_true=0) + realistic source magnification ON
+                k_fm = jax.random.fold_in(k_b, 90)
+                cat_fm = galaxies.sample_galaxies(
+                    deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_fm,
+                    bias=b["b0"], bias_model="linear",
+                    kappa_shells=kappa, mag_alpha=b["mag_alpha"], visibility=vis,
+                )
+                m_fm = measure_bin(cat_fm, scale_des, w_mm_des_np, "des_base")
+                m_fm_nowmm = reweight_measurement_wmm(m_fm, w_mm_flat_np)
+                f_fm_ur = wz.fit_nz_shift_stretch(
+                    m_fm, ops_des, b["nz"], slice_mask=win_mask,
+                    bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
+                    include_magnification=False,
+                    dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                    diagonal_cov=True,
+                )
+                f_fm_nw = wz.fit_nz_shift_stretch(
+                    m_fm_nowmm, ops_des, b["nz"], slice_mask=win_mask,
+                    bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
+                    include_magnification=False,
+                    dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                    diagonal_cov=True,
+                )
+                f_fm_full = wz.fit_nz_shift_stretch(
+                    m_fm, ops_des, b["nz"],
+                    bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(0.0, 2.5),
+                    include_magnification=True, c_mag_u_prior=(0.0, 4.0),
+                    dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                    diagonal_cov=True,
+                )
+                rec["flatbias_mag"][f"{btag}_unions_recipe"].append(_fit_record(f_fm_ur, z_piv))
+                rec["flatbias_mag"][f"{btag}_unions_nowmm"].append(_fit_record(f_fm_nw, z_piv))
+                rec["flatbias_mag"][f"{btag}_full_marg"].append(_fit_record(f_fm_full, z_piv))
 
                 # Bias slope ablation: alpha_true in {-0.5, 0.0, 1.0, 2.0} (with mag OFF so pure b(z) effect is isolated)
                 for a_idx, a_true in enumerate((-0.5, 0.0, 1.0, 2.0)):
@@ -774,7 +855,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                         b_fn_a = lambda z, b0=b["b0"], zp=z_piv, at=a_true: b0 * ((1.0 + z) / (1.0 + zp)) ** at
                         cat_a = galaxies.sample_galaxies(
                             deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_a,
-                            bias=b_fn_a, bias_model="loglinear", visibility=vis,
+                            bias=b_fn_a, bias_model="linear", visibility=vis,
                         )
                         m_a = measure_bin(cat_a, scale_des, w_mm_des_np, "des_base")
 
@@ -783,18 +864,21 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
                         bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(0.0, 0.0),
                         include_magnification=False,
                         dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                        diagonal_cov=True,
                     )
                     f_u1 = wz.fit_nz_shift_stretch(
                         m_a, ops_des, b["nz"], slice_mask=win_mask,
                         bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(1.0, 1.0),
                         include_magnification=False,
                         dz_prior=(0.0, 0.10), ln_stretch_prior=(0.0, 0.20),
+                        diagonal_cov=True,
                     )
                     f_marg = wz.fit_nz_shift_stretch(
                         m_a, ops_des, b["nz"],
                         bias_model="powerlaw", z_pivot=z_piv, alpha_prior=(0.0, 2.5),
                         include_magnification=True, c_mag_u_prior=(0.0, 4.0),
                         dz_prior=(0.0, 0.15), ln_stretch_prior=(0.0, 0.25),
+                        diagonal_cov=True,
                     )
                     rec["bias_ablation"][str(a_true)][f"{btag}_fixed0"].append(_fit_record(f_fix0, z_piv))
                     rec["bias_ablation"][str(a_true)][f"{btag}_unions_a1"].append(_fit_record(f_u1, z_piv))
@@ -808,30 +892,11 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
 
         print(f"Sky {i_sky + 1}/{n_skies} done in {time.perf_counter() - t_sky:.1f} s", flush=True)
 
-    # Aggregate ensemble statistics
-    def summarize_list(items: list[dict]) -> dict:
-        dzs = np.array([x["dz"] for x in items])
-        stds = np.array([x["z_mean_std"] for x in items])
-        pulls = np.array([x["pull"] for x in items])
-        z_posts = np.array([x["z_mean_post"] for x in items])
-        n = len(dzs)
-        return {
-            "n_skies": n,
-            "mean_z_post": float(np.mean(z_posts)),
-            "mean_dz": float(np.mean(dzs)),
-            "se_mean_dz": float(np.std(dzs, ddof=1) / np.sqrt(n)),
-            "mock_scatter": float(np.std(dzs, ddof=1)),
-            "mean_post_std": float(np.mean(stds)),
-            "scatter_over_post_std": float(np.std(dzs, ddof=1) / max(np.mean(stds), 1e-12)),
-            "mean_pull": float(np.mean(pulls)),
-            "rms_pull": float(np.sqrt(np.mean(pulls**2))),
-            "dz_per_sky": dzs.tolist(),
-            "std_per_sky": stds.tolist(),
-        }
-
-    summary = {
+    meta = {
         "config": {
-            "n_skies": n_skies,
+            "n_skies": sky_end - sky_start,
+            "sky_start": sky_start,
+            "sky_end": sky_end,
             "nside": nside,
             "lmax": lmax,
             "area_deg2": area_deg2,
@@ -856,8 +921,46 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
             for b in bins
         ],
     }
+
+    if chunk_out is not None:
+        chunk_out.parent.mkdir(parents=True, exist_ok=True)
+        chunk_out.write_text(json.dumps({"meta": meta, "rec": rec}, indent=2) + "\n")
+        print(f"Saved raw chunk ({sky_start}..{sky_end - 1}) to {chunk_out}", flush=True)
+        return {"meta": meta, "rec": rec}
+
+    return finalize_closure_summary(meta, rec)
+
+
+def finalize_closure_summary(meta: dict, rec: dict) -> dict:
+    """Aggregate per-sky fit records, write closure JSON, and plot figures."""
+    n_bins = len(meta["bins"])
+
+    def summarize_list(items: list[dict]) -> dict:
+        dzs = np.array([x["dz"] for x in items])
+        stds = np.array([x["z_mean_std"] for x in items])
+        pulls = np.array([x["pull"] for x in items])
+        z_posts = np.array([x["z_mean_post"] for x in items])
+        n = len(dzs)
+        ddof = 1 if n > 1 else 0
+        return {
+            "n_skies": n,
+            "mean_z_post": float(np.mean(z_posts)),
+            "mean_dz": float(np.mean(dzs)),
+            "se_mean_dz": float(np.std(dzs, ddof=ddof) / np.sqrt(n)),
+            "mock_scatter": float(np.std(dzs, ddof=ddof)),
+            "mean_post_std": float(np.mean(stds)),
+            "scatter_over_post_std": float(np.std(dzs, ddof=ddof) / max(np.mean(stds), 1e-12)),
+            "mean_pull": float(np.mean(pulls)),
+            "rms_pull": float(np.sqrt(np.mean(pulls**2))),
+            "dz_per_sky": dzs.tolist(),
+            "std_per_sky": stds.tolist(),
+        }
+
+    summary = {"config": meta["config"], "bins": meta["bins"]}
     for key in (
         "baseline_des_full",
+        "baseline_des_fullcov_hartlap",
+        "baseline_des_fullcov_nohartlap",
         "baseline_des_modes",
         "baseline_unions_full",
         "baseline_des_nomag_fit",
@@ -876,6 +979,7 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
         a: {k: summarize_list(v) for k, v in d.items()} for a, d in rec["bias_ablation"].items()
     }
     summary["elg_ref_mag"] = {k: summarize_list(v) for k, v in rec["elg_ref_mag"].items()}
+    summary["flatbias_mag"] = {k: summarize_list(v) for k, v in rec["flatbias_mag"].items()}
 
     out_path = RESULTS_DIR / "redshift_clustering_closure.json"
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
@@ -885,6 +989,8 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
     print("\n=== Closure headline: mean(z_post - z_true) +- SE (mock scatter / mean post std) ===")
     for key in (
         "baseline_des_full",
+        "baseline_des_fullcov_hartlap",
+        "baseline_des_fullcov_nohartlap",
         "baseline_des_modes",
         "baseline_unions_full",
         "baseline_des_nomag_fit",
@@ -897,10 +1003,38 @@ def run_closure_test(n_skies: int = 12, num_threads: int = 16) -> dict:
             f"{s['mean_dz']:+.4f}±{s['se_mean_dz']:.4f} (r={s['scatter_over_post_std']:.2f})"
             for s in summary[key]
         )
-        print(f"{key:28s}: {row}")
+        print(f"{key:30s}: {row}")
 
     plot_closure_figures(summary)
     return summary
+
+
+def merge_closure_chunks(chunk_paths: list[Path]) -> dict:
+    """Merge per-sky raw chunk JSONs into the combined 12-sky closure summary and plots."""
+    chunks = [json.loads(p.read_text()) for p in chunk_paths]
+    meta = json.loads(json.dumps(chunks[0]["meta"]))
+    rec = json.loads(json.dumps(chunks[0]["rec"]))
+    total_wall = chunks[0]["meta"]["config"]["total_wall_s"]
+    n_bins = len(meta["bins"])
+    for ch in chunks[1:]:
+        total_wall += ch["meta"]["config"]["total_wall_s"]
+        r = ch["rec"]
+        for k, v in r.items():
+            if isinstance(v, list):
+                for b in range(n_bins):
+                    rec[k][b].extend(v[b])
+            elif k == "bias_ablation":
+                for a, d in v.items():
+                    for subk, subl in d.items():
+                        rec[k][a][subk].extend(subl)
+            else:
+                for subk, subl in v.items():
+                    rec[k][subk].extend(subl)
+    meta["config"]["n_skies"] = len(rec["baseline_des_full"][0])
+    meta["config"]["sky_start"] = 0
+    meta["config"]["sky_end"] = meta["config"]["n_skies"]
+    meta["config"]["total_wall_s"] = total_wall
+    return finalize_closure_summary(meta, rec)
 
 
 def plot_closure_figures(summary: dict) -> None:
@@ -950,7 +1084,7 @@ def plot_closure_figures(summary: dict) -> None:
     ax.set_xticks(x)
     ax.set_xticklabels([f"Bin {i+1}" for i in range(len(bins))])
     ax.set_ylabel(r"$\sigma(\langle z \rangle)$")
-    ax.set_title("Error-bar calibration (12 skies, 32 patches)")
+    ax.set_title(f"Error-bar calibration (12 skies, {summary['config']['n_patch']} patches)")
     ax.legend(frameon=False)
 
     fig.tight_layout()
@@ -1025,13 +1159,26 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--part", choices=["yaw", "closure", "all"], default="all")
     parser.add_argument("--n-skies", type=int, default=12)
+    parser.add_argument("--sky-start", type=int, default=0)
+    parser.add_argument("--sky-end", type=int, default=None)
+    parser.add_argument("--chunk-out", type=Path, default=None)
+    parser.add_argument("--merge-chunks", type=Path, nargs="*", default=None)
     parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
 
+    if args.merge_chunks:
+        merge_closure_chunks(args.merge_chunks)
+        return
     if args.part in ("yaw", "all"):
         run_yaw_comparison(num_threads=args.threads)
     if args.part in ("closure", "all"):
-        run_closure_test(n_skies=args.n_skies, num_threads=args.threads)
+        run_closure_test(
+            n_skies=args.n_skies,
+            num_threads=args.threads,
+            sky_start=args.sky_start,
+            sky_end=args.sky_end,
+            chunk_out=args.chunk_out,
+        )
 
 
 if __name__ == "__main__":
