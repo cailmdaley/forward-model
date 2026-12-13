@@ -60,16 +60,16 @@ Contamination injected into narcissus lognormal mocks (`nside` 256, DR9 south te
 
 | Method | null | linear | nonlinear | physical | time per mock [s] |
 |---|---:|---:|---:|---:|---:|
-| none (30 mocks) | +0.0% (0.0) | +6045.0% (974.1) | +5386.9% (886.7) | +21.8% (2.9) | 0 |
-| true selection (30 mocks) | +0.0% (0.0) | -0.8% (0.2) | -5.6% (1.0) | -0.9% (0.2) | 0 |
-| NaMaster deprojection (30 mocks) | -0.6% (0.1) | +0.4% (0.5) | +240.1% (21.7) | +0.3% (0.3) | 3 |
-| ISD (DES, linear, `sys_mapping`) (30 mocks) | -1.6% (0.2) | +16.9% (1.2) | +245.1% (22.9) | +0.8% (0.4) | 2 |
-| ElasticNet (DES, `sys_mapping`) (30 mocks) | -2.2% (0.3) | -4.3% (0.5) | +232.8% (19.2) | -2.3% (0.4) | 335 |
-| random forest (`regressis`) (4 mocks) | -12.5% (1.0) | -11.8% (1.2) | -15.0% (1.2) | -11.0% (0.9) | 308 |
-| MLP (`regressis`) (4 mocks) | -4.0% (0.7) | -0.7% (0.9) | -7.1% (0.8) | -2.7% (0.7) | 227 |
-| SYSNet (4 mocks) | -16.1% (1.0) | -14.6% (1.0) | -22.3% (1.8) | -15.3% (1.2) | 1010 |
+| none (30 mocks) | +0.0% (0.0) | +6045.0% (974.1) | +5386.9% (886.7) | +25.6% (3.3) | 0 |
+| true selection (30 mocks) | +0.0% (0.0) | -0.8% (0.2) | -5.6% (1.0) | -1.0% (0.3) | 0 |
+| NaMaster deprojection (30 mocks) | -0.6% (0.1) | +0.4% (0.5) | +240.1% (21.7) | +0.6% (0.2) | 3 |
+| ISD (DES, linear, `sys_mapping`) (30 mocks) | -1.6% (0.2) | +16.9% (1.2) | +245.1% (22.9) | +0.5% (0.3) | 2 |
+| ElasticNet (DES, `sys_mapping`) (30 mocks) | -2.2% (0.3) | -4.3% (0.5) | +232.8% (19.2) | -2.4% (0.4) | 335 |
+| random forest (`regressis`) (4 mocks) | -12.5% (1.0) | -11.8% (1.2) | -15.0% (1.2) | -11.8% (1.0) | 308 |
+| MLP (`regressis`) (4 mocks) | -4.0% (0.7) | -0.7% (0.9) | -7.1% (0.8) | -3.3% (0.7) | 227 |
+| SYSNet (4 mocks) | -16.1% (1.0) | -14.6% (1.0) | -22.3% (1.8) | -16.0% (1.1) | 1010 |
 
-What the closure shows. On a linear selection, NaMaster deprojection and the MLP recover the clean spectrum to better than 1% at $\ell < 100$ and ElasticNet over-corrects by 4%; ISD with linear fits and a threshold of 2 stops early and leaves +17%; the random forest and SYSNet remove 12–16% of the real large-scale power even when there is nothing to remove (null row), the over-correction the DESI papers mitigate with feature selection. On the nonlinear selection every method that is linear in the templates fails by a factor of 3.3, and the flexible ones recover it to 7–22% below the truth. The physical selection is weak (1.4% rms) and nearly linear in the templates, so the linear methods recover it to 0.3–2.3%. No method, the true weight included, undoes additive stars: weighting corrects the mean density but the unclustered stars still dilute the clustering by $(1 - f_\star)^2$, −5.6% for $f_\star$ = 3%. The two DES methods are run through `sys_mapping`'s implementations, since the DES code is not public.
+What the closure shows. On a linear selection, NaMaster deprojection and the MLP recover the clean spectrum to better than 1% at $\ell < 100$ and ElasticNet over-corrects by 4%; ISD with linear fits and a threshold of 2 stops early and leaves +17%; the random forest and SYSNet remove 12–16% of the real large-scale power even when there is nothing to remove (null row), the over-correction the DESI papers mitigate with feature selection. On the nonlinear selection every method that is linear in the templates fails by a factor of 3.3, and the flexible ones recover it to 7–22% below the truth. The physical selection is weak (1.4% rms) and nearly linear in the templates, so the linear methods recover it to 0.5–2.4%. No method, the true weight included, undoes additive stars: weighting corrects the mean density but the unclustered stars still dilute the clustering by $(1 - f_\star)^2$, −5.6% for $f_\star$ = 3%. The two DES methods are run through `sys_mapping`'s implementations, since the DES code is not public.
 
 ![Bias of each mitigation method against the clean twin](../../figures/selection_mitigation_closure.png)
 
