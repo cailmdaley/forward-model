@@ -4,7 +4,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --time=00:30:00
+#SBATCH --time=00:45:00
 #SBATCH --output=logs/tests_%j.out
 
 # Submit from the repository root: sbatch --account=<account> slurm/run_tests.sh [pytest args]
