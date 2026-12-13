@@ -25,8 +25,8 @@ From COSMOS2020 galaxies and the DR9 conditions, the physical selection reproduc
 ## Use it
 
 ```python
-import jax
-from narcissus import galaxies, selection
+import jax, jax.numpy as jnp
+from narcissus import galaxies, selection, transfer
 
 # Template contamination from real maps.
 t = selection.standardize_templates(templates, mask)                    # (K, npix)
@@ -42,6 +42,15 @@ conditions = {"depth": depth, "psf_fwhm": psf, "extinction": ebv[:, None] * R, "
 frac, nz_pix = selection.selection_function(
     cut, {"mag": mag, "size": hlr}, z_pop, jax.random.key(0), z_edges=z_edges, conditions=conditions,
 )                                                # (P,), (P, Z); observe=selection.observe_photometry by default
+
+# A learned observation model instead (a fitted `transfer` emulator; input names are the model's).
+def observe_learned(key, truth, cond):
+    n = next(iter(truth.values())).shape[0]
+    inputs = {**truth, **{k: jnp.broadcast_to(v, (n,)) for k, v in cond.items()}}
+    return transfer.apply(model, inputs, key=key, selection="expected")   # p_det, weight, measured outputs
+
+frac, nz_pix = selection.selection_function(lambda m: m["weight"], truth, z_pop, key, z_edges=z_edges,
+                                            conditions=conditions, observe=observe_learned)
 
 # Variable depth in a mock, and the expected spectra of the selected samples.
 vis = selection.shell_visibility(nz_pix, nz_parent, z_edges, shells)          # (S, npix)
