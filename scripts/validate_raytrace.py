@@ -16,8 +16,9 @@ calculation from the matter model:
   cmb      ray tracing to the last-scattering surface (z = 1100) through all 42 shells at
            nside 2048: CMB-lensing convergence, rotation and curl against Born and against
            the published rotation map;
-  theory   the leading-order rotation spectrum (Pratten & Lewis 2016, Eq. 3.8) in the Limber
-           approximation with CAMB's nonlinear matter power for the simulation cosmology;
+  theory   the leading-order rotation spectrum (Pratten & Lewis 2016, Eq. 3.8) for the galaxy
+           source planes, in the Limber approximation with CAMB's nonlinear matter power for the
+           simulation cosmology;
   tracebins  narcissus ray tracing of the same tomographic samples (`raytrace(..., nz_weights=...)`);
   bins     tomographic convergence spectra of Euclid-like and UNIONS-like source samples
            built from the 30 published source planes to z = 2.94, Born against ray-traced,
@@ -451,18 +452,20 @@ def stage_theory() -> None:
     pars.set_matter_power(redshifts=[0.0], kmax=10.0)
     sigma8 = camb.get_results(pars).get_sigma8_0()
     pars.InitPower.set_params(As=2.2e-9 * (0.82 / sigma8) ** 2, ns=0.97)
-    pk = camb.get_matter_power_interpolator(pars, nonlinear=True, hubble_units=True, k_hunit=True, kmax=200.0,
-                                            zmax=12.0, var1="delta_tot", var2="delta_tot")
     results = camb.get_background(pars)
+    k_max = 200.0  # h/Mpc; power beyond it is set to zero rather than extrapolated
+    pk = camb.get_matter_power_interpolator(pars, nonlinear=True, hubble_units=True, k_hunit=True, kmax=k_max,
+                                            zmax=4.0, var1="delta_tot", var2="delta_tot")
     amp = (1.5 * OMEGA_M / D_H**2) ** 2
-    sources = {f"zs{n}": n * DCHI for n in SOURCES} | {"cmb": CHI_CMB}
+    sources = {f"zs{n}": n * DCHI for n in SOURCES}
     ell_out = np.unique(np.round(np.geomspace(10, 6000, 40)).astype(int)).astype(float)
     ells = np.geomspace(1.0, 3e4, 160)
     out = {"ell": ell_out.tolist(), "sources": {}}
     for name, chi_s in sources.items():
-        chi = np.linspace(1.0, chi_s, 400)
+        chi = np.linspace(1.0, chi_s, 800)
         z = results.redshift_at_comoving_radial_distance(chi / h)
-        pkl = np.array([pk.P(z, l / chi, grid=False) for l in ells])  # (L, chi), k in h/Mpc
+        pkl = np.array([np.where(l / chi < k_max, pk.P(z, np.clip(l / chi, pk.kmin, k_max), grid=False), 0.0)
+                        for l in ells])
         dchi = chi[1] - chi[0]
         # C_L(chi') for sources at every chi' on the grid: Limber with kernel (chi' - chi)^2 / chi'^2
         c_lens = np.zeros((ells.size, chi.size))

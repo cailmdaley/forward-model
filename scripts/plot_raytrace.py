@@ -133,10 +133,6 @@ def plot_cmb() -> None:
         axes[0].plot(ell, np.asarray(rep[k]["kappa_over_born"]) - 1.0, label=lab)
         axes[1].loglog(ell, np.asarray(rep[k]["omega_cl"]), label=f"rotation, {lab}")
     axes[1].loglog(ell, np.asarray(rep["takahashi_omega_cl"]), ls=":", label="rotation, published (planes to $z = 1100$)")
-    theory = _theory()
-    if theory is not None:
-        axes[1].loglog(theory["ell"], theory["sources"]["cmb"]["cl_omega"], color="0.4", ls="-.",
-                       label="rotation, Pratten & Lewis (2016)")
     axes[1].loglog(ell, np.asarray(rep["kappa_born_cl"]), color="0.5", label=r"Born $\kappa$")
     axes[0].axhline(0, color="0.5", lw=0.5)
     axes[0].set_xscale("log")
@@ -152,25 +148,28 @@ def plot_cmb() -> None:
 
 def plot_landscape() -> None:
     rows = json.loads((ROOT / "results" / "landscape" / "raytrace.json").read_text())
-    codes, wall, resid = [], [], []
-    for code in dict.fromkeys(r["code"] for r in rows if "nside 2048" in r["problem"]):
-        sel = [r for r in rows if r["code"] == code and "nside 2048" in r["problem"]]
-        w = [r["value"] for r in sel if r["metric"] == "wall_time"]
-        d = [r["value"] for r in sel if r["metric"] == "residual_power_vs_narcissus_rt_1000_2000"]
-        if code == "narcissus_rt":
-            d = [r["value"] for r in sel if r["metric"] == "residual_power_vs_takahashi_1000_2000"]
-        if w and d:
-            codes.append(code)
-            wall.append(w[0])
-            resid.append(d[0])
-    fig, ax = plt.subplots(figsize=(6.5, 4.5))
-    for c, w, d in zip(codes, wall, resid):
-        ax.scatter(w, d, s=25)
-        ax.annotate(c, (w, d), fontsize="x-small", xytext=(4, 2), textcoords="offset points")
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.set_xlabel("wall time for one source plane, 16 shells, nside 2048 [s]")
-    ax.set_ylabel(r"$C_\ell^{\Delta\kappa}/C_\ell^\kappa$, $\ell \in [1000, 2000)$, vs narcissus ray tracing")
+    rows = [r for r in rows if r["problem"].endswith("nside 2048")]
+    codes = list(dict.fromkeys(r["code"] for r in rows))
+    value = lambda c, m: next((r["value"] for r in rows if r["code"] == c and r["metric"] == m), np.nan)
+    bands = ("100_1000", "1000_2000", "2000_3000")
+    centres = np.array([np.sqrt(100 * 1000), np.sqrt(1000 * 2000), np.sqrt(2000 * 3000)])
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    order = sorted(codes, key=lambda c: value(c, "wall_time"))
+    axes[0].barh(range(len(order)), [value(c, "wall_time") for c in order], color="C0")
+    axes[0].set_yticks(range(len(order)), order, fontsize="small")
+    axes[0].set_xscale("log")
+    axes[0].set_xlabel("wall time, one source plane through 16 shells at nside 2048 [s]")
+    for c in codes:
+        if c == "narcissus_rt":
+            continue
+        ratio = [value(c, f"cl_ratio_vs_narcissus_rt_{b}") - 1.0 for b in bands]
+        style = "-" if c.startswith("dorian") else ":"
+        axes[1].plot(centres, ratio, style, marker="o", ms=3, label=c)
+    axes[1].axhline(0, color="0.5", lw=0.5)
+    axes[1].set_xscale("log")
+    axes[1].set_xlabel(r"multipole $\ell$ (band centre)")
+    axes[1].set_ylabel(r"$C_\ell^{\kappa\kappa} / C_\ell^{\kappa\kappa,\rm narcissus\ ray\ traced} - 1$")
+    axes[1].legend(fontsize="x-small")
     fig.savefig(FIG / "raytrace_landscape.png", dpi=150)
     plt.close(fig)
 
