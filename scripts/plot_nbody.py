@@ -408,7 +408,7 @@ def figure_landscape() -> None:
         offset = {"PM 14 steps": (-48, 6), "2LPT": (4, -10), "lognormal": (4, 4), "PM 3 steps": (-46, 6)}.get(label, (4, 3))
         ha, va = "left", "baseline"
         if label.startswith("PM 24 steps, $500"):
-            label, offset, ha, va = label.replace(", ", ",\n"), (0, 6), "center", "bottom"
+            label, offset, ha, va = label.replace(", ", ",\n"), (-10, -6), "left", "top"
         ax.annotate(label, (timing[name], s3["s3"] / s3["s3_truth"]), fontsize=7, textcoords="offset points",
                     xytext=offset, ha=ha, va=va)
     ax.axhline(1.0, color="0.6", lw=0.8)
