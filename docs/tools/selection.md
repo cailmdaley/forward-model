@@ -74,7 +74,7 @@ Depths are 5σ point-source limiting magnitudes, extinctions in magnitudes, size
 | Coupling vs NaMaster: shear EE / BB / density–shear | $3.6\times10^{-6}$ / $4\times10^{-12}$ (of max) / $6.6\times10^{-6}$ relative |
 | Coupling vs brute-force Wigner 3j (spin 0, 2, 0×2) | $10^{-8}$ relative (`tests/test_selection.py`) |
 | Variable-depth lens, lens × convergence, convergence vs 40 shell mocks | $\chi^2/\ell$ = 1.14, 1.12, 1.15; within 1.5% at $\ell \ge 50$ |
-| Variable-depth shear EE, BB, lens × shear vs 20 mocks with shear at source positions | $\chi^2/\ell$ = 1.31, 1.39, 1.10; within 1.5% at $\ell \ge 50$; EE − BB within 2σ everywhere |
+| Variable-depth shear EE, BB, lens × shear vs 20 mocks with shear at source positions | within 0.7% at $30 \le \ell \le 512$ (`nside` 512); at `nside` 256, BB +0.8% above $\ell = 300$ from pixelisation |
 | Varying-$n(z)$ clustering bias vs CARDiAC 1.1.6 | 1.35–1.43% vs 1.37–1.48% of $C_\ell$ |
 | Extended-source noise vs DR9 galaxy depths | 8% low; exact with noise radius 1.26 $r_{1/2}$ (photerr 24–68% high) |
 | DESI ELG density vs galaxy depth, no fit | 5.2% predicted, 2.9% observed swing (DECaLS); 2.7%, 4.4% (DES) |
@@ -93,5 +93,6 @@ The inputs are downloaded into `$SELECTION_SCRATCH/data`: the DR9 `pixweight-1-d
 - **Population.** The validation's population is one 1.6 deg² field (COSMOS2020), with HSC photometry used as DECam. Its predicted $n(z)$ carries that field's large-scale-structure spikes, and its ELG density is 27% above DESI's.
 - **Smooth cuts for gradients.** With hard cuts the Monte Carlo average is piecewise constant in the parameters; gradients need sigmoids, which bias the selection by the cut width squared.
 - **Isotropic fields independent of the selection.** `expected_cls` assumes the selection does not correlate with the fields it modulates, so magnification and obscuration by the galaxies themselves are outside it. Shear B modes in the input are assumed zero.
+- **Pixel scale.** `expected_cls` describes the continuous product of weights and fields; on a HEALPix grid the two differ above $\ell \approx$ `nside` (shear BB +0.8% at $\ell > 300$ for `nside` 256, gone at `nside` 512). Use `nside` ≥ the largest multipole compared.
 - **Shell resolution.** Within a shell, galaxies keep the parent $n(z)$; shells must be narrower than the $n(z)$ features that vary.
 - **Sampling is not differentiable.** `apply_selection`, `sample_randoms` and `organised_visibility` are discrete.

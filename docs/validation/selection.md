@@ -78,12 +78,16 @@ Its expectation is $\sum_s \lambda_p \bar q_s(p)\,\gamma_s(p)$, with $\lambda_p$
 | 20 mocks, $2 \le \ell \le 512$, EE / BB / lens × shear | $\chi^2/\ell$ = 1.31, 1.39, 1.10 (1.12 expected from 20 mocks); binned within 1.5% at $\ell \ge 50$; EE − BB, free of the noise subtraction, within 2σ in every bin |
 | Varying against footprint-mean source $n(z)$, same angular selection | EE +2 to +7%, BB +0.6 to +7%, lens × shear 0 to −1.4% |
 
-How significant the $\chi^2/\ell$ excess is: neighbouring multipoles are correlated through the mask (residual correlation 0.3–0.45 at lag 1), so $\chi^2/\ell$ scatters more than for independent multipoles. Splitting the 20 mocks into random halves and comparing them gives $1.12 \pm 0.09$ (EE, BB) and $1.13 \pm 0.07$ (lens × shear) as the null distribution. With unbiased errors the measured values are 1.25 (EE, 1.4σ high), 1.32 (BB, 2.2σ) and 1.05 (lens × shear).
-By multipole range:
-- **EE:** the excess is extra scatter at $100 \le \ell < 300$ ($\chi^2/\ell$ 1.54 with mean residual 0.0σ), not a bias.
-- **BB:** the excess is a coherent +0.8% at $300 \le \ell \le 512$ ($\chi^2/\ell$ 1.62, mean residual +0.6σ per multipole) and +1.5% at $30 \le \ell < 100$.
-
-ℓ = 300 is 1.2 `nside`, where the pixelised product of the window and the shear field departs from the continuous product the expectation describes.
+**How significant the $\chi^2/\ell$ excess is.** Neighbouring multipoles are correlated through the mask (residual correlation 0.3–0.45 at lag 1), so $\chi^2/\ell$ scatters more than for independent multipoles. Splitting the 20 mocks into random halves and comparing them gives $1.12 \pm 0.09$ as the null distribution. With unbiased errors the `nside` 256 values are 1.25 (EE, 1.4σ high), 1.32 (BB, 2.2σ) and 1.05 (lens × shear).
+The one coherent residual is in BB at $300 \le \ell \le 512$: +0.8% (mean residual +0.6σ per multipole). Above $\ell \approx$ `nside` the pixelised product of the weight map and the shear field departs from the continuous product the expectation describes.
+Rerunning the test at `nside` 512, with everything else equal (`python scripts/validate_selection.py shear` with `SHEAR_NSIDE=512`), removes it: −0.1% at $300 \le \ell \le 512$.
+The remaining excess $\chi^2/\ell$ is scatter, not bias. At `nside` 512 the values are 1.13 (EE), 1.38 (BB) and 1.31 (lens × shear), so the excess changes spectrum between two independent mock sets, and in each case sits at $100 \le \ell < 300$ with a mean residual of 0.0σ to −0.1σ.
+Averaged over the ranges $30 \le \ell < 100$, $100 \le \ell < 300$ and $300 \le \ell \le 512$, every spectrum agrees with the expectation to 0.7% at `nside` 512.
+The usual suspects are excluded by construction:
+- The sampling noise of sources is measured on the same sources with randomised orientations, and EE − BB, free of it, agrees in every bin.
+- Shear is evaluated at pixel centres in both the mocks and the expectation, so there is no pixel window between them.
+- Redshifts inside a pixel follow its binned $n(z)$, matched by bin-averaged Born weights.
+- No apodisation is used, and the expectation is of the unapodised weighted map.
 
 The E-to-B leakage of this footprint and weighting is large: the BB pseudo-spectrum is 60% of the EE one at $\ell < 10$ and still 13% of it at $\ell = 450$. It is predicted to the same accuracy as EE.
 Holding the source $n(z)$ at its footprint mean under the same angular selection underestimates EE by 2 to 7%. Deep regions hold more and more distant sources, as for the convergence above. Here, unlike the convergence test, only the source $n(z)$ changes; the lens $n(z)$ varies in both.
