@@ -396,13 +396,14 @@ def merge() -> None:
         axes[0].plot(cen, np.bincount(idx[ok], p[ok], minlength=len(cen)) / nb, label=code)
     axes[0].set(xlabel="true $i$ magnitude", ylabel="detected fraction", title="Detection")
     axes[0].legend()
-    bins = np.linspace(-1.0, 1.0, 81)
-    axes[1].hist(obs["dmag_i"], bins, histtype="step", color="k", density=True, label="Balrog")
+    q_cen = 0.5 * (q_edges[1:] + q_edges[:-1])
+    axes[1].plot(q_cen, conditional_quantiles(mag_det, obs["dmag_i"], q_edges)[:, 1], "k.", label="Balrog (held out)")
     for code in summary:
         p = np.load(BENCH / f"pred_{code}.npz")
         if "dmag_i" in p.files:
-            axes[1].hist(p["dmag_i"][np.isfinite(p["dmag_i"])], bins, histtype="step", density=True, label=code)
-    axes[1].set(xlabel=r"$m_i^{\rm meas} - m_i^{\rm true}$ [mag]", ylabel="density", yscale="log",
+            fin = np.isfinite(p["dmag_i"])
+            axes[1].plot(q_cen, conditional_quantiles(mag_det[fin], p["dmag_i"][fin], q_edges)[:, 1], label=code)
+    axes[1].set(xlabel="true $i$ magnitude", ylabel=r"median $m_i^{\rm meas} - m_i^{\rm true}$ [mag]",
                 title="Measured $-$ true magnitude")
     codes = list(summary)
     axes[2].barh(codes, [summary[c]["objects_per_s"] for c in codes])

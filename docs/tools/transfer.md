@@ -4,7 +4,7 @@
 
 A survey pipeline turns every true object into either nothing or a row of measured quantities, and the mapping depends on the object (brightness, size, shape), on how the sky was observed where it fell (depth, seeing, sky noise, airmass, extinction, stellar density) and on what lies next to it.
 Synthetic-source injection (DES Balrog, SKiLLS, [`pixel`](pixel.md)) samples that mapping object by object at a cost of hundreds of CPU-hours per square degree.
-`transfer` learns it from such a matched truth-to-measurement table and then applies it to any truth catalogue in pure JAX, at {THROUGHPUT}, with gradients.
+`transfer` learns it from such a matched truth-to-measurement table and then applies it to any truth catalogue in pure JAX, with gradients: about a million objects per second on 16 CPU cores and 33 million per second on an A100 slice ([landscape comparison](../validation/landscape/transfer.md)).
 
 The emulator is three fitted layers, each a function of a table of named per-object *inputs* (true properties, the survey conditions at the object's position, and local-blending features):
 
@@ -43,7 +43,7 @@ n_expected = lambda x: transfer.detection_probability(model.detection, x).sum()
 grad = jax.grad(n_expected)(truth_inputs)
 ```
 
-**Inputs are the caller's choice.** The layers take whatever columns they were fitted on and standardise them; they assume nothing about the survey. For DES the inputs are the true asinh magnitudes, size and shape of the deep-field object, the per-band extinction, the decasu 10σ depth, seeing, sky noise and airmass maps, Gaia stellar density, the per-band depth margin (depth minus extincted magnitude) and the three blending features from Y6 Gold neighbours (`scripts/validate_transfer.py` builds them).
+**Inputs are the caller's choice.** The layers take whatever columns they were fitted on and standardise them; they assume nothing about the survey. For DES the inputs are the true asinh magnitudes, size and shape of the deep-field object, the decasu 10σ depth, seeing, sky noise and airmass maps, Gaia stellar density, the per-band depth margin (depth minus the magnitude after Milky Way extinction at the object's position) and the three blending features from Y6 Gold neighbours (`scripts/validate_transfer.py` builds them).
 **Outputs should be unbounded.** Transform measured quantities that are cut at a threshold (`log10(S/N - 10)`, `log10(T/T_PSF - 0.5)`) so the mixture never puts mass below the cut.
 
 **Differentiability.** `detection_probability`, `measurement_log_prob`, `measurement_marginal_cdf` and `sample_shapes` are differentiable in every input; `sample_measurement` is differentiable through the chosen mixture component for a fixed key, not through the discrete choice of component; `apply` is differentiable with `selection="expected"`. The `fit_*` functions and `neighbour_features` are not (training and a neighbour search).
@@ -53,7 +53,7 @@ grad = jax.grad(n_expected)(truth_inputs)
 Trained and checked on the public DES Y6 Balrog catalogues (Anbajagane et al. 2025): 143.9 million synthetic galaxies and stars injected into real DES single-epoch images and re-measured by the Y6 pipelines, of which 105.1 million fall inside the joint LSS–shear mask with good zero-points.
 The fitting sample is 20 million injections (9.85 million detected by metadetect after its catalogue cuts); every check below uses 5 million injections from sky regions never seen in training (a random 22% of `nside = 16` HEALPix pixels, about 13 deg² each).
 The detection label is "in the metadetect `noshear` catalogue" (detected, $S/N > 10$, $T/T_{\rm PSF} > 0.5$, no flags, masked fraction below 0.1); the measured quantities are metadetect's `pgauss` fluxes and errors in $griz$, `gauss_s2n` and `gauss_T_ratio`; shapes are `gauss_g_1, gauss_g_2`.
-Inputs are 31 columns: true $griz$ asinh magnitudes, size, bulge fraction and $|e|$ of the deep-field object; $griz$ 10σ depth, seeing and sky noise, $i$-band airmass and Gaia stellar density from the Y6 survey-property maps at `nside = 1024`; the four depth margins (depth minus extincted magnitude); and the three blending features from Y6 Gold neighbours within $5''$.
+Inputs are 28 columns: true $griz$ asinh magnitudes, size, bulge fraction and $|e|$ of the deep-field object; $griz$ 10σ depth, seeing and sky noise, $i$-band airmass and Gaia stellar density from the Y6 survey-property maps at `nside = 1024`; the four depth margins (depth minus extincted magnitude); and the three blending features from Y6 Gold neighbours within $5''$.
 Fitting all layers plus six MagLim++ selection layers took 405 s on one A100: detection 20 s (40,000 Adam steps of 8,192 objects, three 128-wide layers), the measured-quantity mixture 290 s (16 components, three 256-wide layers, 160,000 steps), shapes 11 s, response 6 s and each selection layer 13 s. The default, smaller mixture (8 components, 128-wide, 80,000 steps; 72 s) gives the same bright-end agreement but faint-end medians up to 2.5 times further off (`results/transfer_mdn_capacity.json`).
 Numbers are in `results/transfer_validation.json`, `results/transfer_magnification.json` and `results/transfer_sp_trends.json`.
 
@@ -67,7 +67,7 @@ Numbers are in `results/transfer_validation.json`, `results/transfer_magnificati
 | Shear response $\langle R \rangle$ of held-out detections | metadetect `1p/1m/2p/2m` finite differences | 0.8435 vs $0.8431 \pm 0.0008$; within 0.014 in each of seven $S/N$ bins from 10 to $10^5$; selection response $R_{\rm sel} = 0.031$ |
 | Source density (detected and DES Y6 magnitude and colour cuts) in deciles of depth, seeing, sky, airmass, extinction, stellar density and blending | Balrog, same injections | within 0.0026 of $n/\langle n \rangle$ in all 89 bins, where Balrog itself varies from 0.22 to 1.50 |
 | Magnification response $C = \mathrm{d}\ln N / \mathrm{d}\kappa$ of the metadetect sample, 4.9 M held-out injections | Balrog's paired run with flux and area $\times 1.02$ | autodiff 0.830, finite difference 0.819, Balrog $0.821 \pm 0.009$ |
-| $C$ of the six MagLim++ lens bins | same | bins 3–6 within $1\sigma$ ($3.43$ vs $3.34 \pm 0.17$, $3.31$ vs $3.43 \pm 0.15$, $2.70$ vs $2.96 \pm 0.20$, $2.24$ vs $2.15 \pm 0.29$); bins 1 and 2 low: $1.78$ vs $2.13 \pm 0.11$ and $2.36$ vs $2.85 \pm 0.20$ |
+| $C$ of the six MagLim++ lens bins | same | bins 3–6 within $1.3\sigma$ ($3.43$ vs $3.34 \pm 0.17$, $3.31$ vs $3.43 \pm 0.15$, $2.70$ vs $2.96 \pm 0.20$, $2.24$ vs $2.15 \pm 0.29$); bins 1 and 2 low: $1.78$ vs $2.13 \pm 0.11$ and $2.36$ vs $2.85 \pm 0.20$ |
 | Density of the MagLim++ lens sample (all six bins) against eleven survey properties: the emulator applied to a uniform deep-field population over the 4,171 deg² Y6 footprint, positions from the joint mask, neighbours from Y6 Gold | Unweighted real MagLim++ catalogue, $n/\langle n\rangle$ in deciles of each property at `nside = 512`, delete-one-region jackknife errors over 95 `nside = 8` regions | $\chi^2 = 292$ for 110 bins, against 372 for no trend and 192 for Balrog's own unweighted-tier injections; without stellar density, 164 for 100 bins (no trend: 253). The emulator and Balrog agree to $\chi^2 = 66$ for 110 bins |
 
 ![Detection calibration and completeness](../figures/transfer_detection.png)
@@ -86,11 +86,11 @@ Numbers are in `results/transfer_validation.json`, `results/transfer_magnificati
 
 - *Local blending.* Without the three neighbour features the held-out Brier score degrades from 0.062 to 0.076 and the AUC from 0.970 to 0.953, and in the most blended tenth of the sky the predicted density is $0.38\,\langle n\rangle$ where Balrog measures $0.22\,\langle n\rangle$ (`--no-blend` ablation, `results/transfer_validation_noblend.json`).
 - *Blending enters magnification.* Magnifying an object leaves its real neighbours unchanged, so its blending features change too. Leaving them fixed gave $C = 0.76$ for the metadetect sample against Balrog's 0.82 ($6\sigma$ low); propagating them closed the gap.
-- *Extinction only through the depth margin.* Given Balrog's tile-averaged extinction as separate inputs, the network used them as tile labels: held-out scores were unchanged, but on a uniform population with extinction from the CSFD map it produced a spurious 10% density bump across $E(B-V)$. With extinction entering only through depth minus extincted magnitude, the bump disappears and the predicted density follows the data in $E(B-V)$.
+- *Extinction only through the depth margin.* Given Balrog's tile-averaged extinction as separate inputs, the network used them as tile labels: held-out scores were unchanged, but on a uniform population with extinction from the CSFD map it produced a spurious rise and fall of 10% peak to trough across $E(B-V)$. With extinction entering only through depth minus extincted magnitude, that structure disappears and the predicted density follows the data in $E(B-V)$ ($\chi^2 = 9$ for 10 bins).
 
 Training only on injections inside the joint mask also matters: injections that land in masked holes around bright stars are never in any sample, and a model trained on them predicts a stellar-density trend the masked data cannot show.
 
-Reproduce with `scratch/desy6/stage_transfer.py` (staging, login node) and `python scripts/validate_transfer.py prepare | fit | check | magnification | sp`, then `python scripts/plot_transfer.py`; `prepare`, `magnification` and `sp` ran on 16 CPUs with 160 GB in 18, 8 and 17 minutes, `fit` and `check` on one A100.
+Reproduce with `scratch/desy6/stage_transfer.py` (staging, login node) and `python scripts/validate_transfer.py prepare | fit | check | magnification | sp`, then `python scripts/plot_transfer.py`; `prepare`, `magnification` and `sp` ran on 16 CPUs with 110–160 GB in 13, 8 and 55 minutes, `fit` and `check` on one A100.
 
 Against other codes on the same held-out injections, see the [landscape comparison](../validation/landscape/transfer.md).
 
