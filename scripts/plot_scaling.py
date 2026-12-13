@@ -201,7 +201,7 @@ def make_plot_stage_breakdown(data: dict) -> None:
 
     ax2.set_yscale("log")
     ymin = min(f_non) * 0.5
-    ymax = max(max(g_sht), max(g_non)) * 3.0
+    ymax = max(max(g_sht), max(g_non)) * 6.0
     ax2.set_ylim(ymin, ymax)
     ax2.set_xticks(x)
     ax2.set_xticklabels([c[2] for c in configs])
@@ -244,9 +244,9 @@ def make_plot_grad_memory(data: dict) -> None:
         ax1.plot(ss, ms, linestyle=ls, marker=marker, color=color, ms=6.5, label=label)
 
     ax1.axhline(249, color="gray", ls="--", lw=0.9)
-    ax1.text(51, 265, "Narval std node (249 GiB)", ha="right", va="bottom", color="gray")
+    ax1.text(24, 234, "Narval std node (249 GiB)", ha="left", va="top", color="gray")
     ax1.axhline(2000, color="0.2", ls=":", lw=0.9)
-    ax1.text(51, 2120, "Narval cpularge (2 TiB)", ha="right", va="bottom", color="0.2")
+    ax1.text(3.5, 2120, "Narval cpularge (2 TiB)", ha="left", va="bottom", color="0.2")
 
     ax1.set_yscale("log")
     ax1.set_xticks([5, 20, 50])
@@ -270,7 +270,12 @@ def make_plot_grad_memory(data: dict) -> None:
     ax2.plot(nsides, t_vg_std, "D--", color="C1", ms=6.0, label="value_and_grad (all shells held f64)")
 
     for ns, tf, tv in zip(nsides, t_fwd, t_vg_ck64):
-        ax2.annotate(f"{tv / tf:.2f}×", xy=(ns, tv), xytext=(ns * 0.85, tv * 1.25), color="C4")
+        if ns == 1024:
+            xytext, ha = (0, 10), "left"
+        else:
+            xytext, ha = (-4, 7), "right"
+        ax2.annotate(f"{tv / tf:.2f}×", xy=(ns, tv), xytext=xytext,
+                     textcoords="offset points", ha=ha, color="C4")
 
     ax2.set_xscale("log", base=2)
     ax2.set_yscale("log")

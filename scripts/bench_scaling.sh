@@ -37,6 +37,7 @@ run_8192_stages() {
 }
 
 run_8192_grad() {
+    run 64 grad --mode ckpt_stream_f64 --nside 4096 --lmax 8192 --nshells 50 --nthreads 64 --nruns 1
     run 64 grad --mode standard_f64 --nside 8192 --lmax 16384 --nshells 5 --nthreads 64 --nruns 1
     for s in 5 20 50; do
         for mode in ckpt_stream_f64 ckpt_stream_f32; do
@@ -52,7 +53,10 @@ case $set_name in
             for nt in 8 32 64; do
                 for op in $raw_ops; do run "$nt" raw --op "$op" --nside "$ns" --lmax "$lmax" --nthreads "$nt" --nruns "$nruns"; done
                 for code in glass narcissus; do
-                    skip=$([ "$nt" -eq 64 ] && echo "" || echo "--skip-solve")
+                    skip=""
+                    if [ "$nt" -ne 64 ] || { [ "$code" = "glass" ] && [ "$ns" -gt 1024 ]; }; then
+                        skip="--skip-solve"
+                    fi
                     run "$nt" stages --code "$code" --nside "$ns" --lmax "$lmax" --nthreads "$nt" --nshells 5 --ncorr 3 --nruns "$nruns" $skip
                 done
             done
@@ -61,6 +65,9 @@ case $set_name in
             lmax=$((2 * ns))
             for s in 5 20 50; do
                 for mode in ckpt_stream_f64 ckpt_stream_f32; do
+                    if [ "$ns" -eq 4096 ] && [ "$s" -eq 50 ] && [ "$mode" = "ckpt_stream_f64" ]; then
+                        continue
+                    fi
                     run 64 grad --mode "$mode" --nside "$ns" --lmax "$lmax" --nshells "$s" --nthreads 64 --nruns 1
                 done
             done

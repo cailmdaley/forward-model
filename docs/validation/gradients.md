@@ -40,5 +40,5 @@ Three things made correct derivatives look wrong, and the test avoids them:
 
 ## Not covered
 
-- `pixel.render(backend="jax")`: `jax_galsim` does not import in the current environment.
+- `pixel.render(backend="jax")`: `jax_galsim` imports in the current environment (`GalSim 2.8.5`, `JAX-GalSim 2026.11.0`) and passes the same JVP/VJP/FD checks for `Gaussian` and `InterpolatedImage` PSFs (`Moffat` uses a `custom_vjp` in `jax_galsim` and supports reverse mode only); it is not yet part of `tests/test_gradients.py`.
 - Sign convention when comparing with `jax-fli`: `narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do; `jax-fli` uses the opposite sign.
