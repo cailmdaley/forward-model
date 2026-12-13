@@ -39,6 +39,7 @@ ZP = 30.0
 SOFT_TRUE = 1.0      # luptitude softening for true fluxes (counts at zero point 30, i.e. mag 30)
 SOFT_MEAS = 10.0     # luptitude softening for measured fluxes (mag 27.5)
 STEP = 0.01          # metadetect applied shear per arm
+MASK_FILE = "maglim_joint_lss-shear_mask_nside16384_NEST_v4.1.hsp"
 
 SP_NAMES = {
     **{f"depth_{b}": f"y6_MAGLIM_decasu_WMEAN_{b}" for b in BANDS},
@@ -49,8 +50,10 @@ SP_NAMES = {
     "stars": "GAIA_DR3_STELLAR_DENS_20",
 }
 TRUTH_INPUTS = [f"mag_{b}" for b in BANDS] + ["size", "fracdev", "e_abs"]
-COND_INPUTS = ([f"ext_{b}" for b in BANDS] + [f"depth_{b}" for b in BANDS] + [f"fwhm_{b}" for b in BANDS]
-               + [f"sky_{b}" for b in BANDS] + ["airmass", "stars"])
+# Extinction enters only through the depth margins (depth minus extincted magnitude), the way it acts on the
+# images. As a separate input, Balrog's tile-averaged extinction acts as a tile label the network can exploit,
+# and swapping it for the extinction map at application time then produces spurious density trends.
+COND_INPUTS = [f"depth_{b}" for b in BANDS] + [f"fwhm_{b}" for b in BANDS] + [f"sky_{b}" for b in BANDS] + ["airmass", "stars"]
 DERIVED_INPUTS = [f"margin_{b}" for b in BANDS]
 BLEND_INPUTS = ["blend_flux", "blend_dmag", "blend_dist"]
 INPUTS = TRUTH_INPUTS + COND_INPUTS + DERIVED_INPUTS + BLEND_INPUTS
@@ -128,6 +131,21 @@ def add_margins(cols):
     return cols
 
 
+def in_mask(ra, dec):
+    """Inside the DES Y6 joint LSS-shear mask (MagLim++ footprint, bright-star and foreground holes removed).
+
+    Training only on unmasked injections makes the label the selection *given* an unmasked position, the
+    quantity a mock drawn inside the mask needs; masked holes are the mask's job, not the emulator's.
+    """
+    import healsparse as hsp
+
+    mask = hsp.HealSparseMap.read(str(STAGED / "maglim_data" / MASK_FILE))
+    out = np.zeros(len(ra), bool)
+    for s in range(0, len(ra), 20_000_000):
+        out[s:s + 20_000_000] = mask.get_values_pos(ra[s:s + 20_000_000], dec[s:s + 20_000_000], lonlat=True) > 0
+    return out
+
+
 def rotate(e, angle_rad):
     c, s = np.cos(2 * angle_rad), np.sin(2 * angle_rad)
     return np.stack([c * e[:, 0] - s * e[:, 1], s * e[:, 0] + c * e[:, 1]], -1)
@@ -153,7 +171,7 @@ def prepare(n_train: int, n_test: int) -> None:
     inj = _mm("fiducial_injections")
     n = inj["ra"].shape[0]
     ra, dec = np.asarray(inj["ra"]), np.asarray(inj["dec"])
-    good = ~np.asarray(inj["bad_zp"]) & np.all(np.isfinite(np.asarray(inj["flux"])), axis=1)
+    good = ~np.asarray(inj["bad_zp"]) & np.all(np.isfinite(np.asarray(inj["flux"])), axis=1) & in_mask(ra, dec)
     maps = load_sp_maps()
     import healpy as hp
     pix = hp.ang2pix(NSIDE_SP, ra, dec, lonlat=True)
@@ -617,7 +635,6 @@ def check(blend: bool) -> None:
 NSIDE_TREND = 512
 NSIDE_JK = 8
 SP_TRENDS = ("depth_i", "depth_g", "depth_r", "depth_z", "fwhm_i", "fwhm_g", "sky_i", "sky_g", "airmass", "ebv", "stars")
-MASK_FILE = "maglim_joint_lss-shear_mask_nside16384_NEST_v4.1.hsp"
 
 
 def _uniform_randoms(n, rng):
@@ -642,7 +659,7 @@ def _balrog_direct(mask_pix_ok):
     inj = _mm("fiducial_injections")
     maglim = _mm("fiducial_maglim")
     ra, dec = np.asarray(inj["ra"]), np.asarray(inj["dec"])
-    good = ~np.asarray(inj["bad_zp"])
+    good = ~np.asarray(inj["bad_zp"]) & in_mask(ra, dec)
     pix = hp.ang2pix(NSIDE_TREND, ra, dec, lonlat=True)
     good &= mask_pix_ok[pix]
     j = _join(_key(ra, dec), _index(_key(np.asarray(maglim["ra"]), np.asarray(maglim["dec"]))))
@@ -787,7 +804,7 @@ def magnification() -> None:
     import healpy as hp
 
     pix = hp.ang2pix(NSIDE_SP, mra, mdec, lonlat=True)
-    ok = (jf >= 0) & ~np.asarray(mag["bad_zp"]) & holdout(mra, mdec)
+    ok = (jf >= 0) & ~np.asarray(mag["bad_zp"]) & holdout(mra, mdec) & in_mask(mra, mdec)
     for m in maps.values():
         ok &= np.isfinite(m[pix])
     rows = np.nonzero(ok)[0]

@@ -50,7 +50,9 @@ def data() -> None:
         d = np.load(WORK / f"{split}.npz")
         rows = np.sort(rng.choice(len(d["detected"]), n, replace=False))
         det_rows = np.cumsum(d["detected"])[rows][d["detected"][rows]] - 1
-        out = {k: d[k][rows] for k in INPUTS + ["detected", "depth_i", "mag_i"]}
+        keys = dict.fromkeys(INPUTS + [f"ext_{b}" for b in BANDS] + [f"mag_{b}" for b in BANDS]
+                             + [f"depth_{b}" for b in BANDS] + ["detected"])
+        out = {k: d[k][rows] for k in keys}
         out.update({f"out_{k}": d[f"out_{k}"][det_rows] for k in OUTPUTS})
         np.savez(BENCH / f"{split}.npz", **out)
         print(split, n, int(out["detected"].sum()), flush=True)
@@ -190,8 +192,9 @@ def run_photerr() -> None:
     import pandas as pd
     import photerr
 
-    dtr, xtr, ytr, _ = _load("train")
-    _, xte, yte, _ = _load("test")
+    dtr, _, ytr, _ = _load("train")
+    dte, _, yte, _ = _load("test")
+    xtr, xte = dict(dtr), dict(dte)
     rss0 = _rss_gb()
 
     def degrade(x, seed):
