@@ -11,6 +11,8 @@ It has four parts.
 - **Fitted PSF wrappers** (`psf.wrappers`): `PiffPsfField` and `fit_piff_ccd` for Piff `PixelGrid` + `BasisPolynomial` models, alongside re-exported `PsfExField` and `PsfExModel` from [`surveys`](surveys.md).
 - **Physical `psf_true` simulation** (`psf.physical`): `PhysicalPsfField` simulates ground-based exposures with frozen-flow von Kármán atmospheric phase screens (free-atmosphere MASS profile, ground layer from DIMM minus MASS, optional dome layer, Bufton wind speeds projected onto the sky plane), GalSim `SecondKick`, field-dependent Noll Zernike optics, chromatic SED sampling with differential chromatic refraction (`DCR`) toward local zenith, detector charge diffusion, and optional anisotropic zenith-aligned elongation (`anisotropic_zenith_stretch`).
 
+- **Model error on real stars** (`psf.star_residuals`): GalSim HSM moments of real stars against the PSF model at the same position, CCD by CCD (`measure_ccd`: δe₁, δe₂, δT/T in the pixel frame), and `ResidualPsfExField`, a `psf_true` that is a `PsfExField` whose stamps are sheared by (δe₁, δe₂) and dilated by δT/T from per-CCD grids of the measured residual, so a refit of PSFEx on simulated stars has a real model error to make.
+
 ## Use it
 
 ```python
@@ -52,6 +54,8 @@ Unit tests in `tests/test_psf.py` verify the invariants and synthetic recoveries
 | `cn2_from_seeing` / `r0_from_cn2` | analytic Kolmogorov relation | exact inverse to $10^{-12}$ |
 | `sed_beta_from_gi` + `powerlaw_lam_eff` | chromatic sign convention | redder $g - i$ gives larger $\beta$ and longer $\lambda_{\mathrm{eff}}$ |
 | `PhysicalPsfField.eval` | GalSim phase-screen photon shooting | satisfies `PsfField` protocol, unit-sum stamp |
+
+`measure_ccd` on exposure 2362093 (40 CCDs, 2,351 isolated point-like UNIONS stars, run-1 PSFEx models) against ShapePipe's own reserve-star HSM residuals for the same exposure (275 matched stars, ShapePipe's PSFEx refit): δe₁ correlation 0.976. `apply_moment_residual` on a real PSFEx stamp asked for (δe₁, δe₂, δT/T) = (0.01, −0.005, 0.03) returns (0.0095, −0.0049, 0.028) in HSM moments, and exactly zero for a null correction.
 
 ## Limits
 

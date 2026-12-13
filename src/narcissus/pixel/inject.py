@@ -480,7 +480,7 @@ def inject_arms(
     background_images: Mapping[tuple[int, int], Any] | None = None,
     use_real_masks: bool = False,
     include_shot_noise: bool = True,
-    update_variance_plane: bool = True,
+    update_variance_plane: bool = False,
     clip_saturation: bool = True,
     apply_lensing_mu: bool = True,
 ) -> dict[str, ImageSet]:
@@ -1182,7 +1182,7 @@ def inject(
     background_images: Mapping[tuple[int, int], Any] | None = None,
     use_real_masks: bool = False,
     include_shot_noise: bool = True,
-    update_variance_plane: bool = True,
+    update_variance_plane: bool = False,
     clip_saturation: bool = True,
     apply_lensing_mu: bool = True,
     arm_name: str = "default",
