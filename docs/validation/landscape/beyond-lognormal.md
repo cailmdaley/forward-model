@@ -53,6 +53,8 @@ The problem of the [`nbody`](../../tools/nbody.md) validation: 20 shells $150\,h
 | `jax-fli`, $512^3$, $2000\,h^{-1}$Mpc box, `nside` 1024 or 2048 | out of memory | | |
 | `narcissus` PM, $512^3$, $2000\,h^{-1}$Mpc box, `nside` 1024 | 9.5 s | 25.0 GiB | 0.65 |
 | `narcissus` lognormal shells, reference spectra, `nside` 1024 (8 CPU cores) | 10 to 17 s per realisation (two nodes), after an 18 s solve | | 0.50 |
+| same, shifts fitted to the reference shells' pixel skewness | 6 to 9 s per realisation | | 0.93 |
+| same, shifts from tree-level perturbation theory | 8 to 11 s per realisation | | 0.60 |
 | GLASS lognormal shells, same spectra | solve 30 s, then generation fails | | |
 
 Gradients of the lightcone (all 20 shells at `nside` 1024, with respect to the white noise): `narcissus` $256^3$ with a $2\times$ mesh 9.2 s and 7.5 GiB, $384^3$ with a $1\times$ mesh 22.2 s and 16.4 GiB; $512^3$ runs out of memory.

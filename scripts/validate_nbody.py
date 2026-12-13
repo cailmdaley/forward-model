@@ -191,7 +191,48 @@ def _jaxfli_lightcone(args):
 # ---------------------------------------------------------------------------
 
 
+FLOORS = np.round(np.arange(-0.95, -0.25, 0.05), 2)
+
+
+def _skewness_shift(variance: np.ndarray, s3: np.ndarray) -> np.ndarray:
+    """Shift `lambda` of a lognormal field with variance `variance` and reduced skewness `s3`.
+
+    A shifted lognormal field `delta = lambda (exp(g - var_g / 2) - 1)` has reduced skewness
+    `<delta^3> / <delta^2>^2 = 3 / lambda + variance / lambda^3`; solve for `1 / lambda`.
+    """
+    return np.array([1.0 / max(np.roots([v, 0.0, 3.0, -t]), key=lambda r: (abs(r.imag) < 1e-9, r.real)).real
+                     for v, t in zip(variance, s3)])
+
+
+def _truth_moments(cls_truth: np.ndarray) -> dict:
+    """Per-shell pixel variance and reduced skewness of the reference shells at `nside` 1024, the
+    fraction of pixels below a given floor, and the tree-level perturbation-theory skewness at 10 arcmin."""
+    import healpy as hp
+
+    shells = np.load(WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy", mmap_mode="r")
+    var, s3, mins = [], [], []
+    for d in shells:
+        d = np.asarray(d, dtype=np.float64)
+        var.append(np.var(d))
+        s3.append(np.mean((d - d.mean()) ** 3) / np.var(d) ** 2)
+        mins.append([float(np.mean(d < f)) for f in FLOORS])
+    # Tree-level perturbation theory for a projected field smoothed on angular scale theta:
+    # S3 = 36/7 - 3/2 (n + 2), with n = -2 - dln(sigma^2)/dln(theta) (Bernardeau 1995).
+    ell = np.arange(cls_truth.shape[-1])
+    theta = np.radians(np.array([9.0, 10.0, 11.0]) / 60.0)
+    s3_pt, var_10 = [], []
+    for i in range(cls_truth.shape[0]):
+        sig2 = [np.sum((2 * ell + 1) / (4 * np.pi) * cls_truth[i, i] * hp.gauss_beam(t, lmax=ell[-1]) ** 2) for t in theta]
+        n_eff = -2.0 - np.log(sig2[2] / sig2[0]) / np.log(theta[2] / theta[0])
+        s3_pt.append(36.0 / 7.0 - 1.5 * (n_eff + 2.0))
+        var_10.append(sig2[1])
+    return dict(var=np.array(var), s3=np.array(s3), below=np.array(mins), s3_pt_10=np.array(s3_pt), var_10=np.array(var_10))
+
+
 def stage_lognormal(args) -> None:
+    """Lognormal shells with the reference spectra and shifts `--shifts`: `one` (lambda = 1),
+    `calibrated` (each shell's lambda matches the reference shell's pixel skewness) or `pt`
+    (lambda from tree-level perturbation theory at 10 arcmin, with no N-body skewness)."""
     import jax
 
     jax.config.update("jax_enable_x64", True)
@@ -201,21 +242,41 @@ def stage_lognormal(args) -> None:
     cls[:, :, :2] = 0.0
     out = WORK / "models"
     out.mkdir(exist_ok=True)
+    name = {"one": "lognormal", "calibrated": "lognormal-shift", "pt": "lognormal-shift-pt"}[args.shifts]
+    record = {}
+    if args.shifts == "one":
+        shifts = np.ones(N_SHELLS)
+    else:
+        m = _truth_moments(cls)
+        shifts = _skewness_shift(m["var"], m["s3"]) if args.shifts == "calibrated" else _skewness_shift(m["var_10"], m["s3_pt_10"])
+        record = dict(
+            truth_pixel_variance=m["var"].tolist(), truth_pixel_s3=m["s3"].tolist(),
+            floors=FLOORS.tolist(), truth_fraction_below_floors=m["below"].tolist(), pt_s3_10arcmin=m["s3_pt_10"].tolist(),
+            truth_variance_10arcmin=m["var_10"].tolist(),
+        )
+    print("shifts:", np.round(shifts, 3).tolist(), flush=True)
     kw = dict(ncorr=3, ncorr_full_below_ell=50)
-    gls = lognormal.solve_gaussian_spectra(cls, nthreads=args.threads, **kw)
-    print("shells with a failed Gaussian solve:", np.flatnonzero(~np.isfinite(np.asarray(gls)).all(axis=(1, 2))), flush=True)
+    gls = lognormal.solve_gaussian_spectra(cls, jax.numpy.asarray(shifts), nthreads=args.threads, **kw)
+    gls_np = np.asarray(gls)
+    failed = np.flatnonzero(~np.isfinite(gls_np).all(axis=(1, 2)))
+    negative = [int(np.sum(gls_np[i, i, 2:] < 0)) for i in range(N_SHELLS)]
     gls, factor = lognormal.ensure_positive_definite(gls)
-    print("multipoles with shrunk cross-spectra:", int(np.sum(np.asarray(factor) < 1)), flush=True)
+    shrunk = int(np.sum(np.asarray(factor) < 1))
+    print(f"failed solves {failed.tolist()}, negative Gaussian auto-spectrum multipoles {negative}, shrunk multipoles {shrunk}", flush=True)
     variances = lognormal.cl2var(jax.numpy.diagonal(gls, axis1=0, axis2=1).T)
     for seed in range(args.seed, args.seed + args.n_seeds):
         n_real = 2 * sht.nalm(LMAX) - LMAX - 1
         latents = jax.random.normal(jax.random.key(seed), (N_SHELLS, n_real))
         t0 = time.perf_counter()
         alms = lognormal.correlate_latents(gls, latents, lmax=LMAX, **kw)
-        shells = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, NSIDE, lmax=LMAX, nthreads=args.threads)
+        shells = lognormal.gaussian_alms_to_lognormal_shells(
+            alms, variances, NSIDE, lmax=LMAX, shifts=jax.numpy.asarray(shifts), nthreads=args.threads
+        )
         shells = np.asarray(jax.block_until_ready(shells), dtype=np.float32)
-        print(f"lognormal seed {seed}: {time.perf_counter() - t0:.1f} s, NaN pixels {int(np.isnan(shells).sum())}", flush=True)
-        np.save(out / f"lognormal_seed{seed}_nside{NSIDE}.npy", shells)
+        print(f"{name} seed {seed}: {time.perf_counter() - t0:.1f} s, NaN pixels {int(np.isnan(shells).sum())}", flush=True)
+        np.save(out / f"{name}_seed{seed}_nside{NSIDE}.npy", shells)
+    record.update(shifts=shifts.tolist(), failed_solves=failed.tolist(), negative_gaussian_multipoles=negative, shrunk_multipoles=shrunk)
+    (out / f"{name}_shifts.json").write_text(json.dumps(record, indent=1))
 
 
 # ---------------------------------------------------------------------------
@@ -427,9 +488,74 @@ def stage_window(args) -> None:
     print(summary)
 
 
+def stage_lowell(args) -> None:
+    """Shell power at 30 <= ell <= 300 of the reference and of `--models`, each against theory.
+
+    Theory: CAMB with Takahashi et al. (2012) halofit, without the Limber approximation, for the
+    same volume-weighted top-hat shells (`nbody.shell_windows`). Writes `results/nbody_lowell.json`.
+    """
+    import camb
+    import healpy as hp
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import lensing, nbody, theory
+
+    lmax = 400
+    cosmo = theory.Cosmology(**COSMO_KW)
+    windows = nbody.shell_windows(cosmo, CHI_EDGES)
+    cache = WORK / "lowell"
+    cache.mkdir(exist_ok=True)
+    if not (cache / "theory.npy").exists():
+        t0 = time.perf_counter()
+        h2 = H**2
+        pars = camb.set_params(
+            H0=100 * H, ombh2=COSMO_KW["omega_b"] * h2, omch2=(COSMO_KW["omega_m"] - COSMO_KW["omega_b"]) * h2,
+            ns=COSMO_KW["n_s"], As=2e-9, mnu=0.0, num_massive_neutrinos=0, WantTransfer=True,
+        )
+        pars.set_matter_power(redshifts=[0.0], kmax=10.0)
+        sigma8 = camb.get_results(pars).get_sigma8_0()
+        pars.InitPower.set_params(As=2e-9 * (COSMO_KW["sigma_8"] / sigma8) ** 2, ns=COSMO_KW["n_s"])
+        pars.NonLinear = camb.model.NonLinear_both
+        pars.NonLinearModel.set_params(halofit_version="takahashi")
+        cls = lensing.camb_matter_shell_cls(pars, lmax, windows, target="delta_tot", limber=False)
+        np.save(cache / "theory.npy", np.diagonal(cls, axis1=0, axis2=1).T)
+        print(f"theory: {time.perf_counter() - t0:.0f} s", flush=True)
+    cl_theory = np.load(cache / "theory.npy")
+
+    edges = np.unique(np.geomspace(30, 300, 9).astype(int))
+    ell = np.arange(lmax + 1)
+
+    def binned(cl):
+        return np.array([np.mean(cl[(ell >= lo) & (ell < hi)]) for lo, hi in zip(edges[:-1], edges[1:])])
+
+    theory_binned = np.array([binned(c) for c in cl_theory])
+    result = {"ell_edges": edges.tolist(), "z_shell": [float(w.zeff) for w in windows], "models": {}}
+    sources = {"truth": [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"]}
+    for m in args.models:
+        sources[m] = sorted((WORK / "models").glob(f"{m}_seed*_nside{NSIDE}.npy"))
+    for name, files in sources.items():
+        f_cache = cache / f"{name}.npy"
+        if not f_cache.exists():
+            measured = []
+            for f in files:
+                shells = np.load(f, mmap_mode="r")
+                measured.append([hp.alm2cl(hp.map2alm(np.asarray(d, dtype=np.float64), lmax=lmax, iter=0)) for d in shells])
+                print(f.name, flush=True)
+            np.save(f_cache, np.array(measured))
+        ratio = np.array([[binned(c) for c in real] for real in np.load(f_cache)]) / theory_binned[None]
+        result["models"][name] = dict(
+            n_realisations=len(ratio),
+            ratio_mean=ratio.mean(axis=0).tolist(),
+            ratio_std=ratio.std(axis=0, ddof=1).tolist() if len(ratio) > 1 else None,
+        )
+    (ROOT / "results" / "nbody_lowell.json").write_text(json.dumps(result, indent=1))
+    print("wrote results/nbody_lowell.json")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["truth", "simulate", "lognormal", "window", "compare"])
+    parser.add_argument("stage", choices=["truth", "simulate", "lognormal", "window", "compare", "lowell"])
     parser.add_argument("--name", default="pm")
     parser.add_argument("--model", choices=["lpt", "pm", "jaxfli"], default="pm")
     parser.add_argument("--n", type=int, default=256, help="particles per axis")
@@ -443,6 +569,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--n-seeds", type=int, default=2, help="realisations per model to compare")
+    parser.add_argument("--shifts", choices=["one", "calibrated", "pt"], default="one", help="lognormal shifts")
+    parser.add_argument("--models", nargs="*", default=[], help="models for the low-ell shell spectra")
     args = parser.parse_args()
     stages = {
         "truth": stage_truth,
@@ -450,6 +578,7 @@ def main() -> None:
         "lognormal": stage_lognormal,
         "window": stage_window,
         "compare": stage_compare,
+        "lowell": stage_lowell,
     }
     stages[args.stage](args)
 

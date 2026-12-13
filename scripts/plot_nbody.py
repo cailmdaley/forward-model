@@ -34,6 +34,8 @@ SURVEYS = {
 SHELL_Z = {"2": 0.129, "5": 0.294, "9": 0.476, "15": 0.907}
 LABELS = {
     "lognormal": "lognormal (reference $C_\\ell$)",
+    "lognormal-shift": "lognormal, shifts fit to N-body skewness",
+    "lognormal-shift-pt": "lognormal, shifts from perturbation theory",
     "lpt-n512-L1000": "2LPT",
     "pm-n512-L1000-sps20": "PM, 3 steps",
     "pm-n512-L1000-sps5": "PM, 8 steps",
@@ -119,7 +121,7 @@ def main() -> None:
     for name, d in models.items():
         recs = d["records"]
         # Particle maps carry the painting kernel; compare them with the reference seen through it.
-        ref = t if name == "lognormal" else tp
+        ref = t if name.startswith("lognormal") else tp
         entry = {"label": LABELS[name], "n_realisations": len(recs), "timing": d.get("timing"), "shells": {}, "kappa": {}}
         for s, z in SHELL_Z.items():
             ratio = np.mean([r["shell_cl"][s] for r in recs], axis=0) / np.asarray(ref["shell_cl"][s])
@@ -181,6 +183,46 @@ def main() -> None:
     print(f"wrote {out}")
     figure_main(summary, t, models, ell, edges, nu_c, pdf_c)
     figure_resolution(summary, t, models, ell, edges, nu_c)
+    figure_shifts(summary, t, models, nu_c, pdf_c)
+
+
+def figure_shifts(summary, t, models, nu_c, pdf_c) -> None:
+    """Lognormal shells with tuned shifts against PM and the N-body reference."""
+    shown = [m for m in ("lognormal", "lognormal-shift-pt", "lognormal-shift", "pm-n512-L1000") if m in models]
+    survey = "Euclid-like"
+    fig, axes = plt.subplots(1, 4, figsize=(15.0, 3.6))
+    ax = axes[0]
+    scales = np.array([2.0, 5.0, 10.0])
+    for i, m in enumerate(shown):
+        maps = summary["models"][m]["kappa"][survey]["maps"]
+        ax.plot(scales, [maps[f"{s:g}arcmin"]["s3"] / maps[f"{s:g}arcmin"]["s3_truth"] for s in scales], marker="o", color=f"C{i}", label=LABELS[m])
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_xlabel("Gaussian smoothing FWHM [arcmin]")
+    ax.set_ylabel("skewness / reference")
+    ax.set_title("(a) convergence skewness, noise-free")
+    ax.set_ylim(0.4, 1.05)
+    ax.legend(loc="center right", bbox_to_anchor=(1.0, 0.56), fontsize=7)
+    for ax, stat, key, title in ((axes[1], "pdf", "5arcmin", "(b) one-point PDF, 5 arcmin"),
+                                 (axes[2], "peaks", "5arcmin+noise", "(c) peaks, 5 arcmin, noise"),
+                                 (axes[3], "minima", "5arcmin+noise", "(d) minima, 5 arcmin, noise")):
+        x = pdf_c if stat == "pdf" else nu_c
+        ref = np.asarray(t["kappa"][survey][key]["all"][stat], float)
+        use = ref > 100
+        if stat != "pdf":
+            e = survey_error(t, survey, key, stat)
+            ax.fill_between(x[use], (1 - e)[use], (1 + e)[use], color="0.88", label="Euclid-like error")
+            ax.legend(loc="upper left", fontsize=7)
+        for i, m in enumerate(shown):
+            ratio = np.asarray(summary["models"][m]["kappa"][survey]["maps"][key][f"{stat}_ratio"])
+            ax.plot(x[use], ratio[use], color=f"C{i}")
+        ax.axhline(1.0, color="0.6", lw=0.8)
+        ax.set_ylim(0.0, 2.0)
+        ax.set_xlabel(r"$\nu = \kappa / \sigma_\kappa$")
+        ax.set_ylabel(f"{'PDF' if stat == 'pdf' else stat} / reference")
+        ax.set_title(title)
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "nbody_lognormal_shifts.png")
+    print("wrote docs/figures/nbody_lognormal_shifts.png")
 
 
 def figure_resolution(summary, t, models, ell, edges, nu_c) -> None:
@@ -348,7 +390,9 @@ def figure_landscape() -> None:
             # The "-timing" reruns time the current code; prefer them.
             if name.endswith("-timing") or name not in timing:
                 timing[name.removesuffix("-timing")] = r["value"]
-    pick = {"lognormal": "lognormal", "lpt-n512-L1000": "2LPT", "pm-n512-L1000-sps20": "PM 3 steps",
+    if "lognormal" in timing:
+        timing["lognormal-shift"] = timing["lognormal"]
+    pick = {"lognormal": "lognormal", "lognormal-shift": "lognormal, fitted shifts", "lpt-n512-L1000": "2LPT", "pm-n512-L1000-sps20": "PM 3 steps",
             "pm-n512-L1000-sps5": "PM 8 steps", "pm-n512-L1000-sps2": "PM 14 steps", "pm-n512-L1000": "PM 24 steps",
             "pm-n512-L500": "PM 24 steps, $500\\,h^{-1}$Mpc", "jaxfli-n256-L2000": "jax-fli $256^3$, $2000\\,h^{-1}$Mpc",
             "pm-n256-L2000-m1": "PM $256^3$, $2000\\,h^{-1}$Mpc"}
