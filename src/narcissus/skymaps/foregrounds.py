@@ -41,6 +41,9 @@ __all__ = [
     "gaia_star_density",
 ]
 
+_SFD_A1UM_PER_EBV = 3.1 * 0.574 - 0.527
+"""`A(1 micron) / E(B-V)` of the O'Donnell (1994) law at `R_V = 3.1` assumed by SFD (Cardelli et al. 1989 infrared form)."""
+
 _F99_X0 = 4.596
 _F99_GAMMA = 0.99
 _F99_C3 = 3.23
@@ -105,22 +108,22 @@ def extinction_coefficient(
     *,
     sed: np.ndarray | jax.Array | None = None,
     r_v: float | jax.Array = 3.1,
-    ebv: float = 0.0,
-    sfd_scale: float = 0.88,
+    ebv_sfd: float = 0.0,
+    normalization: float = 0.78,
 ) -> jax.Array:
-    """Band extinction coefficient `R_b = A_b / E(B-V)_SFD` for a photon-counting bandpass.
+    """Band extinction coefficient `R_b = A_b / E(B-V)_SFD`, by the recipe of Schlafly & Finkbeiner (2011).
 
-    `A_b = -2.5 log10( int S T 10^(-0.4 E k(lambda)) lambda dlambda / int S T lambda dlambda )`
-    for a source spectrum `S` (per unit wavelength) seen through throughput
-    `T`, with `k = fitzpatrick99` and `E = ebv`. At `ebv = 0` this is the
-    small-reddening limit, the transmission-weighted mean of `k`.
-    `sfd_scale` converts true reddening to SFD reddening, so the returned
-    coefficient multiplies an SFD (or SFD-calibrated) reddening map directly.
-    Schlafly & Finkbeiner (2011, SF11) found `E(B-V) = 0.86 E(B-V)_SFD`; the
-    default 0.88 is instead the normalisation at which this function, with a
-    7000 K blackbody source, best reproduces the 15 SDSS, DECam and Pan-STARRS
-    coefficients of their Table 6 (the values most surveys use), which differ
-    from `0.86 x` this curve by 1.5 to 3.6 per cent.
+    SF11 (appendix) compute
+
+    `A_b = -2.5 log10[ int W S 10^(-0.4 A(lambda) dm_1um) / int W S ]`
+
+    with `W` the system throughput, `S` the source spectrum in photons per
+    unit wavelength, `A(lambda)` the Fitzpatrick (1999) curve normalised to
+    1 at 1 micron, and `dm_1um = N x 1.2524 x E(B-V)_SFD`: `N` times the
+    1-micron extinction that the SFD map itself assumed (the O'Donnell 1994 /
+    Cardelli et al. 1989 law at `R_V = 3.1`, `A_1um / E(B-V) = 3.1 x 0.574 - 0.527`).
+    Their `N = 0.78` is the default. At `ebv_sfd = 0` the coefficient is the
+    small-reddening limit, the `W S`-weighted mean of `A(lambda)` times `N x 1.2524`.
     Differentiable in all array arguments.
 
     Parameters
@@ -128,16 +131,17 @@ def extinction_coefficient(
     wavelength
         Wavelength grid in Angstrom, shape `(L,)`.
     throughput
-        Total system throughput on that grid, shape `(L,)`.
+        Total system throughput (photon response) on that grid, shape `(L,)`.
     sed
-        Source flux density per unit wavelength on the grid, shape `(L,)`;
-        flat in `f_lambda` when omitted.
+        Source flux density per unit wavelength, `f_lambda`, on the grid,
+        shape `(L,)`; flat when omitted. SF11 used a 7000 K, `log g = 4.5`,
+        `[M/H] = -1` model atmosphere.
     r_v
-        Ratio of total to selective extinction.
-    ebv
-        True reddening at which the coefficient is evaluated, mag.
-    sfd_scale
-        SFD-calibrated coefficient per unit true-reddening coefficient.
+        `R_V` of the Fitzpatrick (1999) curve.
+    ebv_sfd
+        SFD reddening at which the coefficient is evaluated, mag.
+    normalization
+        SF11's `N`.
 
     Returns
     -------
@@ -145,16 +149,15 @@ def extinction_coefficient(
         Scalar `R_b`.
     """
     lam = jnp.asarray(wavelength, dtype=float)
-    w = jnp.asarray(throughput, dtype=float) * lam
+    w = jnp.asarray(throughput, dtype=float) * lam  # photons per unit wavelength for f_lambda
     if sed is not None:
         w = w * jnp.asarray(sed, dtype=float)
-    k = fitzpatrick99(lam, r_v=r_v)
-    if ebv == 0.0:
-        r_true = jnp.trapezoid(w * k, lam) / jnp.trapezoid(w, lam)
-    else:
-        att = jnp.trapezoid(w * 10.0 ** (-0.4 * ebv * k), lam) / jnp.trapezoid(w, lam)
-        r_true = -2.5 * jnp.log10(att) / ebv
-    return sfd_scale * r_true
+    shape = fitzpatrick99(lam, r_v=r_v) / fitzpatrick99(jnp.asarray(1.0e4), r_v=r_v)
+    a_1um = normalization * _SFD_A1UM_PER_EBV
+    if ebv_sfd == 0.0:
+        return a_1um * jnp.trapezoid(w * shape, lam) / jnp.trapezoid(w, lam)
+    att = jnp.trapezoid(w * 10.0 ** (-0.4 * a_1um * ebv_sfd * shape), lam) / jnp.trapezoid(w, lam)
+    return -2.5 * jnp.log10(att) / ebv_sfd
 
 
 def sfd_ebv(

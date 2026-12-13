@@ -50,6 +50,23 @@ def test_coverage_matches_brute_force():
     assert np.all(cov.area > 0) and np.all(cov.area <= 1) and np.all(cov.fracarea <= 1 + 1e-12)
 
 
+def test_coverage_by_region_partitions_the_full_table():
+    rng = np.random.default_rng(5)
+    ra, dec = _random_quads(60, rng, size=0.6)
+    ra = ra + np.linspace(0.0, 20.0, 60)[:, None]
+    full = skymaps.ccd_coverage(ra, dec, nside=128, nside_render=2048)
+    parts = list(skymaps.ccd_coverage_by_region(ra, dec, nside=128, nside_render=2048, nside_region=8))
+    assert len(parts) > 1
+    pixels = np.concatenate([c.pixels for c in parts])
+    np.testing.assert_array_equal(pixels, full.pixels)
+    v = rng.uniform(1.0, 2.0, 60)
+    np.testing.assert_allclose(np.concatenate([c.fracarea for c in parts]), full.fracarea)
+    np.testing.assert_allclose(
+        np.concatenate([np.asarray(skymaps.coverage_mean(c, v)) for c in parts]),
+        np.asarray(skymaps.coverage_mean(full, v)),
+    )
+
+
 def test_coverage_area_is_polygon_area():
     ra, dec = skymaps.tile_corners(np.array([45.0]), np.array([30.0]), size=0.5)
     cov = skymaps.ccd_coverage(ra, dec, nside=64, nside_render=2**16)

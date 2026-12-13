@@ -13,6 +13,8 @@ quantities.
 The fine rasterisation is kept as NEST pixel ranges, never expanded to
 individual fine pixels, so its cost grows with the CCD perimeter rather than
 its area and `nside_render` can be far finer than the output map.
+`ccd_coverage_by_region` builds the same table one sky region at a time, so
+a survey of any size maps in bounded memory.
 
 Maps are sparse: arrays aligned with `Coverage.pixels`, the sorted NEST
 indices of the output pixels touched by any CCD. `to_healpix` and
@@ -29,7 +31,7 @@ variance in ADU^2, as in `narcissus.contracts.ExposureTable`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 import math
 
@@ -42,6 +44,7 @@ __all__ = [
     "Coverage",
     "ccd_corners",
     "ccd_coverage",
+    "ccd_coverage_by_region",
     "coverage_sum",
     "coverage_mean",
     "coverage_min",
@@ -161,37 +164,63 @@ def ccd_coverage(
     """
     if nside_render < nside:
         raise ValueError(f"nside_render={nside_render} must be >= nside={nside}")
-    shift = 2 * (int(nside_render).bit_length() - int(nside).bit_length())
+    rows = np.arange(np.shape(ra)[0])
+    return _coverage(np.asarray(ra, dtype=np.float64), np.asarray(dec, dtype=np.float64), rows,
+                     nside, nside_render, None)
+
+
+def ccd_coverage_by_region(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    *,
+    nside: int,
+    nside_render: int,
+    nside_region: int = 8,
+) -> Iterator[Coverage]:
+    """`ccd_coverage` one sky region at a time, so memory is bounded by a region.
+
+    The output pixels are split by their parent pixel at `nside_region`
+    (NEST); for each parent touched by any polygon this yields the `Coverage`
+    of the output pixels inside it, built from only the polygons that touch
+    it. The regions' pixel sets are disjoint and together equal
+    `ccd_coverage(...).pixels`; `row` indexes the full input, so per-region
+    reductions (`property_maps(cov, exposures)`) take the full exposure
+    columns and concatenate into the full-sky result. Peak memory is that of
+    the largest region, about `(nside_region_area / survey_area)` of the
+    whole-survey table.
+
+    Parameters
+    ----------
+    ra, dec
+        Polygon vertices in degrees, shape `(N, M)`.
+    nside, nside_render
+        As in `ccd_coverage`.
+    nside_region
+        Resolution of the regions, `<= nside`; 8 gives 54 deg^2 regions.
+
+    Yields
+    ------
+    Coverage
+        One per region, in increasing NEST order.
+    """
     ra = np.asarray(ra, dtype=np.float64)
     dec = np.asarray(dec, dtype=np.float64)
-
-    rows, parents, counts, unions = [], [], [], []
-    for first in range(0, ra.shape[0], _CHUNK):
-        row, parent, count, union = _rasterise(ra[first : first + _CHUNK], dec[first : first + _CHUNK],
-                                               nside_render, shift)
-        rows.append((row + first).astype(np.int32))
-        parents.append(parent)
-        counts.append(count)
-        unions.append(union)
-    parent = np.concatenate(parents)
-    del parents
-    pixels = np.unique(parent)
-    index = np.searchsorted(pixels, parent).astype(np.int32 if pixels.size < 2**31 else np.int64)
-    del parent
-    scale = 2.0**shift  # fine pixels per output pixel
-    _, union_parent, union_count = _parent_counts(hpg.pixel_ranges_union(unions), shift)
-    fracarea = np.zeros(pixels.size)
-    np.add.at(fracarea, np.searchsorted(pixels, union_parent), union_count / scale)
-
-    return Coverage(
-        nside=int(nside),
-        nside_render=int(nside_render),
-        pixels=pixels,
-        row=np.concatenate(rows),
-        index=index,
-        area=(np.concatenate(counts) / scale).astype(np.float32),
-        fracarea=fracarea,
-    )
+    regions = [
+        hpg.query_polygon(nside_region, ra[i], dec[i], nest=True, inclusive=True, fact=64)
+        for i in range(ra.shape[0])
+    ]
+    region = np.concatenate(regions)
+    row = np.repeat(np.arange(ra.shape[0]), [r.size for r in regions])
+    order = np.argsort(region, kind="stable")
+    region, row = region[order], row[order]
+    starts = np.flatnonzero(np.r_[True, region[1:] != region[:-1]])
+    shift = 2 * (int(nside_render).bit_length() - int(nside_region).bit_length())
+    for start, end in zip(starts, np.r_[starts[1:], region.size]):
+        pix = int(region[start])
+        rows = row[start:end]
+        cov = _coverage(ra[rows], dec[rows], rows, nside, nside_render, (pix << shift, (pix + 1) << shift))
+        if cov.pixels.size:
+            yield cov
 
 
 def coverage_sum(coverage: Coverage, values: np.ndarray | jax.Array) -> jax.Array:
@@ -428,25 +457,75 @@ def to_healsparse(
     return m
 
 
+def _coverage(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    rows: np.ndarray,
+    nside: int,
+    nside_render: int,
+    clip: tuple[int, int] | None,
+) -> Coverage:
+    """Coverage of polygons `ra, dec` (input rows `rows`), keeping fine pixels in `clip = [lo, hi)`."""
+    shift = 2 * (int(nside_render).bit_length() - int(nside).bit_length())
+    row_chunks, parents, counts, unions = [], [], [], []
+    for first in range(0, ra.shape[0], _CHUNK):
+        row, parent, count, union = _rasterise(
+            ra[first : first + _CHUNK], dec[first : first + _CHUNK], nside_render, shift, clip
+        )
+        row_chunks.append(rows[first + row].astype(np.int32))
+        parents.append(parent)
+        counts.append(count)
+        unions.append(union)
+    parent = np.concatenate(parents)
+    del parents
+    pixels = np.unique(parent)
+    index = np.searchsorted(pixels, parent).astype(np.int32 if pixels.size < 2**31 else np.int64)
+    del parent
+    scale = 2.0**shift  # fine pixels per output pixel
+    _, union_parent, union_count = _parent_counts(hpg.pixel_ranges_union(unions), shift)
+    fracarea = np.zeros(pixels.size)
+    np.add.at(fracarea, np.searchsorted(pixels, union_parent), union_count / scale)
+    return Coverage(
+        nside=int(nside),
+        nside_render=int(nside_render),
+        pixels=pixels,
+        row=np.concatenate(row_chunks),
+        index=index,
+        area=(np.concatenate(counts) / scale).astype(np.float32),
+        fracarea=fracarea,
+    )
+
+
 def _rasterise(
-    ra: np.ndarray, dec: np.ndarray, nside_render: int, shift: int
+    ra: np.ndarray, dec: np.ndarray, nside_render: int, shift: int, clip: tuple[int, int] | None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Fine-pixel counts of each polygon per parent pixel, and the union of the polygons' ranges.
 
     Returns `(row, parent, count)` with one entry per (polygon, parent pixel)
-    and the polygons' union as NEST ranges at `nside_render`.
+    and the polygons' union as NEST ranges at `nside_render`, restricted to
+    fine pixels in `clip` when given.
     """
     per_ccd = [
         hpg.query_polygon(nside_render, ra[i], dec[i], nest=True, return_pixel_ranges=True)
         for i in range(ra.shape[0])
     ]
+    if clip is not None:
+        per_ccd = [_clip_ranges(r, *clip) for r in per_ccd]
     n_ranges = np.array([r.shape[0] for r in per_ccd], dtype=np.int64)
     rep, parent, count = _parent_counts(np.concatenate(per_ccd), shift)
+    if parent.size == 0:  # every polygon of this chunk lies outside `clip`
+        return parent, parent, parent, np.empty((0, 2), dtype=np.int64)
     row = np.repeat(np.arange(ra.shape[0], dtype=np.int64), n_ranges)[rep]
     # Within one polygon the ranges are sorted, so (row, parent) pairs come out
     # sorted and duplicates are adjacent.
     starts = np.flatnonzero(np.r_[True, (row[1:] != row[:-1]) | (parent[1:] != parent[:-1])])
     return row[starts], parent[starts], np.add.reduceat(count, starts), hpg.pixel_ranges_union(per_ccd)
+
+
+def _clip_ranges(ranges: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """Intersect sorted NEST ranges with `[lo, hi)`."""
+    out = np.clip(ranges, lo, hi)
+    return out[out[:, 1] > out[:, 0]]
 
 
 def _parent_counts(
