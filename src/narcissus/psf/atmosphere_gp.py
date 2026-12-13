@@ -193,8 +193,12 @@ def fit_gp8_hyperparams(
     n_fine: int = 1280,
     init: Gp8Hyperparams | None = None,
     maxiter: int = 80,
+    min_length: float = float(np.exp(-2.0)),
 ) -> Gp8Hyperparams:
-    """Fit `gp8` hyperparameters by maximizing the Gaussian-process log marginal likelihood."""
+    """Fit `gp8` hyperparameters by maximizing the Gaussian-process log marginal likelihood.
+
+    `min_length` [arcmin] floors the Matérn correlation length; set it near the star spacing so
+    star-to-star noise cannot pass for a field shorter than the stars can resolve."""
     y_arr = np.asarray(y, dtype=np.float64)
     if field == "e" and y_arr.ndim != 2:
         raise ValueError("y must have shape (N, 2) for field='e'.")
@@ -207,7 +211,8 @@ def fit_gp8_hyperparams(
     q_norm = q_raw / max(float(np.median(q_raw)), 1e-30)
 
     x0 = (Gp8Hyperparams() if init is None else init).to_log_vector()
-    bounds = [(-20.0, 2.0), (-2.0, 6.0), (-20.0, 2.0), (-20.0, 2.0), (-15.0, 5.0), (-20.0, 2.0), (-20.0, 2.0)]
+    x0[1] = max(x0[1], float(np.log(min_length)))
+    bounds = [(-20.0, 2.0), (float(np.log(min_length)), 6.0), (-20.0, 2.0), (-20.0, 2.0), (-15.0, 5.0), (-20.0, 2.0), (-20.0, 2.0)]
 
     def _neg_log_marginal(log_th: np.ndarray) -> float:
         p = Gp8Hyperparams.from_log_vector(log_th)

@@ -94,6 +94,23 @@ def interp_grid(grid: np.ndarray, x1: np.ndarray, y1: np.ndarray, nx: int = 2048
     return np.stack([map_coordinates(g, [gy, gx], order=1, mode="nearest") for g in grid], axis=1)
 
 
+def static_residual_grids(
+    x1: np.ndarray, y1: np.ndarray, ccd: np.ndarray, resid: np.ndarray, *, sigma_px: float = 300.0
+) -> dict:
+    """The part of the model error that repeats from exposure to exposure: per CCD, the
+    Gaussian-kernel (``sigma_px``) weighted mean of the stars' residuals ``(N, 3)`` at the grid
+    nodes, from the stars of many exposures at 1-based pixels ``(x1, y1)``. Subtract each exposure's
+    mean from ``resid`` first. Returns ``{ccd_id: (3, GRID_NY, GRID_NX)}``."""
+    xg, yg = ccd_grid()
+    X, Y = np.meshgrid(xg, yg)
+    out = {}
+    for c in np.unique(ccd):
+        m = ccd == c
+        w = np.exp(-0.5 * ((X.ravel()[:, None] - x1[m]) ** 2 + (Y.ravel()[:, None] - y1[m]) ** 2) / sigma_px**2)
+        out[int(c)] = ((w @ resid[m]) / w.sum(axis=1)[:, None]).T.reshape(3, GRID_NY, GRID_NX)
+    return out
+
+
 def gp8_residual_grids(
     uv: np.ndarray,
     ccd: np.ndarray,
@@ -105,13 +122,15 @@ def gp8_residual_grids(
     n_hyper: int = 600,
     seed: int = 0,
     gain: float = 1.0,
+    min_length: float = 2.0,
 ) -> tuple[dict, dict]:
     """Smooth one exposure's star residuals into per-CCD grids with the ``gp8`` kernel.
 
     ``uv`` are the stars' focal-plane positions [arcmin], ``ccd`` their CCD numbers, ``resid`` their
     ``(N, 3)`` residuals ``(de1, de2, dT/T)`` and ``snr`` their S/N. Hyperparameters (Matérn-5/6
-    field, per-CCD constant and gradient, S/N-scaled noise) are fitted separately for the ellipticity
-    pair and the size on ``n_hyper`` random stars; the GP posterior mean from all stars, plus the
+    field with correlation length at least ``min_length`` arcmin, per-CCD constant and gradient,
+    S/N-scaled noise) are fitted separately for the ellipticity pair and the size on ``n_hyper``
+    random stars; the GP posterior mean from all stars, plus the
     exposure mean, is then evaluated at ``node_uv[ccd_id]`` (``(GRID_NY * GRID_NX, 2)`` arcmin, row
     major over ``ccd_grid``). Returns ``({ccd_id: (3, GRID_NY, GRID_NX)}, {"e": params, "t": params})``,
     the grids multiplied by ``gain`` (the inverse of the fraction of a moment change
@@ -134,7 +153,8 @@ def gp8_residual_grids(
     params = {}
     for field, cols in (("e", [0, 1]), ("t", [2])):
         yy = y[:, cols] if field == "e" else y[:, 2]
-        p = fit_gp8_hyperparams(uv[sub], ccd[sub], yy[sub], snr[sub], ccd_centers=ccd_centers, field=field)
+        p = fit_gp8_hyperparams(uv[sub], ccd[sub], yy[sub], snr[sub], ccd_centers=ccd_centers, field=field,
+                                min_length=min_length)
         params[field] = p
         k = gp8_kernel(uv, ccd, uv, ccd, p, ccd_centers=ccd_centers, field=field)
         k[np.diag_indices_from(k)] += np.tile(p.s_noise0 + p.s_noise_snr * q, len(cols)) + 1e-12

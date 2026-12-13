@@ -286,9 +286,27 @@ def test_gp8_residual_grids_recover_a_smooth_field():
     y = field(uv, ccd) + noise
     gx, gy = np.meshgrid(np.linspace(-3.1, 3.1, GRID_NX), np.linspace(-7.0, 7.0, GRID_NY))
     nodes = {c: centers[c] + np.c_[gx.ravel(), gy.ravel()] for c in (0, 1)}
-    grids, params = gp8_residual_grids(uv, ccd, y, snr, nodes, ccd_centers=centers, n_hyper=300)
+    grids, params = gp8_residual_grids(uv, ccd, y, snr, nodes, ccd_centers=centers, n_hyper=200)
     for c in (0, 1):
         truth = field(nodes[c], c).T.reshape(3, GRID_NY, GRID_NX)
         rms = np.sqrt(((grids[c] - truth) ** 2).mean(axis=(1, 2)))
         assert rms[0] < 0.0008 and rms[1] < 0.0008 and rms[2] < 0.003
     assert set(params) == {"e", "t"}
+
+
+def test_static_residual_grids_recover_a_fixed_pattern():
+    from narcissus.psf.star_residuals import ccd_grid, interp_grid, static_residual_grids
+
+    rng = np.random.default_rng(5)
+    n = 20000
+    x, y, ccd = rng.uniform(1, 2048, n), rng.uniform(1, 4612, n), rng.integers(0, 2, n)
+    xg, yg = ccd_grid()
+    X, Y = np.meshgrid(xg, yg)
+    truth = {c: np.stack([0.001 * np.cos(X / 700.0 + c), 0.0 * X, 0.02 * (Y / 4612.0 - 0.5) ** 2]) for c in (0, 1)}
+    r = np.zeros((n, 3))
+    for c in (0, 1):
+        m = ccd == c
+        r[m] = interp_grid(truth[c], x[m], y[m])
+    grids = static_residual_grids(x, y, ccd, r + rng.normal(size=(n, 3)) * [0.005, 0.005, 0.02], sigma_px=250.0)
+    for c in (0, 1):
+        assert np.sqrt(((grids[c] - truth[c]) ** 2).mean(axis=(1, 2)))[0] < 3e-4
