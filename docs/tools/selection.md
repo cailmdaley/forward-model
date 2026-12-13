@@ -64,7 +64,7 @@ Depths are 5σ point-source limiting magnitudes, extinctions in magnitudes, size
 | Coupling vs NaMaster 3.0.1: density, `nside` 256–2048 | $\le 1.6\times10^{-5}$ relative |
 | Coupling vs NaMaster: shear EE / BB / density–shear | $3.6\times10^{-6}$ / $4\times10^{-12}$ (of max) / $6.6\times10^{-6}$ relative |
 | Coupling vs brute-force Wigner 3j (spin 0, 2, 0×2) | $10^{-8}$ relative (`tests/test_selection.py`) |
-| Variable-depth lens, lens × convergence, convergence vs 40 shell mocks | $\chi^2/\ell$ = 1.17, 1.12, 1.15; within 1% at $\ell \ge 50$ |
+| Variable-depth lens, lens × convergence, convergence vs 40 shell mocks | $\chi^2/\ell$ = 1.14, 1.12, 1.15; within 1.5% at $\ell \ge 50$ |
 | Variable-depth shear EE, BB, lens × shear vs 20 mocks with shear at source positions | $\chi^2/\ell$ = 1.31, 1.39, 1.10; within 1.5% at $\ell \ge 50$; EE − BB within 2σ everywhere |
 | Varying-$n(z)$ clustering bias vs CARDiAC 1.1.6 | 1.35–1.43% vs 1.37–1.48% of $C_\ell$ |
 | Extended-source noise vs DR9 galaxy depths | 8% low; exact with noise radius 1.26 $r_{1/2}$ (photerr 24–68% high) |
