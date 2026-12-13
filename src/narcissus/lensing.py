@@ -533,6 +533,106 @@ def born_lensing(
     return BornLensingResult(kappa_shells=kappa_shells, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
 
 
+def _band_limit_maps(
+    kappa_out: jax.Array,
+    *,
+    single_out: bool,
+    is_gl: bool,
+    lmax: int,
+    nside: int | None,
+    out_gl_dims: tuple[int, int] | None,
+    nthreads: int,
+) -> jax.Array:
+    """Band-limit oversampled GL convergence map(s) to `lmax` on the output grid."""
+    def _band_limit(k_hi: jax.Array) -> jax.Array:
+        k_alm = sht.map2alm_gl(k_hi, lmax, spin=0, nthreads=nthreads)
+        if is_gl:
+            return sht.alm2map_gl(
+                k_alm, lmax=lmax, spin=0, ntheta=out_gl_dims[0], nphi=out_gl_dims[1], nthreads=nthreads
+            )
+        return sht.alm2map(k_alm, nside, lmax=lmax, spin=0, nthreads=nthreads)
+
+    if single_out:
+        return _band_limit(kappa_out)
+    return jnp.stack([_band_limit(k) for k in kappa_out], axis=0)
+
+
+def _assemble_stream_weights(
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    omega_k0: float | jax.Array,
+    *,
+    quadrature: bool,
+    chi_edges: jax.Array | None,
+    chi_sources: jax.Array | None,
+    nz_weights: jax.Array | None,
+    chi_cmb: float | jax.Array | None,
+    rdtype,
+) -> tuple[jax.Array, int, bool, jax.Array | None]:
+    """Assemble stacked Born shell weights `(K, S)` for source bins and/or CMB plane."""
+    geometry = (z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0)
+    rows = []
+    w_src_1d = False
+    if nz_weights is not None:
+        w_src = born_source_weights(
+            nz_weights, *geometry, chi_sources=chi_sources, quadrature=quadrature, chi_edges=chi_edges
+        )
+        w_src_1d = w_src.ndim == 1
+        rows.append(jnp.atleast_2d(w_src))
+    elif chi_cmb is None:
+        w_src = born_weights(jnp.asarray(chi)[-1], *geometry, quadrature=quadrature, chi_edges=chi_edges)
+        w_src_1d = True
+        rows.append(w_src[None, :])
+    n_src = rows[0].shape[0] if rows else 0
+    w_cmb = None
+    if chi_cmb is not None:
+        w_cmb = born_cmb_weights(*geometry[:4], chi_cmb, *geometry[4:], quadrature=quadrature, chi_edges=chi_edges)
+        rows.append(w_cmb[None, :])
+    return jnp.concatenate(rows, axis=0).astype(rdtype), n_src, w_src_1d, w_cmb
+
+
+def _prepare_ring_weights(
+    gls_use: jax.Array,
+    ncorr: int | None,
+    l_cut: int,
+    rdtype,
+) -> tuple[jax.Array, jax.Array | None, int, bool]:
+    """Compute per-shell self weights `(S, nl)` and ring-slot weights `(S, nl, k)`."""
+    n_shells, _, nl = gls_use.shape
+    if ncorr is None or ncorr >= n_shells - 1 or l_cut >= nl:
+        k = n_shells - 1
+        chol = lognormal._safe_cholesky_per_ell(gls_use).astype(rdtype)  # (nl, S, S)
+        w_self = jnp.diagonal(chol, axis1=1, axis2=2).T  # (S, nl)
+        if k == 0:
+            return w_self, None, 0, False
+        tril_strict = jnp.tril(jnp.ones((n_shells, k), dtype=rdtype), k=-1)
+        w_slot = jnp.moveaxis(chol[:, :, :k], 0, 1) * tril_strict[:, None, :]
+        return w_self, w_slot, k, False
+
+    k = int(ncorr)
+    use_low_splice = l_cut > 0
+    weights_hi = lognormal.iternorm_weights(gls_use[:, :, l_cut:], k)
+    w_self_list = []
+    w_slot_list = []
+    for i in range(n_shells):
+        w_i = weights_hi[i].astype(rdtype)
+        n_used = w_i.shape[-1]
+        if n_used < k + 1:
+            w_i = jnp.pad(w_i, ((0, 0), (k + 1 - n_used, 0)))
+        if use_low_splice:
+            w_i = jnp.pad(w_i, ((l_cut, 0), (0, 0)))
+        w_self_list.append(w_i[:, k])
+        if k > 0:
+            perm = np.asarray([(s - i) % k for s in range(k)], dtype=np.int32)
+            w_slot_list.append(w_i[:, perm])
+    w_self = jnp.stack(w_self_list, axis=0)
+    w_slot = jnp.stack(w_slot_list, axis=0) if k > 0 else None
+    return w_self, w_slot, k, use_low_splice
+
+
 def stream_born_convergence(
     alms: jax.Array,
     variances: jax.Array,
@@ -611,18 +711,176 @@ def stream_born_convergence(
     )
     if gen_lmax == lmax:
         return kappa_out
+    return _band_limit_maps(
+        kappa_out, single_out=single_out, is_gl=is_gl, lmax=lmax, nside=nside,
+        out_gl_dims=out_gl_dims, nthreads=nthreads,
+    )
 
-    def _band_limit(k_hi: jax.Array) -> jax.Array:
-        k_alm = sht.map2alm_gl(k_hi, lmax, spin=0, nthreads=nthreads)
-        if is_gl:
-            return sht.alm2map_gl(
-                k_alm, lmax=lmax, spin=0, ntheta=out_gl_dims[0], nphi=out_gl_dims[1], nthreads=nthreads
+
+def _stream_born_convergence_from_keys(
+    gls: jax.Array,
+    keys: jax.Array,
+    weights: jax.Array,
+    *,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
+    variances: jax.Array | None = None,
+    nside: int | None = None,
+    lmax: int | None = None,
+    gen_lmax: int | None = None,
+    shifts: float | jax.Array = 1.0,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
+    dtype=None,
+    checkpoint: bool = True,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Core ring-buffered streaming synthesis given pre-split per-shell PRNG `keys`."""
+    gls = jnp.asarray(gls)
+    n_shells, _, nl = gls.shape
+    gen_lmax_eff = nl - 1 if gen_lmax is None else int(gen_lmax)
+    lmax_eff = gen_lmax_eff if lmax is None else int(lmax)
+    rdtype = sht._real_dtype(gls.dtype if dtype is None else dtype)
+    cdtype = sht._complex_dtype(rdtype)
+
+    gls_use = gls[:, :, : gen_lmax_eff + 1]
+    if variances is None:
+        variances_arr = lognormal.cl2var(jnp.diagonal(gls_use, axis1=0, axis2=1).T).astype(rdtype)
+    else:
+        variances_arr = jnp.asarray(variances, dtype=rdtype)
+    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
+    weights_arr = jnp.asarray(weights, dtype=rdtype)
+    single_out = weights_arr.ndim == 1
+    w_scan = weights_arr if single_out else jnp.swapaxes(weights_arr, 0, 1)
+
+    l_cut = max(0, min(int(ncorr_full_below_ell), gen_lmax_eff + 1))
+    w_self, w_slot, k, use_low_splice = _prepare_ring_weights(gls_use, ncorr, l_cut, rdtype)
+
+    ell, _ = sht.alm_ell_m(gen_lmax_eff)
+    ell_j = jnp.asarray(ell)
+    nalm_gen = sht.nalm(gen_lmax_eff)
+    n_real = 2 * nalm_gen - gen_lmax_eff - 1
+
+    if use_low_splice:
+        low_idx = np.flatnonzero(ell < l_cut)
+        low_idx_j = jnp.asarray(low_idx)
+        ell_low = jnp.asarray(ell[low_idx])
+        # (S, l_cut, S): row i is lower-triangular so entries s > i are zero.
+        chol_low_scan = jnp.swapaxes(
+            lognormal._safe_cholesky_per_ell(gls_use[:, :, :l_cut]).astype(rdtype), 0, 1
+        )
+        init_u_low = jnp.zeros((n_shells, low_idx.shape[0]), dtype=cdtype)
+    else:
+        low_idx_j = None
+        ell_low = None
+        chol_low_scan = None
+        init_u_low = None
+
+    is_gl = grid.lower() == "gl"
+    out_gl_dims = sht.gl_shape(lmax_eff, oversample=gl_oversample) if is_gl else None
+    if gen_lmax_eff > lmax_eff:
+        scan_gl_dims = lognormal._oversampled_gl_shape(lmax_eff, gen_lmax_eff, gl_oversample)
+    else:
+        scan_gl_dims = out_gl_dims
+    scan_map_shape = scan_gl_dims if scan_gl_dims is not None else (sht.nside2npix(nside),)
+
+    half = jnp.asarray(0.5, dtype=rdtype)
+    acc_shape = scan_map_shape if single_out else (weights_arr.shape[0],) + scan_map_shape
+    shell_idx = jnp.arange(n_shells, dtype=jnp.int32)
+
+    def _step(carry, xs):
+        kappa_acc, u_prev, u_low_buf = carry
+        i, key_i, w_self_i, w_slot_i, chol_low_i, var_i, shift_i, w_i = xs
+        z_i = jax.random.normal(key_i, (n_real,), dtype=rdtype)
+        u_i = sht.real_to_complex_alm(z_i, gen_lmax_eff)
+        alm_i = u_i * w_self_i[ell_j]
+        if k > 0:
+            for s in range(k):
+                alm_i = alm_i + u_prev[s] * w_slot_i[ell_j, s]
+            u_prev = u_prev.at[i % k].set(u_i)
+        if use_low_splice:
+            u_low_buf = u_low_buf.at[i].set(u_i[low_idx_j])
+            alm_low_i = jnp.sum(chol_low_i[ell_low].T * u_low_buf, axis=0)
+            alm_i = alm_i.at[low_idx_j].set(alm_low_i)
+        if scan_gl_dims is not None:
+            g_map = sht.alm2map_gl(
+                alm_i, lmax=gen_lmax_eff, spin=0, ntheta=scan_gl_dims[0], nphi=scan_gl_dims[1], nthreads=nthreads
             )
-        return sht.alm2map(k_alm, nside, lmax=lmax, spin=0, nthreads=nthreads)
+        else:
+            g_map = sht.alm2map(alm_i, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+        delta_i = shift_i * jnp.expm1(g_map - half * var_i)
+        if single_out:
+            kappa_next = kappa_acc + w_i * delta_i
+        else:
+            kappa_next = kappa_acc + w_i.reshape((-1,) + (1,) * len(scan_map_shape)) * delta_i[None, ...]
+        return (kappa_next, u_prev, u_low_buf), None
 
-    if single_out:
-        return _band_limit(kappa_out)
-    return jnp.stack([_band_limit(k) for k in kappa_out], axis=0)
+    scan_body = jax.checkpoint(_step) if checkpoint else _step
+    init_u_prev = jnp.zeros((k, nalm_gen), dtype=cdtype) if k > 0 else None
+    init_carry = (jnp.zeros(acc_shape, dtype=rdtype), init_u_prev, init_u_low)
+    xs = (shell_idx, keys, w_self, w_slot, chol_low_scan, variances_arr, shifts_arr, w_scan)
+    (kappa_out, _, _), _ = jax.lax.scan(scan_body, init_carry, xs)
+
+    if gen_lmax_eff == lmax_eff:
+        return kappa_out
+    return _band_limit_maps(
+        kappa_out, single_out=single_out, is_gl=is_gl, lmax=lmax_eff, nside=nside,
+        out_gl_dims=out_gl_dims, nthreads=nthreads,
+    )
+
+
+def stream_born_convergence_from_key(
+    gls: jax.Array,
+    key: jax.Array,
+    weights: jax.Array,
+    *,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
+    variances: jax.Array | None = None,
+    nside: int | None = None,
+    lmax: int | None = None,
+    gen_lmax: int | None = None,
+    shifts: float | jax.Array = 1.0,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
+    dtype=None,
+    checkpoint: bool = True,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Draw, correlate, lognormal-transform and sum shells from a PRNG `key` with an `O(ncorr + 1)` ring buffer.
+
+    Splits `key` into `S` per-shell keys (`jax.random.split(key, S)`), draws each shell's
+    white-noise latent in the isometric packing of `lognormal.correlate_latents`, and
+    correlates it inside `jax.lax.scan` keeping only the previous `ncorr` white-noise
+    harmonic vectors in memory. Matches `lognormal.correlate_latents` followed by
+    `stream_born_convergence` identically on the same per-shell draws while avoiding
+    materializing `(S, n_real)` latents and `(S, nalm)` correlated `alms`.
+
+    Parameters
+    ----------
+    gls
+        Symmetric Gaussian shell spectra `(S, S, gen_lmax + 1)` from `lognormal.solve_gaussian_spectra`.
+    key
+        JAX PRNG key, deterministically split into one key per shell.
+    weights
+        Shell weights `(S,)` (returns one map) or `(K, S)` (returns `K` maps from one pass).
+    ncorr, ncorr_full_below_ell
+        Banded shell correlation lag and optional low-`ell` full-Cholesky cutoff, as in
+        `lognormal.correlate_latents`.
+    variances
+        Optional Gaussian shell point variances `(S,)` (default: `lognormal.cl2var` of `diag(gls)`).
+    nside, lmax, gen_lmax, shifts, grid, gl_oversample, dtype, checkpoint, nthreads
+        Output resolution, band limits (`gen_lmax` defaults to `gls.shape[-1] - 1`, `lmax` to
+        `gen_lmax`), lognormal shift, grid, precision (`dtype` defaults to `gls.dtype`),
+        checkpointing, and `ducc0` threads.
+    """
+    gls = jnp.asarray(gls)
+    keys = jax.random.split(key, gls.shape[0])
+    return _stream_born_convergence_from_keys(
+        gls, keys, weights, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
+        variances=variances, nside=nside, lmax=lmax, gen_lmax=gen_lmax, shifts=shifts,
+        grid=grid, gl_oversample=gl_oversample, dtype=dtype, checkpoint=checkpoint, nthreads=nthreads,
+    )
 
 
 def stream_born_lensing(
@@ -664,26 +922,15 @@ def stream_born_lensing(
     """
     alms = jnp.asarray(alms)
     rdtype = sht._real_dtype(alms.dtype)
-    geometry = (z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0)
-    rows = []
-    if nz_weights is not None:
-        w_src = born_source_weights(
-            nz_weights, *geometry, chi_sources=chi_sources, quadrature=quadrature, chi_edges=chi_edges
-        )
-        rows.append(jnp.atleast_2d(w_src))
-    elif chi_cmb is None:
-        w_src = born_weights(jnp.asarray(chi)[-1], *geometry, quadrature=quadrature, chi_edges=chi_edges)
-        rows.append(w_src[None, :])
-    n_src = rows[0].shape[0] if rows else 0
-    if chi_cmb is not None:
-        w_cmb = born_cmb_weights(*geometry[:4], chi_cmb, *geometry[4:], quadrature=quadrature, chi_edges=chi_edges)
-        rows.append(w_cmb[None, :])
-
-    w_all = jnp.concatenate(rows, axis=0).astype(rdtype)
+    w_all, n_src, w_src_1d, w_cmb = _assemble_stream_weights(
+        z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0,
+        quadrature=quadrature, chi_edges=chi_edges, chi_sources=chi_sources,
+        nz_weights=nz_weights, chi_cmb=chi_cmb, rdtype=rdtype,
+    )
     if lmax is None:
         lmax = sht.alm_size_to_lmax(alms.shape[-1])
     shifts = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (alms.shape[0],))
-    if not quadrature and chi_cmb is None:
+    if not quadrature and chi_cmb is None and alms.shape[0] > 1:
         # Point weights give the last shell no weight unless there is a CMB plane behind it.
         alms, variances, shifts, w_all = alms[:-1], jnp.asarray(variances)[:-1], shifts[:-1], w_all[:, :-1]
     maps = stream_born_convergence(
@@ -692,13 +939,93 @@ def stream_born_lensing(
     )
     kappa_sources = None
     if n_src:
-        kappa_sources = maps[0] if w_src.ndim == 1 else maps[:n_src]
+        kappa_sources = maps[0] if w_src_1d else maps[:n_src]
     kappa_cmb = None
     if chi_cmb is not None:
         kappa_cmb = _add_cmb_tail(
             maps[-1], w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
             ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
             tail_key=tail_key, lmax=lmax, nthreads=nthreads,
+        )
+    return BornLensingResult(kappa_shells=None, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
+
+
+def stream_born_lensing_from_key(
+    gls: jax.Array,
+    key: jax.Array,
+    z_eff: jax.Array,
+    w_lens: jax.Array,
+    chi: jax.Array,
+    h_over_h0: jax.Array,
+    omega_m0: float | jax.Array,
+    *,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
+    variances: jax.Array | None = None,
+    nside: int | None = None,
+    lmax: int | None = None,
+    gen_lmax: int | None = None,
+    shifts: float | jax.Array = 1.0,
+    grid: str = "healpix",
+    gl_oversample: float = 1.0,
+    dtype=None,
+    omega_k0: float | jax.Array = 0.0,
+    quadrature: bool = True,
+    chi_edges: jax.Array | None = None,
+    chi_sources: jax.Array | None = None,
+    nz_weights: jax.Array | None = None,
+    chi_cmb: float | jax.Array | None = None,
+    cl_cmb_full: jax.Array | None = None,
+    shell_cls: jax.Array | None = None,
+    cl_tail: jax.Array | None = None,
+    tail_latents: jax.Array | None = None,
+    tail_key: jax.Array | None = None,
+    checkpoint: bool = True,
+    nthreads: int = 1,
+) -> BornLensingResult:
+    """`stream_born_lensing` directly from Gaussian shell spectra `gls` and a PRNG `key`.
+
+    Streams white-noise harmonic draws through an `O(ncorr + 1)` ring buffer inside
+    `jax.lax.scan` (`stream_born_convergence_from_key`), avoiding both `(S, n_real)`
+    latents and `(S, nalm)` correlated `alms` in memory. Returns `kappa_sources` and
+    `kappa_cmb` identically to `lognormal.correlate_latents` + `stream_born_lensing`
+    on per-shell draws from `jax.random.split(key, S)`.
+    """
+    gls = jnp.asarray(gls)
+    n_shells = gls.shape[0]
+    rdtype = sht._real_dtype(gls.dtype if dtype is None else dtype)
+    w_all, n_src, w_src_1d, w_cmb = _assemble_stream_weights(
+        z_eff, w_lens, chi, h_over_h0, omega_m0, omega_k0,
+        quadrature=quadrature, chi_edges=chi_edges, chi_sources=chi_sources,
+        nz_weights=nz_weights, chi_cmb=chi_cmb, rdtype=rdtype,
+    )
+    gen_lmax_eff = gls.shape[-1] - 1 if gen_lmax is None else int(gen_lmax)
+    lmax_eff = gen_lmax_eff if lmax is None else int(lmax)
+    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=rdtype), (n_shells,))
+    keys = jax.random.split(key, n_shells)
+    if not quadrature and chi_cmb is None and n_shells > 1:
+        # Point weights give the last shell no weight unless there is a CMB plane behind it.
+        gls = gls[:-1, :-1]
+        keys = keys[:-1]
+        shifts_arr = shifts_arr[:-1]
+        w_all = w_all[:, :-1]
+        if variances is not None:
+            variances = jnp.asarray(variances)[:-1]
+    maps = _stream_born_convergence_from_keys(
+        gls, keys, w_all, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
+        variances=variances, nside=nside, lmax=lmax_eff, gen_lmax=gen_lmax_eff,
+        shifts=shifts_arr, grid=grid, gl_oversample=gl_oversample, dtype=rdtype,
+        checkpoint=checkpoint, nthreads=nthreads,
+    )
+    kappa_sources = None
+    if n_src:
+        kappa_sources = maps[0] if w_src_1d else maps[:n_src]
+    kappa_cmb = None
+    if chi_cmb is not None:
+        kappa_cmb = _add_cmb_tail(
+            maps[-1], w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
+            ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
+            tail_key=tail_key, lmax=lmax_eff, nthreads=nthreads,
         )
     return BornLensingResult(kappa_shells=None, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
 

@@ -41,6 +41,8 @@ For painting shear at galaxy positions, stop at `shear_alm` and hand it to [`cat
 
 **Many shells, gradients.** `stream_born_lensing(alms, variances, z_eff, w_lens, chi, h_over_h0, omega_m, nz_weights=..., chi_sources=..., grid=..., checkpoint=True)` starts from the correlated Gaussian $a_{\ell m}$ ([`lognormal.correlate_latents`](lognormal.md)) and runs synthesis, lognormal transform and Born summation one shell at a time inside a checkpointed `jax.lax.scan`, so reverse mode holds one shell map rather than all of them ([scaling](../validation/scaling.md#gradients-and-shell-count)).
 When `alms` have a higher band limit than `lmax`, each shell is exponentiated on an anti-aliased GL grid and each output convergence map is band-limited to `lmax` once at the end.
+`stream_born_lensing_from_key(gls, key, z_eff, w_lens, chi, h_over_h0, omega_m, ncorr=3, ncorr_full_below_ell=50, ...)` avoids materialising the `(S, n_real)` white-noise latents and `(S, nalm)` correlated $a_{\ell m}$ altogether, splitting `key` into one key per shell and correlating each shell inside `jax.lax.scan` against a rolling `ncorr`-shell ring buffer (plus a low-$\ell$ Cholesky buffer below `ncorr_full_below_ell`).
+`stream_born_convergence_from_key` exposes the underlying weighted-sum scan; both preserve exact JAX differentiability with respect to `gls`, $\Omega_m$ and the weights.
 
 **CAMB shells.** `camb_matter_shell_cls(pars, lmax, shells, target="delta_tot")` takes `camb.CAMBparams` and GLASS-style windows and returns `(S, S, lmax + 1)` spectra; `target="delta_nonu"` gives CDM plus baryons for galaxy clustering, `target="delta_cdm"` reproduces `glass.ext.camb.matter_cls`.
 
@@ -56,8 +58,10 @@ When `alms` have a higher band limit than `lmax`, each shell is exponentiated on
 | Gradient of a masked shear bandpower, 1.3 million latents | central finite differences | 1.0e-11 (amplitude) | [GLASS](../validation/glass.md#gradients) |
 | `camb_matter_shell_cls(target="delta_tot")`, $z$ = 0.2 to 5 | Limber projection of CAMB `delta_tot` | within 0.02% | [neutrinos](../validation/neutrinos.md) |
 | CMB-lensing convergence and $\kappa_{\rm CMB} \times \kappa_{\rm src}$ | CAMB `PxP`, `PxW` | within 0.05% across all three source bins with 16-node weights | [`cmb`](cmb.md) |
+| Ring-buffered `stream_born_lensing_from_key`, banded and hybrid low-$\ell$ (`HEALPix` and `GL`) | `correlate_latents` + `stream_born_lensing`; central FD | $\le 1.9 \times 10^{-16}$ relative L2 (`float64`), $\le 6.7 \times 10^{-8}$ (`float32`); VJP vs FD $\le 4.2 \times 10^{-11}$ | `tests/test_lensing.py`, `tests/test_gradients.py` |
 
 The GLASS and neutrino comparisons used `ducc0 0.41.0`; the accuracy run used `0.42.0`.
+At UNIONS scale (54 shells, `lmax = 8192`, `ncorr = 3`, `ncorr_full_below_ell = 50`, `GL` at `1.5x` oversampling, 4 source bins in `float32`, 32 CPUs), `stream_born_lensing_from_key` runs in 86.9 s steady state (92.8 s including compilation) with 11.2 GiB (12.0 GB) peak RSS, down from ~58 GB when materialising all shell latents and $a_{\ell m}$ (`results/stream_key_bench.json`, via `sbatch --account=<account> --cpus-per-task=32 --mem=64G --time=00:20:00 slurm/run.sh python scripts/bench_stream_key.py`).
 
 ![Ensemble convergence and shear spectra relative to GLASS and theory](../figures/cl_ratios_nside1024.png)
 

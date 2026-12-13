@@ -527,3 +527,163 @@ def test_born_quadrature_stacked_vs_streaming_both_grids(grid: str):
     ))(z0))
     np.testing.assert_allclose(g_str, g_stk, rtol=1e-12, atol=1e-13)
     assert float(np.linalg.norm(g_str[-1])) > 0.0
+
+
+def _toy_gls(n_shells: int, lmax: int) -> np.ndarray:
+    """Smooth SPD `(S, S, lmax + 1)` Gaussian shell spectra with nonzero distant-shell pairs."""
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    base = np.zeros(lmax + 1, dtype=np.float64)
+    base[2:] = 2e-4 / (ell[2:] + 15.0) ** 1.3
+    gls = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        amp_i = 1.0 + 0.15 * i
+        for j in range(n_shells):
+            lag = abs(i - j)
+            amp_j = 1.0 + 0.15 * j
+            corr = np.exp(-0.5 * lag) * np.exp(-lag * ell / (3.5 * max(lmax, 1)))
+            gls[i, j] = np.sqrt(amp_i * amp_j) * corr * base
+    return gls
+
+
+def _latents_from_key(key: jax.Array, n_shells: int, lmax: int, dtype) -> jax.Array:
+    """Materialize the exact per-shell white-noise draws used by `stream_born_*_from_key`."""
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    keys = jax.random.split(key, n_shells)
+    return jnp.stack([jax.random.normal(k, (n_real,), dtype=dtype) for k in keys], axis=0)
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 10), (0, 0), (None, 0)])
+def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
+    """Exact parity of `stream_born_lensing_from_key` against `correlate_latents` + `stream_born_lensing`."""
+    import narcissus
+    from narcissus import lognormal
+
+    assert narcissus.stream_born_lensing_from_key is lensing.stream_born_lensing_from_key
+    ncorr, l_cut = ncorr_cfg
+    n_shells, nside, lmax = 6, 16, 24
+    gls = jnp.asarray(_toy_gls(n_shells, lmax), dtype=jnp.float64)
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T).astype(dtype)
+    shifts = jnp.linspace(0.85, 1.15, n_shells, dtype=jnp.float64)
+
+    om0 = 0.31
+    edges, chi, z_eff, h, _ = _flat_shells(n_shells, 2.0, om0)
+    w_lens = (edges[1:] - edges[:-1]) * h
+    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_src = jnp.linspace(0.05, float(edges[-1]) * 0.98, 25)
+    nz = jnp.stack([
+        jnp.exp(-0.5 * ((chi_src - 0.35 * edges[-1]) / (0.15 * edges[-1])) ** 2),
+        jnp.exp(-0.5 * ((chi_src - 0.75 * edges[-1]) / (0.20 * edges[-1])) ** 2),
+    ])
+
+    # Power-matched CMB tail
+    shell_cls = gls
+    w_cmb = lensing.born_cmb_weights(z_eff, w_lens, chi, h, chi_cmb, om0)
+    cl_sh = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, shell_cls)
+    ell = jnp.arange(lmax + 1, dtype=jnp.float64)
+    cl_cmb_full = jnp.where(ell >= 2, 1.8 * cl_sh, 0.0)
+
+    key = jax.random.PRNGKey(2026)
+    tail_key = jax.random.PRNGKey(9001)
+    gl_ov = 1.5 if grid == "GL" else 1.0
+
+    def ref_fn():
+        z = _latents_from_key(key, n_shells, lmax, dtype)
+        alms = lognormal.correlate_latents(
+            gls, z, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_cut
+        )
+        return lensing.stream_born_lensing(
+            alms, variances, z_eff, w_lens, chi, h, om0,
+            nside=nside, lmax=lmax, shifts=shifts, grid=grid, gl_oversample=gl_ov,
+            chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb,
+            cl_cmb_full=cl_cmb_full, shell_cls=shell_cls,
+            ncorr=ncorr, ncorr_full_below_ell=l_cut, tail_key=tail_key,
+        )
+
+    def key_fn():
+        return lensing.stream_born_lensing_from_key(
+            gls, key, z_eff, w_lens, chi, h, om0,
+            ncorr=ncorr, ncorr_full_below_ell=l_cut,
+            nside=nside, lmax=lmax, shifts=shifts, grid=grid, gl_oversample=gl_ov,
+            dtype=dtype, chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb,
+            cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, tail_key=tail_key,
+        )
+
+    res_ref = jax.jit(ref_fn)()
+    res_jit = jax.jit(key_fn)()
+    assert res_jit.kappa_shells is None
+    assert res_jit.kappa_sources.dtype == dtype
+    assert res_jit.kappa_cmb.dtype == dtype
+
+    rtol = 1e-12 if dtype == jnp.float64 else 1e-5
+    atol = 1e-13 if dtype == jnp.float64 else 1e-6
+    np.testing.assert_allclose(
+        np.asarray(res_jit.kappa_sources), np.asarray(res_ref.kappa_sources), rtol=rtol, atol=atol
+    )
+    np.testing.assert_allclose(
+        np.asarray(res_jit.kappa_cmb), np.asarray(res_ref.kappa_cmb), rtol=rtol, atol=atol
+    )
+
+    # Verify eager execution matches jitted execution identically on one representative hybrid config
+    if ncorr_cfg == (2, 10) and dtype == jnp.float64:
+        res_eager = key_fn()
+        np.testing.assert_allclose(
+            np.asarray(res_eager.kappa_sources), np.asarray(res_ref.kappa_sources), rtol=1e-12, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            np.asarray(res_eager.kappa_cmb), np.asarray(res_ref.kappa_cmb), rtol=1e-12, atol=1e-13
+        )
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+@pytest.mark.parametrize("quadrature", [True, False])
+def test_stream_born_lensing_from_key_gen_lmax_and_quadrature(grid: str, quadrature: bool):
+    """Parity for `gen_lmax > lmax`, `quadrature=True/False`, default last-shell mode, and 1D/2D convergence."""
+    from narcissus import lognormal
+
+    n_shells, nside, l_out, l_gen = 5, 16, 16, 24
+    ncorr, l_cut = 2, 8
+    gls = jnp.asarray(_toy_gls(n_shells, l_gen), dtype=jnp.float64)
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+    om0 = 0.31
+    edges, chi, z_eff, h, _ = _flat_shells(n_shells, 2.0, om0)
+    w_lens = (edges[1:] - edges[:-1]) * h
+    key = jax.random.PRNGKey(31415)
+
+    z = _latents_from_key(key, n_shells, l_gen, jnp.float64)
+    alms = lognormal.correlate_latents(gls, z, lmax=l_gen, ncorr=ncorr, ncorr_full_below_ell=l_cut)
+
+    # Default last-shell mode (nz_weights=None, chi_cmb=None) exercises the quadrature=False last-shell drop
+    res_ref = jax.jit(
+        lambda: lensing.stream_born_lensing(
+            alms, variances, z_eff, w_lens, chi, h, om0,
+            nside=nside, lmax=l_out, grid=grid, gl_oversample=1.25, quadrature=quadrature,
+        )
+    )()
+    res_key = jax.jit(
+        lambda: lensing.stream_born_lensing_from_key(
+            gls, key, z_eff, w_lens, chi, h, om0,
+            ncorr=ncorr, ncorr_full_below_ell=l_cut,
+            nside=nside, lmax=l_out, grid=grid, gl_oversample=1.25, quadrature=quadrature,
+        )
+    )()
+    np.testing.assert_allclose(
+        np.asarray(res_key.kappa_sources), np.asarray(res_ref.kappa_sources), rtol=1e-12, atol=1e-13
+    )
+    assert res_key.kappa_cmb is None
+
+    # Direct stream_born_convergence_from_key with 1D weights and explicit gen_lmax
+    w1d = jnp.asarray([0.1, 0.25, 0.3, 0.2, 0.15], dtype=jnp.float64)
+    k_ref = jax.jit(
+        lambda: lensing.stream_born_convergence(
+            alms, variances, w1d, nside=nside, lmax=l_out, grid=grid, gl_oversample=1.25
+        )
+    )()
+    k_key = jax.jit(
+        lambda: lensing.stream_born_convergence_from_key(
+            gls, key, w1d, ncorr=ncorr, ncorr_full_below_ell=l_cut,
+            nside=nside, lmax=l_out, gen_lmax=l_gen, grid=grid, gl_oversample=1.25,
+        )
+    )()
+    np.testing.assert_allclose(np.asarray(k_key), np.asarray(k_ref), rtol=1e-12, atol=1e-13)

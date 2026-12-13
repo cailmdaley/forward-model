@@ -826,6 +826,72 @@ def _build_case(name: str) -> GradCase:
             return (r.kappa_sources, r.kappa_cmb)
         return GradCase(fn, p0, dp, step=5e-5)
 
+    if name == "lensing.stream_born_convergence_from_key[GL,hybrid]":
+        l_cut = 5
+        gls_np = _toy_shell_cls(4, lmax)
+        w0 = jnp.asarray([[0.1, 0.3, 0.4, 0.2], [0.0, 0.2, 0.5, 0.3]], dtype=jnp.float64)
+        sh0 = jnp.asarray([0.9, 1.0, 1.05, 1.1], dtype=jnp.float64)
+        p0 = (jnp.asarray(gls_np), w0, sh0)
+        dp = (_sym_tangent(rng, gls_np), _unit_dir(rng, (2, 4), 0.05), _unit_dir(rng, (4,), 0.05))
+        key = jax.random.PRNGKey(404)
+        fn = lambda p: lensing.stream_born_convergence_from_key(
+            p[0], key, p[1], ncorr=1, ncorr_full_below_ell=l_cut,
+            lmax=lmax, shifts=p[2], grid="GL", gl_oversample=1.25, checkpoint=True,
+        )
+        return GradCase(fn, p0, dp, step=5e-5)
+
+    if name == "lensing.stream_born_lensing_from_key[healpix,banded]":
+        gls_np = _toy_shell_cls(4, lmax, ncorr=2)
+        ell = np.arange(lmax + 1, dtype=np.float64)
+        cl_t0 = jnp.asarray(np.where(ell >= 2, 1e-6 / (ell + 5.0) ** 2, 0.0))
+        zt0 = jnp.asarray(rng.standard_normal(n_real))
+        dcl_t = _prop_tangent(rng, cl_t0, 0.05)
+        p0 = (jnp.asarray(gls_np), nz_w0, om0, cl_t0, zt0)
+        dp = (_sym_tangent(rng, gls_np, ncorr=2), _unit_dir(rng, nz_w0.shape, 0.05), jnp.asarray(0.03), dcl_t, _unit_dir(rng, (n_real,), 0.5))
+        key = jax.random.PRNGKey(505)
+        def fn(p):
+            r = lensing.stream_born_lensing_from_key(
+                p[0], key, z_eff0, w_lens0, chi0, h0, p[2],
+                ncorr=2, nside=nside, lmax=lmax, grid="healpix", quadrature=False,
+                nz_weights=p[1], chi_cmb=chi_cmb0, cl_tail=p[3], tail_latents=p[4], checkpoint=True,
+            )
+            return (r.kappa_sources, r.kappa_cmb)
+        return GradCase(fn, p0, dp, step=5e-5)
+
+    if name == "lensing.stream_born_lensing_from_key[gen_lmax,GL,hybrid,power_matched_tail]":
+        l_out, l_gen, l_cut = 8, 12, 5
+        nr_out = (l_out + 1) ** 2
+        gls_np = _toy_shell_cls(4, l_gen)
+        cls_np = _toy_shell_cls(4, l_out)
+        w_cmb_ref = np.asarray(lensing.born_cmb_weights(z_eff0, w_lens0, chi0, h0, chi_cmb0, om0))
+        cl_sh = np.einsum("i,j,ijl->l", w_cmb_ref, w_cmb_ref, cls_np)
+        ell_out = np.arange(l_out + 1, dtype=np.float64)
+        cl_full0 = jnp.asarray(np.where(ell_out >= 2, 1.8 * cl_sh, -1e-6))
+        zt0 = jnp.asarray(rng.standard_normal(nr_out))
+        edges0 = lensing.shell_cells(chi0)
+        chi_s0 = jnp.asarray([0.5 * float(edges0[1] + edges0[2]), 0.5 * float(edges0[2] + edges0[3]), 0.5 * float(edges0[3] + edges0[4])])
+        nz_s0 = jnp.asarray([[0.5, 0.35, 0.15], [0.1, 0.4, 0.5]], dtype=jnp.float64)
+        p0 = (jnp.asarray(gls_np), nz_s0, chi_s0, om0, cl_full0, jnp.asarray(cls_np), zt0)
+        dp = (
+            _sym_tangent(rng, gls_np),
+            _unit_dir(rng, nz_s0.shape, 0.04),
+            _unit_dir(rng, chi_s0.shape, 0.01),
+            jnp.asarray(0.03),
+            _prop_tangent(rng, jnp.where(ell_out >= 2, cl_full0, 0.0), 0.05),
+            _sym_tangent(rng, cls_np),
+            _unit_dir(rng, (nr_out,), 0.5),
+        )
+        key = jax.random.PRNGKey(606)
+        def fn(p):
+            r = lensing.stream_born_lensing_from_key(
+                p[0], key, z_eff0, w_lens0, chi0, h0, p[3],
+                ncorr=1, ncorr_full_below_ell=l_cut,
+                lmax=l_out, grid="GL", chi_sources=p[2], nz_weights=p[1], chi_cmb=chi_cmb0,
+                cl_cmb_full=p[4], shell_cls=p[5], tail_latents=p[6], checkpoint=True,
+            )
+            return (r.kappa_sources, r.kappa_cmb)
+        return GradCase(fn, p0, dp, step=5e-5)
+
     if name == "lensing.kappa_alm_to_shear_alm":
         x0 = jnp.asarray(rng.standard_normal(n_real))
         pwr0 = jnp.asarray(rng.uniform(0.9, 1.1, lmax + 1))
@@ -1445,6 +1511,9 @@ ALL_PRIMITIVES = [
     "lensing.stream_born_lensing[healpix]",
     "lensing.stream_born_lensing[GL]",
     "lensing.stream_born_lensing[gen_lmax,GL,power_matched_tail]",
+    "lensing.stream_born_convergence_from_key[GL,hybrid]",
+    "lensing.stream_born_lensing_from_key[healpix,banded]",
+    "lensing.stream_born_lensing_from_key[gen_lmax,GL,hybrid,power_matched_tail]",
     "lensing.kappa_alm_to_shear_alm",
     "lensing.kappa_to_shear[healpix]",
     "lensing.kappa_to_shear[GL]",
