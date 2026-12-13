@@ -69,7 +69,7 @@ def nla_amplitude(
     *,
     a_ia: float | jax.Array = 1.0,
     eta: float | jax.Array = 0.0,
-    z_pivot: float = 0.0,
+    z_pivot: float = 0.62,
 ) -> jax.Array:
     """NLA coefficient $F(z)$ that turns a matter overdensity into an effective convergence.
 
@@ -111,7 +111,7 @@ def tatt_amplitudes(
     a2: float | jax.Array = 0.0,
     eta1: float | jax.Array = 0.0,
     eta2: float | jax.Array = 0.0,
-    z_pivot: float = 0.0,
+    z_pivot: float = 0.62,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """TATT coefficients $(C_1, C_{1\\delta}, C_2)$ at redshifts `z`, in CCL's convention.
 
