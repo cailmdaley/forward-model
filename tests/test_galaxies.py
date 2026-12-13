@@ -240,3 +240,16 @@ def test_halo_galaxies_occupation():
     ratio = np.count_nonzero(heavy & sat) / np.count_nonzero(heavy & cat.central)
     assert abs(ratio - (10**13.5 - 1e12) / 1e13) < 0.1
     assert np.all(cat.v_los[cat.central] == 0.0) and np.std(cat.v_los[sat]) > 0.0
+
+
+def test_jax_healpix_geometry_matches_ducc0():
+    for nside in (1, 2, 8, 64):
+        pix = np.arange(12 * nside * nside)
+        ref = ducc0.healpix.Healpix_Base(nside, "RING").pix2xyf(pix)
+        got = np.stack([np.asarray(a) for a in galaxies._ring2xyf_jax(nside, jnp.asarray(pix))], axis=1)
+        assert np.array_equal(ref, got)
+        rng = np.random.default_rng(nside)
+        u, v = rng.random(pix.size), rng.random(pix.size)
+        ra, dec = galaxies._pix_to_radec(nside, pix, u.copy(), v.copy())
+        ra_j, dec_j = galaxies._xyf_to_radec_jax(nside, ref[:, 0] + u, ref[:, 1] + v, jnp.asarray(ref[:, 2]))
+        assert np.allclose(ra, np.asarray(ra_j), atol=1e-9) and np.allclose(dec, np.asarray(dec_j), atol=1e-9)

@@ -1,27 +1,43 @@
-"""Head-to-head validation of narcissus.galaxies against GLASS and theory.
+"""Validation of narcissus.galaxies against theory, analytic results and GLASS.
 
-Compares `narcissus.galaxies.sample_galaxies` against `glass.positions_from_delta`
-and `glass.redshifts_from_nz` over an ensemble of correlated lognormal skies:
-  1. Per-shell galaxy auto-spectra and adjacent-shell cross-spectra (minus shot
-     noise, corrected for the HEALPix pixel window) vs input theory and GLASS.
-  2. Sampled redshift distributions n(z) vs exact input n(z) and GLASS (KS test,
-     mean and std).
-  3. Lensing magnification cross-spectrum between a foreground shell and a
-     magnified background shell vs exact Born convergence theory.
-  4. Wall time at nside=256 and nside=512.
+Sections (run one with `--section`, or all):
 
-Writes `results/galaxies_validation.json` and `docs/figures/galaxies_validation.png`.
+clustering
+    Correlated lognormal shells (`nside = 256`, band limit `lmax = 512`) sampled
+    three ways on the same band-limited field: narcissus with positions uniform
+    in pixels, narcissus with exact positions (`delta_alm`), and
+    `glass.positions_from_delta`. Galaxy harmonic coefficients are measured from
+    the exact point positions (`ducc0.sht.adjoint_synthesis_general`, no
+    pixelisation), so the transfer of each sampler relative to the input field
+    is measured directly. Also: redshift draws against the exact `n(z)` and
+    GLASS, and the cross-spectrum of two tracer populations on the same shells.
+bias
+    Second-order local and tidal bias on Gaussian shells, and log-linear bias on
+    lognormal shells, against their exact correlation-function predictions.
+hod
+    Halo-occupation draw on an unclustered and a clustered field against the
+    angular halo model (one-halo term and large-scale bias).
+rsd
+    Redshift-space distortions from `shell_velocities` against CAMB number
+    counts with and without the redshift-space term.
+magnification
+    Magnification bias from deflected positions and magnified fluxes with a
+    flux cut, against the counts-level response `2 (alpha - 1) kappa`.
+
+Writes `results/galaxies_<section>.json` and `docs/figures/galaxies_<section>.png`.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import math
 import os
 from pathlib import Path
 import time
+import warnings
 
 import ducc0
-import glass
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -38,422 +54,699 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
-RESULTS_DIR = ROOT / "results"
-FIGURES_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR.mkdir(exist_ok=True)
-FIGURES_DIR.mkdir(exist_ok=True)
+RESULTS = ROOT / "results"
+FIGURES = ROOT / "docs" / "figures"
+NTHREADS = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
+COSMO = theory.Cosmology(sigma_8=0.811, A_s=None)
 
 
-def counts_overdensity_alm(ra: np.ndarray, dec: np.ndarray, nside: int, lmax: int) -> np.ndarray:
-    hb = ducc0.healpix.Healpix_Base(nside, "RING")
-    npix = hb.npix()
-    pix = hb.ang2pix(np.column_stack([np.radians(90.0 - dec), np.radians(ra)]))
-    counts = np.bincount(pix, minlength=npix).astype(np.float64)
-    delta_hat = counts / np.mean(counts) - 1.0
-    return hp.map2alm(delta_hat, lmax=lmax, iter=3)
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
 
 
-def bin_spectrum(cl: np.ndarray, edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    ell = np.arange(len(cl))
-    centers = []
-    vals = []
-    for lo, hi in zip(edges[:-1], edges[1:]):
-        m = (ell >= lo) & (ell < hi)
-        centers.append(float(np.mean(ell[m])))
-        vals.append(float(np.mean(cl[m])))
-    return np.array(centers), np.array(vals)
+def point_alm(ra, dec, lmax, weights=None):
+    """Overdensity harmonic coefficients of a point set, `sum_g Y*_lm(n_g) / nbar` (monopole removed)."""
+    loc = np.column_stack([np.radians(90.0 - dec), np.radians(np.mod(ra, 360.0))])
+    w = np.ones((1, ra.size)) if weights is None else np.asarray(weights, dtype=np.float64)[None]
+    alm = ducc0.sht.adjoint_synthesis_general(
+        lmax=lmax, map=w, loc=loc, spin=0, epsilon=1e-7, nthreads=NTHREADS
+    )[0]
+    nbar = np.sum(w) / (4.0 * math.pi)
+    alm = alm / nbar
+    alm[0] = 0.0
+    return alm
 
 
-def main() -> None:
-    nside = 256
-    lmax = 512
-    n_shells = 6
-    n_skies = 20
-    ngal_per_shell = 0.4  # arcmin^-2 per shell (~60M galaxies over 20 skies * 6 shells? 0.4*1.485e8 = 59M -> too many!)
-    # Check total: 41253 * 3600 = 1.485e8 arcmin^2 on full sky!
-    # At ngal_per_shell = 0.01 arcmin^-2, each shell has ~1.485e6 galaxies (shot noise 1/n_sr = 8.5e-6 vs C_ell ~ 2e-4 at l=100, SNR >> 1!)
-    ngal_per_shell = 0.015  # ~2.23M galaxies per shell per sky -> shot noise 5.6e-6
+def cl(a, b=None):
+    return hp.alm2cl(a, a if b is None else b)
 
-    cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
-    zb = theory.distance_grid(cosmo, 0.0, 1.5, num=n_shells + 1)
-    shells = theory.linear_windows(zb)
-    cls_matter = np.asarray(theory.shell_cls(cosmo, shells, lmax=lmax), dtype=np.float64)
-    gls = lognormal.solve_gaussian_spectra(cls_matter, ncorr=3, nthreads=8)
-    variances = jnp.array([lognormal.cl2var(gls[s, s]) for s in range(n_shells)])
 
-    # Evolving galaxy bias b(z) = 1.0 + 0.8 * z
-    z_grid = np.linspace(0.0, 1.6, 800)
-    nz_true = (z_grid / 0.45) ** 2 * np.exp(-((z_grid / 0.45) ** 1.5))
-    nz_true /= np.trapezoid(nz_true, z_grid)
-    bz_fn = lambda z: 1.0 + 0.8 * z
+def band(x, ell, lo, hi):
+    m = (ell >= lo) & (ell <= hi)
+    return float(np.mean(x[..., m]))
 
-    # Effective per-shell bias (window-only for exact head-to-head with GLASS linear_bias per shell)
-    b_shells = np.array(
-        [galaxies.effective_bias(z_grid, bz_fn(z_grid), sh, nz=nz_true) for sh in shells],
-        dtype=np.float64,
-    )
-    # Window pixel transfer
-    pw = hp.pixwin(nside, lmax=lmax)
-    pw2 = pw * pw
 
-    # Born convergence setup for magnification check
-    z_eff = jnp.array([s.zeff for s in shells])
-    w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
-    h_over_h0 = theory.hubble_e(cosmo, z_eff)
+def binned(x, edges):
+    ell = np.arange(x.shape[-1])
+    return np.array([np.mean(x[..., (ell >= lo) & (ell < hi)], axis=-1) for lo, hi in zip(edges[:-1], edges[1:])]).T
 
-    # Accumulators for ensemble spectra: [sky, shell, ell] and adjacent cross [sky, shell-1, ell]
-    cl_auto_narc = np.zeros((n_skies, n_shells, lmax + 1))
-    cl_auto_glass = np.zeros((n_skies, n_shells, lmax + 1))
-    cl_cross_narc = np.zeros((n_skies, n_shells - 1, lmax + 1))
-    cl_cross_glass = np.zeros((n_skies, n_shells - 1, lmax + 1))
-    cl_mag_meas = np.zeros((n_skies, lmax + 1))
-    cl_mag_theory_real = np.zeros((n_skies, lmax + 1))
-    cl_fine_narc = np.zeros((n_skies, lmax + 1))
-    cl_fine_glass = np.zeros((n_skies, lmax + 1))
 
-    t_narc_total = 0.0
-    t_glass_total = 0.0
+def lognormal_skies(shells, nside, lmax, n_skies, seed, *, cls=None, ncorr=3):
+    """Yield `(delta_alm, d_band)`: band-limited lognormal shells and their HEALPix maps."""
+    if cls is None:
+        cls = np.asarray(theory.shell_cls(COSMO, shells, lmax=lmax), dtype=np.float64)
+    n_lat = 2 * sht.nalm(lmax) - (lmax + 1)
+    for i in range(n_skies):
+        latents = jax.random.normal(jax.random.key(seed + i), (len(shells), n_lat))
+        maps = lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=ncorr, nthreads=NTHREADS)
+        alm = np.stack([np.asarray(sht.map2alm(m, lmax, niter=3, nthreads=NTHREADS)) for m in maps])
+        d_band = np.stack([np.asarray(sht.alm2map(jnp.asarray(a), nside, lmax=lmax, nthreads=NTHREADS)) for a in alm])
+        yield alm, d_band
 
-    # Fixed total ngal corresponding to ngal_per_shell * n_shells for the n(z) test,
-    # and equal ngal_per_shell for the per-shell C_ell head-to-head
-    nalm = sht.nalm(lmax)
-    n_lat = 2 * nalm - (lmax + 1)
-    alpha_bg = 2.8  # strong positive magnification C_mag = 2*(2.8-1) = 3.6
-    fg_idx, bg_idx = 0, 4
 
-    for i_sky in range(n_skies):
-        k_sky = jax.random.key(1000 + i_sky)
-        k_lat, k_narc, k_mag = jax.random.split(k_sky, 3)
-        latents = jax.random.normal(k_lat, (n_shells, n_lat))
-        alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=3)
-        deltas = np.asarray(
-            lognormal.gaussian_alms_to_lognormal_shells(
-                alms, variances, nside, lmax=lmax, nthreads=8
-            ),
-            dtype=np.float64,
-        )
-        kappa = np.asarray(
-            lensing.born_convergence(
-                jnp.asarray(deltas), z_eff, w_lens, chi, h_over_h0, cosmo.omega_m
-            ),
-            dtype=np.float64,
-        )
-
-        # Sample each shell with narcissus and GLASS using identical deltas, linear bias, ngal
-        alms_n = []
-        alms_g = []
-        rng_g = np.random.default_rng(5000 + i_sky)
-
-        t0 = time.perf_counter()
-        for s in range(n_shells):
-            ra_n, dec_n = galaxies.sample_positions_from_delta(
-                deltas[s],
-                ngal_per_shell,
-                jax.random.fold_in(k_narc, s),
-                bias=float(b_shells[s]),
-                bias_model="linear",
-            )
-            alm_n = counts_overdensity_alm(ra_n, dec_n, nside, lmax)
-            alms_n.append(alm_n)
-            n_sr = len(ra_n) / (4.0 * np.pi)
-            cl_auto_narc[i_sky, s] = hp.alm2cl(alm_n) - 1.0 / n_sr
-            if s == 2:
-                alm_fn = counts_overdensity_alm(ra_n, dec_n, 2 * nside, lmax)
-                cl_fine_narc[i_sky] = hp.alm2cl(alm_fn) - 1.0 / n_sr
-        t_narc_total += time.perf_counter() - t0
-
-        t0 = time.perf_counter()
-        for s in range(n_shells):
-            lon_parts, lat_parts = [], []
-            for lon, lat, _ in glass.positions_from_delta(
-                ngal_per_shell,
-                deltas[s],
-                bias=float(b_shells[s]),
-                bias_model=glass.linear_bias,
-                rng=rng_g,
-            ):
-                lon_parts.append(np.asarray(lon))
-                lat_parts.append(np.asarray(lat))
-            ra_g = np.concatenate(lon_parts)
-            dec_g = np.concatenate(lat_parts)
-            alm_g = counts_overdensity_alm(ra_g, dec_g, nside, lmax)
-            alms_g.append(alm_g)
-            n_sr = len(ra_g) / (4.0 * np.pi)
-            cl_auto_glass[i_sky, s] = hp.alm2cl(alm_g) - 1.0 / n_sr
-            if s == 2:
-                alm_fg_fine = counts_overdensity_alm(ra_g, dec_g, 2 * nside, lmax)
-                cl_fine_glass[i_sky] = hp.alm2cl(alm_fg_fine) - 1.0 / n_sr
-        t_glass_total += time.perf_counter() - t0
-
-        for s in range(n_shells - 1):
-            cl_cross_narc[i_sky, s] = hp.alm2cl(alms_n[s], alms_n[s + 1])
-            cl_cross_glass[i_sky, s] = hp.alm2cl(alms_g[s], alms_g[s + 1])
-
-        # Magnification check: fg_idx (no mag) x bg_idx (with mag_alpha=alpha_bg)
-        ra_bg_m, dec_bg_m = galaxies.sample_positions_from_delta(
-            deltas[bg_idx],
-            ngal_per_shell,
-            k_mag,
-            bias=float(b_shells[bg_idx]),
-            bias_model="linear",
-            kappa=kappa[bg_idx],
-            mag_alpha=alpha_bg,
-        )
-        alm_bg_m = counts_overdensity_alm(ra_bg_m, dec_bg_m, nside, lmax)
-        cl_mag_meas[i_sky] = hp.alm2cl(alms_n[fg_idx], alm_bg_m)
-        # Realisation-exact on-grid theory: b_fg * (b_bg * C_ell^{d_fg, d_bg} + 2(alpha_bg-1) * C_ell^{d_fg, kappa_bg})
-        alm_dfg = hp.map2alm(deltas[fg_idx], lmax=lmax, iter=3)
-        alm_dbg = hp.map2alm(deltas[bg_idx], lmax=lmax, iter=3)
-        alm_kbg = hp.map2alm(kappa[bg_idx], lmax=lmax, iter=3)
-        cl_mag_theory_real[i_sky] = (
-            b_shells[fg_idx] * b_shells[bg_idx] * hp.alm2cl(alm_dfg, alm_dbg)
-            + b_shells[fg_idx] * 2.0 * (alpha_bg - 1.0) * hp.alm2cl(alm_dfg, alm_kbg)
-        )
-
-    # Full-sky n(z) sampling test via sample_galaxies vs GLASS
-    # Compare on uniform delta=0 so shot noise doesn't tilt shell weights
-    deltas_zero = np.zeros((n_shells, 12 * nside * nside), dtype=np.float64)
-    cat_nz = galaxies.sample_galaxies(
-        deltas_zero,
-        shells,
-        z_grid,
-        nz_true,
-        ngal=0.04,
-        key=jax.random.key(777),
-        bias=bz_fn,
-    )
-    # Exact target n(z) restricted to the shell sum W_sum(z) * nz_true(z)
-    w_sum = np.zeros_like(z_grid)
-    for sh in shells:
-        w_sum += np.interp(z_grid, np.asarray(sh.za), np.asarray(sh.wa), left=0.0, right=0.0)
-    nz_target = nz_true * w_sum
-    nz_target /= np.trapezoid(nz_target, z_grid)
-    cdf_target = np.concatenate([[0.0], np.cumsum(0.5 * (nz_target[:-1] + nz_target[1:]) * np.diff(z_grid))])
-    cdf_target /= cdf_target[-1]
-    ks_narc = stats.kstest(cat_nz.z, lambda x: np.interp(x, z_grid, cdf_target))
-
-    # GLASS redshift sampling on same restricted shells
-    rng_gz = np.random.default_rng(778)
-    z_glass_parts = []
-    for s, sh in enumerate(shells):
-        gw = glass.RadialWindow(np.asarray(sh.za), np.asarray(sh.wa), float(sh.zeff))
-        zg, nzg = glass.restrict(z_grid, nz_true, gw)
-        if cat_nz.shell_counts[s] > 0:
-            z_glass_parts.append(
-                np.asarray(glass.redshifts_from_nz(int(cat_nz.shell_counts[s]), zg, nzg, rng=rng_g, warn=False))
-            )
-    z_glass = np.concatenate(z_glass_parts)
-    ks_glass = stats.kstest(z_glass, lambda x: np.interp(x, z_grid, cdf_target))
-    ks_pair = stats.ks_2samp(cat_nz.z, z_glass)
-
-    # Summarize bandpowers in ell in [20, 400]
-    ell_edges = np.array([10, 30, 60, 100, 150, 210, 280, 360, 450])
-    ell_band = (np.arange(lmax + 1) >= 20) & (np.arange(lmax + 1) <= 400)
-
-    # On-grid galaxy maps at the sampling nside have exact spectrum b_i b_j C_ell^{delta_i delta_j}
-    # (the sub-pixel HEALPix window appears when evaluated off-grid / at higher nside).
-    auto_summary = []
-    for s in range(n_shells):
-        th = (b_shells[s] ** 2) * cls_matter[s, s]
-        band_n = np.mean(cl_auto_narc[:, s, ell_band] / th[None, ell_band], axis=1)
-        band_g = np.mean(cl_auto_glass[:, s, ell_band] / th[None, ell_band], axis=1)
-        r_n_th = float(np.mean(band_n))
-        r_g_th = float(np.mean(band_g))
-        r_n_g = float(r_n_th / r_g_th)
-        se_band_n = float(np.std(band_n, ddof=1) / np.sqrt(n_skies))
-        se_band_diff = float(np.std(band_n - band_g, ddof=1) / np.sqrt(n_skies))
-        auto_summary.append(
-            {
-                "shell": s,
-                "zeff": float(shells[s].zeff),
-                "bias": float(b_shells[s]),
-                "narcissus_over_theory": r_n_th,
-                "narcissus_over_theory_se": se_band_n,
-                "glass_over_theory": r_g_th,
-                "narcissus_over_glass": r_n_g,
-                "narcissus_minus_glass_se": se_band_diff,
-            }
-        )
-
-    cross_summary = []
-    for s in range(n_shells - 1):
-        th = b_shells[s] * b_shells[s + 1] * cls_matter[s, s + 1]
-        band_n = np.mean(cl_cross_narc[:, s, ell_band], axis=1) / np.mean(th[ell_band])
-        band_g = np.mean(cl_cross_glass[:, s, ell_band], axis=1) / np.mean(th[ell_band])
-        cross_summary.append(
-            {
-                "pair": [s, s + 1],
-                "narcissus_over_theory": float(np.mean(band_n)),
-                "narcissus_over_theory_se": float(np.std(band_n, ddof=1) / np.sqrt(n_skies)),
-                "glass_over_theory": float(np.mean(band_g)),
-                "narcissus_over_glass": float(np.mean(band_n) / np.mean(band_g)),
-                "narcissus_minus_glass_se": float(np.std(band_n - band_g, ddof=1) / np.sqrt(n_skies)),
-            }
-        )
-
-    # Sub-pixel window check at 2*nside (shell 2): ratio to b^2 C_ell * pw(nside)^2 / pw(2*nside)^2
-    # Actually at 2*nside, binning positions that are uniform inside nside pixels gives pw(nside)^2!
-    th_fine = (b_shells[2] ** 2) * cls_matter[2, 2] * pw2
-    band_fn = np.mean(cl_fine_narc[:, ell_band] / th_fine[None, ell_band], axis=1)
-    band_fg = np.mean(cl_fine_glass[:, ell_band] / th_fine[None, ell_band], axis=1)
-    subpixel_summary = {
-        "shell": 2,
-        "nside_meas": 2 * nside,
-        "narcissus_over_pw2_theory": float(np.mean(band_fn)),
-        "narcissus_over_pw2_theory_se": float(np.std(band_fn, ddof=1) / np.sqrt(n_skies)),
-        "glass_over_pw2_theory": float(np.mean(band_fg)),
-        "narcissus_over_glass": float(np.mean(band_fn) / np.mean(band_fg)),
-        "narcissus_minus_glass_se": float(np.std(band_fn - band_fg, ddof=1) / np.sqrt(n_skies)),
-    }
-
-    # Magnification summary (ell in [20, 300] where SNR is high)
-    ell_mag = (np.arange(lmax + 1) >= 20) & (np.arange(lmax + 1) <= 300)
-    mag_ratios = np.mean(cl_mag_meas[:, ell_mag], axis=1) / np.mean(
-        cl_mag_theory_real[:, ell_mag], axis=1
-    )
-    mag_summary = {
-        "fg_shell": fg_idx,
-        "bg_shell": bg_idx,
-        "alpha_bg": alpha_bg,
-        "c_mag_bg": 2.0 * (alpha_bg - 1.0),
-        "meas_over_theory": float(np.mean(mag_ratios)),
-        "meas_over_theory_se": float(np.std(mag_ratios, ddof=1) / np.sqrt(n_skies)),
-        "mean_cl_meas_20_300": float(np.mean(cl_mag_meas[:, ell_mag])),
-        "mean_cl_theory_20_300": float(np.mean(cl_mag_theory_real[:, ell_mag])),
-    }
-
-    z_mean_exact = float(np.trapezoid(z_grid * nz_target, z_grid))
-    z_std_exact = float(np.sqrt(np.trapezoid(((z_grid - z_mean_exact) ** 2) * nz_target, z_grid)))
-    nz_summary = {
-        "n_galaxies": int(cat_nz.size),
-        "mean_exact": z_mean_exact,
-        "mean_narcissus": float(np.mean(cat_nz.z)),
-        "mean_glass": float(np.mean(z_glass)),
-        "std_exact": z_std_exact,
-        "std_narcissus": float(np.std(cat_nz.z)),
-        "std_glass": float(np.std(z_glass)),
-        "ks_narcissus_vs_exact_stat": float(ks_narc.statistic),
-        "ks_narcissus_vs_exact_p": float(ks_narc.pvalue),
-        "ks_glass_vs_exact_stat": float(ks_glass.statistic),
-        "ks_glass_vs_exact_p": float(ks_glass.pvalue),
-        "ks_narcissus_vs_glass_stat": float(ks_pair.statistic),
-        "ks_narcissus_vs_glass_p": float(ks_pair.pvalue),
-    }
-
-    results = {
-        "config": {
-            "nside": nside,
-            "lmax": lmax,
-            "n_shells": n_shells,
-            "n_skies": n_skies,
-            "ngal_per_shell_arcmin2": ngal_per_shell,
-            "ell_band": [20, 400],
-        },
-        "auto_spectra": auto_summary,
-        "cross_spectra": cross_summary,
-        "subpixel_window": subpixel_summary,
-        "magnification": mag_summary,
-        "redshift_sampling": nz_summary,
-        "timing_s": {
-            "narcissus_total_s": t_narc_total,
-            "glass_total_s": t_glass_total,
-            "narcissus_per_sky_s": t_narc_total / n_skies,
-            "glass_per_sky_s": t_glass_total / n_skies,
-        },
-    }
-    out_json = RESULTS_DIR / "galaxies_validation.json"
-    out_json.write_text(json.dumps(results, indent=2) + "\n")
+def write(name, results):
+    RESULTS.mkdir(exist_ok=True)
+    path = RESULTS / f"galaxies_{name}.json"
+    path.write_text(json.dumps(results, indent=2) + "\n")
     print(json.dumps(results, indent=2))
 
-    # Plot 3-panel summary figure
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.0))
 
-    # Panel 1: Auto spectra ratios to theory (shells 1, 3, 5)
+# ---------------------------------------------------------------------------
+# clustering
+# ---------------------------------------------------------------------------
+
+
+def section_clustering():
+    import glass
+
+    nside, lmax, n_skies = 256, 512, 10
+    zb = theory.distance_grid(COSMO, 0.0, 1.5, num=7)
+    shells = theory.linear_windows(zb)
+    n_shells = len(shells)
+    z_grid = np.linspace(0.0, 1.6, 800)
+    nz = (z_grid / 0.45) ** 2 * np.exp(-((z_grid / 0.45) ** 1.5))
+    bz = lambda z: 1.0 + 0.8 * z
+    ngal = 0.3  # arcmin^-2 over all shells
+    b_s = np.asarray(galaxies.shell_average(bz, shells, z_grid, nz))
+    nbar_s = np.asarray(galaxies._shell_densities(shells, z_grid, nz, ngal))
+    # second tracer: narrower n(z), different bias
+    nz_b = np.exp(-0.5 * ((z_grid - 0.7) / 0.15) ** 2)
+    bz_b = lambda z: 2.0 + 0.0 * z
+    b_s_b = np.asarray(galaxies.shell_average(bz_b, shells, z_grid, nz_b))
+
+    methods = ("uniform", "exact", "glass")
+    ell = np.arange(lmax + 1)
+    cross = {m: np.zeros((n_skies, n_shells, lmax + 1)) for m in methods}
+    auto = {m: np.zeros((n_skies, n_shells, lmax + 1)) for m in methods}
+    field = np.zeros((n_skies, n_shells, lmax + 1))
+    xtracer = np.zeros((n_skies, n_shells, lmax + 1))
+    timing = {m: [] for m in methods}
+    overflow = []
+    for k, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_skies, 100)):
+        field[k] = np.array([cl(a) for a in alm])
+        key = jax.random.key(1000 + k)
+        t0 = time.perf_counter()
+        cat_u = galaxies.sample_galaxies(d_band, shells, z_grid, nz, ngal, key, bias=bz, nthreads=NTHREADS)
+        timing["uniform"].append(time.perf_counter() - t0)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            t0 = time.perf_counter()
+            cat_e = galaxies.sample_galaxies(
+                d_band, shells, z_grid, nz, ngal, key, bias=bz, delta_alm=alm, nthreads=NTHREADS
+            )
+            timing["exact"].append(time.perf_counter() - t0)
+        overflow.append([str(w.message) for w in rec])
+        rng = np.random.default_rng(2000 + k)
+        t0 = time.perf_counter()
+        glass_pos = []
+        for s in range(n_shells):
+            parts = [np.column_stack([lon, lat]) for lon, lat, _ in glass.positions_from_delta(
+                float(nbar_s[s]), d_band[s], bias=float(b_s[s]), bias_model=glass.linear_bias, rng=rng
+            )]
+            glass_pos.append(np.concatenate(parts))
+        timing["glass"].append(time.perf_counter() - t0)
+        cat_b = galaxies.sample_galaxies(
+            d_band, shells, z_grid, nz_b, 0.1, jax.random.key(3000 + k), bias=bz_b, delta_alm=alm, nthreads=NTHREADS
+        )
+        for s in range(n_shells):
+            sel_u = cat_u.shell == s
+            sel_e = cat_e.shell == s
+            g = {
+                "uniform": point_alm(cat_u.ra[sel_u], cat_u.dec[sel_u], lmax),
+                "exact": point_alm(cat_e.ra[sel_e], cat_e.dec[sel_e], lmax),
+                "glass": point_alm(glass_pos[s][:, 0], glass_pos[s][:, 1], lmax),
+            }
+            counts = {"uniform": sel_u.sum(), "exact": sel_e.sum(), "glass": glass_pos[s].shape[0]}
+            for m in methods:
+                cross[m][k, s] = cl(g[m], alm[s])
+                auto[m][k, s] = cl(g[m]) - 4.0 * math.pi / counts[m]
+            sel_b = cat_b.shell == s
+            xtracer[k, s] = cl(g["exact"], point_alm(cat_b.ra[sel_b], cat_b.dec[sel_b], lmax))
+        print(f"sky {k}: N = {cat_u.size}, {cat_e.size}, times {[round(timing[m][-1], 2) for m in methods]}", flush=True)
+
+    pw = hp.pixwin(nside, lmax=lmax)
+    f_mean = field.mean(0)
+    summary = {}
+    for m in methods:
+        t_cross = cross[m].mean(0) / (b_s[:, None] * f_mean)
+        t_auto = auto[m].mean(0) / (b_s[:, None] ** 2 * f_mean)
+        se_cross = cross[m].std(0, ddof=1) / np.sqrt(n_skies) / (b_s[:, None] * f_mean)
+        summary[m] = {
+            "cross_over_b_field_ell_20_100": [band(t, ell, 20, 100) for t in t_cross],
+            "cross_over_b_field_ell_400_512": [band(t, ell, 400, 512) for t in t_cross],
+            "cross_over_b_field_ell_400_512_se": [band(t, ell, 400, 512) / np.sqrt(113) for t in se_cross],
+            "auto_over_b2_field_ell_20_100": [band(t, ell, 20, 100) for t in t_auto],
+            "auto_over_b2_field_ell_400_512": [band(t, ell, 400, 512) for t in t_auto],
+            "seconds_per_sky": float(np.median(timing[m])),
+        }
+    xt = xtracer.mean(0) / (b_s[:, None] * b_s_b[:, None] * f_mean)
+    summary["two_tracers_cross_over_bA_bB_field_ell_20_400"] = [band(t, ell, 20, 400) for t in xt]
+    summary["pixel_window_ell_400_512"] = band(pw, ell, 400, 512)
+    summary["envelope_overflow_warnings"] = overflow
+
+    # redshifts: exact target vs narcissus vs GLASS
+    zeros = np.zeros((n_shells, 12 * nside**2))
+    cat_nz = galaxies.sample_galaxies(zeros, shells, z_grid, nz, 0.04, jax.random.key(777), nthreads=NTHREADS)
+    w_sum = sum(np.interp(z_grid, np.asarray(sh.za), np.asarray(sh.wa), left=0.0, right=0.0) for sh in shells)
+    target = nz * w_sum
+    cdf = np.concatenate([[0.0], np.cumsum(0.5 * (target[:-1] + target[1:]) * np.diff(z_grid))])
+    cdf /= cdf[-1]
+    rng = np.random.default_rng(778)
+    z_glass = np.concatenate([
+        np.asarray(glass.redshifts_from_nz(int(cat_nz.shell_counts[s]), *glass.restrict(z_grid, nz, glass.RadialWindow(np.asarray(sh.za), np.asarray(sh.wa), float(sh.zeff))), rng=rng, warn=False))
+        for s, sh in enumerate(shells)
+    ])
+    summary["redshifts"] = {
+        "n": int(cat_nz.size),
+        "ks_p_narcissus_vs_exact": float(stats.kstest(cat_nz.z, lambda x: np.interp(x, z_grid, cdf)).pvalue),
+        "ks_p_glass_vs_exact": float(stats.kstest(z_glass, lambda x: np.interp(x, z_grid, cdf)).pvalue),
+        "mean_exact": float(np.trapezoid(z_grid * target, z_grid) / np.trapezoid(target, z_grid)),
+        "mean_narcissus": float(np.mean(cat_nz.z)),
+        "mean_glass": float(np.mean(z_glass)),
+    }
+    summary["config"] = dict(nside=nside, lmax=lmax, n_skies=n_skies, n_shells=n_shells, ngal=ngal, nthreads=NTHREADS)
+    write("clustering", summary)
+    np.savez(
+        RESULTS / "galaxies_clustering.npz",
+        **{f"cross_{m}": cross[m].mean(0) for m in methods},
+        **{f"cross_se_{m}": cross[m].std(0, ddof=1) / np.sqrt(n_skies) for m in methods},
+        **{f"auto_{m}": auto[m].mean(0) for m in methods},
+        field=f_mean,
+        b_s=b_s,
+        b_s_b=b_s_b,
+        xtracer=xtracer.mean(0),
+        pixwin=pw,
+    )
+    plot_clustering()
+
+
+def plot_clustering():
+    d = np.load(RESULTS / "galaxies_clustering.npz")
+    ell = np.arange(d["field"].shape[-1])
+    edges = np.unique(np.round(np.geomspace(8, ell[-1] + 1, 22)).astype(int))
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    s = 3
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
     ax = axes[0]
-    for idx_c, s in enumerate([1, 3, 5]):
-        th = (b_shells[s] ** 2) * cls_matter[s, s]
-        ell_c, n_b = bin_spectrum(np.mean(cl_auto_narc[:, s], axis=0), ell_edges)
-        _, g_b = bin_spectrum(np.mean(cl_auto_glass[:, s], axis=0), ell_edges)
-        _, t_b = bin_spectrum(th, ell_edges)
-        se_b = np.array(
-            [
-                np.std(
-                    np.mean(cl_auto_narc[:, s, lo:hi], axis=1), ddof=1
-                )
-                / np.sqrt(n_skies)
-                for lo, hi in zip(ell_edges[:-1], ell_edges[1:])
-            ]
-        )
-        ax.errorbar(
-            ell_c + (idx_c - 1) * 4,
-            n_b / t_b,
-            yerr=se_b / t_b,
-            fmt="o-",
-            ms=4,
-            color=f"C{idx_c}",
-            label=f"narcissus $z={shells[s].zeff:.2f}$",
-        )
-        ax.plot(
-            ell_c + (idx_c - 1) * 4,
-            g_b / t_b,
-            "s--",
-            ms=4,
-            mfc="none",
-            color=f"C{idx_c}",
-            alpha=0.8,
-            label=f"GLASS $z={shells[s].zeff:.2f}$" if idx_c == 0 else None,
-        )
-    ax.axhline(1.0, color="0.4", ls=":")
-    ax.set_xlabel(r"Multipole $\ell$")
-    ax.set_ylabel(r"$C_\ell^{gg} / (b^2 C_\ell^{\delta\delta})$")
-    ax.set_ylim(0.95, 1.05)
-    ax.set_title("Shell auto-spectra vs theory & GLASS")
-    ax.legend(ncol=1, frameon=False)
-
-    # Panel 2: Foreground x magnified-background cross-spectrum
+    labels = {"uniform": "narcissus, uniform in pixel", "exact": "narcissus, exact positions", "glass": "GLASS"}
+    for i, m in enumerate(("exact", "uniform", "glass")):
+        t = binned(d[f"cross_{m}"][s] / (d["b_s"][s] * d["field"][s]), edges)
+        ax.plot(centres, t, "o-" if m != "glass" else "s--", ms=4, label=labels[m], color=f"C{i}")
+    ax.plot(ell[8:], d["pixwin"][8:], color="0.5", lw=1, label="HEALPix pixel window")
+    ax.axhline(1.0, color="k", lw=0.6)
+    ax.set_xscale("log")
+    ax.set_xlabel(r"multipole $\ell$")
+    ax.set_ylabel(r"$C_\ell^{g\delta} / (b\,C_\ell^{\delta\delta})$")
+    ax.set_title("transfer of the matter field to galaxy positions")
+    ax.legend(fontsize=8)
     ax = axes[1]
-    ell_m_edges = np.array([10, 30, 60, 100, 150, 210, 280, 360])
-    ell_mc, m_b = bin_spectrum(np.mean(cl_mag_meas, axis=0), ell_m_edges)
-    _, mt_b = bin_spectrum(np.mean(cl_mag_theory_real, axis=0), ell_m_edges)
-    se_mb = np.array(
-        [
-            np.std(np.mean(cl_mag_meas[:, lo:hi], axis=1), ddof=1) / np.sqrt(n_skies)
-            for lo, hi in zip(ell_m_edges[:-1], ell_m_edges[1:])
-        ]
-    )
-    scale = 1e6
-    ax.errorbar(
-        ell_mc,
-        m_b * scale,
-        yerr=se_mb * scale,
-        fmt="o",
-        ms=4,
-        color="C0",
-        label=r"Sampled ($\alpha_{\rm bg}=2.8$)",
-    )
-    ax.plot(ell_mc, mt_b * scale, "-", color="C1", label=r"Born theory $2(\alpha-1)b_{\rm fg}C_\ell^{\delta\kappa}$")
-    ax.axhline(0.0, color="0.4", ls=":")
-    ax.set_xlabel(r"Multipole $\ell$")
-    ax.set_ylabel(r"$10^6 \times C_\ell^{g_{\rm fg} g_{\rm bg}}$")
-    ax.set_title(f"Magnification cross ($z={shells[fg_idx].zeff:.2f}\\times{shells[bg_idx].zeff:.2f}$)")
-    ax.legend(frameon=False)
-
-    # Panel 3: Redshift distribution n(z)
-    ax = axes[2]
-    bins = np.linspace(0.0, 1.5, 45)
-    ax.hist(cat_nz.z, bins=bins, density=True, histtype="step", lw=1.6, color="C0", label="narcissus")
-    ax.hist(z_glass, bins=bins, density=True, histtype="step", lw=1.2, ls="--", color="C1", label="GLASS")
-    ax.plot(z_grid, nz_target, color="0.2", lw=1.0, ls=":", label="Exact target")
-    ax.set_xlabel("Redshift $z$")
-    ax.set_ylabel(r"$n(z)$")
-    ax.set_title(f"Redshift sampling ($p_{{\\rm KS}}={ks_narc.pvalue:.2f}$)")
-    ax.legend(frameon=False)
-
+    for i, m in enumerate(("exact", "uniform", "glass")):
+        t = binned(d[f"auto_{m}"][s] / (d["b_s"][s] ** 2 * d["field"][s]), edges)
+        ax.plot(centres, t, "o-" if m != "glass" else "s--", ms=4, label=labels[m], color=f"C{i}")
+    ax.plot(ell[8:], d["pixwin"][8:] ** 2, color="0.5", lw=1, label="pixel window squared")
+    ax.axhline(1.0, color="k", lw=0.6)
+    ax.set_xscale("log")
+    ax.set_xlabel(r"multipole $\ell$")
+    ax.set_ylabel(r"$(C_\ell^{gg} - 1/\bar n) / (b^2 C_\ell^{\delta\delta})$")
+    ax.set_title("galaxy auto-spectrum")
+    ax.legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(FIGURES_DIR / "galaxies_validation.png", dpi=180)
-    plt.close(fig)
+    fig.savefig(FIGURES / "galaxies_clustering.png", dpi=150)
 
+
+# ---------------------------------------------------------------------------
+# bias
+# ---------------------------------------------------------------------------
+
+
+def wigner_d(lmax, m1, m2, x):
+    """Wigner small-d `d^l_{m1 m2}(arccos x)` for `l = 0..lmax` by the three-term recursion, shape `(lmax + 1, N)`."""
+    out = np.zeros((lmax + 1, x.size))
+    l0 = max(abs(m1), abs(m2))
+    if (m1, m2) == (0, 0):
+        start = np.ones_like(x)
+    elif (m1, m2) == (2, 2):
+        start = ((1 + x) / 2) ** 2
+    elif (m1, m2) == (2, -2):
+        start = ((1 - x) / 2) ** 2
+    elif (m1, m2) == (2, 0):
+        start = math.sqrt(3.0 / 8.0) * (1 - x * x)
+    else:
+        raise ValueError((m1, m2))
+    out[l0] = start
+    prev = np.zeros_like(x)
+    for l in range(l0, lmax):
+        a = (2 * l + 1) * (l * (l + 1) * x - m1 * m2)
+        b = (l + 1) * math.sqrt(max((l * l - m1 * m1) * (l * l - m2 * m2), 0))
+        c = l * math.sqrt(((l + 1) ** 2 - m1 * m1) * ((l + 1) ** 2 - m2 * m2))
+        if l == 0:
+            nxt = x * out[0]
+        else:
+            nxt = (a * out[l] - b * prev) / c
+        prev = out[l]
+        out[l + 1] = nxt
+    return out
+
+
+class Quadrature:
+    """Gauss-Legendre quadrature for correlation functions and their spectra on the sphere."""
+
+    def __init__(self, lmax_in, lmax_out, n=None):
+        n = n or (2 * lmax_in + lmax_out) // 2 + 4
+        self.x, self.w = np.polynomial.legendre.leggauss(n)
+        self.lmax_in, self.lmax_out = lmax_in, lmax_out
+        self.p = wigner_d(max(lmax_in, lmax_out), 0, 0, self.x)
+
+    def xi(self, cl, m1=0, m2=0):
+        d = self.p if (m1, m2) == (0, 0) else wigner_d(self.lmax_in, m1, m2, self.x)
+        ell = np.arange(cl.size)
+        return ((2 * ell + 1) / (4 * math.pi) * cl) @ d[: cl.size]
+
+    def cl(self, xi):
+        return 2 * math.pi * (self.p[: self.lmax_out + 1] * self.w) @ xi
+
+
+def section_bias():
+    nside, lmax, n_real = 512, 768, 8
+    ell = np.arange(lmax + 1)
+    lmeas = 600
+    shell = theory.linear_windows(theory.distance_grid(COSMO, 0.3, 0.7, num=2))
+    c_mat = np.asarray(theory.shell_cls(COSMO, shell, lmax=lmax), dtype=np.float64)[0, 0]
+    beam = np.exp(-(ell / 400.0) ** 2)
+    c_g = c_mat * beam * 3.0  # Gaussian field spectrum; rms ~ 0.3
+    quad = Quadrature(lmax, lmeas)
+    f_l = np.asarray(lensing.kappa_to_shear_factor(lmax))
+    xi = quad.xi(c_g)
+    xi_p = quad.xi(f_l**2 * c_g, 2, 2)
+    xi_m = quad.xi(f_l**2 * c_g, 2, -2)
+    xi_x = quad.xi(f_l * c_g, 2, 0)
+    b1, b2, bs2 = 1.4, 0.8, -1.2
+    xi_q = b1**2 * xi + 0.5 * b2**2 * xi**2 + bs2**2 / 16.0 * (xi_p**2 + xi_m**2) + 0.5 * b2 * bs2 * xi_x**2
+    terms = {
+        "linear": b1**2 * quad.cl(xi),
+        "b2^2": quad.cl(0.5 * b2**2 * xi**2),
+        "bs2^2": quad.cl(bs2**2 / 16.0 * (xi_p**2 + xi_m**2)),
+        "b2_bs2": quad.cl(0.5 * b2 * bs2 * xi_x**2),
+    }
+    cl_quad_theory = quad.cl(xi_q)
+    b_ll = 1.8
+    cl_ll_theory = quad.cl(np.expm1(b_ll**2 * xi))
+
+    shells = shell
+    z_grid = np.linspace(0.2, 0.8, 200)
+    nz = np.ones_like(z_grid)
+    ngal = 1.0
+    field_q = np.zeros((n_real, lmeas + 1))
+    gal_q = np.zeros((n_real, lmeas + 1))
+    gal_ll = np.zeros((n_real, lmeas + 1))
+    for r in range(n_real):
+        rng = np.random.default_rng(50 + r)
+        re = rng.standard_normal(sht.nalm(lmax))
+        im = rng.standard_normal(sht.nalm(lmax))
+        l_idx, m_idx = sht.alm_ell_m(lmax)
+        alm = np.sqrt(c_g[l_idx] / 2.0) * (re + 1j * im)
+        alm[m_idx == 0] = np.sqrt(c_g[l_idx[m_idx == 0]]) * re[m_idx == 0]
+        g = np.asarray(sht.alm2map(jnp.asarray(alm), nside, lmax=lmax, nthreads=NTHREADS))
+        s2 = np.asarray(galaxies.tidal_field(jnp.asarray(alm), nside, nthreads=NTHREADS))
+        dg = galaxies.quadratic_bias(g, b1, b2, bs2, s2=s2)
+        field_q[r] = hp.anafast(dg, lmax=lmeas, iter=3)
+        cat = galaxies.sample_galaxies(
+            g[None], shells, z_grid, nz, ngal, jax.random.key(r), bias=(b1, b2, bs2),
+            bias_model="quadratic", tidal=s2[None], nthreads=NTHREADS,
+        )
+        counts = np.bincount(hp.ang2pix(nside, cat.ra, cat.dec, lonlat=True), minlength=g.size)
+        gal_q[r] = hp.anafast(counts / counts.mean() - 1.0, lmax=lmeas, iter=3) - 4 * math.pi / cat.size
+        # log-linear bias on the lognormal field built from the same Gaussian
+        var = float(np.sum((2 * ell + 1) / (4 * math.pi) * c_g))
+        d_ln = np.expm1(g - 0.5 * var)
+        cat = galaxies.sample_galaxies(
+            d_ln[None], shells, z_grid, nz, ngal, jax.random.key(100 + r), bias=b_ll,
+            bias_model="loglinear", nthreads=NTHREADS,
+        )
+        counts = np.bincount(hp.ang2pix(nside, cat.ra, cat.dec, lonlat=True), minlength=g.size)
+        gal_ll[r] = hp.anafast(counts / counts.mean() - 1.0, lmax=lmeas, iter=3) - 4 * math.pi / cat.size
+        print("realisation", r, flush=True)
+    lm = np.arange(lmeas + 1)
+    res = {
+        "config": dict(nside=nside, lmax_field=lmax, n_real=n_real, b1=b1, b2=b2, bs2=bs2, b_loglinear=b_ll,
+                       sigma_gaussian=float(math.sqrt(np.sum((2 * ell + 1) / (4 * math.pi) * c_g)))),
+        "quadratic_field_over_theory_ell_10_100": band(field_q.mean(0) / cl_quad_theory, lm, 10, 100),
+        "quadratic_field_over_theory_ell_100_600": band(field_q.mean(0) / cl_quad_theory, lm, 100, 600),
+        "quadratic_galaxies_over_theory_ell_10_100": band(gal_q.mean(0) / cl_quad_theory, lm, 10, 100),
+        "quadratic_galaxies_over_theory_ell_100_600": band(gal_q.mean(0) / cl_quad_theory, lm, 100, 600),
+        "quadratic_galaxies_over_theory_ell_100_600_se": band(gal_q.std(0, ddof=1) / np.sqrt(n_real) / cl_quad_theory, lm, 100, 600) / np.sqrt(500),
+        "nonlinear_terms_fraction_ell_100_600": band((cl_quad_theory - terms["linear"][: lmeas + 1]) / cl_quad_theory, lm, 100, 600),
+        "loglinear_galaxies_over_theory_ell_10_100": band(gal_ll.mean(0) / cl_ll_theory, lm, 10, 100),
+        "loglinear_galaxies_over_theory_ell_100_600": band(gal_ll.mean(0) / cl_ll_theory, lm, 100, 600),
+        "loglinear_over_linear_b2_ell_100_600": band(cl_ll_theory / (b_ll**2 * quad.cl(xi)), lm, 100, 600),
+    }
+    write("bias", res)
+    np.savez(RESULTS / "galaxies_bias.npz", field_q=field_q.mean(0), gal_q=gal_q.mean(0), gal_q_se=gal_q.std(0, ddof=1) / np.sqrt(n_real),
+             gal_ll=gal_ll.mean(0), gal_ll_se=gal_ll.std(0, ddof=1) / np.sqrt(n_real), cl_quad=cl_quad_theory, cl_ll=cl_ll_theory,
+             **{f"term_{k}": v for k, v in terms.items()}, cl_lin_ll=b_ll**2 * quad.cl(xi))
+    plot_bias()
+
+
+def plot_bias():
+    d = np.load(RESULTS / "galaxies_bias.npz")
+    lm = np.arange(d["cl_quad"].size)
+    edges = np.unique(np.round(np.geomspace(4, lm[-1] + 1, 24)).astype(int))
+    c = 0.5 * (edges[1:] + edges[:-1])
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    ax = axes[0]
+    pref = lm * (lm + 1) / (2 * math.pi)
+    ax.plot(lm, pref * d["cl_quad"], color="k", lw=1.2, label="theory, total")
+    for i, (k, lab) in enumerate((("term_linear", r"$b_1^2$"), ("term_b2^2", r"$b_2^2$"), ("term_bs2^2", r"$b_{s^2}^2$"))):
+        ax.plot(lm, pref * np.abs(d[k][: lm.size]), lw=0.8, ls="--", color=f"C{i + 3}", label=f"theory, {lab} term")
+    ax.plot(lm, pref * np.abs(d["term_b2_bs2"][: lm.size]), lw=0.8, ls=":", color="0.4", label=r"theory, $|b_2 b_{s^2}|$ term")
+    ax.errorbar(c, binned(pref * d["gal_q"], edges), yerr=binned(pref * d["gal_q_se"], edges) / np.sqrt(np.diff(edges)), fmt="o", ms=4, color="C0", label="galaxies (quadratic + tidal)")
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$\ell(\ell+1)C_\ell/2\pi$")
+    ax.set_title("second-order bias on a Gaussian shell")
+    ax.legend(fontsize=7)
+    ax = axes[1]
+    ax.errorbar(c, binned(d["gal_q"] / d["cl_quad"], edges), yerr=binned(d["gal_q_se"] / d["cl_quad"], edges) / np.sqrt(np.diff(edges)), fmt="o-", ms=4, label="quadratic + tidal (Gaussian field)")
+    ax.errorbar(c * 1.04, binned(d["gal_ll"] / d["cl_ll"], edges), yerr=binned(d["gal_ll_se"] / d["cl_ll"], edges) / np.sqrt(np.diff(edges)), fmt="s-", ms=4, label="log-linear (lognormal field)")
+    ax.plot(c, binned(d["cl_lin_ll"] / d["cl_ll"], edges), ls="--", color="0.5", label=r"log-linear theory if $b^2 C_\ell$")
+    ax.axhline(1, color="k", lw=0.6)
+    ax.set_xscale("log")
+    ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel("measured / exact prediction")
+    ax.set_title("galaxy spectra against exact predictions")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "galaxies_bias.png", dpi=150)
+
+
+# ---------------------------------------------------------------------------
+# hod
+# ---------------------------------------------------------------------------
+
+
+def nfw_u(k, mass, z, h):
+    """Fourier transform of the NFW profile truncated at r_200m, normalised to 1 at k = 0."""
+    from scipy.special import sici
+
+    c = galaxies._duffy_concentration(mass, z, h)
+    rho_m = COSMO.omega_m * galaxies._RHO_CRIT_H2 * h**2
+    r200 = (3.0 * mass / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
+    x = k * r200 / c
+    si1, ci1 = sici((1.0 + c) * x)
+    si0, ci0 = sici(x)
+    m_c = np.log1p(c) - c / (1.0 + c)
+    return (np.sin(x) * (si1 - si0) - np.sin(c * x) / ((1.0 + c) * x) + np.cos(x) * (ci1 - ci0)) / m_c
+
+
+def tinker_tables(log10_mass, z_halo):
+    """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`, shape `(Z, M)`."""
+    h = float(COSMO.h)
+    rho_m = float(COSMO.omega_m) * galaxies._RHO_CRIT_H2 * h**2
+    k = np.geomspace(1e-4, 100.0, 4000)
+    lnm = np.log(10**log10_mass)
+    radius = (3 * np.exp(lnm) / (4 * math.pi * rho_m)) ** (1 / 3)
+    x = k[None] * radius[:, None]
+    w = 3 * (np.sin(x) - x * np.cos(x)) / x**3
+    y = math.log10(200.0)
+    dens, bias = [], []
+    for z in z_halo:
+        pk = np.asarray(theory.linear_matter_power(COSMO, jnp.asarray(k), jnp.asarray(z)))
+        sigma = np.sqrt(np.trapezoid(k**3 * pk * w**2 / (2 * math.pi**2), np.log(k), axis=1))
+        dlninv = -np.gradient(np.log(sigma), lnm)
+        alpha = 10 ** (-((0.75 / math.log10(200 / 75)) ** 1.2))
+        a_, a, b, c = 0.186 * (1 + z) ** -0.14, 1.47 * (1 + z) ** -0.06, 2.57 * (1 + z) ** -alpha, 1.19
+        f = a_ * ((sigma / b) ** -a + 1) * np.exp(-c / sigma**2)
+        dens.append(math.log(10) * f * rho_m / np.exp(lnm) * dlninv)
+        nu = 1.686 / sigma
+        big_a = 1 + 0.24 * y * math.exp(-((4 / y) ** 4))
+        small_a = 0.44 * y - 0.88
+        big_c = 0.019 + 0.107 * y + 0.19 * math.exp(-((4 / y) ** 4))
+        bias.append(1 - big_a * nu**small_a / (nu**small_a + 1.686**small_a) + 0.183 * nu**1.5 + big_c * nu**2.4)
+    return np.array(dens), np.array(bias)
+
+
+def section_hod():
+    from scipy.special import erf
+
+    h = float(COSMO.h)
+    log10_mass = np.arange(11.75, 15.01, 0.1)
+    z_halo = np.linspace(0.29, 0.51, 45)
+    dens, bias = tinker_tables(log10_mass, z_halo)
+    hod = dict(log10_m_min=12.3, sigma_log10_m=0.3, log10_m0=12.3, log10_m1=13.5, alpha_sat=1.0)
+    shells = theory.linear_windows(theory.distance_grid(COSMO, 0.3, 0.5, num=3))
+    lmax = 3000
+    ell = np.arange(lmax + 1)
+
+    # analytic angular halo model with the same ingredients
+    chi, _, _, hc = galaxies._background(COSMO, z_halo)
+    cover = sum(np.interp(z_halo, np.asarray(sh.za), np.asarray(sh.wa), left=0, right=0) for sh in shells)
+    mass = 10**log10_mass
+    p_c = 0.5 * (1 + erf((log10_mass - hod["log10_m_min"]) / hod["sigma_log10_m"]))
+    lam = np.where(mass > 10 ** hod["log10_m0"], np.clip(mass - 10 ** hod["log10_m0"], 0, None) / 10 ** hod["log10_m1"], 0.0) ** hod["alpha_sat"]
+    n_h = dens * 0.1 * (chi**2 / hc * cover)[:, None]  # per sr per unit z, (Z, M)
+    nbar = np.trapezoid((n_h * p_c * (1 + lam)).sum(1), z_halo)
+    one_halo = np.zeros(lmax + 1)
+    for iz, z in enumerate(z_halo):
+        k = (ell + 0.5) / chi[iz]
+        for m in range(mass.size):
+            if lam[m] == 0 or n_h[iz, m] == 0:
+                continue
+            u = nfw_u(k, mass[m], z, h)
+            one_halo += np.gradient(z_halo)[iz] * n_h[iz, m] * p_c[m] * (2 * lam[m] * u + lam[m] ** 2 * u**2)
+    one_halo /= nbar**2
+
+    n_real = 4
+    nside = 64
+    zeros = np.zeros((len(shells), 12 * nside**2))
+    meas = []
+    n_meas = []
+    for r in range(n_real):
+        cat = galaxies.sample_halo_galaxies(zeros, shells, COSMO, z_halo, log10_mass, dens, bias, jax.random.key(r), nthreads=NTHREADS, **hod)
+        meas.append(cl(point_alm(cat.ra, cat.dec, lmax)) - 4 * math.pi / cat.size)
+        n_meas.append(cat.size)
+        print("unclustered", r, cat.size, flush=True)
+    meas = np.array(meas)
+
+    # clustered: large-scale bias per shell against the halo-model effective bias
+    nside_c, lmax_c = 256, 512
+    alm, d_band = next(lognormal_skies(shells, nside_c, lmax_c, 1, 900))
+    cat = galaxies.sample_halo_galaxies(d_band, shells, COSMO, z_halo, log10_mass, dens, bias, jax.random.key(99), delta_alm=alm, nthreads=NTHREADS, **hod)
+    b_meas, b_pred = [], []
+    lc = np.arange(lmax_c + 1)
+    for s, sh in enumerate(shells):
+        sel = cat.shell == s
+        g = point_alm(cat.ra[sel], cat.dec[sel], lmax_c)
+        b_meas.append(band(cl(g, alm[s]) / cl(alm[s]), lc, 10, 60))
+        w = np.interp(z_halo, np.asarray(sh.za), np.asarray(sh.wa), left=0, right=0)[:, None]
+        n_s = np.where(cover[:, None] > 0, n_h / np.where(cover > 0, cover, 1.0)[:, None], 0.0) * w
+        num = np.trapezoid((n_s * bias * p_c * (1 + lam)).sum(1), z_halo)
+        den = np.trapezoid((n_s * p_c * (1 + lam)).sum(1), z_halo)
+        b_pred.append(float(num / den))
+    res = {
+        "config": dict(hod=hod, log10_mass=[float(log10_mass[0]), float(log10_mass[-1]), 0.1], z=[0.3, 0.5], n_real=n_real, mass_function="Tinker08", halo_bias="Tinker10"),
+        "nbar_galaxies_per_sr_predicted": float(nbar),
+        "nbar_galaxies_per_sr_measured": float(np.mean(n_meas) / (4 * math.pi)),
+        "one_halo_measured_over_predicted_ell_100_300": band(meas.mean(0) / one_halo, ell, 100, 300),
+        "one_halo_measured_over_predicted_ell_300_1000": band(meas.mean(0) / one_halo, ell, 300, 1000),
+        "one_halo_measured_over_predicted_ell_1000_3000": band(meas.mean(0) / one_halo, ell, 1000, 3000),
+        "satellite_fraction": float(np.trapezoid((n_h * p_c * lam).sum(1), z_halo) / nbar),
+        "large_scale_bias_measured": b_meas,
+        "large_scale_bias_predicted": b_pred,
+    }
+    write("hod", res)
+    np.savez(RESULTS / "galaxies_hod.npz", meas=meas.mean(0), meas_se=meas.std(0, ddof=1) / np.sqrt(n_real), one_halo=one_halo, shot=4 * math.pi / np.mean(n_meas))
+    plot_hod()
+
+
+def plot_hod():
+    d = np.load(RESULTS / "galaxies_hod.npz")
+    ell = np.arange(d["one_halo"].size)
+    edges = np.unique(np.round(np.geomspace(20, ell[-1] + 1, 26)).astype(int))
+    c = 0.5 * (edges[1:] + edges[:-1])
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    ax.plot(ell, d["one_halo"], color="k", lw=1.2, label="angular halo model, one-halo term")
+    ax.errorbar(c, binned(d["meas"], edges), yerr=binned(d["meas_se"], edges) / np.sqrt(np.diff(edges)), fmt="o", ms=4, label="halo-occupation draw (shot noise subtracted)")
+    ax.axhline(float(d["shot"]), color="0.5", ls="--", lw=0.8, label=r"shot noise $1/\bar n$")
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$C_\ell$")
+    ax.set_title("satellites around unclustered haloes")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "galaxies_hod.png", dpi=150)
+
+
+# ---------------------------------------------------------------------------
+# rsd
+# ---------------------------------------------------------------------------
+
+
+def camb_counts_cls(windows, lmax, rsd):
+    """Linear CAMB number-count spectra for tophat windows in observed redshift, with or without RSD."""
+    import camb
+    from camb.sources import SplinedSourceWindow
+
+    h = float(COSMO.h)
+    pars = camb.set_params(
+        H0=100 * h, ombh2=float(COSMO.omega_b) * h**2, omch2=(float(COSMO.omega_m - COSMO.omega_b) - 0.06 / 93.14 / h**2) * h**2,
+        mnu=0.06, ns=float(COSMO.n_s), As=2.1e-9, lmax=lmax, WantTransfer=True,
+    )
+    pars.set_matter_power(redshifts=[0.0], kmax=10.0)
+    pars.NonLinear = camb.model.NonLinear_none
+    res = camb.get_results(pars)
+    pars.InitPower.set_params(As=2.1e-9 * (0.811 / res.get_sigma8_0()) ** 2, ns=float(COSMO.n_s))
+    pars.Want_CMB = False
+    pars.SourceTerms.counts_redshift = rsd
+    pars.SourceTerms.counts_density = True
+    pars.SourceTerms.counts_lensing = False
+    pars.SourceTerms.counts_velocity = False
+    pars.SourceTerms.counts_radial = False
+    pars.SourceTerms.counts_timedelay = False
+    pars.SourceTerms.counts_ISW = False
+    pars.SourceTerms.counts_potential = False
+    pars.SourceTerms.counts_evolve = False
+    pars.SourceTerms.limber_windows = False
+    pars.SourceWindows = [SplinedSourceWindow(z=z, W=w, bias=1.5, source_type="counts") for z, w in windows]
+    out = camb.get_results(pars).get_source_cls_dict(raw_cl=True)
+    return [out[f"W{i + 1}xW{i + 1}"][: lmax + 1] for i in range(len(windows))]
+
+
+def section_rsd():
+    nside, lmax, lmax_v, n_real = 128, 256, 192, 6
+    zb = theory.distance_grid(COSMO, 0.15, 1.05, dx=40.0)
+    shells = theory.linear_windows(zb)
+    cls = np.asarray(theory.shell_cls(COSMO, shells, lmax=lmax, nonlinear=False), dtype=np.float64)
+    z_grid = np.linspace(0.15, 1.05, 2000)
+    nz = ((z_grid > 0.25) & (z_grid < 0.95)).astype(float)
+    bins = [(0.50, 0.60), (0.50, 0.53), (0.40, 0.80)]
+    b = 1.5
+    ell = np.arange(lmax + 1)
+    c_true = np.zeros((n_real, len(bins), lmax + 1))
+    c_obs = np.zeros((n_real, len(bins), lmax + 1))
+    t_vel = []
+    for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 500, cls=cls, ncorr=None)):
+        cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, 0.3, jax.random.key(r), bias=b, delta_alm=alm, nthreads=NTHREADS)
+        t0 = time.perf_counter()
+        v_alm = galaxies.shell_velocities(alm, shells, COSMO, lmax=lmax_v)
+        z_obs = galaxies.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=NTHREADS)
+        t_vel.append(time.perf_counter() - t0)
+        for j, (lo, hi) in enumerate(bins):
+            for zz, out in ((cat.z, c_true), (z_obs, c_obs)):
+                sel = (zz >= lo) & (zz < hi)
+                out[r, j] = cl(point_alm(cat.ra[sel], cat.dec[sel], lmax)) - 4 * math.pi / sel.sum()
+        print("realisation", r, cat.size, "rms v/c", float(np.std(z_obs - cat.z)), flush=True)
+    windows = [(z_grid[(z_grid >= lo - 0.01) & (z_grid <= hi + 0.01)], ((z_grid >= lo) & (z_grid < hi)).astype(float)[(z_grid >= lo - 0.01) & (z_grid <= hi + 0.01)]) for lo, hi in bins]
+    cc_rsd = camb_counts_cls(windows, lmax, True)
+    cc_den = camb_counts_cls(windows, lmax, False)
+    res = {"config": dict(nside=nside, lmax=lmax, lmax_velocity=lmax_v, n_real=n_real, n_shells=len(shells), shell_dchi_mpc=40.0, bias=b, bins=bins), "seconds_velocity_and_redshifts": float(np.median(t_vel)), "bins": []}
+    for j, (lo, hi) in enumerate(bins):
+        r_mock = c_obs[:, j].mean(0) / c_true[:, j].mean(0)
+        r_camb = cc_rsd[j] / cc_den[j]
+        ratio_r = c_obs[:, j] / c_true[:, j]
+        res["bins"].append({
+            "z": [lo, hi],
+            "rsd_ratio_mock_ell_2_20": band(r_mock, ell, 2, 20), "rsd_ratio_camb_ell_2_20": band(r_camb, ell, 2, 20),
+            "rsd_ratio_mock_ell_20_100": band(r_mock, ell, 20, 100), "rsd_ratio_camb_ell_20_100": band(r_camb, ell, 20, 100),
+            "rsd_ratio_mock_ell_20_100_se": float(np.std([band(x, ell, 20, 100) for x in ratio_r], ddof=1) / np.sqrt(n_real)),
+            "mock_true_over_camb_density_ell_20_100": band(c_true[:, j].mean(0) / cc_den[j], ell, 20, 100),
+        })
+    write("rsd", res)
+    np.savez(RESULTS / "galaxies_rsd.npz", c_true=c_true.mean(0), c_obs=c_obs.mean(0), ratio=(c_obs / c_true).mean(0),
+             ratio_se=(c_obs / c_true).std(0, ddof=1) / np.sqrt(n_real), camb_rsd=np.array(cc_rsd), camb_den=np.array(cc_den), bins=np.array(bins))
+    plot_rsd()
+
+
+def plot_rsd():
+    d = np.load(RESULTS / "galaxies_rsd.npz")
+    ell = np.arange(d["camb_rsd"].shape[-1])
+    edges = np.unique(np.round(np.geomspace(2, ell[-1] + 1, 18)).astype(int))
+    c = 0.5 * (edges[1:] + edges[:-1])
+    fig, ax = plt.subplots(figsize=(6, 4))
+    for j, (lo, hi) in enumerate(d["bins"]):
+        num = binned(d["c_obs"][j], edges)
+        den = binned(d["c_true"][j], edges)
+        err = binned(d["ratio_se"][j], edges) / np.sqrt(np.diff(edges))
+        ax.errorbar(c * (1 + 0.03 * j), num / den, yerr=err, fmt="o", ms=4, color=f"C{j}", label=f"mock, ${lo:.2f} < z < {hi:.2f}$")
+        ax.plot(ell[1:], (d["camb_rsd"][j] / d["camb_den"][j])[1:], color=f"C{j}", lw=1.2, label="CAMB linear" if j == 0 else None)
+    ax.axhline(1, color="k", lw=0.6)
+    ax.set_xscale("log")
+    ax.set_xlabel(r"multipole $\ell$")
+    ax.set_ylabel(r"$C_\ell(z_{\rm obs}) / C_\ell(z_{\rm true})$")
+    ax.set_title("redshift-space distortions in tophat bins")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "galaxies_rsd.png", dpi=150)
+
+
+# ---------------------------------------------------------------------------
+# magnification
+# ---------------------------------------------------------------------------
+
+
+def section_magnification():
+    nside, lmax, n_real = 256, 512, 3
+    zb = theory.distance_grid(COSMO, 0.0, 1.5, num=7)
+    shells = theory.linear_windows(zb)
+    z_eff = jnp.array([sh.zeff for sh in shells])
+    w_lens = jnp.array([lensing.shell_lensing_weight(sh.za, sh.wa, sh.zeff) for sh in shells])
+    chi = theory.comoving_distance(COSMO, z_eff) / (theory.C_KMS / (100.0 * COSMO.h))
+    z_grid = np.linspace(0.0, 1.6, 1600)
+    z0 = float(shells[4].zeff)
+    nz = np.exp(-0.5 * ((z_grid - z0) / 0.04) ** 2)
+    alpha = 2.5  # cumulative counts N(>F) ~ F^-alpha at the cut
+    n_deep = 0.15
+    ell = np.arange(lmax + 1)
+    variants = ("deflection_and_flux", "flux_only", "deflection_only", "counts_level")
+    expect = {"deflection_and_flux": 2 * (alpha - 1), "flux_only": 2 * alpha, "deflection_only": -2.0, "counts_level": 2 * (alpha - 1)}
+    resp = {v: [] for v in variants}
+    t_lens = []
+    for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 700)):
+        kappa = np.asarray(lensing.born_convergence(jnp.asarray(d_band), z_eff, w_lens, chi, theory.hubble_e(COSMO, z_eff), COSMO.omega_m))
+        k_alm = np.stack([np.asarray(sht.map2alm(jnp.asarray(k), lmax, niter=3, nthreads=NTHREADS)) for k in kappa])
+        cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, n_deep, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
+        flux = np.random.default_rng(r).random(cat.size) ** (-1.0 / alpha)
+        t0 = time.perf_counter()
+        lensed = galaxies.lens_galaxies(cat.ra, cat.dec, cat.z, k_alm, shells, nthreads=NTHREADS)
+        t_lens.append(time.perf_counter() - t0)
+        w = np.zeros(len(shells))
+        for i, (idx, wt) in enumerate(galaxies._radial_basis(shells, cat.z)):
+            w[i] = wt.sum() / cat.size
+        k_eff = (w[:, None] * k_alm).sum(0)
+        cut = 2.0
+        intrinsic = flux > cut
+        observed = flux * lensed.magnification > cut
+        base = point_alm(cat.ra[intrinsic], cat.dec[intrinsic], lmax)
+        maps = {
+            "deflection_and_flux": point_alm(lensed.ra[observed], lensed.dec[observed], lmax) - base,
+            "flux_only": point_alm(cat.ra[observed], cat.dec[observed], lmax) - base,
+            "deflection_only": point_alm(lensed.ra, lensed.dec, lmax) - point_alm(cat.ra, cat.dec, lmax),
+        }
+        cat_m = galaxies.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm,
+                                         kappa_shells=kappa, mag_alpha=alpha, nthreads=NTHREADS)
+        cat_0 = galaxies.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
+        maps["counts_level"] = point_alm(cat_m.ra, cat_m.dec, lmax) - point_alm(cat_0.ra, cat_0.dec, lmax)
+        ckk = cl(k_eff)
+        for v in variants:
+            resp[v].append(band(cl(maps[v], k_eff), ell, 20, 300) / band(ckk, ell, 20, 300))
+        print("realisation", r, {v: resp[v][-1] for v in variants}, flush=True)
+    res = {
+        "config": dict(nside=nside, lmax=lmax, n_real=n_real, alpha=alpha, z_source=z0, n_deep=n_deep, flux_cut=2.0, ell=[20, 300]),
+        "seconds_lens_galaxies": float(np.median(t_lens)),
+        "n_galaxies_lensed": int(cat.size),
+        "response": {v: dict(measured=float(np.mean(resp[v])), se=float(np.std(resp[v], ddof=1) / np.sqrt(n_real)), expected=expect[v]) for v in variants},
+    }
+    write("magnification", res)
+
+
+
+SECTIONS = {"clustering": section_clustering, "bias": section_bias, "hod": section_hod, "rsd": section_rsd, "magnification": section_magnification}
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--section", choices=sorted(SECTIONS) + ["all"], default="all")
+    parser.add_argument("--plot-only", action="store_true")
+    args = parser.parse_args()
+    names = sorted(SECTIONS) if args.section == "all" else [args.section]
+    for name in names:
+        if args.plot_only:
+            globals()[f"plot_{name}"]()
+        else:
+            SECTIONS[name]()

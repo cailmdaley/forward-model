@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 import math
 from typing import Callable, Literal, Sequence
 import warnings
@@ -61,7 +62,7 @@ ARCMIN2_SPHERE = (4.0 * math.pi) * (180.0 / math.pi) ** 2 * 3600.0
 BiasModel = Literal["linear", "loglinear", "quadratic"] | Callable[..., np.ndarray]
 ShellParam = float | Callable[[np.ndarray], np.ndarray] | np.ndarray | jax.Array
 
-_CHUNK = 1 << 20
+_CHUNK = 1 << 18
 _ENVELOPE_MARGIN = 1.25
 _JRLL = np.array([2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], dtype=np.int64)
 _JPLL = np.array([1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7], dtype=np.int64)
@@ -468,45 +469,74 @@ def _parallel(fn, items, nthreads: int) -> list:
         return list(ex.map(fn, items))
 
 
-def _chunks(n: int) -> list[tuple[int, int, int]]:
-    return [(c, i, min(i + _CHUNK, n)) for c, i in enumerate(range(0, n, _CHUNK))]
+def _chunks(n: int, size: int = _CHUNK) -> list[tuple[int, int, int]]:
+    return [(c, i, min(i + size, n)) for c, i in enumerate(range(0, n, size))]
 
 
 def _pix_to_radec(
-    nside: int, ipix: np.ndarray, u: np.ndarray, v: np.ndarray
+    nside: int,
+    ipix: np.ndarray,
+    u: np.ndarray,
+    v: np.ndarray,
+    ra: np.ndarray | None = None,
+    dec: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Map RING pixels and in-pixel face coordinates `(u, v)` in `[0, 1)` to `(ra, dec)` degrees.
+    """Map sorted RING pixels and in-pixel face coordinates `(u, v)` in `[0, 1)` to `(ra, dec)` degrees.
 
     The HEALPix projection is equal-area in face coordinates, so uniform `(u, v)`
-    gives positions uniform in solid angle inside the pixel.
+    gives positions uniform in solid angle inside the pixel. `ipix` must be
+    sorted, so pixels entirely in a polar cap or in the equatorial belt form
+    contiguous slices; the two rings straddling `|z| = 2/3` are split point by
+    point. `ra` and `dec` may be preallocated outputs; `u` and `v` are overwritten.
     """
     n = ipix.shape[0]
+    ra = np.empty(n) if ra is None else ra
+    dec = np.empty(n) if dec is None else dec
     if n == 0:
-        return np.empty(0), np.empty(0)
+        return ra, dec
+    npix = 12 * nside * nside
+    ncap = 2 * nside * (nside - 1)
+    cuts = np.searchsorted(ipix, [ncap, ncap + 4 * nside, npix - ncap - 4 * nside, npix - ncap])
     xyf = ducc0.healpix.Healpix_Base(int(nside), "RING").pix2xyf(ipix)
-    x = xyf[:, 0] + u
-    y = xyf[:, 1] + v
+    x = np.add(xyf[:, 0], u, out=u)
+    y = np.add(xyf[:, 1], v, out=v)
     face = xyf[:, 2]
-    jr = _JRLL[face] * nside - x - y
-    jp = _JPLL[face]
-    cos_th = np.empty(n)
-    phi = np.empty(n)
-    north = jr < nside
-    south = jr > 3 * nside
-    eq = ~(north | south)
-    if np.any(north):
-        r = jr[north]
-        cos_th[north] = 1.0 - r * r / (3.0 * nside * nside)
-        phi[north] = (0.25 * math.pi) * (jp[north] + (x[north] - y[north]) / r)
-    if np.any(eq):
-        cos_th[eq] = (2.0 * nside - jr[eq]) * (2.0 / (3.0 * nside))
-        phi[eq] = (0.25 * math.pi / nside) * (jp[eq] * nside + (x[eq] - y[eq]))
-    if np.any(south):
-        r = 4 * nside - jr[south]
-        cos_th[south] = -1.0 + r * r / (3.0 * nside * nside)
-        phi[south] = (0.25 * math.pi) * (jp[south] + (x[south] - y[south]) / r)
-    ra = np.degrees(np.mod(phi, 2.0 * math.pi))
-    dec = np.degrees(np.arcsin(np.clip(cos_th, -1.0, 1.0)))
+    jp = _JPLL[face].astype(np.float64)
+    jr = _JRLL[face] * float(nside)
+    jr -= x
+    jr -= y
+    x -= y  # x - y, the azimuthal offset
+
+    def cap(jr_, x_, jp_, sign):
+        # z = sign (1 - r^2 / (3 nside^2)), phi = pi/4 (jp + (x - y) / r), r the face distance from the pole
+        r = jr_ if sign > 0 else 4.0 * nside - jr_
+        return sign * (1.0 - r * r / (3.0 * nside * nside)), (0.25 * math.pi) * (jp_ + x_ / r)
+
+    def belt(jr_, x_, jp_):
+        # z = (2 nside - jr) 2 / (3 nside), phi = pi / (4 nside) (jp nside + x - y)
+        return (2.0 * nside - jr_) * (2.0 / (3.0 * nside)), (0.25 * math.pi / nside) * (jp_ * nside + x_)
+
+    for sl, fn in (
+        (slice(0, cuts[0]), lambda *a: cap(*a, 1.0)),
+        (slice(cuts[1], cuts[2]), belt),
+        (slice(cuts[3], n), lambda *a: cap(*a, -1.0)),
+    ):
+        dec[sl], ra[sl] = fn(jr[sl], x[sl], jp[sl])
+    for lo, hi in ((cuts[0], cuts[1]), (cuts[2], cuts[3])):
+        idx = np.arange(lo, hi)
+        north = jr[idx] < nside
+        south = jr[idx] > 3 * nside
+        for sel, fn in (
+            (idx[north], lambda *a: cap(*a, 1.0)),
+            (idx[south], lambda *a: cap(*a, -1.0)),
+            (idx[~(north | south)], belt),
+        ):
+            dec[sel], ra[sel] = fn(jr[sel], x[sel], jp[sel])
+    np.mod(ra, 2.0 * math.pi, out=ra)
+    np.degrees(ra, out=ra)
+    np.clip(dec, -1.0, 1.0, out=dec)
+    np.arcsin(dec, out=dec)
+    np.degrees(dec, out=dec)
     return ra, dec
 
 
@@ -579,7 +609,7 @@ def _draw_redshifts(n: int, tables, words, stream, nthreads: int) -> np.ndarray:
 
     if n == 0:
         return np.empty(0)
-    return np.concatenate(_parallel(work, _chunks(n), nthreads))
+    return np.concatenate(_parallel(work, _chunks(n, _CHUNK // 8), nthreads))
 
 
 def sample_redshifts(
@@ -618,6 +648,7 @@ def sample_galaxies(
     remove_monopole: bool = False,
     delta_alm: np.ndarray | jax.Array | None = None,
     nthreads: int = 1,
+    device: jax.Device | None = None,
 ) -> GalaxyCatalog:
     """Draw a clustered galaxy catalogue with true redshifts from matter shells.
 
@@ -648,11 +679,22 @@ def sample_galaxies(
         other fields at its pixel) and positions carry no pixel window.
     nthreads
         Threads for the draws and transforms.
+    device
+        A JAX device (a GPU) to draw on instead: shells are moved there one at
+        a time and positions are uniform within pixels. The random numbers
+        differ from the CPU draw's for the same `key`.
 
     Returns
     -------
     GalaxyCatalog
     """
+    if device is not None:
+        if delta_alm is not None:
+            raise ValueError("exact positions (`delta_alm`) run on the CPU only")
+        return _sample_galaxies_device(
+            deltas, shells, z_nz, nz, ngal, key, device, bias=bias, bias_model=bias_model, tidal=tidal,
+            kappa_shells=kappa_shells, mag_alpha=mag_alpha, visibility=visibility, remove_monopole=remove_monopole,
+        )
     deltas_np = np.asarray(deltas)
     n_shells, npix = deltas_np.shape
     if len(shells) != n_shells:
@@ -667,17 +709,14 @@ def sample_galaxies(
     alm_np = None if delta_alm is None else np.asarray(delta_alm)
     words = _seed_words(key)
 
-    out_ra, out_dec, out_z = [], [], []
-    shell_counts = np.zeros(n_shells, dtype=np.int64)
+    nz_np = np.asarray(nz, dtype=np.float64)
+    rates, factors, tables = [], [], []
     for s in range(n_shells):
-        if nbar[s] <= 0.0:
-            out_ra.append(np.empty(0)), out_dec.append(np.empty(0)), out_z.append(np.empty(0))
-            continue
         d_s = deltas_np[s]
         s2_s = None if tidal_np is None else tidal_np[s]
         k_s = None if kappa_np is None else kappa_np[s]
         v_s = _healpix_values(vis_np, s)
-        means = _shell_means(model, d_s, params[s], s2_s, remove_monopole, nthreads)
+        means = _shell_means(model, d_s, params[s], s2_s, remove_monopole, nthreads) if nbar[s] > 0 else None
         cm = None if c_mag is None else float(c_mag[s])
 
         def factor(delta, sel, _s2=s2_s, _k=k_s, _v=v_s, _p=params[s], _m=means, _cm=cm):
@@ -694,25 +733,72 @@ def sample_galaxies(
                 vis=None if _v is None else _v[sel],
             )
 
-        def lam_pix(i, j, _d=d_s, _n=nbar[s], _f=factor):
+        def rate(i, j, _d=d_s, _n=nbar[s], _f=factor):
             return _n * _f(_d[i:j], slice(i, j))
 
-        if alm_np is None:
-            _, ra, dec, _ = _draw_in_pixels(lam_pix, npix, words, (s, 0), nthreads)
-        else:
-            ra, dec = _thin_to_field(lam_pix, factor, nbar[s], alm_np[s], npix, words, s, nthreads)
-        z_s, nz_s = restrict_nz(z_nz, np.asarray(nz, dtype=np.float64), shells[s])
-        z_draw = _draw_redshifts(ra.shape[0], _pdf_tables(z_s, nz_s), words, (s, 1), nthreads)
-        out_ra.append(ra), out_dec.append(dec), out_z.append(z_draw)
-        shell_counts[s] = ra.shape[0]
+        rates.append(rate if nbar[s] > 0 else None)
+        factors.append(factor)
+        tables.append(_pdf_tables(*restrict_nz(z_nz, nz_np, shells[s])) if nbar[s] > 0 else None)
 
+    if alm_np is None:
+        ra, dec, z, shell, shell_counts = _draw_catalogue(rates, tables, npix, words, nthreads)
+        return GalaxyCatalog(ra=ra, dec=dec, z=z, shell=shell, shell_counts=shell_counts)
+
+    out_ra, out_dec, out_z = [], [], []
+    shell_counts = np.zeros(n_shells, dtype=np.int64)
+    for s in range(n_shells):
+        if rates[s] is None:
+            continue
+        ra, dec, z = _thin_to_field(rates[s], factors[s], nbar[s], alm_np[s], npix, tables[s], words, s, nthreads)
+        out_ra.append(ra), out_dec.append(dec), out_z.append(z)
+        shell_counts[s] = ra.shape[0]
     return GalaxyCatalog(
-        ra=np.concatenate(out_ra),
-        dec=np.concatenate(out_dec),
-        z=np.concatenate(out_z),
+        ra=np.concatenate(out_ra) if out_ra else np.empty(0),
+        dec=np.concatenate(out_dec) if out_dec else np.empty(0),
+        z=np.concatenate(out_z) if out_z else np.empty(0),
         shell=np.repeat(np.arange(n_shells, dtype=np.int32), shell_counts),
         shell_counts=shell_counts,
     )
+
+
+def _draw_catalogue(rates, tables, npix: int, words, nthreads: int):
+    """Poisson counts, uniform in-pixel positions and redshifts for all shells, written in place.
+
+    Pass 1 draws the counts of every (shell, pixel chunk); pass 2 places the
+    galaxies of each chunk at its offset in preallocated output arrays.
+    """
+    nside = int(round(math.sqrt(npix / 12.0)))
+    tasks = [(s, c, i, j) for s, r in enumerate(rates) if r is not None for c, i, j in _chunks(npix)]
+
+    def count(task):
+        s, c, i, j = task
+        cnt = _generator(words, s, 0, c).poisson(rates[s](i, j))
+        top = int(cnt.max()) if cnt.size else 0
+        return cnt.astype(np.uint8 if top < 256 else np.uint16 if top < 65536 else np.int64)
+
+    counts = _parallel(count, tasks, nthreads)
+    sizes = np.array([int(np.sum(c, dtype=np.int64)) for c in counts], dtype=np.int64)
+    offsets = np.concatenate([[0], np.cumsum(sizes)])
+    n = int(offsets[-1])
+    ra, dec, z = np.empty(n), np.empty(n), np.empty(n)
+    shell = np.empty(n, dtype=np.int32)
+
+    def place(k):
+        s, c, i, j = tasks[k]
+        cnt = counts[k]
+        nzp = np.flatnonzero(cnt)
+        ipix = np.repeat(nzp + i, cnt[nzp])
+        lo, hi = offsets[k], offsets[k + 1]
+        u = _generator(words, s, 1, c).random((3, ipix.shape[0]))
+        _pix_to_radec(nside, ipix, u[0], u[1], ra[lo:hi], dec[lo:hi])
+        z[lo:hi] = _invert_piecewise_linear(u[2], tables[s])
+        shell[lo:hi] = s
+        counts[k] = None
+
+    _parallel(place, list(range(len(tasks))), nthreads)
+    shell_counts = np.zeros(len(rates), dtype=np.int64)
+    np.add.at(shell_counts, [t[0] for t in tasks], sizes)
+    return ra, dec, z, shell, shell_counts
 
 
 def _alm_lmax(nalm: int) -> int:
@@ -735,13 +821,18 @@ def _shell_means(model, delta, params, s2, remove_monopole: bool, nthreads: int)
     return None
 
 
-def _thin_to_field(lam_pix, factor, nbar, alm, npix, words, s, nthreads):
-    """Positions following the band-limited field: envelope draw, then rejection."""
+def _thin_to_field(lam_pix, factor, nbar, alm, npix, table, words, s, nthreads):
+    """Positions following the band-limited field (envelope draw, then rejection) and redshifts."""
     lam_map = np.concatenate(_parallel(lambda ch: lam_pix(ch[1], ch[2]), _chunks(npix), nthreads))
     envelope = _ENVELOPE_MARGIN * _neighbour_max(lam_map, nthreads)
     del lam_map
     ipix, ra, dec, u = _draw_in_pixels(lambda i, j: envelope[i:j], npix, words, (s, 0), nthreads)
-    loc = np.column_stack([np.radians(90.0 - dec), np.radians(ra)])
+    if ipix.size == 0:
+        return ra, dec, np.empty(0)
+    loc = np.empty((ipix.size, 2))
+    np.subtract(90.0, dec, out=loc[:, 0])
+    np.radians(loc[:, 0], out=loc[:, 0])
+    np.radians(ra, out=loc[:, 1])
     d_pts = ducc0.sht.synthesis_general(
         alm=np.asarray(alm, dtype=np.complex128)[None],
         spin=0,
@@ -751,17 +842,159 @@ def _thin_to_field(lam_pix, factor, nbar, alm, npix, words, s, nthreads):
         nthreads=nthreads,
     )[0]
     del loc
-    lam_pts = nbar * factor(d_pts, ipix)
-    env_pts = envelope[ipix]
-    over = int(np.count_nonzero(lam_pts > env_pts))
+
+    def accept(chunk):
+        c, i, j = chunk
+        pix = ipix[i:j]
+        lam_pts = nbar * factor(d_pts[i:j], pix)
+        env_pts = envelope[pix]
+        keep = u[i:j] * env_pts < lam_pts
+        z = _invert_piecewise_linear(_generator(words, s, 2, c).random(int(np.count_nonzero(keep))), table)
+        return ra[i:j][keep], dec[i:j][keep], z, int(np.count_nonzero(lam_pts > env_pts))
+
+    parts = _parallel(accept, _chunks(ipix.size), nthreads)
+    over = sum(p[3] for p in parts)
     if over:
         warnings.warn(
             f"shell {s}: {over} of {ipix.size} candidates exceed their envelope; "
             "their acceptance is capped at 1",
             stacklevel=3,
         )
-    keep = u * env_pts < lam_pts
-    return ra[keep], dec[keep]
+    return tuple(np.concatenate([p[k] for p in parts]) for k in range(3))
+
+
+def _ring2xyf_jax(nside: int, pix: jax.Array):
+    """RING pixel index to face coordinates `(ix, iy, face)` (HEALPix `ring2xyf`)."""
+    pix = pix.astype(jnp.int64)
+    nl2 = 2 * nside
+    ncap = 2 * nside * (nside - 1)
+    npix = 12 * nside * nside
+    jrll = jnp.asarray(_JRLL)
+    jpll = jnp.asarray(_JPLL)
+    ir_n = (1 + jnp.floor(jnp.sqrt(1.0 + 2.0 * pix)).astype(jnp.int64)) >> 1
+    ir_n = jnp.where(2 * ir_n * (ir_n - 1) > pix, ir_n - 1, ir_n)
+    ir_n = jnp.where(2 * (ir_n + 1) * ir_n <= pix, ir_n + 1, ir_n)
+    iphi_n = pix + 1 - 2 * ir_n * (ir_n - 1)
+    face_n = (iphi_n - 1) // jnp.maximum(ir_n, 1)
+    ip = pix - ncap
+    tmp = ip // (4 * nside)
+    ir_e = tmp + nside
+    iphi_e = ip - tmp * 4 * nside + 1
+    ifm = (iphi_e - (tmp + 1) // 2 + nside - 1) // nside
+    ifp = (iphi_e - (nl2 + 1 - tmp) // 2 + nside - 1) // nside
+    face_e = jnp.where(ifp == ifm, ifp | 4, jnp.where(ifp < ifm, ifp, ifm + 8))
+    ips = npix - pix
+    ir_s = (1 + jnp.floor(jnp.sqrt(2.0 * ips - 1.0)).astype(jnp.int64)) >> 1
+    ir_s = jnp.where(2 * ir_s * (ir_s - 1) >= ips, ir_s - 1, ir_s)
+    ir_s = jnp.where(2 * (ir_s + 1) * ir_s < ips, ir_s + 1, ir_s)
+    iphi_s = 4 * ir_s + 1 - (ips - 2 * ir_s * (ir_s - 1))
+    face_s = (iphi_s - 1) // jnp.maximum(ir_s, 1) + 8
+    north = pix < ncap
+    south = pix >= npix - ncap
+    iring = jnp.where(north, ir_n, jnp.where(south, 2 * nl2 - ir_s, ir_e))
+    iphi = jnp.where(north, iphi_n, jnp.where(south, iphi_s, iphi_e))
+    nr = jnp.where(north, ir_n, jnp.where(south, ir_s, nside))
+    kshift = jnp.where(north | south, 0, (ir_e + nside) & 1)
+    face = jnp.where(north, face_n, jnp.where(south, face_s, face_e))
+    irt = iring - jrll[face] * nside + 1
+    ipt = 2 * iphi - jpll[face] * nr - kshift - 1
+    ipt = jnp.where(ipt >= nl2, ipt - 8 * nside, ipt)
+    return (ipt - irt) >> 1, (-ipt - irt) >> 1, face
+
+
+def _xyf_to_radec_jax(nside: int, x, y, face):
+    """Continuous face coordinates to `(ra, dec)` in degrees (JAX twin of `_pix_to_radec`)."""
+    jr = jnp.asarray(_JRLL)[face] * nside - x - y
+    jp = jnp.asarray(_JPLL)[face]
+    north = jr < nside
+    south = jr > 3 * nside
+    rn = jnp.where(north, jr, 1.0)
+    rs = jnp.where(south, 4 * nside - jr, 1.0)
+    cos_th = jnp.where(
+        north,
+        1.0 - rn * rn / (3.0 * nside * nside),
+        jnp.where(south, -1.0 + rs * rs / (3.0 * nside * nside), (2.0 * nside - jr) * (2.0 / (3.0 * nside))),
+    )
+    phi = jnp.where(
+        north,
+        (0.25 * math.pi) * (jp + (x - y) / rn),
+        jnp.where(south, (0.25 * math.pi) * (jp + (x - y) / rs), (0.25 * math.pi / nside) * (jp * nside + (x - y))),
+    )
+    return jnp.degrees(jnp.mod(phi, 2.0 * math.pi)), jnp.degrees(jnp.arcsin(jnp.clip(cos_th, -1.0, 1.0)))
+
+
+def _invert_piecewise_linear_jax(u, z, p, area, cdf):
+    dz = jnp.diff(z)
+    idx = jnp.clip(jnp.searchsorted(cdf, u, side="right") - 1, 0, dz.shape[0] - 1)
+    a = area[idx]
+    t = jnp.clip(jnp.where(a > 0.0, (u - cdf[idx]) / jnp.where(a > 0.0, a, 1.0), 0.0), 0.0, 1.0)
+    p0 = p[idx]
+    p1 = p[idx + 1]
+    denom = p0 + jnp.sqrt(jnp.maximum(p0 * p0 + t * (p1 * p1 - p0 * p0), 0.0))
+    s = jnp.where(denom > 0.0, t * (p0 + p1) / jnp.where(denom > 0.0, denom, 1.0), t)
+    return z[idx] + s * dz[idx]
+
+
+@partial(jax.jit, static_argnums=(2, 3))
+def _draw_shell_jax(key, lam, nside: int, capacity: int, table):
+    """Poisson counts in `lam`, the first `capacity` galaxies' positions and redshifts (GPU path)."""
+    k_count, k_pos = jax.random.split(key)
+    csum = jnp.cumsum(jax.random.poisson(k_count, lam, dtype=jnp.int32))
+    ipix = jnp.searchsorted(csum, jnp.arange(capacity, dtype=jnp.int32), side="right")
+    ix, iy, face = _ring2xyf_jax(nside, jnp.minimum(ipix, lam.shape[0] - 1))
+    u = jax.random.uniform(k_pos, (3, capacity), dtype=jnp.float64)
+    ra, dec = _xyf_to_radec_jax(nside, ix + u[0], iy + u[1], face)
+    return csum[-1], ra, dec, _invert_piecewise_linear_jax(u[2], *table)
+
+
+def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias, bias_model, tidal, kappa_shells,
+                            mag_alpha, visibility, remove_monopole) -> GalaxyCatalog:
+    """`sample_galaxies` on a JAX device, one shell at a time: same expected counts, JAX random numbers."""
+    n_shells, npix = deltas.shape
+    nside = int(round(math.sqrt(npix / 12.0)))
+    nbar = _shell_densities(shells, z_nz, nz, ngal) * (ARCMIN2_SPHERE / npix)
+    params = _bias_params(bias, shells, z_nz, nz)
+    model = _resolve_bias_model(bias_model)
+    c_mag = None if mag_alpha is None else 2.0 * (shell_average(mag_alpha, shells, z_nz, nz) - 1.0)
+    put = partial(jax.device_put, device=device)
+    vis = None if visibility is None else put(np.asarray(visibility))
+    tables = [_pdf_tables(*restrict_nz(z_nz, np.asarray(nz, dtype=np.float64), sh)) for sh in shells]
+    width = max(t[0].size for t in tables)
+    out = {"ra": [], "dec": [], "z": []}
+    shell_counts = np.zeros(n_shells, dtype=np.int64)
+    for s in range(n_shells):
+        if float(nbar[s]) <= 0.0:
+            continue
+        d = put(np.asarray(deltas[s]))
+        s2 = None if tidal is None else put(np.asarray(tidal[s]))
+        if model is quadratic_bias:
+            means = (jnp.mean(d * d), None if s2 is None else jnp.mean(s2))
+        elif remove_monopole:
+            means = (jnp.mean(model(d, *params[s])),)
+        else:
+            means = None
+        lam = nbar[s] * _count_factor(
+            jnp, d, params[s], model, s2=s2, means=means,
+            kappa=None if kappa_shells is None else put(np.asarray(kappa_shells[s])),
+            c_mag=None if c_mag is None else c_mag[s],
+            vis=None if vis is None else (vis[s] if vis.ndim == 2 else vis),
+        )
+        total = float(jnp.sum(lam))
+        capacity = int(math.ceil((total + 8.0 * math.sqrt(total) + 64.0) / 2**16)) * 2**16
+        pad = width - tables[s][0].size
+        table = tuple(
+            put(np.concatenate([t, np.full(pad, fill)]))
+            for t, fill in zip(tables[s], (tables[s][0][-1], 0.0, 0.0, 1.0))
+        )
+        table = (table[0], table[1], table[2][: width - 1], table[3])
+        n, ra, dec, z = _draw_shell_jax(jax.random.fold_in(key, s), lam, nside, capacity, table)
+        n = int(n)
+        if n > capacity:
+            raise RuntimeError(f"shell {s}: drew {n} galaxies, above the capacity {capacity}")
+        out["ra"].append(np.asarray(ra[:n])), out["dec"].append(np.asarray(dec[:n])), out["z"].append(np.asarray(z[:n]))
+        shell_counts[s] = n
+    cat = {k: np.concatenate(v) if v else np.empty(0) for k, v in out.items()}
+    return GalaxyCatalog(shell=np.repeat(np.arange(n_shells, dtype=np.int32), shell_counts), shell_counts=shell_counts, **cat)
 
 
 def sample_uniform_randoms(

@@ -1,0 +1,37 @@
+{
+  "config": {
+    "hod": {
+      "log10_m_min": 12.3,
+      "sigma_log10_m": 0.3,
+      "log10_m0": 12.3,
+      "log10_m1": 13.5,
+      "alpha_sat": 1.0
+    },
+    "log10_mass": [
+      11.75,
+      14.949999999999989,
+      0.1
+    ],
+    "z": [
+      0.3,
+      0.5
+    ],
+    "n_real": 4,
+    "mass_function": "Tinker08",
+    "halo_bias": "Tinker10"
+  },
+  "nbar_galaxies_per_sr_predicted": 1672568.837318081,
+  "nbar_galaxies_per_sr_measured": 1673042.9887191523,
+  "one_halo_measured_over_predicted_ell_100_300": 1.0034709546092246,
+  "one_halo_measured_over_predicted_ell_300_1000": 1.0029953884351337,
+  "one_halo_measured_over_predicted_ell_1000_3000": 0.9980454897370733,
+  "satellite_fraction": 0.17337208182914746,
+  "large_scale_bias_measured": [
+    1.290075167158805,
+    1.3223799040222362
+  ],
+  "large_scale_bias_predicted": [
+    NaN,
+    NaN
+  ]
+}
