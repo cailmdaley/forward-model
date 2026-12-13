@@ -89,6 +89,7 @@ All numbers are from `scripts/validate_skymaps.py` (`results/skymaps_validation.
 | `extinction_coefficient`, 15 SDSS, DECam and Pan-STARRS bands, 7000 K blackbody | Schlafly & Finkbeiner (2011) Table 6 | 0.68% rms, 1.5% maximum (PS1 y) with the default normalisation 0.88 |
 | BASS g, r, MzLS z coefficients | Legacy Surveys DR9 (3.214, 2.165, 1.211) | +0.7%, +0.2%, −1.0% |
 | Landolt V (Bessell curve) | SF11 Table 6 (2.742) | −2.1% |
+| CFHT MegaCam u, g, r, i, z (UNIONS) | none: not in SF11 Table 6 | computed from the `speclite` `cfht_megacam` curves, 7000 K blackbody, default normalisation: 4.135, 3.232, 2.177, 1.630, 1.248 |
 | Gaia DR3 stellar density, $12 \le G < 17$ | `pixweight` `STARDENS` (Gaia DR2) | ratio 0.95 median; 0.90–1.00 |
 | `uniform_randoms`, 62,277 points | Poisson counts per pixel; uniformity inside pixels | variance/mean 1.03; children fractions 0.248–0.252 |
 | Gradient of a depth map with respect to per-CCD noise | central finite differences | $10^{-6}$ relative (`tests/test_skymaps.py`) |
