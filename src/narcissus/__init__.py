@@ -22,6 +22,7 @@ _SUBMODULES = frozenset(
         "lognormal",
         "redshift",
         "redshift_clustering",
+        "selection",
         "sht",
         "theory",
     }
@@ -40,6 +41,7 @@ __all__ = [
     "observe_cmb",
     "redshift",
     "redshift_clustering",
+    "selection",
     "sht",
     "stream_born_lensing",
     "stream_born_lensing_from_key",
