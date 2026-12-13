@@ -522,17 +522,28 @@ def measure_clustering_redshifts(
         p_u = p_r = p_rr = p_ru = None
 
     cat_kw_u = dict(ra_units="deg", dec_units="deg")
+
+    def _explicit_cat(ra_arr, dec_arr, w_arr, patch_arr):
+        cat = treecorr.Catalog(
+            ra=ra_arr, dec=dec_arr, w=w_arr, patch=patch_arr, **cat_kw_u
+        )
+        # TreeCorr's _set_npatch overwrites _npatch with max(patch)+1, which breaks
+        # cross-correlations when a sparse redshift slice omits the highest patch ID.
+        if n_patch_eff > 1:
+            cat.load()
+            cat._npatch = n_patch_eff
+        return cat
+
     if explicit_patches:
-        cat_u = treecorr.Catalog(ra=ra_u, dec=dec_u, w=w_unk, patch=p_u, **cat_kw_u)
+        cat_u = _explicit_cat(ra_u, dec_u, w_unk, p_u)
         cat_ru = (
             None
             if ra_rand_unk is None
-            else treecorr.Catalog(
-                ra=np.asarray(ra_rand_unk, dtype=np.float64),
-                dec=np.asarray(dec_rand_unk, dtype=np.float64),
-                w=w_rand_unk,
-                patch=p_ru,
-                **cat_kw_u,
+            else _explicit_cat(
+                np.asarray(ra_rand_unk, dtype=np.float64),
+                np.asarray(dec_rand_unk, dtype=np.float64),
+                w_rand_unk,
+                p_ru,
             )
         )
     else:
@@ -555,9 +566,7 @@ def measure_clustering_redshifts(
     cat_rr_full = None
     if z_rr is None:
         if explicit_patches:
-            cat_rr_full = treecorr.Catalog(
-                ra=ra_rr, dec=dec_rr, w=w_rand_ref, patch=p_rr, **cat_kw_u
-            )
+            cat_rr_full = _explicit_cat(ra_rr, dec_rr, w_rand_ref, p_rr)
         else:
             cat_rr_full = treecorr.Catalog(
                 ra=ra_rr, dec=dec_rr, w=w_rand_ref, patch_centers=patch_centers, **cat_kw_u
@@ -584,9 +593,7 @@ def measure_clustering_redshifts(
 
         w_r_i = None if w_ref is None else np.asarray(w_ref, dtype=np.float64)[sel_r]
         if explicit_patches:
-            cat_r_i = treecorr.Catalog(
-                ra=ra_r[sel_r], dec=dec_r[sel_r], w=w_r_i, patch=p_r[sel_r], **cat_kw_u
-            )
+            cat_r_i = _explicit_cat(ra_r[sel_r], dec_r[sel_r], w_r_i, p_r[sel_r])
         else:
             cat_r_i = treecorr.Catalog(
                 ra=ra_r[sel_r],
@@ -606,9 +613,7 @@ def measure_clustering_redshifts(
                 None if w_rand_ref is None else np.asarray(w_rand_ref, dtype=np.float64)[sel_rr]
             )
             if explicit_patches:
-                cat_rr_i = treecorr.Catalog(
-                    ra=ra_rr[sel_rr], dec=dec_rr[sel_rr], w=w_rr_i, patch=p_rr[sel_rr], **cat_kw_u
-                )
+                cat_rr_i = _explicit_cat(ra_rr[sel_rr], dec_rr[sel_rr], w_rr_i, p_rr[sel_rr])
             else:
                 cat_rr_i = treecorr.Catalog(
                     ra=ra_rr[sel_rr],

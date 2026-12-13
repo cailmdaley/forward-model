@@ -387,3 +387,47 @@ def test_measure_clustering_matches_yet_another_wizz(tmp_path):
     assert np.allclose(meas.w_ur, y_cross.data, rtol=1e-2, atol=2e-3)
     assert np.allclose(meas.w_rr, y_auto.data, rtol=1e-2, atol=2e-3)
     assert np.allclose(meas.w_ur_err, y_cross.error, rtol=5e-2, atol=2e-3)
+
+
+def test_measure_clustering_sparse_explicit_patches():
+    """Explicit patch arrays keep full n_patch even when a slice omits the highest patch ID."""
+    rng = np.random.default_rng(7)
+    n_patch = 6
+    ra_u = rng.uniform(210.0, 214.0, 600)
+    dec_u = rng.uniform(45.0, 49.0, 600)
+    ra_rr = rng.uniform(210.0, 214.0, 1200)
+    dec_rr = rng.uniform(45.0, 49.0, 1200)
+    p_u = np.arange(len(ra_u)) % n_patch
+    p_rr = np.arange(len(ra_rr)) % n_patch
+
+    # Reference slice 0 has all patches 0..5; slice 1 deliberately omits patch 5
+    ra_r = rng.uniform(210.0, 214.0, 240)
+    dec_r = rng.uniform(45.0, 49.0, 240)
+    z_r = np.concatenate([np.full(120, 0.35), np.full(120, 0.55)])
+    p_r = np.concatenate([np.arange(120) % n_patch, np.arange(120) % (n_patch - 1)])
+
+    meas = wz.measure_clustering_redshifts(
+        ra_u,
+        dec_u,
+        ra_r,
+        dec_r,
+        z_r,
+        ra_rr,
+        dec_rr,
+        np.array([0.30, 0.45, 0.60]),
+        ra_rand_unk=ra_rr,
+        dec_rand_unk=dec_rr,
+        scale_range=(1.5, 5.0),
+        scale_unit="cMpc",
+        n_rad_bins=4,
+        estimator="LS",
+        patch_unk=p_u,
+        patch_ref=p_r,
+        patch_rand_ref=p_rr,
+        patch_rand_unk=p_rr,
+        bin_slop=0.1,
+    )
+    assert meas.n_patch == n_patch
+    assert meas.w_ur_jk.shape == (n_patch, 2)
+    assert np.all(np.isfinite(meas.w_ur))
+    assert np.all(np.isfinite(meas.w_ur_jk))
