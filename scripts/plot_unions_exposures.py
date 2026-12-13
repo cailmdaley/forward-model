@@ -80,6 +80,7 @@ def main():
         ax.axvline(pub[q], color="C1", ls=ls, label="UNIONS r image quality (10, 50, 90%)" if q == "median" else None)
     for q, v in zip(("p10", "median", "p90"), np.percentile(s, [10, 50, 90])):
         ax.axvline(v, color="C0", ls="-" if q == "median" else ":")
+    ax.set_ylim(0, 1.45 * ax.get_ylim()[1])
     ax.set_xlabel("FWHM [arcsec]")
     ax.set_ylabel("exposures")
     ax.set_title("CFIS r: seeing per exposure")
@@ -88,11 +89,12 @@ def main():
     ax = fig.add_subplot(grid[1, 2])
     d = np.load(OUT / "seeing_vs_stars_r.npz")
     ax.plot(d["site"], d["stars"], ".", ms=2, alpha=0.4)
-    lim = [0.4, 1.1]
+    lim = [0.4, 0.8]
     ax.plot(lim, lim, color="0.5", lw=0.8, label="equal")
     ax.set_xlim(lim)
+    ax.set_ylim(lim)
     ax.set_xlabel("site seeing map, mean over exposures [arcsec]")
-    ax.set_ylabel("DR6 point-source FWHM ≈ 2 × half-light radius [arcsec]")
+    ax.set_ylabel("DR6 star FWHM, 2 × half-light radius [arcsec]")
     ax.set_title("CFIS r: seeing map against the coadd")
     ax.legend(loc="upper left")
 
