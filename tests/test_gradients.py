@@ -1109,7 +1109,7 @@ def _build_case(name: str) -> GradCase:
                 p[0], p[1], iv0, p[2], p[3], p[4], nside, prior_mean=p[5], pix_noise_std=p[6], lmax=lmax, model="lognormal"
             )
             return (k_map, nlp)
-        return GradCase(fn, p0, dp, step=1e-5)
+        return GradCase(fn, p0, dp, step=1e-4)
 
     if name == "condition.masked_convergence_neg_log_posterior[gaussian]":
         n_s = 2
@@ -1370,7 +1370,7 @@ def _build_case(name: str) -> GradCase:
         def fn(p):
             c = theory.Cosmology(omega_m=p[0], omega_b=0.0493, h=p[2], n_s=p[3], sigma_8=p[1], A_s=None, w0=p[4], m_nu=0.06)
             return theory.shell_cls(c, shells, lmax=40, bias=p[5], method="hybrid", ell_limber=20, n_k=512)
-        return GradCase(fn, p0, dp, step=1e-5)
+        return GradCase(fn, p0, dp, step=1e-4)
 
     if name == "theory.cloelib_shell_cls":
         pytest.importorskip("cloelib")
