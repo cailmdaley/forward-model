@@ -12,6 +12,8 @@ Parts (``--part``, default all):
 - ``real``: w(theta), gamma_t(theta) and xi_+/-(theta) against direct sums of the series,
   and against CCL.
 - ``grad``: the Jacobian of the data vector against central finite differences.
+- ``physics``: baryonic feedback and the neutrino mass entering through P(k): the response
+  of the data vector, by autodiff against finite differences, in units of Stage-IV errors.
 - ``mocks``: spectra measured on narcissus lognormal mocks (number counts with bias and
   magnification, convergence of two source bins, CMB lensing) against the theory vector.
 
@@ -389,6 +391,59 @@ def part_grad(store: dict, arrays: dict) -> None:
     store["grad"] = {"max_rel_err": out, "n_params": len(names), "jacobian_seconds": t_jac}
 
 
+def part_physics(store: dict, arrays: dict) -> None:
+    """Baryonic feedback and massive neutrinos entering through P(k): response of the data vector.
+
+    The 3x2pt data vector of the N5K bins with `cloelib`'s HMCode-2020 feedback spectrum, at a
+    fiducial cosmology; its derivative with respect to `log10_T_AGN` and the neutrino mass
+    sum by `jax.jvp`, against central finite differences, and the shift of the data vector
+    for a step of each parameter in units of the Stage-IV Gaussian errors.
+    """
+    inp = n5k_inputs()
+    ells = np.unique(np.geomspace(2, 2000, 60).astype(int))
+    pk = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="mead2020_feedback")
+    pk_lin = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="linear")
+    tracers = n5k_tracers(inp)
+
+    def model(log_t, m_nu):
+        cosmo = theory.Cosmology(sigma_8=0.811, A_s=None, m_nu=m_nu, log10_T_AGN=log_t)
+        return spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk_lin)
+
+    f = jax.jit(model)
+    x0 = {"log10_T_AGN": 7.8, "m_nu": 0.06}
+    steps = {"log10_T_AGN": 0.3, "m_nu": 0.09}
+    cl0 = np.asarray(f(x0["log10_T_AGN"], x0["m_nu"]))
+    nmodes = FSKY * (2 * ells + 1) / 2.0 * np.gradient(ells)
+    sigma = np.sqrt((np.einsum("iil,jjl->ijl", cl0 + np.diag(inp["noise"])[..., None], cl0 + np.diag(inp["noise"])[..., None]) + cl0**2) / nmodes)
+    out = {}
+    for p, name in enumerate(x0):
+        tangent = (1.0, 0.0) if p == 0 else (0.0, 1.0)
+        _, deriv = jax.jvp(lambda a, b: model(a, b), (x0["log10_T_AGN"], x0["m_nu"]), tangent)
+        deriv = np.asarray(deriv)
+        h = 1e-3 * (1.0 if p == 0 else 0.1)
+        up = dict(x0)
+        dn = dict(x0)
+        up[name] += h
+        dn[name] -= h
+        fd = (np.asarray(f(*up.values())) - np.asarray(f(*dn.values()))) / (2 * h)
+        big = dict(x0)
+        big[name] += steps[name]
+        shift = np.asarray(f(*big.values())) - cl0
+        iu = np.triu_indices(15)
+        out[name] = {
+            "max_rel_err_jvp_vs_finite_difference": float(np.max(np.abs(deriv - fd)) / np.max(np.abs(fd))),
+            "step": steps[name],
+            "max_shift_over_sigma": float(np.max(np.abs(shift) / sigma)),
+            "shift_chi2_diagonal": float(np.sum((shift / sigma)[iu] ** 2)),
+            "cosmic_shear_bin5_shift_at_ell_1000": float(shift[14, 14, np.searchsorted(ells, 1000)] / cl0[14, 14, np.searchsorted(ells, 1000)]),
+        }
+        arrays[f"physics_{name}_dlncl_jvp"] = deriv[[14, 4, 4], [14, 4, 14]] / cl0[[14, 4, 4], [14, 4, 14]]
+        arrays[f"physics_{name}_dlncl_fd"] = fd[[14, 4, 4], [14, 4, 14]] / cl0[[14, 4, 4], [14, 4, 14]]
+        print(f"physics {name}: {out[name]}", flush=True)
+    arrays["physics_ells"] = ells
+    store["physics"] = out
+
+
 def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 512) -> None:
     """Closure of the theory vector on narcissus lognormal mocks."""
     from narcissus import lensing, lognormal, sht
@@ -497,7 +552,7 @@ def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256,
     store["mocks"] = out
 
 
-PARTS = {"n5k": part_n5k, "ccl": part_ccl, "camb": part_camb, "real": part_real, "grad": part_grad, "mocks": part_mocks}
+PARTS = {"physics": part_physics, "n5k": part_n5k, "ccl": part_ccl, "camb": part_camb, "real": part_real, "grad": part_grad, "mocks": part_mocks}
 
 
 def main() -> None:

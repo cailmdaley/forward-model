@@ -147,6 +147,22 @@ def plot_real() -> None:
     plt.close(fig)
 
 
+def plot_physics() -> None:
+    d = np.load(RESULTS / "spectra_physics.npz")
+    ells = d["physics_ells"]
+    labels = ["cosmic shear, source bin 5", "clustering, lens bin 5", "lens 5 x source 5"]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6))
+    for ax, (name, title) in zip(axes, [("log10_T_AGN", r"baryonic feedback, $\partial \ln C_\ell / \partial \log_{10} T_{\rm AGN}$"), ("m_nu", r"neutrino mass, $\partial \ln C_\ell / \partial \sum m_\nu$ [eV$^{-1}$]")]):
+        for c, label in enumerate(labels):
+            ax.plot(ells, d[f"physics_{name}_dlncl_jvp"][c], color=f"C{c}", label=f"{label}, autodiff")
+            ax.plot(ells[::4], d[f"physics_{name}_dlncl_fd"][c][::4], "o", ms=3, color=f"C{c}")
+        ax.set(xscale="log", xlabel=r"multipole $\ell$", title=title)
+    axes[0].plot([], [], "ko", ms=3, label="finite differences")
+    axes[0].legend(fontsize=7)
+    fig.savefig(FIGURES / "spectra_physics.png")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
-    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real):
+    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real, plot_physics):
         fn()
