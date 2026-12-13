@@ -41,8 +41,11 @@ __all__ = [
     "gaia_star_density",
 ]
 
-_SFD_A1UM_PER_EBV = 3.1 * 0.574 - 0.527
-"""`A(1 micron) / E(B-V)` of the O'Donnell (1994) law at `R_V = 3.1` assumed by SFD (Cardelli et al. 1989 infrared form)."""
+_SFD_A1UM_PER_EBV = (0.574 - 0.527 / 3.1) * 3.315 / 1.015
+"""`A(1 micron) / E(B-V)_SFD` of the law SFD assumed: the O'Donnell (1994) / Cardelli et al. (1989)
+curve at `R_V = 3.1`, `A(1 um) / A_V = 0.574 - 0.527 / 3.1`, times `A_V / E(B-V)_SFD = 3.315 / 1.015`.
+SFD normalised reddening to the Landolt `B - V` colour of elliptical galaxies, for which their
+Table 6 gives `A / E(B-V) = 3.315` and `A / A_V = 1.015` in Landolt V. The product is 1.3194."""
 
 _F99_X0 = 4.596
 _F99_GAMMA = 0.99
@@ -119,11 +122,12 @@ def extinction_coefficient(
 
     with `W` the system throughput, `S` the source spectrum in photons per
     unit wavelength, `A(lambda)` the Fitzpatrick (1999) curve normalised to
-    1 at 1 micron, and `dm_1um = N x 1.2524 x E(B-V)_SFD`: `N` times the
-    1-micron extinction that the SFD map itself assumed (the O'Donnell 1994 /
-    Cardelli et al. 1989 law at `R_V = 3.1`, `A_1um / E(B-V) = 3.1 x 0.574 - 0.527`).
+    1 at 1 micron, and `dm_1um = N x 1.3194 x E(B-V)_SFD`: `N` times the
+    1-micron extinction per unit SFD reddening that the SFD map itself
+    assumed (the O'Donnell 1994 law at `R_V = 3.1`, with SFD's reddening
+    normalised to the colours of elliptical galaxies; see `_SFD_A1UM_PER_EBV`).
     Their `N = 0.78` is the default. At `ebv_sfd = 0` the coefficient is the
-    small-reddening limit, the `W S`-weighted mean of `A(lambda)` times `N x 1.2524`.
+    small-reddening limit, the `W S`-weighted mean of `A(lambda)` times `N x 1.3194`.
     Differentiable in all array arguments.
 
     Parameters
