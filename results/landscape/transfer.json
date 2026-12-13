@@ -139,7 +139,7 @@
   "metric": "detection_auc",
   "value": 0.9692761688376973,
   "units": "",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -151,7 +151,7 @@
   "metric": "detection_brier",
   "value": 0.0625118538737297,
   "units": "",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -163,7 +163,7 @@
   "metric": "detection_ece",
   "value": 0.001462847410574609,
   "units": "",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -175,7 +175,7 @@
   "metric": "photometry_energy_distance",
   "value": 0.0005118846893310547,
   "units": "standardised",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -187,7 +187,7 @@
   "metric": "all_outputs_energy_distance",
   "value": 0.0006005764007568359,
   "units": "standardised",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -199,7 +199,7 @@
   "metric": "dmag_i_ks",
   "value": 0.0009318567092667651,
   "units": "",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -211,7 +211,7 @@
   "metric": "log_s2n_ks",
   "value": 0.0014515850699907615,
   "units": "",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -223,7 +223,7 @@
   "metric": "throughput",
   "value": 32816969.071035687,
   "units": "objects/s",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -235,7 +235,7 @@
   "metric": "apply_time_1M",
   "value": 0.0304720401763916,
   "units": "s",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -247,7 +247,7 @@
   "metric": "train_time",
   "value": 82.07331347465515,
   "units": "s",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },
@@ -259,7 +259,7 @@
   "metric": "peak_rss",
   "value": 2.45894,
   "units": "GB",
-  "hardware": "NVIDIA A100-40GB",
+  "hardware": "NVIDIA A100 MIG slice 3g.20gb",
   "command": "python scripts/bench_transfer.py narcissus --gpu",
   "note": ""
  },

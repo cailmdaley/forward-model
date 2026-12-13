@@ -315,7 +315,7 @@ def merge() -> None:
     rng = np.random.default_rng(0)
     rows = []
     summary = {}
-    hardware = {"cpu": "Narval AMD EPYC 7532, 16 cores", "gpu": "NVIDIA A100-40GB"}
+    hardware = {"cpu": "Narval AMD EPYC 7532, 16 cores", "gpu": "NVIDIA A100 MIG slice 3g.20gb"}
     mag_det = d["mag_i"][yte]
     q_edges = np.arange(18.0, 25.51, 0.5)
     scale = {k: np.std(obs[k]) for k in OUTPUTS}
