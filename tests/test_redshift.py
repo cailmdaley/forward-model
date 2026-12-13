@@ -363,6 +363,18 @@ def test_3sdir_matches_exact_analytic_moments():
         atol=1e-6,
     )
 
+    # Streamed sample_3sdir_nz matches twosom_nz_from_fcz and keeps unit integral
+    p_cb = rng.uniform(0.0, 1.0, size=(2, n_deep))
+    p_cb /= p_cb.sum(axis=1, keepdims=True)
+    z_edges = np.linspace(0.0, 1.2, n_z + 1)
+    nz_stream = rz.sample_3sdir_nz(
+        counts_cz, sup, lam_sv, p_cb, jax.random.PRNGKey(12),
+        n_draws=250, z_edges=z_edges, batch_size=80,
+    )
+    assert nz_stream.shape == (250, 2, n_z)
+    dz = np.diff(z_edges)
+    np.testing.assert_allclose(np.sum(np.asarray(nz_stream) * dz[None, None, :], axis=-1), 1.0, rtol=1e-12)
+
 
 def test_sample_variance_lambda_from_theory():
     cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)

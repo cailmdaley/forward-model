@@ -31,6 +31,7 @@ import sys
 import time
 
 import camb
+import healpy as hp
 import jax
 import jax.numpy as jnp
 import matplotlib
@@ -407,7 +408,8 @@ def validate_lightcone_mock_and_3sdir():
     rng = np.random.default_rng(404)
     cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
 
-    # 16 redshift shells z in [0.1, 1.7], dz = 0.10, at nside = 32 (patch area ~3.36 deg^2)
+    # 16 redshift shells z in [0.1, 1.7], dz = 0.10: generate at nside = 128 and average
+    # over nside = 16 patches (64 fine pixels per patch, area ~13.4 deg^2 as in Sanchez+2020)
     z_edges_sv = np.linspace(0.1, 1.7, 17)
     z_mid_sv = 0.5 * (z_edges_sv[:-1] + z_edges_sv[1:])
     shells = [
@@ -418,40 +420,31 @@ def validate_lightcone_mock_and_3sdir():
         )
         for k in range(len(z_mid_sv))
     ]
-    nside = 32
-    lmax_lc = 2 * nside
+    nside_fine, nside_patch = 128, 16
+    lmax_lc = 2 * nside_fine
     cls_shells = theory.shell_cls(cosmo, shells, lmax=lmax_lc, matter_type="cb")
     n_shells = len(shells)
     n_lat = 2 * sht.nalm(lmax_lc) - (lmax_lc + 1)
     latents = jax.random.normal(jax.random.PRNGKey(404), (n_shells, n_lat))
-    deltas = np.asarray(lognormal.lognormal_shells(cls_shells, latents, nside, lmax=lmax_lc, ncorr=3))
-    # Empirical patch-to-patch sample variance across the 12 * 32^2 = 12,288 patches (~3.36 deg^2)
-    sv_emp = np.var(deltas, axis=1)
-    patch_area_deg2 = 41252.96125 / (12 * nside * nside)
-    # Theoretical SV from sample_variance_lambda at the same lmax_lc (comparing same bandlimit!)
+    deltas_fine = np.asarray(lognormal.lognormal_shells(cls_shells, latents, nside_fine, lmax=lmax_lc, ncorr=3))
+    deltas_patch = np.stack([hp.ud_grade(d, nside_patch) for d in deltas_fine], axis=0)
+    sv_emp = np.var(deltas_patch, axis=1)
+    patch_area_deg2 = 41252.96125 / (12 * nside_patch * nside_patch)
     counts_ref = np.full(n_shells, 2500.0)
     _, sv_th_band = rz.sample_variance_lambda(cosmo, z_edges_sv, patch_area_deg2, counts_ref, lmax=lmax_lc)
     lam_sv_full, sv_th_full = rz.sample_variance_lambda(cosmo, z_edges_sv, patch_area_deg2, counts_ref, lmax=800)
 
-    # ---- Known-truth colour-cell mock: 8-band deep + 4-band wide + paired Balrog ----
-    # 64 deep colour-magnitude archetypes with known p(z | archetype)
-    n_deep_cells = 8 * 8
-    n_wide_cells = 6 * 6
+    # ---- Known-truth multi-band mock: 8-band deep + 4-band wide + paired Balrog ----
+    n_deep_cells = 16 * 16
+    n_wide_cells = 8 * 8
     n_bins = 4
     z_edges = np.linspace(0.0, 2.0, 81)
     z_mid = 0.5 * (z_edges[:-1] + z_edges[1:])
     dz_h = np.diff(z_edges)
 
     # Generate realistic 8-band deep (ugrizJHK) & 4-band wide (griz) fluxes from (z, rest-frame type)
-    def sample_pop(n_gal, patch_overdensity=None):
-        if patch_overdensity is None:
-            z = np.clip(rng.gamma(3.0, 0.25, size=n_gal), 0.04, 1.92)
-        else:
-            # Draw shell index proportional to mean n(z) * (1 + delta_shell)
-            p_shell = (z_mid_sv / 0.45) ** 2 * np.exp(-((z_mid_sv / 0.45) ** 1.5)) * np.maximum(1.0 + patch_overdensity, 0.01)
-            p_shell /= p_shell.sum()
-            sh = rng.choice(n_shells, size=n_gal, p=p_shell)
-            z = z_edges_sv[sh] + rng.uniform(0.0, 0.1, size=n_gal)
+    def sample_pop(n_gal):
+        z = np.clip(rng.gamma(3.0, 0.25, size=n_gal), 0.04, 1.92)
         sed = rng.normal(0.0, 1.0, size=n_gal)  # blue -> red
         m_r = 21.0 + 1.8 * z + 0.5 * rng.normal(size=n_gal)
         # 8 bands: u, g, r, i, z, J, H, K
@@ -481,37 +474,38 @@ def validate_lightcone_mock_and_3sdir():
         sig = np.sqrt((0.04 * f4) ** 2 + wide_err_floor[None, :] ** 2)
         return f4 + rng.normal(0.0, sig), sig
 
-    # Train deep (8-band) and wide (4-band) asinh SOMs
-    z_tr, f_tr, _ = sample_pop(25_000)
+    # Train deep (8-band, 16x16) and wide (4-band, 8x8) asinh SOMs
+    z_tr, f_tr, _ = sample_pop(20_000)
     f_d_tr, e_d_tr = observe_deep(f_tr)
     f_w_tr, e_w_tr = observe_wide(f_tr)
 
-    deep_som = rz.train_som(f_d_tr, (8, 8), metric="asinh", errors=e_d_tr, epochs=25, key=jax.random.PRNGKey(41))
-    wide_som = rz.train_som(f_w_tr, (6, 6), metric="asinh", errors=e_w_tr, epochs=25, key=jax.random.PRNGKey(42))
+    deep_som = rz.train_som(f_d_tr, (16, 16), metric="asinh", errors=e_d_tr, epochs=20, key=jax.random.PRNGKey(41))
+    wide_som = rz.train_som(f_w_tr, (8, 8), metric="asinh", errors=e_w_tr, epochs=20, key=jax.random.PRNGKey(42))
 
-    # Deep calibration sample (30,000 galaxies with known z)
-    z_deep, f_deep_true, _ = sample_pop(30_000)
+    # Deep calibration sample (40,000 galaxies with known z, overlap weight, and wide-observed bin)
+    z_deep, f_deep_true, mr_deep = sample_pop(40_000)
     f_deep_obs, e_deep_obs = observe_deep(f_deep_true)
     deep_cells, _ = rz.assign_som(deep_som, f_deep_obs, errors=e_deep_obs, min_error=0.01)
+    # Brightness-dependent shear weight (strong z-dependent weighting!)
+    deep_overlap_weights = 1.0 / (1.0 + np.exp((mr_deep - 23.0) / 0.7))
 
-    # Paired Balrog-like sample (80,000 injections) with brightness-dependent shear weight!
+    # Paired Balrog-like sample (80,000 injections) with the same shear-weight law
     z_pair, f_pair_true, mr_pair = sample_pop(80_000)
     f_pd, e_pd = observe_deep(f_pair_true)
     f_pw, e_pw = observe_wide(f_pair_true)
     pair_deep_c, _ = rz.assign_som(deep_som, f_pd, errors=e_pd, min_error=0.01)
     pair_wide_c, _ = rz.assign_som(wide_som, f_pw, errors=e_pw, min_error=0.01)
-    # Bright galaxies carry higher shear weight & response (strong z-dependent weighting!)
     pair_weights = 1.0 / (1.0 + np.exp((mr_pair - 23.0) / 0.7))
 
-    # Wide survey catalogue (100,000 galaxies) with the SAME shear-weight law
-    z_wide_true, f_wide_true, mr_wide = sample_pop(100_000)
+    # Wide survey catalogue (120,000 galaxies) with the SAME shear-weight law
+    z_wide_true, f_wide_true, mr_wide = sample_pop(120_000)
     f_w_obs, e_w_obs = observe_wide(f_wide_true)
     wide_cells, _ = rz.assign_som(wide_som, f_w_obs, errors=e_w_obs, min_error=0.01)
     wide_weights = 1.0 / (1.0 + np.exp((mr_wide - 23.0) / 0.7))
 
     # Partition wide SOM cells into 4 equal-weight tomographic bins ordered by mean z
     pcchat_init = np.asarray(rz.transfer_matrix(pair_deep_c, pair_wide_c, n_deep_cells, n_wide_cells, weights=pair_weights))
-    deep_nz_init = np.asarray(rz.deep_cell_nz(z_deep, deep_cells, n_deep_cells, z_edges=z_edges))
+    deep_nz_init = np.asarray(rz.deep_cell_nz(z_deep, deep_cells, n_deep_cells, z_edges=z_edges, weights=deep_overlap_weights))
     deep_mean_z = deep_nz_init @ (z_mid * dz_h)
     wide_cell_mean_z = pcchat_init.T @ deep_mean_z
     order_w = np.argsort(wide_cell_mean_z)
@@ -530,29 +524,33 @@ def validate_lightcone_mock_and_3sdir():
         true_nz[b] = np.histogram(z_wide_true[m], z_edges, weights=wide_weights[m], density=True)[0]
         true_mean_z[b] = np.average(z_wide_true[m], weights=wide_weights[m])
 
-    # Weighted 2-SOM recovery
-    res_2som = rz.twosom_calibrate(
-        wide_cells, wide_bins, pair_deep_c, pair_wide_c, deep_cells, z_deep,
-        n_deep_cells, n_wide_cells, n_bins,
-        wide_weights=wide_weights, pair_weights=pair_weights, z_edges=z_edges,
-    )
-    est_mean_2som = np.asarray(res_2som.nz) @ (z_mid * dz_h)
-
-    # Unweighted transfer matrix (dropping pair_weights, showing bias)
-    res_2som_unw = rz.twosom_calibrate(
-        wide_cells, wide_bins, pair_deep_c, pair_wide_c, deep_cells, z_deep,
-        n_deep_cells, n_wide_cells, n_bins,
-        wide_weights=wide_weights, pair_weights=None, z_edges=z_edges,
-    )
-    est_mean_2som_unw = np.asarray(res_2som_unw.nz) @ (z_mid * dz_h)
-
-    # Direct 1-SOM calibration on wide photometry alone (using wide-observed deep sample as spec-z)
+    # Observe deep calibrators at wide noise too (for bin-conditioning and 1-SOM direct calibration)
     f_cal_w, e_cal_w = observe_wide(f_deep_true)
     cal_wide_c, _ = rz.assign_som(wide_som, f_cal_w, errors=e_cal_w, min_error=0.01)
     cal_wide_bins = wide_cell_to_bin[np.asarray(cal_wide_c)]
+
+    # Full weighted + bin-conditioned 2-SOM recovery (DES SOMPZ recipe)
+    res_2som = rz.twosom_calibrate(
+        wide_cells, wide_bins, pair_deep_c, pair_wide_c, deep_cells, z_deep,
+        n_deep_cells, n_wide_cells, n_bins,
+        wide_weights=wide_weights, pair_weights=pair_weights,
+        deep_weights=deep_overlap_weights, deep_wide_bins=cal_wide_bins, z_edges=z_edges,
+    )
+    est_mean_2som = np.asarray(res_2som.nz) @ (z_mid * dz_h)
+
+    # Unweighted transfer + unweighted p(z|c) (dropping weights, showing +0.02-0.04 bias)
+    res_2som_unw = rz.twosom_calibrate(
+        wide_cells, wide_bins, pair_deep_c, pair_wide_c, deep_cells, z_deep,
+        n_deep_cells, n_wide_cells, n_bins,
+        wide_weights=wide_weights, pair_weights=None, deep_weights=None, z_edges=z_edges,
+    )
+    est_mean_2som_unw = np.asarray(res_2som_unw.nz) @ (z_mid * dz_h)
+
+    # Direct 1-SOM calibration on wide photometry alone (using wide-observed deep sample as spec-z,
+    # carrying the calibrators' own shear/overlap weights just like wide sources)
     res_1som = rz.direct_calibrate(
         wide_cells, wide_bins, wide_weights, z_deep, cal_wide_c,
-        n_bins, n_wide_cells, z_mid, cal_bins=cal_wide_bins,
+        n_bins, n_wide_cells, z_mid, cal_bins=cal_wide_bins, cal_weights=deep_overlap_weights,
     )
     est_mean_1som = np.asarray(res_1som.mean_z)
 
@@ -809,7 +807,7 @@ def make_validation_figure(mock_plot, wl_plot, zp_res):
     ax.set_xlabel("$z$")
     ax.set_ylabel(r"$\sigma(f_z)$")
     ax.set_title("3sDir: shot noise vs sample variance")
-    ax.legend(loc="lower left")
+    ax.legend(loc="upper right")
 
     # Panel 3: WL-modes discarded chi2 fraction
     ax = axes[1, 0]
@@ -818,10 +816,11 @@ def make_validation_figure(mock_plot, wl_plot, zp_res):
     c_def = wl_plot["chi2_left_sp_def"]
     k = np.arange(min(20, len(c_jax)))
     ax.semilogy(k, np.maximum(c_jax[k] / c_jax[0], 1e-12), "o-", color="C0", label="JAX exact JVP")
-    ax.semilogy(k, np.maximum(c_sp[k] / c_sp[0], 1e-12), "--", color="C1", label=r"`sp_validation` FD ($h=10^{-4}$)")
-    ax.semilogy(k, np.maximum(c_def[k] / c_def[0], 1e-12), ":", color="C2", label=r"`sp_validation` FD ($h=0.1$)")
+    ax.semilogy(k, np.maximum(c_sp[k] / c_sp[0], 1e-12), "--", color="C1", label=r"sp_validation FD ($h=10^{-4}$)")
+    ax.semilogy(k, np.maximum(c_def[k] / c_def[0], 1e-12), ":", color="C2", label=r"sp_validation FD ($h=0.1$)")
     ax.axhline(0.01, color="0.4", ls="--", lw=0.9)
     ax.axvline(wl_plot["n_kept"], color="0.4", ls=":", lw=0.9)
+    ax.set_xticks(np.arange(0, len(k), 2))
     ax.set_xlabel("Modes kept")
     ax.set_ylabel(r"Discarded $\Delta\chi^2 / \Delta\chi^2_{\mathrm{tot}}$")
     ax.set_title(f"WL-mode compression ({wl_plot['n_kept']} modes < 1%)")

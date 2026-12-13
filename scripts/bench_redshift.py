@@ -163,7 +163,7 @@ def bench_fuzzy_soft(n_obj: int, side: int, n_bands: int, batch_size: int, dtype
     }
 
 
-def bench_3sdir(n_deep: int = 4096, n_z: int = 40, n_draws: int = 10_000) -> dict:
+def bench_3sdir(n_deep: int = 4096, n_z: int = 40, n_bins: int = 4, n_draws: int = 10_000, batch_size: int = 200) -> dict:
     rng = np.random.default_rng(4)
     centers = np.linspace(2.0, n_z - 3.0, n_deep)
     z_idx = np.arange(n_z, dtype=float)
@@ -171,18 +171,29 @@ def bench_3sdir(n_deep: int = 4096, n_z: int = 40, n_draws: int = 10_000) -> dic
     counts = rng.poisson(2.5 * probs).astype(np.float32)
     sup = rz.build_superphenotypes(counts, np.linspace(0.05, 2.0, n_z), n_super=10)
     lam = np.linspace(12.0, 3.0, n_z).astype(np.float32)
+    p_cb = rng.uniform(0.0, 1.0, size=(n_bins, n_deep)).astype(np.float32)
+    p_cb /= p_cb.sum(axis=1, keepdims=True)
+    z_edges = np.linspace(0.0, 2.0, n_z + 1).astype(np.float32)
 
     # Warmup
-    rz.sample_3sdir(counts, sup, lam, jax.random.PRNGKey(0), n_draws=10).block_until_ready()
+    rz.sample_3sdir_nz(
+        counts, sup, lam, p_cb, jax.random.PRNGKey(0),
+        n_draws=batch_size, z_edges=z_edges, batch_size=batch_size,
+    ).block_until_ready()
     t0 = time.perf_counter()
-    draws = rz.sample_3sdir(counts, sup, lam, jax.random.PRNGKey(1), n_draws=n_draws)
+    draws = rz.sample_3sdir_nz(
+        counts, sup, lam, p_cb, jax.random.PRNGKey(1),
+        n_draws=n_draws, z_edges=z_edges, batch_size=batch_size,
+    )
     draws.block_until_ready()
     dt = time.perf_counter() - t0
     return {
-        "kind": "3sdir",
+        "kind": "3sdir_nz",
         "n_deep": n_deep,
         "n_z": n_z,
+        "n_bins": n_bins,
         "n_draws": n_draws,
+        "batch_size": batch_size,
         "seconds": dt,
         "draws_per_sec": n_draws / dt,
         "peak_rss_gb": _peak_rss_gb(),
@@ -213,12 +224,12 @@ def plot_scaling(records: list[dict]):
     ax0.set_xlabel("Catalogue size $N$")
     ax0.set_ylabel("Wall time [s]")
     ax0.set_title("CPU wall time (float32)")
-    ax0.legend(loc="upper left")
 
     ax1.set_xlabel("Catalogue size $N$")
     ax1.set_ylabel("Throughput [$10^6$ objects / s]")
     ax1.set_yscale("log")
     ax1.set_title("Sustained CPU throughput")
+    ax1.legend(loc="center left", bbox_to_anchor=(0.0, 0.36))
 
     fig.tight_layout()
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -230,30 +241,47 @@ def plot_scaling(records: list[dict]):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--asinh-max", type=int, default=10_000_000, help="Max N for AsinhMetric sweep")
+    p.add_argument("--asinh-max", type=int, default=1_000_000, help="Max N for AsinhMetric sweep")
+    p.add_argument("--fuzzy-max", type=int, default=10_000_000, help="Max N for fuzzyProb sweep")
+    p.add_argument("--merge-log", type=Path, default=None, help="Reuse assignment records from an earlier run log")
+    p.add_argument("--plot-only", action="store_true", help="Regenerate scaling figure from results/redshift_bench.json")
     args = p.parse_args()
 
+    if args.plot_only:
+        payload = json.loads((RESULTS_DIR / "redshift_bench.json").read_text())
+        plot_scaling(payload["assignment"])
+        return
+
     records = []
-    # Euclidean 32x32 and 101x101 at 1e6, 1e7, 1e8
-    for side, bs in [(32, 32768), (101, 16384)]:
+    if args.merge_log is not None:
+        for line in args.merge_log.read_text().splitlines():
+            if line.startswith('{"kind":'):
+                rec = json.loads(line)
+                if "n_obj" in rec:
+                    records.append(rec)
+    else:
+        # Euclidean 32x32 and 101x101 at 1e6, 1e7, 1e8
+        for side, bs in [(32, 32768), (101, 16384)]:
+            for n in (1_000_000, 10_000_000, 100_000_000):
+                rec = bench_euclidean(n, side=side, n_feat=11, batch_size=bs)
+                print(json.dumps(rec), flush=True)
+                records.append(rec)
+
+        # Gaussian fuzzyProb soft cell weights 32x32 at 1e6 .. fuzzy_max
         for n in (1_000_000, 10_000_000, 100_000_000):
-            rec = bench_euclidean(n, side=side, n_feat=11, batch_size=bs)
+            if n > args.fuzzy_max:
+                continue
+            rec = bench_fuzzy_soft(n, side=32, n_bands=4, batch_size=512)
             print(json.dumps(rec), flush=True)
             records.append(rec)
 
-    # Gaussian fuzzyProb soft cell weights 32x32 at 1e6, 1e7, 1e8
-    for n in (1_000_000, 10_000_000, 100_000_000):
-        rec = bench_fuzzy_soft(n, side=32, n_bands=4, batch_size=512)
-        print(json.dumps(rec), flush=True)
-        records.append(rec)
-
-    # Noise-aware AsinhMetric 32x32 at 1e6, 1e7 (and 1e8 if requested)
-    for n in (1_000_000, 10_000_000, 100_000_000):
-        if n > args.asinh_max:
-            continue
-        rec = bench_asinh(n, side=32, n_bands=4, batch_size=256)
-        print(json.dumps(rec), flush=True)
-        records.append(rec)
+        # Noise-aware AsinhMetric 32x32 at 1e5, 1e6 (and higher if requested)
+        for n in (100_000, 1_000_000, 10_000_000):
+            if n > args.asinh_max:
+                continue
+            rec = bench_asinh(n, side=32, n_bands=4, batch_size=256)
+            print(json.dumps(rec), flush=True)
+            records.append(rec)
 
     rec_3s = bench_3sdir()
     print(json.dumps(rec_3s), flush=True)
@@ -263,6 +291,7 @@ def main():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "job_id": os.environ.get("SLURM_JOB_ID", "local"),
+        "assignment_source_log": str(args.merge_log) if args.merge_log else None,
         "cpus": int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1)),
         "host": os.uname().nodename,
         "assignment": records,

@@ -16,6 +16,7 @@ From cosmology to catalogue, in the order the data flows:
 4. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 5. [`condition`](tools/condition.md): realisations constrained by data.
 6. [`catalog`](tools/catalog.md): shear at galaxy positions.
+7. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
 
 Injection into real images, in the order the data flows:
 

@@ -1409,6 +1409,80 @@ def _dirichlet_safe(key: jax.Array, alpha: jax.Array, n_draws: int) -> jax.Array
     return jnp.where(tot > 0, g / jnp.where(tot > 0, tot, 1.0), 0.0)
 
 
+def _sample_3sdir_core(
+    m_t_step1: jax.Array,
+    m_tz: jax.Array,
+    lam_bar: jax.Array,
+    lam_t: jax.Array,
+    m_cz: jax.Array,
+    nz_c: np.ndarray | None,
+    nz_z: np.ndarray | None,
+    key: jax.Array,
+    n_draws: int,
+) -> jax.Array:
+    k1, k2, k3 = jax.random.split(key, 3)
+    dtype = m_cz.dtype
+    n_deep, n_z = m_cz.shape
+
+    # Step 1: f_T ~ Dir(M_T / bar(lambda)) -> (n_draws, n_T)
+    f_t = _dirichlet_safe(k1, m_t_step1 / lam_bar, n_draws)
+
+    # Step 2: f_{z|T} ~ Dir(M_{Tz} / lambda_T) -> (n_draws, n_T, n_z), f_z = sum_T f_T f_{z|T}
+    f_z_given_t = _dirichlet_safe(k2, m_tz / lam_t[:, None], n_draws)
+    f_z = jnp.einsum("dt,dtz->dz", f_t, f_z_given_t)
+
+    # Step 3: f_{c|z} ~ Dir(M_{cz}) with NO sample-variance inflation
+    if nz_c is not None and nz_z is not None:
+        alpha_nz = m_cz[nz_c, nz_z]
+        g_nz = jax.random.gamma(k3, alpha_nz, shape=(n_draws, alpha_nz.shape[0]), dtype=dtype)
+        z_tot = jnp.zeros((n_draws, n_z), dtype=dtype).at[:, nz_z].add(g_nz)
+        p_nz = g_nz / jnp.where(z_tot[:, nz_z] > 0, z_tot[:, nz_z], 1.0)
+        return jnp.zeros((n_draws, n_deep, n_z), dtype=dtype).at[:, nz_c, nz_z].set(f_z[:, nz_z] * p_nz)
+
+    f_c_given_z = _dirichlet_safe(k3, m_cz.T, n_draws)
+    return f_z[:, None, :] * jnp.swapaxes(f_c_given_z, 1, 2)
+
+
+def _prepare_3sdir_inputs(
+    counts_cz: jax.Array,
+    superphenotypes: jax.Array,
+    lambda_z: jax.Array,
+    deep_counts_T: jax.Array | None,
+    lambda_bar: float | None,
+):
+    m_cz = jnp.asarray(counts_cz)
+    dtype = m_cz.dtype
+    sup = jnp.asarray(superphenotypes, dtype=jnp.int32)
+    lam_z = jnp.asarray(lambda_z, dtype=dtype)
+    n_t = int(np.max(np.asarray(sup))) + 1
+    n_z = m_cz.shape[1]
+
+    m_tz = jnp.zeros((n_t, n_z), dtype=dtype).at[sup].add(m_cz)
+    m_t_z = jnp.sum(m_tz, axis=1)
+    m_t_step1 = m_t_z if deep_counts_T is None else jnp.asarray(deep_counts_T, dtype=dtype)
+
+    m_z = jnp.sum(m_cz, axis=0)
+    lam_bar_j = (
+        jnp.sum(lam_z * m_z) / jnp.where(jnp.sum(m_z) > 0, jnp.sum(m_z), 1.0)
+        if lambda_bar is None
+        else jnp.asarray(lambda_bar, dtype=dtype)
+    )
+    lam_t = jnp.where(
+        m_t_z > 0,
+        (m_tz @ lam_z) / jnp.where(m_t_z > 0, m_t_z, 1.0),
+        1.0,
+    )
+
+    nz_c = nz_z = None
+    if not _is_traced(counts_cz):
+        m_np = np.asarray(m_cz)
+        c_idx, z_idx = np.nonzero(m_np > 0)
+        if 0 < len(c_idx) < 0.6 * m_np.size:
+            nz_c, nz_z = c_idx.astype(np.int32), z_idx.astype(np.int32)
+
+    return m_t_step1, m_tz, lam_bar_j, lam_t, m_cz, nz_c, nz_z
+
+
 def sample_3sdir(
     counts_cz: jax.Array,
     superphenotypes: jax.Array,
@@ -1451,41 +1525,10 @@ def sample_3sdir(
     f_cz : (n_draws, n_deep, n_z) array
         Joint probability realisations summing to 1 over ``(c, z)`` per draw.
     """
-    m_cz = jnp.asarray(counts_cz)
-    dtype = m_cz.dtype
-    sup = jnp.asarray(superphenotypes, dtype=jnp.int32)
-    lam_z = jnp.asarray(lambda_z, dtype=dtype)
-    n_t = int(np.max(np.asarray(sup))) + 1
-    n_z = m_cz.shape[1]
-
-    m_tz = jnp.zeros((n_t, n_z), dtype=dtype).at[sup].add(m_cz)
-    m_t_z = jnp.sum(m_tz, axis=1)  # (n_T,)
-    m_t_step1 = m_t_z if deep_counts_T is None else jnp.asarray(deep_counts_T, dtype=dtype)
-
-    m_z = jnp.sum(m_cz, axis=0)
-    lam_bar = (
-        jnp.sum(lam_z * m_z) / jnp.where(jnp.sum(m_z) > 0, jnp.sum(m_z), 1.0)
-        if lambda_bar is None
-        else jnp.asarray(lambda_bar, dtype=dtype)
+    m_t_step1, m_tz, lam_bar_j, lam_t, m_cz, nz_c, nz_z = _prepare_3sdir_inputs(
+        counts_cz, superphenotypes, lambda_z, deep_counts_T, lambda_bar
     )
-    lam_t = jnp.where(
-        m_t_z > 0,
-        (m_tz @ lam_z) / jnp.where(m_t_z > 0, m_t_z, 1.0),
-        1.0,
-    )
-
-    k1, k2, k3 = jax.random.split(key, 3)
-
-    # Step 1: f_T ~ Dir(M_T / bar(lambda)) -> (n_draws, n_T)
-    f_t = _dirichlet_safe(k1, m_t_step1 / lam_bar, n_draws)
-
-    # Step 2: f_{z|T} ~ Dir(M_{Tz} / lambda_T) -> (n_draws, n_T, n_z), f_z = sum_T f_T f_{z|T}
-    f_z_given_t = _dirichlet_safe(k2, m_tz / lam_t[:, None], n_draws)
-    f_z = jnp.einsum("dt,dtz->dz", f_t, f_z_given_t)
-
-    # Step 3: f_{c|z} ~ Dir(M_{cz}) with NO sample-variance inflation -> (n_draws, n_z, n_deep)
-    f_c_given_z = _dirichlet_safe(k3, m_cz.T, n_draws)
-    return f_z[:, None, :] * jnp.swapaxes(f_c_given_z, 1, 2)
+    return _sample_3sdir_core(m_t_step1, m_tz, lam_bar_j, lam_t, m_cz, nz_c, nz_z, key, int(n_draws))
 
 
 def twosom_nz_from_fcz(
@@ -1511,6 +1554,45 @@ def twosom_nz_from_fcz(
         norm = jnp.sum(raw, axis=-1, keepdims=True)
 
     return jnp.where(norm > 0, raw / jnp.where(norm > 0, norm, 1.0), 0.0)
+
+
+def sample_3sdir_nz(
+    counts_cz: jax.Array,
+    superphenotypes: jax.Array,
+    lambda_z: jax.Array,
+    p_c_given_b: jax.Array,
+    key: jax.Array,
+    *,
+    n_draws: int = 1000,
+    deep_counts_T: jax.Array | None = None,
+    lambda_bar: float | None = None,
+    z_grid: jax.Array | None = None,
+    z_edges: jax.Array | None = None,
+    batch_size: int = 250,
+) -> jax.Array:
+    """Stream 3sDir draws straight to tomographic ``n(z)`` ``(n_draws, n_bins, n_z)`` in bounded memory.
+
+    Avoids materialising the full ``(n_draws, n_deep, n_z)`` array when drawing
+    thousands of realisations on large deep SOMs (e.g. ``64 x 64`` cells).
+    """
+    n_draws = int(n_draws)
+    bs = min(int(batch_size), n_draws)
+    m_t_step1, m_tz, lam_bar_j, lam_t, m_cz, nz_c, nz_z = _prepare_3sdir_inputs(
+        counts_cz, superphenotypes, lambda_z, deep_counts_T, lambda_bar
+    )
+    p_cb = jnp.asarray(p_c_given_b, dtype=m_cz.dtype)
+    zg = None if z_grid is None else jnp.asarray(z_grid, dtype=m_cz.dtype)
+    ze = None if z_edges is None else jnp.asarray(z_edges, dtype=m_cz.dtype)
+
+    @jax.jit
+    def _one_chunk(k):
+        f_cz = _sample_3sdir_core(m_t_step1, m_tz, lam_bar_j, lam_t, m_cz, nz_c, nz_z, k, bs)
+        return twosom_nz_from_fcz(f_cz, p_cb, z_grid=zg, z_edges=ze)
+
+    n_chunks = (n_draws + bs - 1) // bs
+    keys = jax.random.split(key, n_chunks)
+    out = [_one_chunk(k) for k in keys]
+    return jnp.concatenate(out, axis=0)[:n_draws]
 
 
 # ---------------------------------------------------------------------------
