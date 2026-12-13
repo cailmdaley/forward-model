@@ -14,6 +14,7 @@ _SUBMODULES = frozenset(
         "covariance",
         "eft",
         "estimators",
+        "mocks",
         "window",
     }
 )
