@@ -283,13 +283,20 @@ def stage_lognormal(args) -> None:
     except ValueError as err:
         print(f"GLASS cannot generate from its own solution: {err}", flush=True)
         rows.append(("glass", f"generate from its own solve fails: {err}", float("nan")))
-    # Time GLASS generation on narcissus' positive-definite Gaussian spectra.
-    gls_np = np.asarray(gls)
+    # Time GLASS generation on narcissus' Gaussian spectra, with the negative values that
+    # GLASS rejects in the auto-spectra of the most nonlinear shells set to zero.
+    gls_np = np.asarray(gls).copy()
+    for i in range(n_shells):
+        gls_np[i, i] = np.maximum(gls_np[i, i], 0.0)
     gls_glass = [gls_np[i, j] if i - j <= ncorr else np.array([]) for i in range(n_shells) for j in range(i, -1, -1)]
-    for rep in range(2):
-        t0 = time.perf_counter()
-        list(glass.generate(fields, gls_glass, nside, ncorr=ncorr, rng=np.random.default_rng(rep)))
-        rows.append(("glass", "generate", time.perf_counter() - t0))
+    try:
+        for rep in range(2):
+            t0 = time.perf_counter()
+            list(glass.generate(fields, gls_glass, nside, ncorr=ncorr, rng=np.random.default_rng(rep)))
+            rows.append(("glass", "generate", time.perf_counter() - t0))
+    except ValueError as err:
+        print(f"GLASS cannot generate from narcissus' Gaussian spectra either: {err}", flush=True)
+        rows.append(("glass", f"generate from narcissus' Gaussian spectra fails: {err}", float("nan")))
     for row in rows:
         print(row, flush=True)
     WORK.mkdir(parents=True, exist_ok=True)
@@ -306,6 +313,7 @@ def stage_rows(args) -> None:
     rows = []
 
     def row(stage, code, version, problem, metric, value, units, hardware, command, note=""):
+        value = None if isinstance(value, float) and not np.isfinite(value) else value
         rows.append(dict(stage=stage, code=code, version=version, problem=problem, metric=metric, value=value,
                          units=units, hardware=hardware, command=command, note=note))
 

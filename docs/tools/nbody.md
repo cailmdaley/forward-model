@@ -10,7 +10,7 @@ Shell $s$ is the surface-density contrast $\Sigma/\bar\Sigma - 1$ of the matter 
 
 Everything is a JAX function of the white noise, the linear power spectrum and the cosmology ($\Omega_m$, $w_0$, $h$), and reverse-mode gradients with respect to all of them cost memory independent of the number of steps: painting has a hand-written adjoint, and the PM adjoint reconstructs earlier particle states by running the integrator backwards (as in `pmwd`, Li et al. 2022) rather than storing the trajectory.
 
-Against the full-sky N-body lightcones of Takahashi et al. (2017), with $512^3$ particles in a $1000\,h^{-1}$Mpc box and 24 PM steps (24 s on one A100), the Born convergence at $z_s = 1.03$ has the reference power to within 2% for $140 \le \ell \le 300$, falls 5% short at $\ell = 450$ and 12% at $\ell = 900$ to 1450, and carries 82% to 87% of the reference skewness on 2 to 10 arcmin; lognormal shells given the reference power carry 49% to 54% of it, and 2LPT 46% to 55%.
+Against the full-sky N-body lightcones of Takahashi et al. (2017), with $512^3$ particles in a $1000\,h^{-1}$Mpc box and 24 PM steps (24 s on one A100), the Born convergence at $z_s = 1.03$ has the reference power to within 2% for $140 \le \ell \le 300$, falls 5% short at $\ell = 450$ and 12% at $\ell = 900$ to 1450, and carries 81% to 87% of the reference skewness on 2 to 10 arcmin; lognormal shells given the reference power carry 48% to 54% of it, and 2LPT 46% to 55%.
 
 ## Use it
 
@@ -65,17 +65,17 @@ Particle shells carry the bilinear painting kernel, which lowers power by 3% at 
 
 ![Shell and convergence statistics of lognormal, 2LPT and PM shells against the N-body lightcone](../figures/nbody_validation.png)
 
-*Against the Takahashi et al. N-body lightcone, Euclid-like source plane ($z_s = 1.03$). (a) Power of the shell at $z = 0.48$ against the reference realisation `r000`: PM with 24 steps stays within 1% to $\ell \approx 1000$ (the rise above is particle shot noise); 2LPT and 3-step PM lose power above $\ell \approx 150$ and 400. (b) Convergence power against the mean of 10 ray-traced reference realisations: lognormal follows `r000`, whose spectra it was given; PM with 24 steps falls 5% low at $\ell = 450$ and 12% at $\ell \ge 900$, set by the low-redshift shells. (c) Convergence skewness relative to the reference: lognormal and 2LPT carry half of it on every scale, PM 74% to 87%. (d) to (f) One-point distribution, peak counts and minimum counts relative to the reference; the grey band is the Euclid-like error from the scatter between the reference's 12 HEALPix base pixels, scaled to 14000 deg$^2$.*
+*Against the Takahashi et al. N-body lightcone, Euclid-like source plane ($z_s = 1.03$). (a) Power of the shell at $z = 0.48$ against the reference realisation `r000`: PM with 24 steps stays within 1% to $\ell \approx 1000$ (the rise above is particle shot noise); 2LPT and 3-step PM lose power above $\ell \approx 150$ and 400. (b) Convergence power against the mean of 10 ray-traced reference realisations: lognormal follows `r000`, whose spectra it was given; PM with 24 steps falls 5% low at $\ell = 450$ and 12% at $\ell \ge 900$, set by the low-redshift shells. (c) Convergence skewness relative to the reference: lognormal and 2LPT carry half of it on every scale, PM with 8 or 24 steps 74% to 87%. (d) to (f) One-point distribution, peak counts and minimum counts relative to the reference; the grey band is the Euclid-like error from the scatter between the reference's 12 HEALPix base pixels, scaled to 14000 deg$^2$.*
 
-| Model ($z_s = 1.03$) | $C_\ell^{\kappa\kappa}$ / ref. at $\ell$ = 227, 455, 911, 1447 | Skewness / ref. at 2', 5', 10' | Wall time, one A100 |
+| Model ($z_s = 1.03$) | $C_\ell^{\kappa\kappa}$ / ref. at $\ell$ = 227, 455, 911, 1447 | Skewness / ref. at 2', 5', 10' | Wall time per lightcone |
 |---|---|---|---|
-| lognormal, reference spectra | 0.99, 1.01, 1.00, 1.00 | 0.49, 0.50, 0.54 | 10 s per realisation on 8 CPU cores |
-| 2LPT, $512^3$, $1000\,h^{-1}$Mpc | 0.70, 0.46, 0.24, 0.18 | 0.46, 0.48, 0.55 | 9.6 s |
-| PM, 3 steps | 0.82, 0.64, 0.46, 0.41 | 0.49, 0.50, 0.58 | 9.8 s |
-| PM, 8 steps | 0.97, 0.92, 0.83, 0.81 | 0.74, 0.76, 0.81 | 11.7 s |
-| PM, 14 steps | 0.98, 0.94, 0.88, 0.87 | 0.81, 0.82, 0.86 | 16.0 s |
-| PM, 24 steps | 0.98, 0.95, 0.88, 0.87 | 0.82, 0.83, 0.87 | 24 s |
-| PM, 24 steps, $500\,h^{-1}$Mpc box ($0.98\,h^{-1}$Mpc spacing) | 0.98, 0.96, 0.92, 0.94 | 0.87, 0.88, 0.90 | 128 s |
+| lognormal, reference spectra | 1.00, 1.01, 0.99, 1.00 | 0.48, 0.50, 0.54 | 10 to 17 s on 8 CPU cores, after an 18 s solve |
+| 2LPT, $512^3$, $1000\,h^{-1}$Mpc | 0.71, 0.46, 0.23, 0.18 | 0.46, 0.48, 0.55 | 9.9 s on one A100 |
+| PM, 3 steps | 0.83, 0.64, 0.45, 0.41 | 0.49, 0.50, 0.58 | 9.8 s |
+| PM, 8 steps | 0.97, 0.92, 0.83, 0.81 | 0.74, 0.76, 0.81 | 11.9 s |
+| PM, 14 steps | 0.98, 0.94, 0.87, 0.87 | 0.81, 0.82, 0.86 | 16.0 s |
+| PM, 24 steps | 0.99, 0.95, 0.88, 0.87 | 0.81, 0.83, 0.87 | 24.4 s |
+| PM, 24 steps, $500\,h^{-1}$Mpc box ($0.98\,h^{-1}$Mpc spacing) | 0.98, 0.96, 0.92, 0.93 | 0.87, 0.88, 0.90 | 128 s |
 
 ![Convergence statistics against particle spacing, box size and code](../figures/nbody_resolution.png)
 

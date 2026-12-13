@@ -18,6 +18,7 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.ticker
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -297,3 +298,76 @@ def figure_main(summary, t, models, ell, edges, nu_c, pdf_c) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def figure_landscape() -> None:
+    """Box wall time and gradient memory per code, and lightcone accuracy against cost."""
+    rows = json.loads((ROOT / "results" / "landscape" / "beyond-lognormal.json").read_text())
+    val = json.loads((ROOT / "results" / "nbody_validation.json").read_text())
+    fig, axes = plt.subplots(1, 3, figsize=(13.0, 3.9))
+    codes = ["narcissus", "pmwd", "discodj", "jaxpm"]
+    names = {"narcissus": "narcissus", "pmwd": "pmwd", "discodj": "DISCO-DJ (BullFrog)", "jaxpm": "JaxPM"}
+
+    def box(code, metric, mesh):
+        pts = []
+        for r in rows:
+            if (r["stage"] == "box" and r["code"] == code and r["metric"].startswith(metric) and "first call" not in r["metric"]
+                    and f"mesh {mesh}x" in r["problem"] and "10 PM steps" in r["problem"]):
+                pts.append((int(r["problem"].split("^3")[0].split()[-1]), r["value"]))
+        return sorted(pts)
+
+    for ax, metric, label, title in (
+        (axes[0], "wall time, forward, steady", "wall time [s]", "(a) box forward, 10 steps, mesh $1\\times$"),
+        (axes[1], "wall time, gradient", "wall time [s]", "(b) box gradient, 10 steps, mesh $1\\times$"),
+    ):
+        for i, code in enumerate(codes):
+            pts = box(code, metric, 1)
+            if pts:
+                ax.loglog(*zip(*pts), marker="o", color=f"C{i}", label=names[code])
+        ax.set_xlabel("particles per side")
+        ax.set_ylabel(label)
+        ax.set_title(title)
+        ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
+        ax.yaxis.set_minor_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
+        ax.set_xticks([256, 320, 384, 448, 512])
+        ax.set_xticklabels(["256", "320", "384", "448", "512"])
+    axes[0].legend(loc="upper left")
+    for i, code in enumerate(codes):
+        pts = box(code, "peak device memory, gradient", 1)
+        for n, v in pts:
+            axes[1].annotate(f"{v:.0f} GiB", (n, dict(box(code, "wall time, gradient", 1))[n]), fontsize=7, color=f"C{i}",
+                             textcoords="offset points", xytext=(4, -8))
+
+    ax = axes[2]
+    generate = [r["value"] for r in rows if r["code"] == "narcissus" and r["metric"] == "wall time, generate"]
+    timing = {"lognormal": float(np.mean(generate))} if generate else {}
+    for r in rows:
+        if r["stage"] == "lightcone" and r["metric"] == "wall time, forward, steady state" and "--name" in r["command"]:
+            name = r["command"].split("--name ")[1].split()[0]
+            # The "-timing" reruns time the current code; prefer them.
+            if name.endswith("-timing") or name not in timing:
+                timing[name.removesuffix("-timing")] = r["value"]
+    pick = {"lognormal": "lognormal", "lpt-n512-L1000": "2LPT", "pm-n512-L1000-sps20": "PM 3 steps",
+            "pm-n512-L1000-sps5": "PM 8 steps", "pm-n512-L1000-sps2": "PM 14 steps", "pm-n512-L1000": "PM 24 steps",
+            "pm-n512-L500": "PM 24 steps, $500\\,h^{-1}$Mpc", "jaxfli-n256-L2000": "jax-fli $256^3$, $2000\\,h^{-1}$Mpc",
+            "pm-n256-L2000-m1": "PM $256^3$, $2000\\,h^{-1}$Mpc"}
+    for i, (name, label) in enumerate(pick.items()):
+        if name not in val["models"] or name not in timing:
+            continue
+        s3 = val["models"][name]["kappa"]["Euclid-like"]["maps"]["5arcmin"]
+        ax.scatter(timing[name], s3["s3"] / s3["s3_truth"], color=f"C{i % 6}", marker="s" if "jax-fli" in label else "o")
+        offset = {"PM 14 steps": (-48, 6), "2LPT": (4, -10), "lognormal": (4, 4), "PM 3 steps": (-46, 6)}.get(label, (4, 3))
+        ax.annotate(label, (timing[name], s3["s3"] / s3["s3_truth"]), fontsize=7, textcoords="offset points", xytext=offset)
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_xscale("log")
+    ax.set_xlabel("wall time per lightcone [s] (A100; lognormal: 8 CPU cores)")
+    ax.set_ylabel("convergence skewness / N-body")
+    ax.set_title("(c) 20 shells to $z = 1.42$, 5 arcmin, $z_s = 1.03$")
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "landscape_beyond_lognormal.png")
+    print("wrote docs/figures/landscape_beyond_lognormal.png")
+
+
+if __name__ == "__main__" and (ROOT / "results" / "landscape" / "beyond-lognormal.json").exists():
+    figure_landscape()
