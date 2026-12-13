@@ -12,11 +12,15 @@ out=results/landscape/sht_${set_name}.jsonl
 export PYTHONPATH="${COMPETITORS:+$COMPETITORS:}$PYTHONPATH"
 nt_alloc=${SLURM_CPUS_PER_TASK:-1}
 
-run() {  # run <threads> <bench_sht.py arguments>, pinned to the first <threads> cores
+first_cores() {  # the first $1 cores this job may use, as a taskset list
+    python3 -c "import os; print(','.join(map(str, sorted(os.sched_getaffinity(0))[:$1])))"
+}
+
+run() {  # run <threads> <bench_sht.py arguments>, pinned to the first <threads> cores of the allocation
     local nt=$1
     shift
     OMP_NUM_THREADS=$nt XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=$nt" \
-        timeout "${CASE_TIMEOUT:-1800}" taskset -c 0-$((nt - 1)) python scripts/bench_sht.py --nthreads "$nt" "$@" \
+        timeout "${CASE_TIMEOUT:-1800}" taskset -c "$(first_cores "$nt")" python scripts/bench_sht.py --nthreads "$nt" "$@" \
         2> >(tail -n 3 >&2) | grep '^{' | tail -n 1 | tee -a "$out"
 }
 

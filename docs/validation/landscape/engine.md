@@ -8,7 +8,7 @@ Every row is in `results/landscape/engine.json`; the [speed page](../speed.md) h
 
 ![Wall time, peak memory, transform time and angular resolution of every code](../../figures/landscape_engine.png)
 
-*(a) Seed to HEALPix shear map, five correlated lognormal shells to $z = 1.5$, `lmax = 2 nside`, 32 threads: every `narcissus` mode sits below GLASS, `healpy` and FLASK at every resolution. (b) Peak memory: `narcissus` in `float32` and streamed is the leanest; in `float64` it is level with GLASS and above the `healpy` pipeline. (c) Spin-0 synthesis time against band limit: `ducc0` and SHTns lead on CPUs, SHTns on an A100 leads overall, `s2fft` is two to three orders of magnitude slower. (d) Convergence power of the 3D-box codes against linear theory at `nside` 1024 (`lmax = 2048`): CoLoRe loses half the power by $\ell \approx 280$ to 680 depending on its grid; `jax-fli`'s particle shot noise doubles it above $\ell \approx 350$.*
+*(a) Seed to HEALPix shear map, five correlated lognormal shells to $z = 1.5$, `lmax = 2 nside`, 32 threads: every `narcissus` mode sits below GLASS, `healpy` and FLASK at every resolution. (b) Peak memory: `narcissus` in `float32` and streamed is the leanest; in `float64` it is level with GLASS and above the `healpy` pipeline. (c) Spin-0 synthesis time against band limit: `ducc0` and SHTns lead on CPUs, SHTns on an A100 leads overall, `s2fft` is two to three orders of magnitude slower. (d) Convergence power of the 3D-box codes against linear theory (`lmax = 2 nside`): CoLoRe loses half the power by $\ell \approx 280$ to 680 depending on its grid; `jax-fli`'s particle shot noise doubles it above $\ell \approx 120$ ($256^3$) and 350 ($512^3$).*
 
 ## The lightcone, seed to shear
 
@@ -112,7 +112,7 @@ Gauss-Legendre (GL) grids have `lmax + 1` rounded up to a multiple of four rings
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | spin 0, GL synthesis | 2048 | 0.023 | | | 0.016 | 0.016 | 1.25 | 52.3 |
 | spin 0, GL synthesis | 4096 | 0.092 | | | 0.082 | 0.065 | 9.39 | |
-| spin 0, GL synthesis | 8192 | 0.58 | | | 0.56 | 0.28 | | |
+| spin 0, GL synthesis | 8192 | 0.58 | | | 0.56 | 0.28 | 74.9 | |
 | spin 0, HEALPix synthesis | 2048 | 0.042 | 0.067 | 0.109 | | | 2.48 | 99.3 |
 | spin 0, HEALPix synthesis | 4096 | 0.204 | 0.344 | 0.394 | | | 19.0 | |
 | spin 0, HEALPix synthesis | 8192 | 1.28 | 1.85 | 2.01 | | | | |
@@ -123,7 +123,7 @@ Gauss-Legendre (GL) grids have `lmax + 1` rounded up to a multiple of four rings
 `jax-healpy` calls `ducc0` on CPUs and is slower than calling it directly. `healpy` uses about 20% less memory than `ducc0` for spin-2 HEALPix synthesis (11.2 against 14.1 GiB at `lmax = 8192`).
 SHTns has no HEALPix grids and no spin-2 transforms (its vector transforms are spin 1), and needs an even ring count on CPUs (an odd one is 18 times slower) and a multiple of four on GPUs (or it returns wrong maps; see [upstream notes](engine-upstream.md)).
 `torch-harmonics` stores dense Legendre tensors, $(\ell_{\max} + 1)^3$ values per direction: at `lmax = 1024` its A100 synthesis takes 0.013 s but holds 16 GiB of GPU and 33 GiB of host memory, and at `lmax = 2048` it runs out of host memory.
-`s2fft` compiles for 2 to 380 s before its first transform (its CUDA plugin cuts the HEALPix compile from 322 s to 33 s at `lmax = 4096`).
+At `lmax = 8192`, `s2fft` takes 75 s for a Gauss-Legendre synthesis on the A100 and runs out of its 40 GB on HEALPix. It compiles for 2 to 380 s before its first transform (its CUDA plugin cuts the HEALPix compile from 322 s to 33 s at `lmax = 4096`).
 
 Thread scaling at `lmax = 8192`, from 8 to 64 threads: `ducc0` GL spin 0 speeds up 5.4 times (1.98 to 0.37 s), SHTns 6.5 times (2.17 to 0.34 s), `ducc0` HEALPix spin 2 6.3 times (8.86 to 1.41 s), `healpy` 5.2 times (16.6 to 3.18 s).
 
@@ -142,7 +142,8 @@ CPU rows: AMD EPYC 7532 nodes; GPU rows: A100-SXM4-40GB with 12 cores of an AMD 
 Competitor packages were installed with `pip install --target` outside the shared environment and put on `PYTHONPATH`; FLASK, CoLoRe, SHTns and the `s2fft` CUDA plugin were compiled in Slurm jobs with the `healpix/3.83`, `gsl`, `cfitsio`, `fftw(-mpi)`, `openmpi` and `cuda/12.6` modules.
 
 ```bash
-sbatch --account=<account> --cpus-per-task=32 --mem=180G --time=3:00:00 --export=ALL,FLASK_BIN=<flask> slurm/run.sh bash scripts/bench_speed.sh field_4096  # also field_1024, field_2048
+sbatch --account=<account> --cpus-per-task=32 --mem=180G --time=3:00:00 --export=ALL,FLASK_BIN=<flask> slurm/run.sh bash scripts/bench_speed.sh field_4096  # also field_1024, field_2048, field_glass_jax
+sbatch --account=<account> --cpus-per-task=64 --mem=200G --time=3:00:00 --export=ALL,FLASK_BIN=<flask> slurm/run.sh bash scripts/bench_speed.sh field_threads
 sbatch --account=<account> --cpus-per-task=64 --mem=240G --time=3:00:00 slurm/run.sh python scripts/bench_speed.py --code colore --nside 1024 --n-grid 2048 --colore-bin <CoLoRe>
 sbatch --account=<account> --cpus-per-task=32 --mem=180G --time=4:00:00 slurm/run.sh python scripts/bench_speed.py --code jax_fli --nside 1024 --mesh 512
 sbatch --account=<account> --cpus-per-task=32 --mem=160G --time=5:00:00 --export=ALL,COMPETITORS=<packages> slurm/run.sh bash scripts/bench_sht.sh cpu   # also threads; gpu with --gpus=a100:1

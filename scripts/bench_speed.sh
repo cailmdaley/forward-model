@@ -9,11 +9,15 @@ set -euo pipefail
 set_name=$1
 out=results/bench_speed_${set_name}.jsonl
 
+first_cores() {  # the first $1 cores this job may use, as a taskset list
+    python3 -c "import os; print(','.join(map(str, sorted(os.sched_getaffinity(0))[:$1])))"
+}
+
 run() {  # pinned to the first $nt cores, so XLA's thread pool matches the thread count too
     local tag=$1 nt=$2
     shift 2
     OMP_NUM_THREADS=$nt XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=$nt" \
-        taskset -c 0-$((nt - 1)) python scripts/bench_speed.py --nthreads "$nt" "$@" | grep '^{' | tail -n 1 \
+        taskset -c "$(first_cores "$nt")" python scripts/bench_speed.py --nthreads "$nt" "$@" | grep '^{' | tail -n 1 \
         | python -c "import sys, json; d = json.loads(sys.stdin.read()); d['tag'] = '$tag'; print(json.dumps(d))" \
         | tee -a "$out" || echo "case $tag failed" >&2
 }

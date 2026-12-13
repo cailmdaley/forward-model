@@ -60,7 +60,7 @@ Called eagerly with `nthreads > 1`, it solves independent shell pairs in paralle
 | GL grid against HEALPix, convergence spectra | HEALPix path | +0.10% for $\ell \le 0.8\,\ell_{\max}$ at `nside = 1024`; +0.90% in the top decile, +0.09% with `gl_oversample = 1.25` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
 | Shell syntheses with `sht_backend="shtns"` on an A100, `nside` 1024 and 2048 | `ducc0` | 1.1e-12 and 2.1e-12 relative RMS (`float64`); gradients 1.1e-11 | [`sht`](sht.md) |
 | Band-limit aliasing on nonlinear shells ($z = 0.07$ to $0.12$, $\sigma_g^2 = 0.32$ to $0.35$, top 15% of $\ell$) | target CAMB `delta_tot` | `GL 1.0x`: 1.0234 ± 0.0017 (`nside` 128) and 1.0205 ± 0.0029 (`nside` 256) auto; `gen_lmax = 3 nside - 1`: 1.0016 ± 0.0016 and 0.9967 ± 0.0026 auto, 1.0022 ± 0.0028 and 1.0006 ± 0.0036 cross | `results/gen_lmax_validation.json` |
-| Solve time, `lmax = 2048`, 4 threads | GLASS | 2.3 s against 17.4 s | [speed](../validation/speed.md) |
+| Solve time, `lmax = 2048`, 4 threads | GLASS | 3.3 s against 17.2 s | [speed](../validation/speed.md) |
 | Wall time and memory, seed to shear | GLASS, FLASK, `healpy`, CoLoRe, `jax-fli` | 6.6× to 8.0× faster than GLASS (`float64`), 11× to 14× to shear $a_{\ell m}$ in `float32` | [speed](../validation/speed.md), [landscape](../validation/landscape/engine.md) |
 | 54 shells 120 Mpc thick, `nside = 1024` | positive definiteness | smallest eigenvalue 1.1e-8, no shrinkage needed | `results/neutrino_validation.json` |
 
