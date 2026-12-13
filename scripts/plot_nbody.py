@@ -201,7 +201,7 @@ def figure_shifts(summary, t, models, nu_c, pdf_c) -> None:
     ax.set_ylabel("skewness / reference")
     ax.set_title("(a) convergence skewness, noise-free")
     ax.set_ylim(0.4, 1.05)
-    ax.legend(loc="center right", bbox_to_anchor=(1.0, 0.56), fontsize=7)
+    ax.legend(loc="center right", bbox_to_anchor=(1.0, 0.5), fontsize=7)
     for ax, stat, key, title in ((axes[1], "pdf", "5arcmin", "(b) one-point PDF, 5 arcmin"),
                                  (axes[2], "peaks", "5arcmin+noise", "(c) peaks, 5 arcmin, noise"),
                                  (axes[3], "minima", "5arcmin+noise", "(d) minima, 5 arcmin, noise")):
@@ -415,3 +415,59 @@ def figure_landscape() -> None:
 
 if __name__ == "__main__" and (ROOT / "results" / "landscape" / "beyond-lognormal.json").exists():
     figure_landscape()
+
+
+def figure_lowell() -> None:
+    """Large-scale shell power against theory, and the reference's uncorrelated box boundaries."""
+    low = json.loads((ROOT / "results" / "nbody_lowell.json").read_text())
+    val = json.loads((ROOT / "results" / "nbody_validation.json").read_text())
+    edges = np.asarray(low["ell_edges"])
+    ell = np.sqrt(edges[:-1] * edges[1:])
+    fig, axes = plt.subplots(1, 3, figsize=(13.0, 3.9))
+    ax = axes[0]
+    names = {"truth": "N-body reference", "pm-n512-L500": "PM, $500\\,h^{-1}$Mpc box", "pm-n512-L1000": "PM, $1000\\,h^{-1}$Mpc box",
+             "pm-n512-L2000": "PM, $2000\\,h^{-1}$Mpc box"}
+    shells = slice(4, None)
+    for i, (name, label) in enumerate(names.items()):
+        r = np.asarray(low["models"][name]["ratio_mean"])[shells]
+        ax.semilogx(ell, r.mean(axis=0), marker="o", color="k" if name == "truth" else f"C{i}", label=label)
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_xlabel(r"multipole $\ell$")
+    ax.set_ylabel("shell power / theory")
+    ax.set_title("(a) shells at $z = 0.29$ to 1.37, mean")
+    ax.legend(loc="lower left", fontsize=7)
+    ax = axes[1]
+    nb = low["nested_boxes"]
+    pair = np.arange(len(nb["adjacent_r_truth"])) + 0.5
+    sel = [i for i, e in enumerate(ell) if 60 <= e <= 160]
+    ax.plot(pair, np.asarray(nb["adjacent_r_truth"])[:, sel].mean(axis=1), "o-", color="k", label="N-body reference")
+    ax.plot(pair, np.asarray(nb["adjacent_r_pm"])[:, sel].mean(axis=1), "o-", color="C2", label="PM, $1000\\,h^{-1}$Mpc box")
+    for b in np.flatnonzero(np.diff(nb["box_of_shell"])):
+        ax.axvline(b + 0.5, color="0.8", lw=0.8)
+    ax.axhline(0.0, color="0.6", lw=0.8)
+    ax.set_xticks(np.arange(0, 20, 3) + 0.5)
+    ax.set_xticklabels([str(i) for i in range(0, 20, 3)])
+    ax.set_xlabel("shell pair $(i, i+1)$, $i$")
+    ax.set_ylabel(r"correlation coefficient, $60 \leq \ell \leq 160$")
+    ax.set_title("(b) adjacent shells; grey: reference box edges")
+    ax.legend(loc="upper left", fontsize=7)
+    ax = axes[2]
+    vell = np.asarray(val["ell"])
+    for i, survey in enumerate(("UNIONS-like", "Euclid-like")):
+        meas = np.asarray(val["models"]["pm-n512-L1000"]["kappa"][survey]["cl_ratio"])
+        use = (vell >= 30) & (vell <= 300)
+        ax.semilogx(vell[use], meas[use], marker="o", color=f"C{i}", label=f"PM / reference, {survey}")
+        ax.semilogx(ell, nb["kappa_power_full_over_same_box_only"][survey], ls="--", color=f"C{i}",
+                    label=f"PM with / without cross-box correlation, {survey}")
+    ax.axhline(1.0, color="0.6", lw=0.8)
+    ax.set_xlabel(r"multipole $\ell$")
+    ax.set_ylabel("convergence power ratio")
+    ax.set_title("(c) convergence power at large scales")
+    ax.legend(loc="lower left", fontsize=7)
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "nbody_lowell.png")
+    print("wrote docs/figures/nbody_lowell.png")
+
+
+if __name__ == "__main__" and (ROOT / "results" / "nbody_lowell.json").exists():
+    figure_lowell()

@@ -488,6 +488,50 @@ def stage_window(args) -> None:
     print(summary)
 
 
+# The reference lightcone takes each run of three shells (450 Mpc/h) from a separate N-body box
+# with its own initial conditions, so shells in different boxes are uncorrelated.
+REFERENCE_BOX_OF_SHELL = np.arange(N_SHELLS) // 3
+
+
+def _nested_box_test(lmax: int, edges: np.ndarray) -> dict:
+    """Adjacent-shell correlation of the reference and of PM shells, and the convergence power a
+    PM lightcone loses when the correlation between shells in different reference boxes is removed."""
+    import healpy as hp
+
+    ell = np.arange(lmax + 1)
+
+    def binned(cl):
+        return np.array([np.mean(cl[(ell >= lo) & (ell < hi)]) for lo, hi in zip(edges[:-1], edges[1:])])
+
+    def spectra(f):
+        shells = np.load(f, mmap_mode="r")
+        alm = [hp.map2alm(np.asarray(d, dtype=np.float64), lmax=lmax, iter=0) for d in shells]
+        cls = np.zeros((N_SHELLS, N_SHELLS, lmax + 1))
+        for i in range(N_SHELLS):
+            for j in range(i + 1):
+                cls[i, j] = cls[j, i] = hp.alm2cl(alm[i], alm[j])
+        return cls
+
+    def adjacent_r(cls):
+        return [(binned(cls[i, i + 1]) / np.sqrt(binned(cls[i, i]) * binned(cls[i + 1, i + 1]))).tolist() for i in range(N_SHELLS - 1)]
+
+    truth = spectra(WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy")
+    pm = [spectra(WORK / "models" / f"pm-n512-L1000_seed{seed}_nside{NSIDE}.npy") for seed in (100, 101, 102)]
+    same_box = REFERENCE_BOX_OF_SHELL[:, None] == REFERENCE_BOX_OF_SHELL[None, :]
+    weights = _born_weights(np.array([CHI_EDGES[s["edge"]] for s in SURVEYS.values()]))
+    loss = {}
+    for (name, _), w in zip(SURVEYS.items(), weights):
+        full = [np.einsum("i,j,ijl->l", w, w, c) for c in pm]
+        cut = [np.einsum("i,j,ijl->l", w, w, c * same_box[:, :, None]) for c in pm]
+        loss[name] = np.mean([binned(f) / binned(c) for f, c in zip(full, cut)], axis=0).tolist()
+    return dict(
+        box_of_shell=REFERENCE_BOX_OF_SHELL.tolist(),
+        adjacent_r_truth=adjacent_r(truth),
+        adjacent_r_pm=np.mean([adjacent_r(c) for c in pm], axis=0).tolist(),
+        kappa_power_full_over_same_box_only=loss,
+    )
+
+
 def stage_lowell(args) -> None:
     """Shell power at 30 <= ell <= 300 of the reference and of `--models`, each against theory.
 
@@ -549,6 +593,7 @@ def stage_lowell(args) -> None:
             ratio_mean=ratio.mean(axis=0).tolist(),
             ratio_std=ratio.std(axis=0, ddof=1).tolist() if len(ratio) > 1 else None,
         )
+    result["nested_boxes"] = _nested_box_test(lmax, edges)
     (ROOT / "results" / "nbody_lowell.json").write_text(json.dumps(result, indent=1))
     print("wrote results/nbody_lowell.json")
 
