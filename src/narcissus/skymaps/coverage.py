@@ -53,6 +53,9 @@ __all__ = [
     "to_healsparse",
 ]
 
+_CHUNK = 8192
+"""Polygons rasterised at a time, bounding the temporary arrays."""
+
 _FWHM_TO_NEA = math.pi / (2.0 * math.log(2.0))
 """Noise-equivalent area of a Gaussian PSF in units of FWHM^2: 4 pi sigma^2."""
 
@@ -75,7 +78,8 @@ class Coverage:
     index
         Position in `pixels` of each pair, shape `(K,)`.
     area
-        Fraction of the output pixel covered by that CCD, in `(0, 1]`, shape `(K,)`.
+        Fraction of the output pixel covered by that CCD, in `(0, 1]`, shape `(K,)`,
+        `float32` (exact for `nside_render / nside <= 4096`).
     fracarea
         Fraction of each output pixel covered by at least one CCD, shape `(P,)`.
     """
@@ -161,29 +165,18 @@ def ccd_coverage(
     ra = np.asarray(ra, dtype=np.float64)
     dec = np.asarray(dec, dtype=np.float64)
 
-    per_ccd = [
-        hpg.query_polygon(nside_render, ra[i], dec[i], nest=True, return_pixel_ranges=True)
-        for i in range(ra.shape[0])
-    ]
-    n_ranges = np.array([r.shape[0] for r in per_ccd], dtype=np.int64)
-    ranges = np.concatenate(per_ccd) if per_ccd else np.empty((0, 2), dtype=np.int64)
-    range_row = np.repeat(np.arange(ra.shape[0], dtype=np.int64), n_ranges)
-
-    # Within one CCD the ranges are sorted, so the (row, parent) pairs come out
-    # sorted and duplicates are adjacent.
-    rep, parent, count = _parent_counts(ranges, shift)
-    row = range_row[rep]
-    key_change = np.ones(row.size, dtype=bool)
-    key_change[1:] = (row[1:] != row[:-1]) | (parent[1:] != parent[:-1])
-    starts = np.flatnonzero(key_change)
-    row = row[starts]
-    parent = parent[starts]
-    count = np.add.reduceat(count, starts) if count.size else count
-
-    pixels, index = np.unique(parent, return_inverse=True)
+    rows, parents, counts, unions = [], [], [], []
+    for first in range(0, ra.shape[0], _CHUNK):
+        row, parent, count, union = _rasterise(ra[first : first + _CHUNK], dec[first : first + _CHUNK],
+                                               nside_render, shift)
+        rows.append((row + first).astype(np.int32))
+        parents.append(parent)
+        counts.append(count)
+        unions.append(union)
+    pixels, index = np.unique(np.concatenate(parents), return_inverse=True)
+    del parents
     scale = 2.0**shift  # fine pixels per output pixel
-    union = hpg.pixel_ranges_union(per_ccd) if per_ccd else np.empty((0, 2), dtype=np.int64)
-    _, union_parent, union_count = _parent_counts(union, shift)
+    _, union_parent, union_count = _parent_counts(hpg.pixel_ranges_union(unions), shift)
     fracarea = np.zeros(pixels.size)
     np.add.at(fracarea, np.searchsorted(pixels, union_parent), union_count / scale)
 
@@ -191,9 +184,9 @@ def ccd_coverage(
         nside=int(nside),
         nside_render=int(nside_render),
         pixels=pixels,
-        row=row,
-        index=index.astype(np.int64),
-        area=count / scale,
+        row=np.concatenate(rows),
+        index=index.astype(np.int32 if pixels.size < 2**31 else np.int64),
+        area=(np.concatenate(counts) / scale).astype(np.float32),
         fracarea=fracarea,
     )
 
@@ -430,6 +423,27 @@ def to_healsparse(
     m = healsparse.HealSparseMap.make_empty(nside_coverage, nside, dtype=values.dtype)
     m[pixels] = values
     return m
+
+
+def _rasterise(
+    ra: np.ndarray, dec: np.ndarray, nside_render: int, shift: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Fine-pixel counts of each polygon per parent pixel, and the union of the polygons' ranges.
+
+    Returns `(row, parent, count)` with one entry per (polygon, parent pixel)
+    and the polygons' union as NEST ranges at `nside_render`.
+    """
+    per_ccd = [
+        hpg.query_polygon(nside_render, ra[i], dec[i], nest=True, return_pixel_ranges=True)
+        for i in range(ra.shape[0])
+    ]
+    n_ranges = np.array([r.shape[0] for r in per_ccd], dtype=np.int64)
+    rep, parent, count = _parent_counts(np.concatenate(per_ccd), shift)
+    row = np.repeat(np.arange(ra.shape[0], dtype=np.int64), n_ranges)[rep]
+    # Within one polygon the ranges are sorted, so (row, parent) pairs come out
+    # sorted and duplicates are adjacent.
+    starts = np.flatnonzero(np.r_[True, (row[1:] != row[:-1]) | (parent[1:] != parent[:-1])])
+    return row[starts], parent[starts], np.add.reduceat(count, starts), hpg.pixel_ranges_union(per_ccd)
 
 
 def _parent_counts(

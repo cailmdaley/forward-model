@@ -132,8 +132,10 @@ def test_randoms_and_masks():
     sep = lambda a, d: np.degrees(np.arccos(np.clip(  # noqa: E731
         np.sin(np.radians(dec)) * np.sin(np.radians(d))
         + np.cos(np.radians(dec)) * np.cos(np.radians(d)) * np.cos(np.radians(ra - a)), -1, 1)))
-    near = (sep(10.0, 20.0) < 0.098) | (sep(10.3, 20.2) < 0.048)
-    far = (sep(10.0, 20.0) > 0.102) & (sep(10.3, 20.2) > 0.052)
+    # Membership is decided at pixel centres, so allow one pixel radius either side.
+    eps = hpg.max_pixel_radius(4096)
+    near = (sep(10.0, 20.0) < 0.1 - eps) | (sep(10.3, 20.2) < 0.05 - eps)
+    far = (sep(10.0, 20.0) > 0.1 + eps) & (sep(10.3, 20.2) > 0.05 + eps)
     assert np.all(inside[near]) and not np.any(inside[far])
 
 

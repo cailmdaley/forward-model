@@ -229,7 +229,7 @@ def bench_randoms():
     area = pixels.size * hpg.nside_to_pixel_area(nside, degrees=True)
     n = 10_000_000
     density = n / area
-    rng = np.random.default_rng(0)
+    rng = np.random.RandomState(0)
     healsparse.make_uniform_randoms_fast(m, 1000, rng=rng)
     skymaps.uniform_randoms(pixels, nside=nside, density=1000 / area, key=jax.random.key(0))
     t0 = time.perf_counter()

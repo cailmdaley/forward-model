@@ -1,7 +1,7 @@
 """Figures for docs/tools/skymaps.md and docs/validation/landscape/survey-maps.md.
 
 Reads results/skymaps_validation.json, results/skymaps_validation_hist.npz,
-results/skymaps_bass_mzls_r_nside256.npz, results/skymaps_synthetic_maps.npz
+results/skymaps_bass_r_nside256.npz, results/skymaps_synthetic_maps.npz
 and results/skymaps_bench.json; writes docs/figures/skymaps_validation.png,
 docs/figures/skymaps_maps.png and docs/figures/skymaps_landscape.png.
 
@@ -23,26 +23,29 @@ val = json.loads(Path("results/skymaps_validation.json").read_text())
 hist = np.load("results/skymaps_validation_hist.npz")
 
 
+def _steps(ax, bins, counts, **kw):
+    return ax.step(bins, np.r_[counts, counts[-1]], where="post", **kw)
+
+
 def validation_figure():
     fig, axes = plt.subplots(1, 3, figsize=(13, 3.8))
     ax = axes[0]
-    bins = np.linspace(-0.4, 0.6, 81)
+    bins = hist["ccd_bins"]
     for band in "grz":
         beta = val["ccd_depth"][band]["moffat_beta_matching_psfdepth"]
-        c = ax.stairs(np.histogram(hist[f"ccd_{band}_gauss"], bins)[0], bins, label=f"{band}: Gaussian").get_edgecolor()
-        ax.stairs(np.histogram(hist[f"ccd_{band}_moffat"], bins)[0], bins, ls="--", color=c,
-                  label=rf"{band}: Moffat $\beta={beta:.1f}$")
+        (line,) = _steps(ax, bins, hist[f"ccd_{band}_gauss"], label=f"{band}: Gaussian")
+        _steps(ax, bins, hist[f"ccd_{band}_moffat"], ls="--", color=line.get_color(),
+               label=rf"{band}: Moffat $\beta={beta:.1f}$")
     ax.set_xlabel("model depth $-$ PSFEx depth per CCD [mag]")
     ax.set_ylabel("CCDs")
     ax.set_title("Per-CCD 5σ point-source depth")
     ax.legend()
 
     ax = axes[1]
-    bins = np.linspace(-0.15, 0.15, 121)
+    bins = hist["pw_bins"]
     for band in "grz":
-        c = ax.stairs(np.histogram(hist[f"pw_{band}_median"], bins)[0], bins,
-                      label=f"{band}: per-position median").get_edgecolor()
-        ax.stairs(np.histogram(hist[f"pw_{band}_mean"], bins)[0], bins, ls="--", color=c, label=f"{band}: area mean")
+        (line,) = _steps(ax, bins, hist[f"pw_{band}_median"], label=f"{band}: per-position median")
+        _steps(ax, bins, hist[f"pw_{band}_mean"], ls="--", color=line.get_color(), label=f"{band}: area mean")
     ax.set_xlabel("narcissus $-$ DESI pixweight PSFDEPTH [mag]")
     ax.set_ylabel("nside-256 pixels")
     ax.set_title("Depth maps, LS DR9 north")
@@ -75,7 +78,7 @@ def _cart(ax, nside, pixels, values, lon, lat, **kw):
 
 
 def maps_figure():
-    ls = np.load("results/skymaps_bass_mzls_r_nside256.npz")
+    ls = np.load("results/skymaps_bass_r_nside256.npz")
     syn = np.load("results/skymaps_synthetic_maps.npz")
     fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
     to_mag = lambda iv: 22.5 - 2.5 * np.log10(5.0 / np.sqrt(iv))  # noqa: E731

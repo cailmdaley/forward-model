@@ -22,3 +22,7 @@ With `rustfits` installed (`in_memory=False`) and `nside_coverage_out=None`, `ca
 ## astropy IERS downloads stall `decasu` on offline nodes
 
 `decasu`'s local-sidereal-time step triggers astropy's IERS table download; on a compute node without internet each attempt waits for a timeout. The benchmark sets `auto_download = False` in an astropy config (`XDG_CONFIG_HOME`) so `decasu`'s wall time is not inflated by network timeouts.
+
+## healsparse 1.16.0: `make_uniform_randoms_fast` never draws the last sub-pixel
+
+`make_uniform_randoms_fast` picks a sub-pixel with `rng.randint(0, high=2**bit_shift - 1)`; `randint`'s `high` is exclusive, so the last of the `2**bit_shift` sub-pixels of every map pixel is never used. The effect on uniformity is one part in `2**bit_shift` (about $2\times10^{-7}$ for an nside-4096 map), negligible in practice; `high=2**bit_shift` is the fix. The function also requires a legacy `np.random.RandomState` (it calls `randint`), so passing a `np.random.Generator` fails.

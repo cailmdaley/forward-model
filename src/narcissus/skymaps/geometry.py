@@ -22,7 +22,7 @@ import hpgeom as hpg
 import jax
 import numpy as np
 
-from ..galaxies import _healpix_pix_rand_radec, _rng_from_key
+from ..galaxies import _rng_from_key
 from .coverage import Coverage
 
 __all__ = [
@@ -164,9 +164,10 @@ def uniform_randoms(
     """Random points uniform in solid angle within a set of HEALPix pixels.
 
     The number of points in pixel `p` is Poisson with mean
-    `density * area * weight_p`, and each point is placed uniformly in solid
-    angle inside its pixel by the exact HEALPix equal-area mapping, so the
-    points are a Poisson process of the given density on the masked sphere.
+    `density * area * weight_p`, and each point is the centre of a uniformly
+    drawn one of the pixel's equal-area sub-pixels at nside `2**29` (0.4
+    milliarcsecond), so the points are a Poisson process of the given density
+    on the masked sphere to that resolution.
 
     Parameters
     ----------
@@ -190,5 +191,7 @@ def uniform_randoms(
     mean = density * hpg.nside_to_pixel_area(nside, degrees=True)
     lam = np.full(pixels.size, mean) if weight is None else mean * np.asarray(weight)
     counts = rng.poisson(lam)
-    ring = hpg.nest_to_ring(nside, np.repeat(np.asarray(pixels, dtype=np.int64), counts))
-    return _healpix_pix_rand_radec(nside, ring, rng)
+    shift = 2 * (29 - (int(nside).bit_length() - 1))
+    parent = np.repeat(np.asarray(pixels, dtype=np.int64), counts)
+    fine = (parent << shift) + rng.integers(0, 1 << shift, size=parent.size, dtype=np.int64)
+    return hpg.pixel_to_angle(2**29, fine, nest=True)

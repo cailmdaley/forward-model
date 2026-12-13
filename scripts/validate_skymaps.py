@@ -137,9 +137,10 @@ def pixweight_maps():
             "psfnorm_equivalent_fwhm_minus_pixweight_psfsize_arcsec": pct(d_fwhm_eq),
         }
         figdata[band] = (d_mean, d_med, to_mag(pw_sub[f"PSFDEPTH_{B}"][good]), to_mag(med[midx][good]))
-        np.savez_compressed(f"results/skymaps_bass_mzls_{band}_nside256.npz", pixels=cov.pixels,
-                            fracarea=cov.fracarea, psfdepth=mean_ivar, psf_fwhm=fwhm,
-                            pixweight_pixels=pw_sub["HPXPIXEL"], pixweight_psfdepth=pw_sub[f"PSFDEPTH_{B}"])
+        if band == "r":
+            np.savez_compressed("results/skymaps_bass_r_nside256.npz", pixels=cov.pixels,
+                                psfdepth=mean_ivar.astype(np.float32), pixweight_pixels=pw_sub["HPXPIXEL"],
+                                pixweight_psfdepth=pw_sub[f"PSFDEPTH_{B}"].astype(np.float32))
     # FRACAREA: pixweight counts randoms with coverage in all three bands.
     pix = cover["g"][0]
     for b in ("r", "z"):
@@ -281,7 +282,8 @@ def synthetic():
     maps = skymaps.property_maps(cov, survey.exposures, psf_beta=4.5)
     t = time.perf_counter() - t0
     maps = {k: np.asarray(v) for k, v in maps.items()}
-    np.savez_compressed("results/skymaps_synthetic_maps.npz", pixels=cov.pixels, **maps)
+    np.savez_compressed("results/skymaps_synthetic_maps.npz", pixels=cov.pixels,
+                        psfdepth_mag=maps["psfdepth_mag"].astype(np.float32))
     ra_c, dec_c = hpg.pixel_to_angle(4096, cov.pixels, nest=True)
     inner = (ra_c > 151.5) & (ra_c < 158.5) & (dec_c > 21.5) & (dec_c < 24.5)
     return {"n_exposures": int(ra.size), "n_ccd_rows": int(len(survey.exposures)), "maps_seconds": t,
@@ -304,9 +306,12 @@ def main():
     OUT["total_seconds"] = time.perf_counter() - t0
     Path("results").mkdir(exist_ok=True)
     Path("results/skymaps_validation.json").write_text(json.dumps(OUT, indent=1))
-    np.savez_compressed("results/skymaps_validation_hist.npz",
-                        **{f"ccd_{b}_{k}": v for b in TABLES for k, v in zip(("gauss", "moffat"), hist[b])},
-                        **{f"pw_{b}_{k}": v for b in TABLES for k, v in zip(("mean", "median", "pw_mag", "ours_mag"), figpw[b])})
+    ccd_bins, pw_bins = np.linspace(-0.4, 0.6, 81), np.linspace(-0.15, 0.15, 121)
+    np.savez_compressed("results/skymaps_validation_hist.npz", ccd_bins=ccd_bins, pw_bins=pw_bins,
+                        **{f"ccd_{b}_{k}": np.histogram(v, ccd_bins)[0] for b in TABLES
+                           for k, v in zip(("gauss", "moffat"), hist[b])},
+                        **{f"pw_{b}_{k}": np.histogram(v, pw_bins)[0] for b in TABLES
+                           for k, v in zip(("mean", "median"), figpw[b][:2])})
     print(json.dumps(OUT, indent=1))
 
 
