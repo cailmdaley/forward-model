@@ -1,37 +1,35 @@
-"""Differentiable HEALPix, Gauss-Legendre, and off-grid spherical harmonic transforms backed by ducc0 via jaxbind.
+"""Differentiable spherical harmonic transforms on HEALPix maps, Gauss-Legendre grids and arbitrary points.
 
-Provides spin-0 and spin-2 transforms as pure JAX functions with exact JVP and VJP,
-usable under `jax.jit`, `jax.grad`, and `jax.vmap` in both `float64`/`complex128`
-and `float32`/`complex64`:
+Every transform is a JAX function backed by `ducc0` through `jaxbind`, with its exact
+adjoint registered as the derivative, so it works under `jax.jit`, `jax.grad` and
+`jax.vmap` in `float64`/`complex128` and `float32`/`complex64`. Spin 0 and spin 2.
 
-- Full-sky HEALPix RING: `alm2map`, `adjoint_alm2map`, `map2alm`, `adjoint_map2alm`
-- Arbitrary iso-latitude ring subsets: `alm2map_rings`, `adjoint_alm2map_rings`, `healpix_ring_subset`
-- Gauss-Legendre 2D grids (exact 1-pass quadrature): `alm2map_gl`, `adjoint_alm2map_gl`,
-  `map2alm_gl`, `adjoint_map2alm_gl`, `gl_shape`, `gl_weights`
-- Off-grid arbitrary `(ra, dec)` positions: `synthesis_points`, `adjoint_synthesis_points`
-- Harmonic filtering and spectra: `almxfl`, `cosine_taper`, `alm2cl`
+- Full-sky HEALPix (RING): `alm2map`, `map2alm` and their adjoints; pixel weights from
+  `load_pixel_weights`.
+- Iso-latitude ring subsets of HEALPix (partial sky): `healpix_ring_subset`, `alm2map_rings`.
+- Gauss-Legendre grids, where analysis is exact in one pass: `gl_shape`, `alm2map_gl`,
+  `map2alm_gl` and their adjoints.
+- Arbitrary positions (galaxies): `synthesis_points`, `adjoint_synthesis_points`, and the
+  two-step `prepare_synthesis_points` / `eval_prepared_points`.
+- Harmonic-space helpers: `almxfl`, `cosine_taper`, `alm2cl`, `alm_inner_product`, and the
+  isometric real packing `complex_alm_to_real` / `real_to_complex_alm`.
 
-All `alm` arrays use HEALPix m-major triangular packing (`m = 0..lmax`,
-`l = m..lmax`) with `m = 0` modes real. HEALPix maps use RING ordering.
+All `alm` use HEALPix m-major triangular packing (`m = 0..lmax`, `l = m..lmax`) with the
+`m = 0` modes real; spin-2 `alm` are `[E, B]` and spin-2 maps `[Q, U]` (`[gamma1, gamma2]`)
+in the HEALPix sign convention.
 
-HEALPix quadrature note
------------------------
-HEALPix pixel centers do not form an exact quadrature grid on the sphere, so
-`Y^T W Y != I`, where `Y` is `alm2map`, `Y^T` is `adjoint_alm2map`, and `W` is
-the diagonal quadrature weight matrix (uniform pixel area `4*pi / npix`, or
-expanded ring/pixel weights via `load_pixel_weights` / `expand_pixel_weights`).
-`map2alm` evaluates `niter` steps of Richardson iteration:
+HEALPix quadrature
+------------------
+HEALPix pixel centres do not form an exact quadrature grid, so `Y^T W Y != I`, where `Y`
+is `alm2map`, `Y^T` is `adjoint_alm2map` and `W` the diagonal quadrature weights (uniform
+pixel area `4 pi / npix`, or ring or pixel weights). `map2alm` evaluates `niter` steps of
+Richardson iteration,
 
-    a_0 = Y^T (W m)
-    a_k = a_{k-1} + Y^T (W (m - Y a_{k-1}))
+    a_0 = Y^T (W m),    a_k = a_{k-1} + Y^T (W (m - Y a_{k-1})),
 
-Because `map2alm` composes exact linear transpose primitives `(Y, Y^T)` with
-fixed diagonal weights `W`, JAX computes the exact algebraic derivative (and
-adjoint) of the evaluated discrete operator `M_k = sum_{j=0}^{niter} (I - Y^T W Y)^j Y^T W`,
-at a reverse-pass cost of `niter + 1` syntheses and `niter` adjoint syntheses.
-By contrast, `map2alm_gl` on a Gauss-Legendre grid (`ntheta >= lmax + 1`,
-`nphi >= 2 * lmax + 1`) is an exact single-pass transform with exact single-pass
-VJP via `ducc0.sht.adjoint_analysis_2d`.
+and JAX differentiates the operator actually evaluated, at `niter + 1` syntheses and
+`niter` adjoint syntheses per reverse pass. On a Gauss-Legendre grid (`ntheta >= lmax + 1`,
+`nphi >= 2 lmax + 1`) `map2alm_gl` is exact in one pass, and so is its derivative.
 """
 
 from __future__ import annotations
@@ -41,6 +39,7 @@ import math
 import os
 from pathlib import Path
 import pickle
+import threading
 
 import ducc0
 import jax
@@ -50,6 +49,41 @@ import jax.numpy as jnp
 from jaxbind import get_linear_call, load_kwargs
 import jaxbind.jaxbind as _jb
 import numpy as np
+
+__all__ = [
+    "alm2map",
+    "map2alm",
+    "adjoint_alm2map",
+    "adjoint_map2alm",
+    "load_pixel_weights",
+    "has_pixel_weights",
+    "expand_pixel_weights",
+    "expand_ring_weights",
+    "gl_shape",
+    "gl_weights",
+    "alm2map_gl",
+    "map2alm_gl",
+    "adjoint_alm2map_gl",
+    "adjoint_map2alm_gl",
+    "healpix_ring_subset",
+    "alm2map_rings",
+    "adjoint_alm2map_rings",
+    "synthesis_points",
+    "adjoint_synthesis_points",
+    "prepare_synthesis_points",
+    "eval_prepared_points",
+    "almxfl",
+    "cosine_taper",
+    "alm2cl",
+    "alm_inner_product",
+    "complex_alm_to_real",
+    "real_to_complex_alm",
+    "nalm",
+    "alm_ell_m",
+    "alm_size_to_lmax",
+    "nside2npix",
+    "npix2nside",
+]
 
 
 def _enable_jaxbind_ffi_effect() -> None:
@@ -932,18 +966,20 @@ def adjoint_alm2map_rings(
 
 
 def gl_shape(lmax: int, oversample: float = 1.0) -> tuple[int, int]:
-    """Return `(ntheta, nphi)` for a Gauss-Legendre grid supporting bandlimit `lmax`.
+    """Return `(ntheta, nphi)` for a Gauss-Legendre grid supporting band limit `lmax`.
 
-    Uses `ntheta = max(lmax + 1, ceil(oversample * lmax) + 1)` and rounds `nphi`
-    up from `max(2 * lmax + 1, 2 * ntheta - 1)` to a pocketfft-friendly smooth
-    size (`ducc0.fft.good_size(..., real=True)`), preserving exact quadrature
-    while avoiding prime-length FFT slowdowns.
+    `ntheta` is the smallest multiple of four at least `max(lmax + 1, ceil(oversample * lmax) + 1)`,
+    and `nphi` the smallest even FFT-friendly length (`ducc0.fft.good_size`) at least
+    `max(2 * lmax + 1, 2 * ntheta - 1)`. Quadrature stays exact; the rounding lets SHTns run
+    the same grid (its GPU transforms need a multiple of four rings and an even `nphi`).
     """
     if oversample < 1.0:
         raise ValueError(f"oversample must be >= 1.0, got {oversample}")
     ntheta = max(int(lmax) + 1, math.ceil(oversample * lmax) + 1)
-    nphi_min = max(2 * int(lmax) + 1, 2 * ntheta - 1)
-    nphi = int(ducc0.fft.good_size(nphi_min, True))
+    ntheta = -(-ntheta // 4) * 4
+    nphi = int(ducc0.fft.good_size(max(2 * int(lmax) + 1, 2 * ntheta - 1), True))
+    while nphi % 2:
+        nphi = int(ducc0.fft.good_size(nphi + 1, True))
     return int(ntheta), int(nphi)
 
 
@@ -959,136 +995,119 @@ def gl_weights(ntheta: int, nphi: int) -> np.ndarray:
     return w
 
 
+def _check_gl_backend(spin: int, backend: str) -> int:
+    ncomp = _check_spin(spin)
+    if backend not in ("ducc0", "shtns"):
+        raise ValueError(f"backend must be 'ducc0' or 'shtns', got {backend!r}")
+    if backend == "shtns" and spin != 0:
+        raise ValueError("the SHTns backend runs spin-0 transforms only")
+    return ncomp
+
+
+@lru_cache(maxsize=8)
+def _shtns_plan(lmax: int, ntheta: int, nphi: int):
+    """An SHTns spin-0 plan on the `(ntheta, nphi)` Gauss grid (GPU when available), and its lock."""
+    import shtns
+
+    plan = shtns.sht(lmax, lmax, 1, shtns.sht_orthonormal, 0)
+    plan.set_grid(
+        ntheta, nphi, flags=shtns.sht_gauss | shtns.SHT_PHI_CONTIGUOUS | shtns.SHT_ALLOW_GPU, polar_opt=0
+    )
+    return plan, threading.Lock()
+
+
+def _gl_synthesis(alm: np.ndarray, out: np.ndarray, kw: dict) -> None:
+    """`out = Y alm` on the GL grid (`ducc0`, or SHTns for spin 0)."""
+    if kw["backend"] == "shtns":
+        plan, lock = _shtns_plan(kw["lmax"], kw["ntheta"], kw["nphi"])
+        with lock:
+            out[0] = plan.synth(np.ascontiguousarray(alm[0], dtype=np.complex128))
+        return
+    ducc0.sht.synthesis_2d(
+        alm=alm, map=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL",
+        ntheta=kw["ntheta"], nphi=kw["nphi"], nthreads=kw["nthreads"],
+    )
+
+
+def _gl_analysis(maps: np.ndarray, out: np.ndarray, kw: dict) -> None:
+    """`out = Y^T W maps`, the exact GL analysis (`ducc0`, or SHTns for spin 0)."""
+    if kw["backend"] == "shtns":
+        plan, lock = _shtns_plan(kw["lmax"], maps.shape[1], maps.shape[2])
+        with lock:
+            out[0] = plan.analys(np.ascontiguousarray(maps[0], dtype=np.float64))
+        return
+    ducc0.sht.analysis_2d(
+        map=maps, alm=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL", nthreads=kw["nthreads"]
+    )
+
+
+def _gl_adjoint_synthesis(maps: np.ndarray, out: np.ndarray, kw: dict) -> None:
+    """`out = Y^T maps`; with SHTns, the analysis of `maps / W`."""
+    if kw["backend"] == "shtns":
+        w = gl_weights(maps.shape[1], maps.shape[2])[:, None]
+        _gl_analysis(maps / w, out, kw)
+        return
+    ducc0.sht.adjoint_synthesis_2d(
+        map=maps, alm=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL", nthreads=kw["nthreads"]
+    )
+
+
+def _gl_adjoint_analysis(alm: np.ndarray, out: np.ndarray, kw: dict) -> None:
+    """`out = W Y alm`; with SHTns, the synthesis weighted by the pixel areas."""
+    if kw["backend"] == "shtns":
+        _gl_synthesis(alm, out, kw)
+        out *= gl_weights(kw["ntheta"], kw["nphi"])[:, None]
+        return
+    ducc0.sht.adjoint_analysis_2d(
+        alm=alm, map=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL",
+        ntheta=kw["ntheta"], nphi=kw["nphi"], nthreads=kw["nthreads"],
+    )
+
+
 def _gl_syn_2d_impl(out, args, kwargs_dump):
     (alm,) = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.synthesis_2d(
-        alm=alm,
-        map=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        ntheta=kw["ntheta"],
-        nphi=kw["nphi"],
-        nthreads=kw["nthreads"],
-    )
+    _gl_synthesis(alm, out[0], load_kwargs(kwargs_dump))
 
 
 def _gl_syn_2d_T_impl(out, args, kwargs_dump):
     (maps,) = args
     kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.adjoint_synthesis_2d(
-        map=maps,
-        alm=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        nthreads=kw["nthreads"],
-    )
-    _scale_and_conj_2_inplace(out[0], lmax)
+    _gl_adjoint_synthesis(maps, out[0], kw)
+    _scale_and_conj_2_inplace(out[0], kw["lmax"])
 
 
 def _gl_adj_syn_2d_impl(out, args, kwargs_dump):
     (maps,) = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.adjoint_synthesis_2d(
-        map=maps,
-        alm=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        nthreads=kw["nthreads"],
-    )
+    _gl_adjoint_synthesis(maps, out[0], load_kwargs(kwargs_dump))
 
 
 def _gl_adj_syn_2d_T_impl(out, args, kwargs_dump):
     (alm,) = args
     kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    alm_in = _scale_and_conj_half(alm, lmax)
-    ducc0.sht.synthesis_2d(
-        alm=alm_in,
-        map=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        ntheta=kw["ntheta"],
-        nphi=kw["nphi"],
-        nthreads=kw["nthreads"],
-    )
+    _gl_synthesis(_scale_and_conj_half(alm, kw["lmax"]), out[0], kw)
 
 
 def _gl_ana_2d_impl(out, args, kwargs_dump):
     (maps,) = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.analysis_2d(
-        map=maps,
-        alm=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        nthreads=kw["nthreads"],
-    )
+    _gl_analysis(maps, out[0], load_kwargs(kwargs_dump))
 
 
 def _gl_ana_2d_T_impl(out, args, kwargs_dump):
     (alm,) = args
     kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    alm_in = _scale_and_conj_half(alm, lmax)
-    ducc0.sht.adjoint_analysis_2d(
-        alm=alm_in,
-        map=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        ntheta=kw["ntheta"],
-        nphi=kw["nphi"],
-        nthreads=kw["nthreads"],
-    )
+    _gl_adjoint_analysis(_scale_and_conj_half(alm, kw["lmax"]), out[0], kw)
 
 
 def _gl_adj_ana_2d_impl(out, args, kwargs_dump):
     (alm,) = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.adjoint_analysis_2d(
-        alm=alm,
-        map=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        ntheta=kw["ntheta"],
-        nphi=kw["nphi"],
-        nthreads=kw["nthreads"],
-    )
+    _gl_adjoint_analysis(alm, out[0], load_kwargs(kwargs_dump))
 
 
 def _gl_adj_ana_2d_T_impl(out, args, kwargs_dump):
     (maps,) = args
     kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.analysis_2d(
-        map=maps,
-        alm=out[0],
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        geometry="GL",
-        nthreads=kw["nthreads"],
-    )
-    _scale_and_conj_2_inplace(out[0], lmax)
+    _gl_analysis(maps, out[0], kw)
+    _scale_and_conj_2_inplace(out[0], kw["lmax"])
 
 
 def _gl_2d_map_abstract(*args, **kwargs):
@@ -1127,9 +1146,14 @@ def alm2map_gl(
     nphi: int | None = None,
     oversample: float = 1.0,
     nthreads: int = 1,
+    backend: str = "ducc0",
 ) -> jax.Array:
-    """Synthesize complex `alm` onto a 2D Gauss-Legendre grid `(ntheta, nphi)` (or `(2, ntheta, nphi)`)."""
-    ncomp = _check_spin(spin)
+    """Synthesize complex `alm` onto a 2D Gauss-Legendre grid `(ntheta, nphi)` (or `(2, ntheta, nphi)`).
+
+    `backend="shtns"` runs spin-0 transforms with SHTns (on a GPU when SHTns was built with
+    CUDA; the grid needs a multiple of four rings and an even `nphi`, as `gl_shape` gives).
+    """
+    ncomp = _check_gl_backend(spin, backend)
     alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
@@ -1151,6 +1175,7 @@ def alm2map_gl(
         ntheta=int(ntheta),
         nphi=int(nphi),
         nthreads=int(nthreads),
+        backend=backend,
     )
     return maps[0] if squeeze else maps
 
@@ -1161,9 +1186,10 @@ def adjoint_alm2map_gl(
     *,
     spin: int = 0,
     nthreads: int = 1,
+    backend: str = "ducc0",
 ) -> jax.Array:
     """Exact spherical-harmonic adjoint of `alm2map_gl` (`ducc0.sht.adjoint_synthesis_2d`)."""
-    ncomp = _check_spin(spin)
+    ncomp = _check_gl_backend(spin, backend)
     maps = jnp.asarray(maps)
     squeeze = spin == 0 and maps.ndim == 2
     maps_3d = maps[None, :, :] if squeeze else maps
@@ -1177,6 +1203,7 @@ def adjoint_alm2map_gl(
         ntheta=ntheta,
         nphi=nphi,
         nthreads=int(nthreads),
+        backend=backend,
     )
     return alm[0] if squeeze else alm
 
@@ -1187,13 +1214,15 @@ def map2alm_gl(
     *,
     spin: int = 0,
     nthreads: int = 1,
+    backend: str = "ducc0",
 ) -> jax.Array:
     """Exact single-pass Gauss-Legendre spherical harmonic analysis (`ducc0.sht.analysis_2d`).
 
     Inverts `alm2map_gl` to machine precision in one pass (requires `ntheta >= lmax + 1`
     and `nphi >= 2 * lmax + 1`), with exact single-pass VJP via `ducc0.sht.adjoint_analysis_2d`.
+    `backend="shtns"` as in `alm2map_gl`.
     """
-    ncomp = _check_spin(spin)
+    ncomp = _check_gl_backend(spin, backend)
     maps = jnp.asarray(maps)
     squeeze = spin == 0 and maps.ndim == 2
     maps_3d = maps[None, :, :] if squeeze else maps
@@ -1212,6 +1241,7 @@ def map2alm_gl(
         ntheta=ntheta,
         nphi=nphi,
         nthreads=int(nthreads),
+        backend=backend,
     )
     return alm[0] if squeeze else alm
 
@@ -1224,12 +1254,13 @@ def adjoint_map2alm_gl(
     *,
     spin: int = 0,
     nthreads: int = 1,
+    backend: str = "ducc0",
 ) -> jax.Array:
     """Exact adjoint of `map2alm_gl` (`ducc0.sht.adjoint_analysis_2d`).
 
     Satisfies `<map2alm_gl(m), a>_alm == <m, adjoint_map2alm_gl(a)>_pix` to machine precision.
     """
-    ncomp = _check_spin(spin)
+    ncomp = _check_gl_backend(spin, backend)
     alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
@@ -1246,6 +1277,7 @@ def adjoint_map2alm_gl(
         ntheta=int(ntheta),
         nphi=int(nphi),
         nthreads=int(nthreads),
+        backend=backend,
     )
     return maps[0] if squeeze else maps
 

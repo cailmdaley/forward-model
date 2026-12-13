@@ -200,7 +200,7 @@ def test_gaussian_alm_key_latent_equivalence_and_power():
     cl[2:] = 1e-6 / (ell[2:] + 10.0) ** 2
 
     key = jax.random.PRNGKey(1234)
-    z = cmb.white_noise_latents(key, lmax)
+    z = lognormal.white_noise_latents(key, lmax)
     alm_key = cmb.gaussian_alm(jnp.asarray(cl), key=key, lmax=lmax)
     alm_lat = cmb.gaussian_alm(jnp.asarray(cl), latents=z, lmax=lmax)
     np.testing.assert_array_equal(np.asarray(alm_key), np.asarray(alm_lat))
@@ -259,7 +259,7 @@ def test_observe_cmb_response_filter_mask_and_noise_paths():
     sig_map = sht.alm2map(sig_alm, nside, lmax=lmax, spin=0)
 
     # 1. Exact key vs noise_latents equivalence
-    z_noise = cmb.white_noise_latents(k_noise, lmax)
+    z_noise = lognormal.white_noise_latents(k_noise, lmax)
     obs_key = observe_cmb(
         sig_map,
         lmax=lmax,

@@ -658,7 +658,7 @@ def run_ensemble_validation(
 
     @jax.jit
     def run_one_realization(k_matter, k_tail, k_noise):
-        latents = cmb.white_noise_latents(k_matter, lmax, shape=(n_shells,))
+        latents = lognormal.white_noise_latents(k_matter, lmax, shape=(n_shells,))
         alms = lognormal.correlate_latents(
             gls_j,
             latents,
@@ -757,7 +757,7 @@ def run_ensemble_validation(
 
     # Single-realization deterministic check: stream_born_lensing (HEALPix + GL) with power-matched tail vs GLASS
     k_det_m, k_det_t = jax.random.split(jax.random.PRNGKey(999 + nside), 2)
-    z_det = cmb.white_noise_latents(k_det_m, lmax, shape=(n_shells,))
+    z_det = lognormal.white_noise_latents(k_det_m, lmax, shape=(n_shells,))
     alms_det = lognormal.correlate_latents(
         gls_j, z_det, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_switch
     )

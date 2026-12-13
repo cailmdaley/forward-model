@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import lensing, sht
+from narcissus import lensing, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -547,9 +547,8 @@ def _toy_gls(n_shells: int, lmax: int) -> np.ndarray:
 
 def _latents_from_key(key: jax.Array, n_shells: int, lmax: int, dtype) -> jax.Array:
     """Materialize the exact per-shell white-noise draws used by `stream_born_*_from_key`."""
-    n_real = 2 * sht.nalm(lmax) - lmax - 1
     keys = jax.random.split(key, n_shells)
-    return jnp.stack([jax.random.normal(k, (n_real,), dtype=dtype) for k in keys], axis=0)
+    return jnp.stack([lognormal.white_noise_latents(k, lmax, dtype=dtype) for k in keys], axis=0)
 
 
 @pytest.mark.parametrize("grid", ["healpix", "GL"])
