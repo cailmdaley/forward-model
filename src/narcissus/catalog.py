@@ -367,7 +367,10 @@ def paint_sources(
     Parameters
     ----------
     ra, dec
-        1D ICRS positions in degrees (`float64` recommended).
+        1D ICRS positions in degrees (`float64` recommended). The fields are evaluated
+        here, so these must be the positions the galaxies keep: for a lensed catalogue,
+        the observed positions (move galaxies first, e.g. `raytrace.lens_positions`,
+        then paint), not the true positions they were drawn at.
     e_mod
         1D intrinsic ellipticity moduli `|e|` of length `N`.
     weight

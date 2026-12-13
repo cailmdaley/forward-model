@@ -15,6 +15,7 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells with those spectra | yes | GLASS |
 | [`nbody`](docs/tools/nbody.md) | Matter shells from 2LPT or particle-mesh lightcones in a tiled periodic box | yes | Takahashi et al. (2017) N-body lightcones, `pmwd`, `jax-fli` |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB | yes | GLASS, CAMB |
+| [`raytrace`](docs/tools/raytrace.md) | Full-sky multi-plane ray tracing through matter shells, and lensed galaxy positions | yes | Takahashi et al. (2017) GRayTrix maps, Dorian |
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
 | [`galaxies`](docs/tools/galaxies.md) | Clustered galaxy positions and redshifts from matter shells, with optional magnification | no | GLASS, input theory |

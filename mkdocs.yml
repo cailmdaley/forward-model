@@ -62,6 +62,7 @@ nav:
       - lognormal: tools/lognormal.md
       - nbody: tools/nbody.md
       - lensing: tools/lensing.md
+      - raytrace: tools/raytrace.md
       - cmb: tools/cmb.md
       - condition: tools/condition.md
       - galaxies: tools/galaxies.md
@@ -85,6 +86,7 @@ nav:
       - Scaling: validation/scaling.md
       - Gradients: validation/gradients.md
       - Massive neutrinos: validation/neutrinos.md
+      - Born against ray tracing: validation/raytrace.md
       - DES Y6 source redshifts: validation/des-y6.md
       - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
       - Selection on the DESI Legacy Imaging footprint: validation/selection.md
@@ -93,4 +95,5 @@ nav:
       - "Against the field: angular power spectra": validation/landscape/spectra.md
       - "Against the field: survey-property maps": validation/landscape/survey-maps.md
       - "Against the field: clustering-systematics selection": validation/landscape/selection.md
+      - "Against the field: ray tracing": validation/landscape/raytrace.md
   - Development: development.md

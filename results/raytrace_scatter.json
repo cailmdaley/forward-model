@@ -1,0 +1,136 @@
+{
+ "sources": [
+  16,
+  25
+ ],
+ "realisations": {
+  "0": {
+   "zs16": {
+    "dchi2_cl_lmax3000": 0.0018728515797745658,
+    "noiseless_2arcmin": {
+     "skewness_rt": 1.4480536015052834,
+     "skewness_born": 1.4587581387981192,
+     "skewness_shift_sigma": 0.5860695256146022,
+     "pdf_dchi2": 5.641947390348903,
+     "peaks_dchi2": 3.9901558469930425
+    },
+    "noiseless_5arcmin": {
+     "skewness_rt": 0.8332099448987463,
+     "skewness_born": 0.840572297400655,
+     "skewness_shift_sigma": 0.4326612025201694,
+     "pdf_dchi2": 1.0365679481848136,
+     "peaks_dchi2": 0.8722272214785867
+    },
+    "noisy_2arcmin": {
+     "skewness_rt": 0.11769054026496167,
+     "skewness_born": 0.11857518619608132,
+     "skewness_shift_sigma": 0.3221299836802476,
+     "pdf_dchi2": 3.1239355319816924,
+     "peaks_dchi2": 0.843860730793158
+    },
+    "noisy_5arcmin": {
+     "skewness_rt": 0.2283487936881791,
+     "skewness_born": 0.2303546484095046,
+     "skewness_shift_sigma": 0.28179585183170863,
+     "pdf_dchi2": 0.45703098904270906,
+     "peaks_dchi2": 0.8145729543107281
+    }
+   },
+   "zs25": {
+    "dchi2_cl_lmax3000": 0.010327383501523244,
+    "noiseless_2arcmin": {
+     "skewness_rt": 0.7639880554489752,
+     "skewness_born": 0.7830952245819699,
+     "skewness_shift_sigma": 2.5334539770429014,
+     "pdf_dchi2": 22.1688827551384,
+     "peaks_dchi2": 6.829579776128173
+    },
+    "noiseless_5arcmin": {
+     "skewness_rt": 0.4192430844752874,
+     "skewness_born": 0.43213185924388603,
+     "skewness_shift_sigma": 1.4412291310631369,
+     "pdf_dchi2": 3.5644292460447895,
+     "peaks_dchi2": 2.9854570514137264
+    },
+    "noisy_2arcmin": {
+     "skewness_rt": 0.18271101491461328,
+     "skewness_born": 0.18736256530111553,
+     "skewness_shift_sigma": 1.673791579758971,
+     "pdf_dchi2": 7.419685067235895,
+     "peaks_dchi2": 4.332229447333663
+    },
+    "noisy_5arcmin": {
+     "skewness_rt": 0.23235974797937808,
+     "skewness_born": 0.23935610902790316,
+     "skewness_shift_sigma": 1.0973306797586253,
+     "pdf_dchi2": 1.9940830467134176,
+     "peaks_dchi2": 3.109163341631185
+    }
+   }
+  },
+  "1": {
+   "zs16": {
+    "dchi2_cl_lmax3000": 0.0007623981566902793,
+    "noiseless_2arcmin": {
+     "skewness_rt": 1.426393223310597,
+     "skewness_born": 1.4368623608517463,
+     "skewness_shift_sigma": 0.6705699936380426,
+     "pdf_dchi2": 7.966230465203514,
+     "peaks_dchi2": 4.612018844489573
+    },
+    "noiseless_5arcmin": {
+     "skewness_rt": 0.8209293896167281,
+     "skewness_born": 0.8284971549416583,
+     "skewness_shift_sigma": 0.5413825714235782,
+     "pdf_dchi2": 1.5942630787362304,
+     "peaks_dchi2": 0.5884434079133307
+    },
+    "noisy_2arcmin": {
+     "skewness_rt": 0.11500218123634533,
+     "skewness_born": 0.11578618575578294,
+     "skewness_shift_sigma": 0.3128071535796696,
+     "pdf_dchi2": 3.976050419177635,
+     "peaks_dchi2": 2.5509048019220146
+    },
+    "noisy_5arcmin": {
+     "skewness_rt": 0.2238608525535766,
+     "skewness_born": 0.22579232087317766,
+     "skewness_shift_sigma": 0.2801779073379295,
+     "pdf_dchi2": 0.4495204450823007,
+     "peaks_dchi2": 0.9390218002396349
+    }
+   },
+   "zs25": {
+    "dchi2_cl_lmax3000": 0.008918726574664906,
+    "noiseless_2arcmin": {
+     "skewness_rt": 0.7577569658189032,
+     "skewness_born": 0.7770838320813249,
+     "skewness_shift_sigma": 2.860739188190343,
+     "pdf_dchi2": 24.888682531142695,
+     "peaks_dchi2": 11.041004537041625
+    },
+    "noiseless_5arcmin": {
+     "skewness_rt": 0.4206769209922856,
+     "skewness_born": 0.43371624895214217,
+     "skewness_shift_sigma": 1.6677546433190173,
+     "pdf_dchi2": 4.074699082936494,
+     "peaks_dchi2": 3.2107305433712576
+    },
+    "noisy_2arcmin": {
+     "skewness_rt": 0.18165553654753475,
+     "skewness_born": 0.18603100251213278,
+     "skewness_shift_sigma": 1.6932334777646225,
+     "pdf_dchi2": 6.074937575357443,
+     "peaks_dchi2": 4.523553044961985
+    },
+    "noisy_5arcmin": {
+     "skewness_rt": 0.23304420975397025,
+     "skewness_born": 0.23997267412500498,
+     "skewness_shift_sigma": 1.0963570197973507,
+     "pdf_dchi2": 1.8592648981691178,
+     "peaks_dchi2": 2.797792604478606
+    }
+   }
+  }
+ }
+}

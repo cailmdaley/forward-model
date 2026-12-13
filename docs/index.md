@@ -17,13 +17,14 @@ From cosmology to catalogue, in the order the data flows:
 3. [`lognormal`](tools/lognormal.md): matter shells.
 4. [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
 5. [`lensing`](tools/lensing.md): convergence and shear.
-6. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
-7. [`condition`](tools/condition.md): realisations constrained by data.
-8. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
-9. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
-10. [`catalog`](tools/catalog.md): shear at galaxy positions.
-11. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-12. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+6. [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.
+7. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
+8. [`condition`](tools/condition.md): realisations constrained by data.
+9. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+10. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
+11. [`catalog`](tools/catalog.md): shear at galaxy positions.
+12. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+13. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 
@@ -41,6 +42,7 @@ Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tool
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
 - [Speed](validation/speed.md) and [scaling](validation/scaling.md): from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; wall time and memory up to `nside = 8192`.
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.
+- [Born against ray tracing](validation/raytrace.md): where the Born approximation holds (two-point statistics) and where it does not (skewness and PDF at $z = 2$, and painting positions).
 - [Massive neutrinos](validation/neutrinos.md): why lensing shells need total matter, and what it costs to get it wrong.
 - [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.
 - [Selection on the DESI Legacy Imaging footprint](validation/selection.md): expected spectra against contaminated mocks, the physical selection against DESI ELG density trends, randoms, and closure with the field's mitigation codes.

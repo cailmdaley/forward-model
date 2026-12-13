@@ -54,3 +54,6 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_selection_mitigation.py` | Closure of forward-modelled contamination with the field's mitigation codes | [DR9 selection](../docs/validation/selection.md) |
 | `bench_selection.py` | Wall time and memory against NaMaster, `photerr`, `sys_mapping`, `regressis` and CARDiAC | [clustering-systematics selection](../docs/validation/landscape/selection.md) |
 | `plot_selection.py` | Figures for the selection pages | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/validation/selection.md) |
+| `validate_raytrace.py` | Born against full ray tracing through true-frame particle-mesh and lognormal shells and the Takahashi et al. (2017) image-frame shells; painting positions; tomography and CMB lensing | [`raytrace`](../docs/tools/raytrace.md), [Born against ray tracing](../docs/validation/raytrace.md) |
+| `bench_raytrace.py`, `bench_raytrace.sh` | Wall time, memory and accuracy against Dorian, jax-fli, UFalcon and BornRaytrace on the same shells | [ray tracing](../docs/validation/landscape/raytrace.md) |
+| `plot_raytrace.py` | Figures for the ray-tracing pages | [`raytrace`](../docs/tools/raytrace.md), [Born against ray tracing](../docs/validation/raytrace.md) |
