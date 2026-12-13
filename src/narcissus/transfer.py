@@ -383,11 +383,12 @@ def sample_measurement(
         Output name to length-``N`` array.
     """
     xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
-    logits, mu, prec = _mixture_params(model.params, xs, model.n_components, model.out_mean.shape[0])
+    n_out = model.out_mean.shape[0]
+    logits, mu, tri = _mixture_params(model.params, xs, model.n_components, n_out, precision=False)
     k_c, k_z = jax.random.split(key)
     comp = jax.random.categorical(k_c, logits, axis=-1)
     mu_c = jnp.take_along_axis(mu, comp[:, None, None], axis=1)[:, 0]
-    prec_c = jnp.take_along_axis(prec, comp[:, None, None, None], axis=1)[:, 0]
+    prec_c = _precision(jnp.take_along_axis(tri, comp[:, None, None], axis=1)[:, 0], n_out)
     z = jax.random.normal(k_z, mu_c.shape, mu_c.dtype)
     y = (mu_c + _solve_upper(prec_c, z)) * model.out_scale + model.out_mean
     return {name: y[:, i] for i, name in enumerate(model.output_names)}
@@ -754,26 +755,29 @@ def _platt_step(ab, logit, y, w):
     return ab - jnp.linalg.solve(jax.hessian(cal_loss)(ab) + 1e-9 * jnp.eye(2), jax.grad(cal_loss)(ab))
 
 
-def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int):
+def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int, *, precision: bool = True):
     """Mixture logits ``(N, C)``, means ``(N, C, K)`` and precision Cholesky factors ``(N, C, K, K)``.
 
     Each component's precision (inverse covariance) is ``L L^T`` with ``L``
     lower triangular and positive on the diagonal, so the log density needs
-    only a matrix-vector product.
+    only a matrix-vector product. With ``precision=False`` the packed lower
+    triangles ``(N, C, K (K + 1) / 2)`` are returned instead of ``L``.
     """
     head = _mlp(params, xs)
     n = xs.shape[0]
-    n_tri = n_out * (n_out + 1) // 2
     logits = head[:, :n_components]
     mu = head[:, n_components: n_components * (1 + n_out)].reshape(n, n_components, n_out)
-    tri = head[:, n_components * (1 + n_out):].reshape(n, n_components, n_tri)
+    tri = head[:, n_components * (1 + n_out):].reshape(n, n_components, -1)
+    return logits, mu, (_precision(tri, n_out) if precision else tri)
+
+
+def _precision(tri: jax.Array, n_out: int) -> jax.Array:
+    """Unpack lower triangles ``(..., K (K + 1) / 2)`` into Cholesky factors ``(..., K, K)``."""
     rows, cols = np.tril_indices(n_out)
-    place = np.zeros((n_tri, n_out * n_out), np.float32)
-    place[np.arange(n_tri), rows * n_out + cols] = 1.0
-    prec = (tri @ place.astype(tri.dtype)).reshape(n, n_components, n_out, n_out)
-    eye = np.eye(n_out, dtype=bool)
-    prec = jnp.where(eye, jax.nn.softplus(prec) + 1e-3, prec)
-    return logits, mu, prec
+    place = np.zeros((len(rows), n_out * n_out), np.float32)
+    place[np.arange(len(rows)), rows * n_out + cols] = 1.0
+    prec = (tri @ place.astype(tri.dtype)).reshape(*tri.shape[:-1], n_out, n_out)
+    return jnp.where(np.eye(n_out, dtype=bool), jax.nn.softplus(prec) + 1e-3, prec)
 
 
 def _mixture_log_prob(params: Params, xs: jax.Array, ys: jax.Array, n_components: int) -> jax.Array:

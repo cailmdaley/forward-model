@@ -9,7 +9,7 @@ login node, one subcommand at a time:
   measured     metadetect ``noshear`` measurements of the detected injections
   arms         metadetect ``1p/1m/2p/2m`` shapes of the detected injections
   maglim       Balrog injections selected into the MagLim++ lens sample
-  magnified    paired +2% magnification run (injections and detection label)
+  magnified    paired +2% magnification run (injections, detection label, MagLim++ selection)
   maps         survey-property maps (depth, seeing, sky noise, airmass, extinction, stars)
   lens         real MagLim++ lens catalogue and the joint LSS-shear mask
   gold         Y6 Gold positions and i-band magnitudes (real-sky neighbours)
@@ -151,6 +151,7 @@ def stage_maglim(prefix: str = "fiducial") -> None:
 
 def stage_magnified() -> None:
     stage_injections("magnification")
+    stage_maglim("magnification")
 
 
 SP_MAPS = (
