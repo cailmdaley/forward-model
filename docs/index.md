@@ -14,13 +14,14 @@ From cosmology to catalogue, in the order the data flows:
 
 1. [`theory`](tools/theory.md): shell power spectra.
 2. [`lognormal`](tools/lognormal.md): matter shells.
-3. [`lensing`](tools/lensing.md): convergence and shear.
-4. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
-5. [`condition`](tools/condition.md): realisations constrained by data.
-6. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
-7. [`catalog`](tools/catalog.md): shear at galaxy positions.
-8. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-9. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+3. [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
+4. [`lensing`](tools/lensing.md): convergence and shear.
+5. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
+6. [`condition`](tools/condition.md): realisations constrained by data.
+7. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+8. [`catalog`](tools/catalog.md): shear at galaxy positions.
+9. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+10. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 
@@ -34,6 +35,7 @@ Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tool
 
 ## Validation
 
+- [Against the field](validation/landscape.md): each stage measured against the established codes for accuracy, wall time, memory and capability.
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
 - [Speed](validation/speed.md) and [scaling](validation/scaling.md): wall time and memory up to `nside = 8192`.
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.

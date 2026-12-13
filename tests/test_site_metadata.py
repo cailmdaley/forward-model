@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 from pathlib import Path
 
 import numpy as np
@@ -138,8 +139,12 @@ def test_loaders_and_attach_site_metadata(tmp_path: Path):
 
 def test_real_shared_metadata_if_staged():
     shared = Path("/project/6001537/cmurray/shared_narcissus_data/megacam_fp_psf/meta")
-    if not (shared / "mkwc.npz").is_file():
-        pytest.skip("Shared Maunakea metadata not staged on this host")
+    try:
+        staged = (shared / "mkwc.npz").is_file() and os.access(shared / "mkwc.npz", os.R_OK)
+    except PermissionError:
+        staged = False
+    if not staged:
+        pytest.skip("Shared Maunakea metadata not staged or not readable on this host")
     mk = load_maunakea_seeing(shared / "mkwc.npz")
     assert mk.t_dimm.size > 10_000
     assert mk.t_mass.size > 10_000

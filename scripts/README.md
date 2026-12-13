@@ -34,3 +34,6 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`redshift`](../docs/tools/redshift.md) |
 | `run_desy6_som.py`, `validate_desy6.py` | DES Y6 public-data SOMPZ reproduction, 18 ablations, 3sDir/ZPU/RU uncertainty budget and WL-modes | [DES Y6](../docs/validation/des-y6.md) |
 | `validate_unions_photometry.py` | UNIONS DR6 `ugriz` + CANFAR `zensus/20261122` SOM direct calibration, ZP autodiff, WL-modes, and SDSS/DESI clustering-redshift ablations | [UNIONS photometry](../docs/validation/unions-photometry.md) |
+| `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |
+| `bench_nbody.py` | Box and lightcone wall time, memory and accuracy against JaxPM, `pmwd`, DISCO-DJ, `jax-fli` and FastPM | [particle lightcones](../docs/validation/landscape/beyond-lognormal.md) |
+| `plot_nbody.py` | Figures for the `nbody` and particle-lightcone pages | [`nbody`](../docs/tools/nbody.md), [particle lightcones](../docs/validation/landscape/beyond-lognormal.md) |
