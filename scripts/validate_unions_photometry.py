@@ -1494,9 +1494,10 @@ def run_plots() -> None:
     ax.axhline(0.0, color="#5b6470", lw=0.8)
     ax.set_xticks(x_b)
     ax.set_xticklabels(band_labels)
+    ax.set_ylim(-0.33, 0.46)
     ax.set_ylabel(r"$\partial\langle z\rangle / \partial\delta_{\rm ZP}$ [mag$^{-1}$]")
     ax.set_title("Zero-point sensitivity (bars: AD, dots: FD)", fontsize=9.5)
-    ax.legend(loc="upper right", ncol=2, fontsize=8.0)
+    ax.legend(loc="upper left", ncol=2, fontsize=8.0)
 
     # Panel C: Cosmic-shear WL-modes discarded delta-chi^2 fraction
     ax = axes[2]
@@ -1508,16 +1509,17 @@ def run_plots() -> None:
         (ev_3w, colors[1], "--", f"3sDir 199 deg² ({som_j['wl_modes']['s3dir_199deg2_n_modes_99']} modes)"),
         (ev_bt, colors[2], ":", f"Bootstrap ({som_j['wl_modes']['bootstrap_n_modes_99']} modes)"),
     ]:
-        k = np.arange(1, min(16, len(ev) + 1))
+        k = np.arange(1, min(14, len(ev) + 1))
         rem = 1.0 - np.cumsum(ev[:len(k)]) / np.sum(ev)
         ax.plot(k, np.maximum(rem, 1e-5), "o", ls=ls, color=col, ms=3.5, label=lbl)
     ax.axhline(0.01, color="#5b6470", ls="--", lw=0.9, label="1% threshold")
     ax.set_yscale("log")
-    ax.set_ylim(1e-4, 1.1)
+    ax.set_xlim(0.5, 13.5)
+    ax.set_ylim(1e-4, 1.15)
     ax.set_xlabel("Number of WL-modes kept")
     ax.set_ylabel(r"Discarded $E[\Delta\chi^2]$ fraction")
     ax.set_title("Cosmic-shear WL-mode compression", fontsize=9.5)
-    ax.legend(loc="lower left", fontsize=7.8)
+    ax.legend(loc="upper right", fontsize=7.6)
 
     fig.tight_layout()
     fig.savefig(FIGURES_DIR / "unions_som_diagnostics.png")
@@ -1527,7 +1529,6 @@ def run_plots() -> None:
     # Figure 2: SOM direct calibration vs clustering-redshift n(z) per bin
     # ------------------------------------------------------------------
     z_grid = som["z_grid"]
-    z_fine = som["z_grid_fine"]
     fid_nz = som["fid_nz"]
     nz_egs = som["nz_egs"]
     nz_as = som["nz_asinh"]
@@ -1539,68 +1540,84 @@ def run_plots() -> None:
     zm_s = wzr["z_mid_sdss"]
     nzb_s1 = wzr["nz_bias_sdss_1p5"]
     err_s1 = wzr["nz_bias_err_sdss_1p5"]
-    map_1p5 = wzr["nz_map_desi_1p5"]
-    map_s1 = wzr["nz_map_sdss_1p5"]
 
-    fig, axes = plt.subplots(2, 2, figsize=(9.8, 6.4), sharex=True, sharey=True)
+    fig, axes = plt.subplots(2, 2, figsize=(10.2, 6.8), sharex=True, sharey=True)
     for b, ax in enumerate(axes.flat):
-        # Rescale raw nz_bias points by weighted best-fit bias amplitude against fiducial SOM n(z)
+        fd = wz_j["fits"]["desi_1p5_5_fid_diag"][b]
+        fs = wz_j["fits"]["sdss_1p5_5_fid_diag"][b]
+
+        # Evaluate WZ MAP shift-and-stretch on the same dz=0.025 grid as fid_nz
+        map_d_grid = np.asarray(
+            wz.shift_stretch_nz(z_grid, fid_nz[b], fd["dz_map"], np.exp(fd["ln_stretch_map"])),
+            dtype=np.float64,
+        )
+        map_s_grid = (
+            np.asarray(
+                wz.shift_stretch_nz(z_grid, fid_nz[b], fs["dz_map"], np.exp(fs["ln_stretch_map"])),
+                dtype=np.float64,
+            )
+            if fs is not None
+            else None
+        )
+
+        # Rescale raw nz_bias points by weighted best-fit bias amplitude against WZ MAP n(z)
         def _scale_pts(zm_arr, y_arr, e_arr, ref_nz):
             good = np.isfinite(y_arr) & np.isfinite(e_arr) & (e_arr > 0)
-            pred = np.interp(zm_arr[good], z_fine, ref_nz)
+            pred = np.interp(zm_arr[good], z_grid, ref_nz)
             iv = 1.0 / (e_arr[good] ** 2)
             amp = float(np.sum(iv * y_arr[good] * pred) / np.maximum(np.sum(iv * pred * pred), 1e-12))
             return good, (amp if amp > 0.2 else 1.0)
 
-        gd_d, amp_d = _scale_pts(zm_d, nzb_1p5[b], err_1p5[b], map_1p5[b])
-        ax.errorbar(
-            zm_d[gd_d], nzb_1p5[b, gd_d] / amp_d, yerr=err_1p5[b, gd_d] / amp_d,
-            fmt="s", color="#8c96a4", ms=2.8, lw=0.8, alpha=0.75,
-            label=r"DESI DR1 (38 deg², 1.5–5 cMpc)" if b == 0 else None,
-        )
+        # Show SDSS DR17 (173 deg^2) data points in bins 1-3, DESI DR1 (38 deg^2) in bin 4
         if b < 3:
-            gd_s, amp_s = _scale_pts(zm_s, nzb_s1[b], err_s1[b], map_s1[b])
+            gd_s, amp_s = _scale_pts(zm_s, nzb_s1[b], err_s1[b], map_s_grid)
             ax.errorbar(
                 zm_s[gd_s], nzb_s1[b, gd_s] / amp_s, yerr=err_s1[b, gd_s] / amp_s,
                 fmt="o", color="#0c121b", ms=3.4, lw=1.0, zorder=4,
-                label=r"SDSS DR17 (173 deg², 1.5–5 cMpc)" if b == 0 else None,
+                label="SDSS DR17 (173 deg², 1.5–5 cMpc)" if b == 0 else None,
+            )
+        else:
+            gd_d, amp_d = _scale_pts(zm_d, nzb_1p5[b], err_1p5[b], map_d_grid)
+            ax.errorbar(
+                zm_d[gd_d], nzb_1p5[b, gd_d] / amp_d, yerr=err_1p5[b, gd_d] / amp_d,
+                fmt="s", color="#5b6470", ms=3.2, lw=0.9, alpha=0.78, zorder=3,
+                label="DESI DR1 (38 deg², 1.5–5 cMpc, bin 4)",
             )
 
-        ax.plot(z_grid, fid_nz[b], color=colors[0], lw=1.8,
+        ax.plot(z_grid, fid_nz[b], color=colors[0], lw=1.9,
                 label="SOM Euclidean (all zensus)" if b == 0 else None)
-        ax.plot(z_grid, nz_egs[b], color=colors[2], lw=1.25, ls=":",
+        ax.plot(z_grid, nz_egs[b], color=colors[2], lw=1.35, ls=":",
                 label="SOM Euclidean (EGS DEEP2/3)" if b == 0 else None)
-        ax.plot(z_grid, nz_as[b], color=colors[3], lw=1.25, ls="-.",
+        ax.plot(z_grid, nz_as[b], color=colors[3], lw=1.35, ls="-.",
                 label="SOM asinh fluxes (32×32)" if b == 0 else None)
-        if b < 3:
-            ax.plot(z_fine, map_s1[b], color=colors[1], lw=1.5, ls="--",
+        if map_s_grid is not None:
+            ax.plot(z_grid, map_s_grid, color=colors[1], lw=1.6, ls="--",
                     label="WZ fit SDSS 1.5–5 cMpc (MAP)" if b == 0 else None)
-        ax.plot(z_fine, map_1p5[b], color=colors[5], lw=1.35, ls="-", alpha=0.85,
+        ax.plot(z_grid, map_d_grid, color=colors[5], lw=1.35, ls="-", alpha=0.85,
                 label="WZ fit DESI 1.5–5 cMpc (MAP)" if b == 0 else None)
 
-        fd = wz_j["fits"]["desi_1p5_5_fid_diag"][b]
-        fs = wz_j["fits"]["sdss_1p5_5_fid_diag"][b]
         ax.axvline(fid_m[b], color=colors[0], ls=":", lw=1.0, alpha=0.85)
         if fs is not None:
             ax.axvline(fs["z_mean_post"], color=colors[1], ls="--", lw=1.0, alpha=0.85)
-            title_wz = f"SDSS ${fs['delta_mean_z']:+.3f}\\pm{fs['z_mean_std']:.3f}$, DESI ${fd['delta_mean_z']:+.3f}\\pm{fd['z_mean_std']:.3f}$"
+            sub_wz = f"SDSS ${fs['delta_mean_z']:+.3f}\\pm{fs['z_mean_std']:.3f}$ | DESI ${fd['delta_mean_z']:+.3f}\\pm{fd['z_mean_std']:.3f}$"
         else:
             ax.axvline(fd["z_mean_post"], color=colors[5], ls="--", lw=1.0, alpha=0.85)
-            title_wz = f"DESI ${fd['delta_mean_z']:+.3f}\\pm{fd['z_mean_std']:.3f}$"
+            sub_wz = f"DESI ${fd['delta_mean_z']:+.3f}\\pm{fd['z_mean_std']:.3f}$"
         ax.set_title(
-            f"Bin {b+1} ($Z_B\\in[{bpz_edges[b]:.2f},{bpz_edges[b+1]:.2f})$, SOM ${fid_m[b]:.3f}$): {title_wz}",
-            fontsize=8.1,
+            f"Bin {b+1} ($Z_B\\in[{bpz_edges[b]:.2f},{bpz_edges[b+1]:.2f})$, SOM $\\langle z\\rangle={fid_m[b]:.3f}$)\n{sub_wz}",
+            fontsize=8.6,
         )
         ax.set_xlim(0.0, 1.48)
-        ax.set_ylim(-0.6, 3.8)
+        ax.set_ylim(-0.65, 4.35)
 
     axes[1, 0].set_xlabel("Redshift $z$")
     axes[1, 1].set_xlabel("Redshift $z$")
     axes[0, 0].set_ylabel("$n(z)$")
     axes[1, 0].set_ylabel("$n(z)$")
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.03), fontsize=8.1)
-    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    h0, l0 = axes[0, 0].get_legend_handles_labels()
+    h3, l3 = axes[1, 1].get_legend_handles_labels()
+    fig.legend(h0 + h3, l0 + l3, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.01), fontsize=8.2)
+    fig.tight_layout(rect=[0, 0, 1, 0.90])
     fig.savefig(FIGURES_DIR / "unions_som_vs_wz_nz.png")
     plt.close(fig)
 
@@ -1608,25 +1625,25 @@ def run_plots() -> None:
     # Figure 3: WZ shift delta<z> = <z>_WZ - <z>_SOM across ablations
     # ------------------------------------------------------------------
     rows = [
-        ("sdss_1p5_5_fid_diag", "SDSS 1.5–5 cMpc (α=1±1, mag, diag)"),
+        ("sdss_1p5_5_fid_diag", "SDSS 1.5–5 cMpc ($\\alpha=1\\pm1$, mag, diag)"),
         ("sdss_1p5_5_fullcov_hartlap", "SDSS 1.5–5 cMpc (full cov + Hartlap)"),
-        ("sdss_1p5_5_alpha_0_fixed", "SDSS 1.5–5 cMpc (fixed α=0)"),
-        ("sdss_1p5_5_alpha_0_1", "SDSS 1.5–5 cMpc (α=0±1)"),
-        ("sdss_1p5_5_alpha_0_2p5", "SDSS 1.5–5 cMpc (α=0±2.5)"),
-        ("sdss_1p5_5_exp_poly", "SDSS 1.5–5 cMpc (exp_poly, DES Y6)"),
+        ("sdss_1p5_5_alpha_0_fixed", "SDSS 1.5–5 cMpc (fixed $\\alpha=0$)"),
+        ("sdss_1p5_5_alpha_0_1", "SDSS 1.5–5 cMpc ($\\alpha=0\\pm1$)"),
+        ("sdss_1p5_5_alpha_0_2p5", "SDSS 1.5–5 cMpc ($\\alpha=0\\pm2.5$)"),
+        ("sdss_1p5_5_exp_poly", "SDSS 1.5–5 cMpc (exp-poly, DES Y6)"),
         ("sdss_1p5_5_no_mag", "SDSS 1.5–5 cMpc (no magnification)"),
-        ("sdss_1p5_5_linear_wmm", "SDSS 1.5–5 cMpc (linear w_mm, no mag)"),
-        ("sdss_1p5_5_no_wmm", "SDSS 1.5–5 cMpc (omit w_mm, no mag)"),
-        ("sdss_5_15_fid_diag", "SDSS 5–15 cMpc (α=1±1, mag, diag)"),
-        ("sdss_5_15_no_wmm", "SDSS 5–15 cMpc (omit w_mm, no mag)"),
-        ("desi_1p5_5_fid_diag", "DESI 1.5–5 cMpc (α=1±1, mag, diag)"),
-        ("desi_1p5_5_alpha_0_fixed", "DESI 1.5–5 cMpc (fixed α=0)"),
+        ("sdss_1p5_5_linear_wmm", "SDSS 1.5–5 cMpc (linear $w_{mm}$, no mag)"),
+        ("sdss_1p5_5_no_wmm", "SDSS 1.5–5 cMpc (omit $w_{mm}$, no mag)"),
+        ("sdss_5_15_fid_diag", "SDSS 5–15 cMpc ($\\alpha=1\\pm1$, mag, diag)"),
+        ("sdss_5_15_no_wmm", "SDSS 5–15 cMpc (omit $w_{mm}$, no mag)"),
+        ("desi_1p5_5_fid_diag", "DESI 1.5–5 cMpc ($\\alpha=1\\pm1$, mag, diag)"),
+        ("desi_1p5_5_alpha_0_fixed", "DESI 1.5–5 cMpc (fixed $\\alpha=0$)"),
         ("desi_1p5_5_no_mag", "DESI 1.5–5 cMpc (no magnification)"),
-        ("desi_1p5_5_no_wmm", "DESI 1.5–5 cMpc (omit w_mm, no mag)"),
-        ("desi_5_15_fid_diag", "DESI 5–15 cMpc (α=1±1, mag, diag)"),
+        ("desi_1p5_5_no_wmm", "DESI 1.5–5 cMpc (omit $w_{mm}$, no mag)"),
+        ("desi_5_15_fid_diag", "DESI 5–15 cMpc ($\\alpha=1\\pm1$, mag, diag)"),
     ]
 
-    fig, axes = plt.subplots(1, 4, figsize=(11.4, 5.7), sharey=True)
+    fig, axes = plt.subplots(1, 4, figsize=(11.6, 5.9), sharey=True)
     y_pos = np.arange(len(rows))
     for b, ax in enumerate(axes):
         sig_som = som_j["ensembles"]["sigma_mean_z_3sdir_2deg2"][b]
@@ -1650,16 +1667,24 @@ def run_plots() -> None:
             ax.errorbar(d, i, xerr=s, fmt="o", color=col, ms=4.2, lw=1.2, zorder=3)
         ax.set_title(f"Bin {b+1} (SOM $\\langle z\\rangle={fid_m[b]:.3f}$)", fontsize=9.2)
         ax.set_xlabel(r"$\langle z\rangle_{\rm WZ} - \langle z\rangle_{\rm SOM}$")
-        ax.set_xlim(-0.14, 0.14)
+        ax.set_xlim(-0.155, 0.145)
 
     axes[0].set_yticks(y_pos)
     axes[0].set_yticklabels([lbl for _, lbl in rows], fontsize=8.2)
     axes[0].invert_yaxis()
+    from matplotlib.lines import Line2D
+    leg_handles = [
+        Line2D([0], [0], marker="o", color=colors[0], lw=1.2, ms=4.2, label="SDSS 1.5–5 cMpc"),
+        Line2D([0], [0], marker="o", color=colors[2], lw=1.2, ms=4.2, label="DESI 1.5–5 cMpc"),
+        Line2D([0], [0], marker="o", color=colors[1], lw=1.2, ms=4.2, label=r"$w_{mm}$ ablation"),
+        Line2D([0], [0], marker="o", color=colors[5], lw=1.2, ms=4.2, label="5–15 cMpc"),
+    ]
+    fig.legend(handles=leg_handles, loc="upper center", ncol=4, bbox_to_anchor=(0.56, 0.955), fontsize=8.2)
     fig.suptitle(
         "Clustering-redshift shift relative to fiducial SOM (shaded: ±1σ 3sDir SOM uncertainty)",
-        x=0.02, ha="left", fontsize=10.2, y=1.01,
+        x=0.02, ha="left", fontsize=9.8, y=0.995,
     )
-    fig.tight_layout()
+    fig.tight_layout(rect=[0, 0, 1, 0.90])
     fig.savefig(FIGURES_DIR / "unions_wz_ablations.png")
     plt.close(fig)
     print(f"Saved figures under {FIGURES_DIR}", flush=True)
