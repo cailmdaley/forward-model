@@ -65,6 +65,7 @@ nav:
       - cmb: tools/cmb.md
       - condition: tools/condition.md
       - galaxies: tools/galaxies.md
+      - selection: tools/selection.md
       - catalog: tools/catalog.md
       - redshift: tools/redshift.md
       - redshift_clustering: tools/redshift_clustering.md
@@ -86,8 +87,10 @@ nav:
       - Massive neutrinos: validation/neutrinos.md
       - DES Y6 source redshifts: validation/des-y6.md
       - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
+      - Selection on the DESI Legacy Imaging footprint: validation/selection.md
       - "Against the field: lightcone engines and transforms": validation/landscape/engine.md
       - "Against the field: particle lightcones": validation/landscape/beyond-lognormal.md
       - "Against the field: angular power spectra": validation/landscape/spectra.md
       - "Against the field: survey-property maps": validation/landscape/survey-maps.md
+      - "Against the field: clustering-systematics selection": validation/landscape/selection.md
   - Development: development.md

@@ -1,0 +1,907 @@
+"""Photometric selection: how observing conditions imprint on a galaxy sample.
+
+A photometric galaxy sample is never selected uniformly. Galactic dust dims
+fluxes, stars hide galaxies and contaminate the sample, and the depth and
+seeing of the imaging decide what is detected and how noisy its photometry
+is. This module forward-models those effects at three levels:
+
+**Template contamination.** The observed density is the true density modulated
+by a function of survey-property maps ("templates"): linear, exponential,
+quadratic or product forms (`template_selection`), stellar obscuration
+(`stellar_obscuration`) and an additive, unclustered stellar population
+(`observed_density`). Every function is differentiable in its coefficients.
+
+**Physically derived selection.** Given a galaxy population (intrinsic
+magnitudes, sizes, redshifts) and the conditions at a position (extinction,
+depth, seeing), `observe_fluxes` draws the observed photometry and
+`selection_function` computes the expected fraction of the population a cut
+keeps, and the redshift distribution of what it keeps, pixel by pixel; the
+observation model is an argument, so a learned transfer function can replace
+the Gaussian photometry. The
+selection is then a consequence of the conditions rather than a fitted
+coefficient, and the redshift distribution varies across the footprint.
+
+**Spectra, mocks and randoms.** `shell_visibility` turns a spatially varying
+redshift distribution into per-shell visibilities for
+`galaxies.sample_galaxies`; `overdensity_weights` and `expected_cls` give the
+exact expected pseudo-spectrum of the selected sample, cross-terms included;
+`apply_selection`, `sample_randoms` and `organised_visibility` thin catalogues
+and draw randoms that know the selection.
+
+Conventions: HEALPix maps are RING ordered; fluxes are in nanomaggies
+(`m_AB = 22.5 - 2.5 log10 F`); depths are point-source limiting magnitudes at
+signal-to-noise `snr`; sizes are half-light radii and PSF sizes are FWHM, both
+in arcsec; densities are per square degree.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+import math
+from typing import Callable, Literal, Sequence
+
+import ducc0
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from . import galaxies, lognormal, sht
+from .theory import RadialWindow
+
+__all__ = [
+    "standardize_templates",
+    "template_selection",
+    "stellar_obscuration",
+    "observed_density",
+    "pixel_values",
+    "flux_error",
+    "resolution",
+    "observe_fluxes",
+    "observe_photometry",
+    "magnitude",
+    "selection_function",
+    "shell_visibility",
+    "overdensity_weights",
+    "expected_cls",
+    "apply_selection",
+    "sample_randoms",
+    "organised_visibility",
+]
+
+Observer = Callable[[jax.Array, dict, dict], dict]
+Cut = Callable[[dict], jax.Array]
+
+_FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
+
+
+# ---------------------------------------------------------------------------
+# Template contamination
+# ---------------------------------------------------------------------------
+
+
+def standardize_templates(templates: jax.Array, mask: jax.Array) -> jax.Array:
+    """Standardize template maps to zero mean and unit variance over a footprint.
+
+    Parameters
+    ----------
+    templates
+        Survey-property maps, shape `(K, npix)` (any units).
+    mask
+        Footprint weights in `[0, 1]`, shape `(npix,)`; moments are
+        mask-weighted.
+
+    Returns
+    -------
+    `(K, npix)` standardized templates, zero outside the footprint.
+    Differentiable.
+    """
+    t = jnp.asarray(templates)
+    m = jnp.asarray(mask, dtype=t.dtype)
+    wsum = jnp.sum(m)
+    mean = jnp.sum(t * m, axis=-1, keepdims=True) / wsum
+    var = jnp.sum((t - mean) ** 2 * m, axis=-1, keepdims=True) / wsum
+    return jnp.where(m > 0, (t - mean) / jnp.sqrt(var), 0.0)
+
+
+def template_selection(
+    templates: jax.Array,
+    linear: jax.Array,
+    *,
+    quadratic: jax.Array | None = None,
+    form: Literal["linear", "exponential", "product"] = "linear",
+) -> jax.Array:
+    """Multiplicative selection `S(n)` from template maps.
+
+    With per-template terms `p_k = a_k t_k + q_k t_k^2`, the three forms are
+
+    - `"linear"`: `S = 1 + sum_k p_k` (DES Y1 and Y3 linear weights),
+    - `"exponential"`: `S = exp(sum_k p_k)` (log-linear regression),
+    - `"product"`: `S = prod_k (1 + p_k)` (BOSS and DES product weights).
+
+    The observed density is `n_bar * S * (1 + delta)`, so `S` multiplies the
+    clustering signal as well as adding a template-shaped offset.
+
+    Parameters
+    ----------
+    templates
+        Template maps `t_k`, shape `(K, npix)`; usually standardized.
+    linear
+        Linear coefficients `a_k`, shape `(K,)`.
+    quadratic
+        Optional quadratic coefficients `q_k`, shape `(K,)`.
+    form
+        Functional form, as above.
+
+    Returns
+    -------
+    `(npix,)` selection. Differentiable in coefficients and templates.
+    """
+    t = jnp.asarray(templates)
+    p = jnp.asarray(linear, dtype=t.dtype)[:, None] * t
+    if quadratic is not None:
+        p = p + jnp.asarray(quadratic, dtype=t.dtype)[:, None] * t**2
+    if form == "linear":
+        return 1.0 + jnp.sum(p, axis=0)
+    if form == "exponential":
+        return jnp.exp(jnp.sum(p, axis=0))
+    if form == "product":
+        return jnp.prod(1.0 + p, axis=0)
+    raise ValueError(f"form must be 'linear', 'exponential' or 'product'; got {form!r}")
+
+
+def stellar_obscuration(star_density: jax.Array, mask_area: jax.Array | float) -> jax.Array:
+    """Fraction of area left unmasked by stars, `exp(-sum_m n_m A_m)`.
+
+    Stars placed as a Poisson process with surface density `n_m` per
+    magnitude bin `m`, each masking a disc of area `A_m`, leave a fraction
+    `exp(-sum_m n_m A_m)` of the sky uncovered.
+
+    Parameters
+    ----------
+    star_density
+        Stellar density in deg^-2, shape `(npix,)` or `(M, npix)` for `M`
+        magnitude bins.
+    mask_area
+        Masked area per star in deg^2: scalar, or `(M,)` matching the bins.
+
+    Returns
+    -------
+    `(npix,)` unmasked fraction in `(0, 1]`. Differentiable.
+    """
+    n = jnp.asarray(star_density)
+    a = jnp.asarray(mask_area, dtype=n.dtype)
+    if n.ndim == 1:
+        return jnp.exp(-a * n)
+    return jnp.exp(-jnp.tensordot(a, n, axes=(0, 0)))
+
+
+def observed_density(
+    selection: jax.Array,
+    *,
+    nbar: float | jax.Array,
+    delta: jax.Array | None = None,
+    star_density: jax.Array | None = None,
+    star_fraction: float | jax.Array = 0.0,
+    obscuration: jax.Array | None = None,
+) -> jax.Array:
+    """Expected observed density `O * (nbar * S * (1 + delta) + f_star * n_star)`.
+
+    Parameters
+    ----------
+    selection
+        Multiplicative selection `S`, shape `(npix,)`.
+    nbar
+        Mean galaxy density before selection, deg^-2.
+    delta
+        Optional galaxy overdensity `delta`, shape `(npix,)`.
+    star_density
+        Optional stellar density `n_star` in deg^-2, shape `(npix,)`.
+    star_fraction
+        Fraction `f_star` of stars that pass the galaxy selection; they add
+        an unclustered population with density `f_star * n_star`.
+    obscuration
+        Optional unmasked fraction `O` (`stellar_obscuration`), shape `(npix,)`.
+
+    Returns
+    -------
+    `(npix,)` expected density in deg^-2. Differentiable.
+    """
+    s = jnp.asarray(selection)
+    dens = nbar * s if delta is None else nbar * s * (1.0 + jnp.asarray(delta))
+    if star_density is not None:
+        dens = dens + star_fraction * jnp.asarray(star_density)
+    if obscuration is not None:
+        dens = dens * jnp.asarray(obscuration)
+    return dens
+
+
+def pixel_values(maps: jax.Array, ra: np.ndarray, dec: np.ndarray) -> jax.Array:
+    """Values of HEALPix RING maps at positions `(ra, dec)` in degrees.
+
+    Parameters
+    ----------
+    maps
+        Maps of shape `(..., npix)`.
+    ra, dec
+        Positions in degrees, shape `(N,)`.
+
+    Returns
+    -------
+    `(..., N)` values of the containing pixels. Differentiable in `maps`.
+    """
+    maps = jnp.asarray(maps)
+    ipix = _pixel_index(sht.npix2nside(maps.shape[-1]), ra, dec)
+    return jnp.take(maps, jnp.asarray(ipix), axis=-1)
+
+
+def _pixel_index(nside: int, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
+    theta = np.radians(90.0 - np.asarray(dec, dtype=np.float64))
+    phi = np.radians(np.asarray(ra, dtype=np.float64))
+    return ducc0.healpix.Healpix_Base(int(nside), "RING").ang2pix(np.column_stack([theta, phi]))
+
+
+# ---------------------------------------------------------------------------
+# Physically derived selection
+# ---------------------------------------------------------------------------
+
+
+def flux_error(
+    depth: jax.Array,
+    *,
+    snr: float = 5.0,
+    size: jax.Array | None = None,
+    psf_fwhm: jax.Array | None = None,
+) -> jax.Array:
+    """Sky-limited flux uncertainty in nanomaggies from a limiting magnitude.
+
+    A point source at the limiting magnitude `m_lim` has signal-to-noise
+    `snr`, so `sigma_point = 10**(-0.4 (m_lim - 22.5)) / snr`. An extended
+    source spreads over a larger noise-equivalent area; for a Gaussian galaxy
+    of half-light radius `r` seen through a Gaussian PSF of FWHM `f`, the
+    area grows by `1 + (2 r / f)**2`, so
+    `sigma = sigma_point * sqrt(1 + (2 r / f)**2)`.
+
+    Parameters
+    ----------
+    depth
+        Point-source limiting magnitude, any shape.
+    snr
+        Signal-to-noise that defines the depth (5 or 10 are common).
+    size
+        Optional half-light radius in arcsec (broadcast against `depth`).
+    psf_fwhm
+        PSF FWHM in arcsec, required with `size`.
+
+    Returns
+    -------
+    Flux uncertainty in nanomaggies, broadcast shape. Differentiable.
+    """
+    sigma = 10.0 ** (-0.4 * (jnp.asarray(depth) - 22.5)) / snr
+    if size is None:
+        return sigma
+    ratio = 2.0 * jnp.asarray(size) / jnp.asarray(psf_fwhm)
+    return sigma * jnp.sqrt(1.0 + ratio**2)
+
+
+def resolution(size: jax.Array, psf_fwhm: jax.Array) -> jax.Array:
+    """Resolution `R = r^2 / (r^2 + (f/2)^2)` of a Gaussian galaxy in a Gaussian PSF.
+
+    `R` is 0 for a point source and tends to 1 for a galaxy much larger than
+    the PSF; cuts on `R` model star-galaxy separation and shear-catalogue
+    resolution cuts, which lose compact galaxies where the seeing is poor.
+
+    Parameters
+    ----------
+    size
+        Half-light radius in arcsec.
+    psf_fwhm
+        PSF FWHM in arcsec.
+
+    Returns
+    -------
+    Resolution in `[0, 1)`, broadcast shape. Differentiable.
+    """
+    r2 = jnp.asarray(size) ** 2
+    return r2 / (r2 + (_FWHM_TO_HLR * jnp.asarray(psf_fwhm)) ** 2)
+
+
+def magnitude(flux: jax.Array, *, floor: float = 1e-4) -> jax.Array:
+    """AB magnitude `22.5 - 2.5 log10(max(F, floor))` of a flux in nanomaggies.
+
+    Non-detections (zero or negative flux) map to the faint magnitude of
+    `floor` (32.5 for the default), so they fail any magnitude limit while
+    staying finite and differentiable.
+    """
+    return 22.5 - 2.5 * jnp.log10(jnp.maximum(jnp.asarray(flux), floor))
+
+
+def _band_flux_error(depth, snr, size, psf_fwhm):
+    if size is None:
+        return flux_error(depth, snr=snr)
+    psf = jnp.asarray(psf_fwhm)
+    psf = psf[..., None] if psf.ndim and psf.shape == jnp.shape(depth)[:-1] else psf
+    return flux_error(depth, snr=snr, size=jnp.asarray(size)[..., None], psf_fwhm=psf)
+
+
+def observe_fluxes(
+    key: jax.Array,
+    mag: jax.Array,
+    *,
+    depth: jax.Array,
+    extinction: jax.Array | None = None,
+    dereddening: jax.Array | None = None,
+    snr: float = 5.0,
+    size: jax.Array | None = None,
+    psf_fwhm: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Draw observed fluxes of galaxies through dust and noisy imaging.
+
+    Each band's intrinsic magnitude is dimmed by its extinction
+    `A_b = R_b E(B-V)`, and Gaussian sky noise of
+    `flux_error(depth, size, psf_fwhm)` is added. If `dereddening` is given,
+    the returned fluxes and errors are corrected by it, as survey selections
+    are: equal to `extinction` it undoes the dimming but not the extra noise,
+    and different from it, it models dust-map errors.
+
+    Parameters
+    ----------
+    key
+        JAX PRNG key.
+    mag
+        Intrinsic AB magnitudes, shape `(N, B)`.
+    depth
+        Point-source limiting magnitudes, broadcastable to `(N, B)`.
+    extinction
+        True extinction `A_b` in magnitudes, broadcastable to `(N, B)`.
+    dereddening
+        Extinction used to deredden, broadcastable to `(N, B)`.
+    snr
+        Signal-to-noise that defines `depth`.
+    size
+        Optional half-light radii in arcsec, shape `(N,)`.
+    psf_fwhm
+        PSF FWHM in arcsec, shape `(N,)`, `(B,)` or `(N, B)`; required with `size`.
+
+    Returns
+    -------
+    flux, flux_err
+        Observed fluxes and their uncertainties in nanomaggies, `(N, B)`.
+        Differentiable in every input except `key` (reparameterised noise).
+    """
+    a = 0.0 if extinction is None else jnp.asarray(extinction)
+    flux_true = 10.0 ** (-0.4 * (jnp.asarray(mag) + a - 22.5))
+    sigma = _band_flux_error(depth, snr, size, psf_fwhm)
+    flux = flux_true + sigma * jax.random.normal(key, flux_true.shape, dtype=flux_true.dtype)
+    if dereddening is not None:
+        factor = 10.0 ** (0.4 * jnp.asarray(dereddening))
+        flux, sigma = flux * factor, sigma * factor
+    return flux, jnp.broadcast_to(sigma, flux.shape)
+
+
+def observe_photometry(
+    key: jax.Array, truth: dict[str, jax.Array], conditions: dict[str, jax.Array]
+) -> dict[str, jax.Array]:
+    """The default observation model of `selection_function`: Gaussian sky-limited photometry.
+
+    An `Observer` maps a population's true properties and the conditions at
+    one position to what the survey measures for each object. This one calls
+    `observe_fluxes` with 5-sigma depths.
+
+    Parameters
+    ----------
+    key
+        JAX PRNG key.
+    truth
+        `"mag"`: intrinsic magnitudes `(N, B)`; optional `"size"`: half-light
+        radii `(N,)` in arcsec.
+    conditions
+        One position's conditions: `"depth"` `(B,)` 5-sigma point-source
+        limiting magnitudes; optional `"extinction"` and `"dereddening"`
+        `(B,)` in magnitudes, and `"psf_fwhm"` `(B,)` in arcsec.
+
+    Returns
+    -------
+    `{"flux", "flux_err"}` `(N, B)` in nanomaggies, and `"resolution"` `(N,)`
+    (first band's PSF) when sizes and PSF are given.
+    """
+    size, psf = truth.get("size"), conditions.get("psf_fwhm")
+    flux, flux_err = observe_fluxes(
+        key, truth["mag"], depth=conditions["depth"], extinction=conditions.get("extinction"),
+        dereddening=conditions.get("dereddening"), size=size, psf_fwhm=psf,
+    )
+    out = {"flux": flux, "flux_err": flux_err}
+    if size is not None and psf is not None:
+        out["resolution"] = resolution(size, jnp.asarray(psf)[0])
+    return out
+
+
+def selection_function(
+    cut: Cut,
+    truth: dict[str, jax.Array],
+    z: jax.Array,
+    key: jax.Array,
+    *,
+    z_edges: jax.Array,
+    conditions: dict[str, jax.Array],
+    observe: Observer = observe_photometry,
+    weights: jax.Array | None = None,
+    n_draws: int = 8,
+    batch_size: int = 16,
+) -> tuple[jax.Array, jax.Array]:
+    """Expected selected fraction and redshift distribution under each set of conditions.
+
+    For every pixel `p` (any set of condition vectors), the probability that
+    population member `i` passes `cut` is averaged over `n_draws`
+    realisations of the observation, `P_ip = < cut(observe(key_d, truth,
+    conditions_p)) >`. The same keys are reused for every pixel, so the result
+    is a smooth function of the conditions with no pixel-to-pixel Monte Carlo
+    noise. Then
+
+    - `fraction[p] = sum_i w_i P_ip / sum_i w_i`, the selected fraction of
+      the population, which is the visibility of the sample;
+    - `nz[p, j] = sum_{i in bin j} w_i P_ip / (sum_i w_i * dz_j)`, its
+      redshift distribution, normalised so `sum_j nz[p, j] dz_j = fraction[p]`.
+
+    The observation model is an argument: `observe_photometry` (Gaussian
+    noise) by default, or any `Observer`, such as a transfer function learned
+    from image injections, with the same signature.
+
+    Parameters
+    ----------
+    cut
+        `cut(measured) -> weight in [0, 1]` of shape `(N,)`, called with the
+        dictionary `observe` returns. A smooth cut (sigmoids rather than steps)
+        makes the result differentiable; an `Observer` that returns detection
+        probabilities can be used with a cut that multiplies by them.
+    truth
+        Population properties, each an array with leading dimension `N`
+        (for the default observer: `"mag"` `(N, B)` and optional `"size"`).
+    z
+        Population redshifts, shape `(N,)`.
+    key
+        JAX PRNG key for the observation draws.
+    z_edges
+        Redshift bin edges, shape `(Z + 1,)`.
+    conditions
+        Conditions per pixel, each an array with leading dimension `P`
+        (for the default observer: `"depth"` `(P, B)` and optional
+        `"extinction"`, `"dereddening"`, `"psf_fwhm"` `(P, B)`).
+    observe
+        `observe(key, truth, conditions_p) -> measured`, with `conditions_p`
+        one pixel's conditions.
+    weights
+        Optional population weights, shape `(N,)`.
+    n_draws
+        Observation realisations per population member.
+    batch_size
+        Pixels evaluated together; memory scales as `batch_size * n_draws`
+        times the size of one observation of the population.
+
+    Returns
+    -------
+    fraction
+        `(P,)` selected fraction.
+    nz
+        `(P, Z)` selected redshift distribution.
+
+    Differentiable in the conditions, the population and any parameters
+    closed over by `cut` and `observe`, when both are smooth.
+    """
+    z = jnp.asarray(z)
+    dtype = z.dtype
+    n_obj = z.shape[0]
+    w = jnp.ones(n_obj, dtype=dtype) if weights is None else jnp.asarray(weights, dtype=dtype)
+    w = w / jnp.sum(w)
+    z_edges = jnp.asarray(z_edges, dtype=dtype)
+    nbin = z_edges.shape[0] - 1
+    zbin = jnp.clip(jnp.searchsorted(z_edges, z, side="right") - 1, 0, nbin - 1)
+    inside = (z >= z_edges[0]) & (z < z_edges[-1])
+    hist = jax.nn.one_hot(zbin, nbin, dtype=dtype) * (w * inside)[:, None] / jnp.diff(z_edges)
+    keys = jax.random.split(key, n_draws)
+
+    def one_pixel(cond):
+        prob = jnp.mean(jax.vmap(lambda k: cut(observe(k, truth, cond)))(keys), axis=0)
+        return jnp.dot(prob, w), prob @ hist
+
+    return jax.lax.map(one_pixel, conditions, batch_size=batch_size)
+
+
+# ---------------------------------------------------------------------------
+# Spatially varying redshift distributions and expected spectra
+# ---------------------------------------------------------------------------
+
+
+def _shell_bin_matrix(z_edges: np.ndarray, shells: Sequence[RadialWindow], n_sub: int = 16) -> np.ndarray:
+    """`K[s, j]`: mean of shell window `W_s(z)` over redshift bin `j`."""
+    z_edges = np.asarray(z_edges, dtype=np.float64)
+    t = (np.arange(n_sub) + 0.5) / n_sub
+    zs = z_edges[:-1, None] + np.diff(z_edges)[:, None] * t[None, :]
+    return np.stack(
+        [np.interp(zs, np.asarray(sh.za), np.asarray(sh.wa), left=0.0, right=0.0).mean(axis=1) for sh in shells]
+    )
+
+
+def shell_visibility(
+    nz: jax.Array,
+    nz_parent: jax.Array,
+    z_edges: jax.Array,
+    shells: Sequence[RadialWindow],
+) -> jax.Array:
+    """Per-shell visibility of a sample whose redshift distribution varies across the sky.
+
+    The selected fraction of the parent population that lies in shell `s`
+    at pixel `p` is `V[s, p] = int W_s(z) n(z|p) dz / int W_s(z) n_parent(z) dz`.
+    Passing `V` as `visibility` to `galaxies.sample_galaxies` together with
+    the parent `n(z)` and parent density thins each shell by its own
+    selection, so the sampled catalogue has the spatially varying `n(z|p)`.
+
+    Parameters
+    ----------
+    nz
+        Selected redshift distribution per pixel, shape `(npix, Z)`
+        (`selection_function`), in units of the parent population.
+    nz_parent
+        Parent redshift distribution on the same bins, shape `(Z,)`.
+    z_edges
+        Bin edges, shape `(Z + 1,)`.
+    shells
+        `S` radial windows.
+
+    Returns
+    -------
+    `(S, npix)` visibility, zero for shells the parent does not populate.
+    Differentiable in `nz`.
+    """
+    k = jnp.asarray(_shell_bin_matrix(np.asarray(z_edges), shells))
+    num = jnp.asarray(nz) @ k.T
+    den = k @ jnp.asarray(nz_parent)
+    return jnp.where(den[None, :] > 0, num / jnp.where(den > 0, den, 1.0)[None, :], 0.0).T
+
+
+def overdensity_weights(
+    visibility: jax.Array,
+    mask: jax.Array,
+    *,
+    shell_fractions: jax.Array | None = None,
+    bias: jax.Array | None = None,
+    additive: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Linear map from matter shells to the observed galaxy overdensity.
+
+    The expected count in pixel `p` is proportional to
+    `sum_s f_s V_s(p) (1 + b_s delta_s(p)) + A(p)`, where `A` is an
+    unclustered contaminant (stars) in units of the mean galaxy density.
+    Dividing by its mean over the footprint `M` gives the observed
+    overdensity
+
+    `delta_obs(p) = sum_s w_s(p) delta_s(p) + c(p)`,
+
+    with `w_s = mask f_s b_s V_s / Vbar` and
+    `c = mask ((sum_s f_s V_s + A) / Vbar - 1)`, `Vbar` the masked mean of
+    `sum_s f_s V_s + A`. The weights `w_s` carry the multiplicative coupling
+    of the selection to the clustering; `c` is the deterministic imprint.
+
+    Parameters
+    ----------
+    visibility
+        Per-shell visibility `V_s`, shape `(S, npix)`; a single tracer with
+        selection `S(p)` is `S[None]`.
+    mask
+        Footprint mask in `[0, 1]`, shape `(npix,)`.
+    shell_fractions
+        Fraction `f_s` of the parent population in each shell, shape `(S,)`
+        (default `1/S`).
+    bias
+        Linear galaxy bias `b_s`, shape `(S,)` (default 1).
+    additive
+        Optional unclustered contaminant density `A(p)` relative to the mean
+        galaxy density, shape `(npix,)`.
+
+    Returns
+    -------
+    weights, offset
+        `(S, npix)` and `(npix,)`. Differentiable.
+    """
+    v = jnp.asarray(visibility)
+    m = jnp.asarray(mask, dtype=v.dtype)
+    n_shell = v.shape[0]
+    f = jnp.full(n_shell, 1.0 / n_shell, dtype=v.dtype) if shell_fractions is None else jnp.asarray(shell_fractions)
+    b = jnp.ones(n_shell, dtype=v.dtype) if bias is None else jnp.asarray(bias)
+    total = jnp.tensordot(f, v, axes=(0, 0))
+    if additive is not None:
+        total = total + jnp.asarray(additive)
+    vbar = jnp.sum(m * total) / jnp.sum(m)
+    weights = m * (f * b)[:, None] * v / vbar
+    offset = m * (total / vbar - 1.0)
+    return weights, offset
+
+
+@lru_cache(maxsize=16)
+def _wigner_d(n_gl: int, lmax: int, m1: int, m2: int) -> tuple[np.ndarray, np.ndarray]:
+    """Wigner `d^l_{m1 m2}(theta)` on `n_gl` Gauss-Legendre nodes, `(n_gl, lmax + 1)`, and the node weights.
+
+    Three-term recurrence in `l` from `l0 = max(|m1|, |m2|)`; zero below `l0`.
+    """
+    x, wts = np.polynomial.legendre.leggauss(n_gl)
+    d = np.zeros((n_gl, lmax + 1))
+    l0 = max(abs(m1), abs(m2))
+    if (m1, m2) == (0, 0):
+        d[:, 0] = 1.0
+        d[:, 1] = x
+        start = 1
+    else:
+        d[:, l0] = {
+            (2, 2): ((1 + x) / 2) ** 2,
+            (2, -2): ((1 - x) / 2) ** 2,
+            (2, 0): math.sqrt(3.0 / 8.0) * (1 - x**2),
+        }[(m1, m2)]
+        start = l0
+    for ell in range(start, lmax):
+        a = ell * math.sqrt(((ell + 1) ** 2 - m1**2) * ((ell + 1) ** 2 - m2**2))
+        b = (ell + 1) * math.sqrt(max((ell**2 - m1**2) * (ell**2 - m2**2), 0))
+        d[:, ell + 1] = ((2 * ell + 1) * (ell * (ell + 1) * x - m1 * m2) * d[:, ell] - b * d[:, ell - 1]) / a
+    return d, wts
+
+
+def _to_corr(cls: jax.Array, d: np.ndarray) -> jax.Array:
+    """`xi(x) = sum_l (2l+1)/(4 pi) C_l d^l(x)` for spectra `(..., L + 1)` on the nodes of `d`."""
+    ell = np.arange(cls.shape[-1])
+    return jnp.asarray(cls) @ jnp.asarray(((2 * ell + 1) / (4 * math.pi)) * d[:, : cls.shape[-1]]).T
+
+
+def _to_cl(xi: jax.Array, d: np.ndarray, wts: np.ndarray, lmax: int) -> jax.Array:
+    """`C_l = 2 pi int xi(x) d^l(x) dx` by Gauss-Legendre quadrature, `l <= lmax`."""
+    return 2 * math.pi * (xi * jnp.asarray(wts)) @ jnp.asarray(d[:, : lmax + 1])
+
+
+def expected_cls(
+    cls: jax.Array,
+    weights_a: jax.Array,
+    weights_b: jax.Array | None = None,
+    *,
+    lmax: int,
+    spins: tuple[int, int] = (0, 0),
+    offset_a: jax.Array | None = None,
+    offset_b: jax.Array | None = None,
+    window_lmax: int | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Exact expected pseudo-spectrum of fields modulated by a selection.
+
+    For observed fields `a(n) = sum_s w^a_s(n) f_s(n) + c_a(n)` (and likewise
+    `b`) with statistically isotropic shell fields `f_s` of cross-spectra
+    `C^{ss'}_l`, the expected full-sky pseudo-spectrum (the `C_l` of the
+    weighted, unnormalised maps, what `healpy.anafast` returns) is
+
+    `<C~^{ab}_l> = sum_{s s'} sum_l' M_{l l'}[w^a_s, w^b_s'] C^{ss'}_l' + C~^{c_a c_b}_l`,
+
+    the mode-coupling of each spectrum by the cross-spectrum of its two
+    weight maps, plus the spectrum of the deterministic offsets. The coupling
+    is evaluated as a product of correlation functions on Gauss-Legendre
+    nodes, `xi~(theta) = sum_{ss'} xi^{ss'}(theta) xi^{w_s w_s'}(theta)`:
+    because a real weight multiplies a field of any spin without rotating it,
+    the pair average of the weighted field factorises into the weights'
+    correlation function times the field's, for densities (`d^l_{00}`),
+    shear (`xi_+` with `d^l_{22}`, `xi_-` with `d^l_{2,-2}`) and their cross
+    (`d^l_{20}`). This equals the Wigner-3j mode-coupling matrices, E-to-B
+    leakage included, and costs `O(lmax^2)` per spectrum instead of
+    `O(lmax^3)`. It holds for any isotropic fields, Gaussian or not.
+
+    Parameters
+    ----------
+    cls
+        Shell cross-spectra `C^{ss'}_l` of shape `(S, S, L + 1)`: density
+        spectra for `spins=(0, 0)`, E-mode shear spectra for `(2, 2)`
+        (B modes zero), density-E cross-spectra for `(0, 2)`. Power above `L`
+        is treated as zero.
+    weights_a, weights_b
+        Weight maps `(S, npix)` (`overdensity_weights`, or source-count times
+        lensing weights for a convergence or shear field); `weights_b`
+        defaults to `weights_a`.
+    lmax
+        Output maximum multipole.
+    spins
+        Spins of fields `a` and `b`: `(0, 0)`, `(2, 2)` or `(0, 2)`.
+    offset_a, offset_b
+        Optional deterministic maps `(npix,)` of spin-0 fields; `offset_b`
+        defaults to `offset_a` when `weights_b` is not given.
+    window_lmax
+        Band limit of the weight-map spectra (default
+        `min(3 nside - 1, lmax + L)`).
+    nthreads
+        Threads for the transforms.
+
+    Returns
+    -------
+    `(lmax + 1,)` expected pseudo-spectrum for `(0, 0)` and `(0, 2)` (the
+    density-E cross; density-B is zero), `(2, lmax + 1)` pseudo EE and BB for
+    `(2, 2)`. Differentiable in `cls`, the weight maps and the offsets.
+    """
+    cls = jnp.asarray(cls)
+    wa = jnp.asarray(weights_a)
+    same = weights_b is None
+    wb = wa if same else jnp.asarray(weights_b)
+    if same and offset_b is None:
+        offset_b = offset_a
+    n_shell = wa.shape[0]
+    l_in = cls.shape[-1] - 1
+    nside = sht.npix2nside(wa.shape[-1])
+    lw = min(3 * nside - 1, lmax + l_in) if window_lmax is None else int(window_lmax)
+
+    alm_a = jnp.stack([sht.map2alm(wa[s], lw, nthreads=nthreads) for s in range(n_shell)])
+    alm_b = alm_a if same else jnp.stack([sht.map2alm(wb[s], lw, nthreads=nthreads) for s in range(n_shell)])
+    win = jnp.stack([sht.alm2cl(alm_a[s][None, :], alm_b, lmax=lw) for s in range(n_shell)])  # (S, S, lw + 1)
+    n_gl = (lmax + l_in + lw) // 2 + 2
+    c_flat, w_flat = cls.reshape(-1, l_in + 1), win.reshape(-1, lw + 1)
+
+    if spins == (0, 0):
+        pad_c = jnp.zeros((n_shell**2, n_gl), dtype=cls.dtype).at[:, : l_in + 1].set(c_flat)
+        pad_w = jnp.zeros((n_shell**2, n_gl), dtype=win.dtype).at[:, : lw + 1].set(w_flat)
+        to_corr = jax.vmap(lambda c: lognormal.cl2corr(c, nthreads=nthreads))
+        xi = jnp.sum(to_corr(pad_c) * to_corr(pad_w), axis=0)
+        out = lognormal.corr2cl(xi, nthreads=nthreads)[: lmax + 1]
+        if offset_a is not None:
+            oa = sht.map2alm(jnp.asarray(offset_a), lmax, nthreads=nthreads)
+            ob = oa if offset_b is offset_a else sht.map2alm(jnp.asarray(offset_b), lmax, nthreads=nthreads)
+            out = out + sht.alm2cl(oa, ob, lmax=lmax)
+        return out
+
+    lmax_d = max(l_in, lw, lmax)
+    d00, wts = _wigner_d(n_gl, lmax_d, 0, 0)
+    xi_w = _to_corr(w_flat, d00)
+    if spins == (0, 2):
+        d20, _ = _wigner_d(n_gl, lmax_d, 2, 0)
+        return _to_cl(jnp.sum(_to_corr(c_flat, d20) * xi_w, axis=0), d20, wts, lmax)
+    if spins == (2, 2):
+        dp, _ = _wigner_d(n_gl, lmax_d, 2, 2)
+        dm, _ = _wigner_d(n_gl, lmax_d, 2, -2)
+        plus = _to_cl(jnp.sum(_to_corr(c_flat, dp) * xi_w, axis=0), dp, wts, lmax)
+        minus = _to_cl(jnp.sum(_to_corr(c_flat, dm) * xi_w, axis=0), dm, wts, lmax)
+        return jnp.stack([(plus + minus) / 2, (plus - minus) / 2])
+    raise ValueError(f"spins must be (0, 0), (0, 2) or (2, 2); got {spins!r}")
+
+
+# ---------------------------------------------------------------------------
+# Catalogues and randoms
+# ---------------------------------------------------------------------------
+
+
+def apply_selection(
+    key: jax.Array,
+    ra: np.ndarray,
+    dec: np.ndarray,
+    visibility: np.ndarray,
+) -> np.ndarray:
+    """Thin an existing catalogue by a selection map.
+
+    Each object is kept with probability `V(p) / max(V)` of its pixel, so an
+    unselected mock (from an N-body lightcone, or any catalogue) becomes one
+    with the selection's spatial modulation, up to a constant density factor.
+
+    Parameters
+    ----------
+    key
+        JAX PRNG key.
+    ra, dec
+        Positions in degrees, shape `(N,)`.
+    visibility
+        Selection map `(npix,)`, non-negative.
+
+    Returns
+    -------
+    `(N,)` boolean keep-mask. Not differentiable.
+    """
+    vis = np.asarray(visibility, dtype=np.float64)
+    prob = np.asarray(pixel_values(vis / vis.max(), ra, dec))
+    u = np.asarray(jax.random.uniform(key, prob.shape, dtype=jnp.float64))
+    return u < prob
+
+
+def sample_randoms(
+    ngal: float,
+    key: jax.Array,
+    *,
+    visibility: np.ndarray,
+    nz: np.ndarray | None = None,
+    z_edges: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Unclustered randoms that follow the selection in position and redshift.
+
+    Positions are Poisson-sampled with density `ngal * V(p)`; with `nz`
+    (`selection_function`) each random draws its redshift from the selected
+    distribution `n(z|p)` of its own pixel, so the randoms carry the variable
+    depth as well as the angular selection.
+
+    Parameters
+    ----------
+    ngal
+        Random density in arcmin^-2 where `V = 1`.
+    key
+        JAX PRNG key.
+    visibility
+        Selection map `(npix,)`.
+    nz
+        Optional per-pixel redshift distribution `(npix, Z)`.
+    z_edges
+        Bin edges `(Z + 1,)`, required with `nz`.
+
+    Returns
+    -------
+    ra, dec, z
+        Degrees, and redshifts (`None` without `nz`). Not differentiable.
+    """
+    k_pos, k_z = jax.random.split(key)
+    ra, dec, _ = galaxies.sample_uniform_randoms(ngal, k_pos, visibility=visibility)
+    if nz is None:
+        return ra, dec, None
+    nz = np.asarray(nz, dtype=np.float64)
+    z_edges = np.asarray(z_edges, dtype=np.float64)
+    n_bin = nz.shape[1]
+    # Per-pixel CDFs stacked as one increasing sequence `pixel + F_p(z)`, so a single
+    # search places every random in its own pixel's distribution (memory O(npix Z + N)).
+    pdf = nz * np.diff(z_edges)
+    cdf = np.cumsum(pdf, axis=1)
+    cdf = cdf / np.where(cdf[:, -1:] > 0, cdf[:, -1:], 1.0)
+    stacked = (np.arange(nz.shape[0])[:, None] + cdf).ravel()
+    ipix = _pixel_index(sht.npix2nside(nz.shape[0]), ra, dec)
+    u = np.asarray(jax.random.uniform(k_z, (ra.shape[0],), dtype=jnp.float64))
+    flat = np.minimum(np.searchsorted(stacked, ipix + u, side="left"), stacked.size - 1)
+    j = np.clip(flat - ipix * n_bin, 0, n_bin - 1)
+    below = np.where(j > 0, cdf[ipix, np.maximum(j - 1, 0)], 0.0)
+    width = cdf[ipix, j] - below
+    t = np.clip((u - below) / np.where(width > 0, width, 1.0), 0.0, 1.0)
+    return ra, dec, z_edges[j] + t * np.diff(z_edges)[j]
+
+
+def organised_visibility(
+    counts: np.ndarray,
+    templates: np.ndarray,
+    mask: np.ndarray,
+    *,
+    n_groups: int,
+    key: jax.Array,
+    som_shape: tuple[int, int] = (20, 20),
+) -> np.ndarray:
+    """Data-driven visibility from groups of pixels with similar conditions.
+
+    The organised-random construction of KiDS (Johnston et al. 2021), on
+    pixels: a self-organising map is trained on the template values of the
+    footprint pixels, its cells are clustered hierarchically into `n_groups`
+    groups of similar conditions, and each pixel gets the mean galaxy density
+    of its group divided by the footprint mean. Randoms drawn from this map
+    (`sample_randoms`) absorb the density variation the templates explain,
+    without a parametric model.
+
+    Parameters
+    ----------
+    counts
+        Galaxy counts per pixel, shape `(npix,)`.
+    templates
+        Template maps, shape `(K, npix)`.
+    mask
+        Footprint mask in `[0, 1]` (fractional area), shape `(npix,)`.
+    n_groups
+        Number of pixel groups.
+    key
+        JAX PRNG key for the map initialisation.
+    som_shape
+        Shape of the self-organising map.
+
+    Returns
+    -------
+    `(npix,)` visibility with masked mean 1 (times `mask`). Not differentiable.
+    """
+    from . import redshift
+
+    mask = np.asarray(mask, dtype=np.float64)
+    pix = np.flatnonzero(mask > 0)
+    features = np.asarray(templates, dtype=np.float64)[:, pix].T
+    som = redshift.train_som(features, som_shape, key=key)
+    cells, _ = redshift.assign_som(som, features)
+    groups = redshift.group_som_cells(som, n_groups)[np.asarray(cells)]
+    cnt = np.bincount(groups, weights=np.asarray(counts, dtype=np.float64)[pix], minlength=n_groups)
+    area = np.bincount(groups, weights=mask[pix], minlength=n_groups)
+    density = cnt / np.where(area > 0, area, 1.0)
+    vis = np.zeros_like(mask)
+    vis[pix] = density[groups] * mask[pix]
+    return vis / (np.sum(vis) / np.sum(mask))

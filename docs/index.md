@@ -20,9 +20,10 @@ From cosmology to catalogue, in the order the data flows:
 6. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 7. [`condition`](tools/condition.md): realisations constrained by data.
 8. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
-9. [`catalog`](tools/catalog.md): shear at galaxy positions.
-10. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-11. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+9. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
+10. [`catalog`](tools/catalog.md): shear at galaxy positions.
+11. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+12. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 
@@ -42,6 +43,7 @@ Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tool
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.
 - [Massive neutrinos](validation/neutrinos.md): why lensing shells need total matter, and what it costs to get it wrong.
 - [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.
+- [Selection on the DESI Legacy Imaging footprint](validation/selection.md): expected spectra against contaminated mocks, the physical selection against DESI ELG density trends, randoms, and closure with the field's mitigation codes.
 - [UNIONS photometry and HATS spec-z](validation/unions-photometry.md): real-sky SOM direct calibration, zero-point gradients, WL-modes, and SDSS/DESI clustering redshifts on 199 deg² of UNIONS DR6.
 
 ## Working here

@@ -22,6 +22,8 @@ Every property map is then a weighted sum over that table, written in JAX and di
 
 **UNIONS exposures from public metadata** (`surveys.site_metadata`). The CADC archive publishes, for every CFHT MegaCam exposure of the CFIS (UNIONS u and r) programmes, the pointing, filter, start time, exposure time and telescope elevation (CAOM2 tables, TAP service), each exposure's FITS headers (air mass, SkyProbe transparency, a zeropoint per camera run) and the Maunakea Weather Center publishes the site DIMM and MASS seeing. `fetch_cadc_exposure_ids` lists a band's exposures, `fetch_cadc_tap_metadata` fetches their metadata, `megacam_focal_plane` builds the 40-CCD `FocalPlaneLayout` from one exposure's public headers, and `cadc_exposure_table` places it at every pointing, giving an `ExposureTable` with air mass from the elevation (Kasten & Young 1989) and the CCD corners; `attach_site_metadata` adds the site seeing and header columns. The public metadata do not contain each exposure's image quality, photometric zeropoint, sky level or sky noise: those columns are `NaN`, so UNIONS exposure count, exposure time, air mass, transparency and site seeing can be mapped, but image quality and depth cannot.
 
+These maps are what [`selection`](selection.md) consumes: its templates and per-pixel observing conditions are `skymaps` outputs passed as plain HEALPix arrays.
+
 ## Use it
 
 ```python

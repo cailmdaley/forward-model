@@ -18,6 +18,7 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
 | [`galaxies`](docs/tools/galaxies.md) | Clustered galaxy positions and redshifts from matter shells, with optional magnification | no | GLASS, input theory |
+| [`selection`](docs/tools/selection.md) | Photometric clustering systematics: template contamination, physically derived selection, expected spectra including spin-2, and randoms | template selection and expected spectra | NaMaster, CARDiAC, `photerr`, `sys_mapping`, `regressis`, DR9 mocks |
 | [`catalog`](docs/tools/catalog.md) | Shear evaluated at real galaxy positions, no pixel window | yes | healpy, `sp_validation` |
 | [`redshift`](docs/tools/redshift.md) | SOMs, single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | `sp_validation`, `sompz_y6`, CAMB, analytic 3sDir |
 | [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance and DES Y6-style $n(z)$ likelihood | likelihood only | `yet_another_wizz`, 12-sky mocks |

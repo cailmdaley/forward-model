@@ -50,3 +50,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `plot_skymaps.py` | Figures for the `skymaps` pages | [`skymaps`](../docs/tools/skymaps.md), [survey-property maps](../docs/validation/landscape/survey-maps.md) |
 | `validate_unions_exposures.py` | UNIONS exposure lists, CCD headers and site seeing, SkyProbe and air mass against the CADC archive | [`skymaps`](../docs/tools/skymaps.md), [`surveys`](../docs/tools/surveys.md) |
 | `plot_unions_exposures.py` | UNIONS depth and seeing maps built from the archive exposures | [`skymaps`](../docs/tools/skymaps.md) |
+| `validate_selection.py` | Expected spectra against contaminated mocks and NaMaster, the physical selection against DESI ELG trends on DR9, randoms, and CARDiAC's variable-depth prediction | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/validation/selection.md) |
+| `validate_selection_mitigation.py` | Closure of forward-modelled contamination with the field's mitigation codes | [DR9 selection](../docs/validation/selection.md) |
+| `bench_selection.py` | Wall time and memory against NaMaster, `photerr`, `sys_mapping`, `regressis` and CARDiAC | [clustering-systematics selection](../docs/validation/landscape/selection.md) |
+| `plot_selection.py` | Figures for the selection pages | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/validation/selection.md) |
