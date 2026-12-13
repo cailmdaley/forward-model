@@ -57,7 +57,7 @@ Reverse-mode gradients with respect to all latents (`value_and_grad` of a mean-s
 
 ![Wall time per realisation of each mode against GLASS at nside 1024 and 2048, 32 threads](../figures/speed_modes.png)
 
-*Each bar is one realisation, split into the engine given the latents (solid) and drawing the latents (pale); the dashed line is GLASS. Each label gives the speedup given the latents and then including drawing them; drawing them now costs 2% to 10% of a realisation.*
+*Each bar is one realisation, split into the engine given the latents (solid) and drawing the latents (pale); the dashed line is GLASS. Each label gives the speedup given the latents and then including drawing them; drawing them costs 2% to 10% of a realisation.*
 
 ![Wall time and peak memory per realisation against GLASS, nside 1024 to 4096, 8 and 32 threads](../figures/speed_head_to_head.png)
 
@@ -66,7 +66,7 @@ Reverse-mode gradients with respect to all latents (`value_and_grad` of a mean-s
 ### Where the time goes
 
 At `nside = 4096` on 32 threads, GL → HPX `f64` spends 3.61 s synthesising shells and applying the lognormal transform, 2.59 s on the final spin-2 HEALPix synthesis, 0.62 s on the convergence analysis, 0.54 s correlating latents, 0.31 s drawing random numbers and 0.27 s on Born summation; the final synthesis disappears when you paint shear at galaxy positions instead.
-Drawing the latents with `lognormal.white_noise_latents` (XLA's counter-based generator) instead of `jax.random.normal`'s threefry cut that stage from 1.58 s, and with it the end-to-end time at `nside = 1024` from 0.59 s to 0.30 s; computing the per-multipole Cholesky factors column by column rather than through LAPACK made the streamed path nine times faster.
+Drawing the latents with `lognormal.white_noise_latents` (XLA's counter-based generator) takes 0.31 s of that, against 1.58 s with `jax.random.normal`'s threefry generator, which would make a realisation at `nside = 1024` twice as long (0.59 s against 0.30 s); and the per-multipole Cholesky factors are computed column by column, because batched LAPACK calls on Narval's BLIS backend make the streamed path nine times slower.
 
 ### Threads
 

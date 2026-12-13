@@ -3,7 +3,7 @@
 `narcissus` against every full-sky lognormal or Gaussian mock maker we could install and every spherical harmonic transform library, on the same Narval nodes, at the same problem size, steady state after compilation.
 On a 32-core CPU node, `narcissus` goes from a random seed to a full-sky HEALPix shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; stopping at the shear harmonic coefficients in `float32` and streaming the shells, it is 11 to 14 times faster in 26% to 46% of GLASS's memory.
 A hand-built `healpy` pipeline is 1.15 to 1.3 times faster than GLASS and FLASK 1.5 to 1.8 times slower (it writes five planes); codes that build the lightcone in a 3D box (CoLoRe, `jax-fli`) need 300 to 650 times longer than `narcissus` for a map at `nside` 1024 and still keep the convergence power only up to $\ell \approx 350$ to 700.
-`ducc0`, which `narcissus` uses, is the fastest CPU transform library except on Gauss-Legendre grids, where SHTns ties or beats it by up to 1.5 times; on an A100, SHTns is 2.1 times faster than `ducc0` on 32 cores at `lmax = 8192`, and `narcissus` can now use it.
+`ducc0`, which `narcissus` uses, is the fastest CPU transform library except on Gauss-Legendre grids, where SHTns ties or beats it by up to 1.5 times; on an A100, SHTns is 2.1 times faster than `ducc0` on 32 cores at `lmax = 8192`, and `narcissus` can use it.
 Every row is in `results/landscape/engine.json`; the [speed page](../speed.md) holds the headline in prose.
 
 ![Wall time, peak memory, transform time and angular resolution of every code](../../figures/landscape_engine.png)
