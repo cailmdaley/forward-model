@@ -67,6 +67,7 @@ nav:
       - redshift: tools/redshift.md
       - redshift_clustering: tools/redshift_clustering.md
       - sampling: tools/sampling.md
+      - psf: tools/psf.md
       - pixel: tools/pixel.md
       - measure: tools/measure.md
       - blending: tools/blending.md
