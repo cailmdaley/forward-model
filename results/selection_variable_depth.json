@@ -2,8 +2,8 @@
  "n_sims": 40,
  "nside": 256,
  "lmax": 512,
- "time_expected_cls_s": 2.543083349863688,
- "time_per_sim_s": 24.450802916288374,
+ "time_expected_cls_s": 3.534518281618754,
+ "time_per_sim_s": 107.37727242708206,
  "mean_z_selected_range": [
   1.0560592976396086,
   1.1251623010048548

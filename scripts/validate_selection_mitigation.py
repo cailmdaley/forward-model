@@ -271,8 +271,11 @@ def collect() -> None:
                 "selection_rms_resid": None if recs is None else float(recs[:, 1].mean()),
                 "time_s_per_mock": float(np.mean([d[f"time_{m}"] for d in data if f"time_{m}" in d])),
             }
-            ax.errorbar(ell * (1 + 0.02 * methods.index(m)), mean / sigma, err / sigma, fmt="o-", ms=3, lw=1,
-                        label=labels[m])
+            style = {"none": dict(color="0.6", ls="--"), "truth": dict(color="k")}.get(
+                m, dict(color=f"C{methods.index(m) - 2}"))
+            keep = ell < 512
+            ax.errorbar(ell[keep] * (1 + 0.02 * methods.index(m)), (mean / sigma)[keep], (err / sigma)[keep],
+                        marker="o", ms=3, lw=1, label=labels[m], **style)
         ax.axhline(0, color="k", lw=0.5)
         ax.set_xscale("log")
         ax.set_xlabel(r"multipole $\ell$")
