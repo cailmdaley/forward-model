@@ -38,68 +38,72 @@ def _theory():
     return json.loads(path.read_text()) if path.exists() else None
 
 
+COLOURS = {"born_point": "C0", "born_quad": "C1", "takahashi": "C2", "narcissus_lenslens": "C2",
+           "narcissus_rt": "C3", "theory": "0.4"}
+LABELS = {"born_point": "Born, plane centres", "born_quad": "Born, 16-node cells (default)",
+          "takahashi": "published (lens-lens only)", "narcissus_lenslens": "narcissus lens-lens only",
+          "narcissus_rt": "narcissus ray traced"}
+
+
 def plot_takahashi() -> None:
     rep = json.loads((ROOT / "results" / "raytrace_takahashi.json").read_text())
     theory = _theory()
-    ell = _centres(rep["ell_edges"])
+    edges = np.asarray(rep["ell_edges"], dtype=float)
+    ell = _centres(edges)
     show = [s for s in rep["sources"] if s["zs_file"] in (4, 9, 16, 25)]
-    fig, axes = plt.subplots(3, len(show), figsize=(3.2 * len(show), 8.4), sharex=True, sharey="row")
+    fig, axes = plt.subplots(3, len(show), figsize=(3.3 * len(show), 8.6), sharex=True, sharey="row")
     for j, src in enumerate(show):
+        ref = np.asarray(src["cl"]["narcissus_rt"])
+        sigma = _stage4_sigma(src["cl"]["takahashi"], edges, rep["fsky"], rep["n_eff"], rep["sigma_e"]) * np.asarray(src["cl"]["takahashi"])
         ax = axes[0, j]
-        sig = _stage4_sigma(src["cl"]["takahashi"], rep["ell_edges"], rep["fsky"], rep["n_eff"], rep["sigma_e"])
-        ax.fill_between(ell, -sig, sig, color="0.85", lw=0, label="Stage-IV $1\\sigma$ (one bin)")
-        for k, lab in (("born_point", "Born, plane centres"), ("born_quad", "Born, 16-node cells"),
-                       ("narcissus_lenslens", "lens-lens only"), ("narcissus_rt", "ray traced")):
-            if k in src["band_ratio"]:
-                ax.plot(ell, np.asarray(src["band_ratio"][k]) - 1.0, label=lab)
-        ax.set_ylim(-0.012, 0.012)
+        ax.axhspan(-1, 1, color="0.9", lw=0)
+        for k in ("born_point", "born_quad", "takahashi"):
+            ax.plot(ell, (np.asarray(src["cl"][k]) - ref) / sigma, color=COLOURS[k], label=LABELS[k])
         ax.set_title(f"$z_s = {src['z_source']:.2f}$")
         ax = axes[1, j]
-        for k, lab in (("born_point", "Born"), ("narcissus_lenslens", "lens-lens only"), ("narcissus_rt", "ray traced")):
-            if k in src["diff_cl"]:
-                d = np.asarray(src["diff_cl"][k]) / np.asarray(src["cl"]["takahashi"])
-                ax.loglog(ell, d, label=lab)
+        tak = np.asarray(src["cl"]["takahashi"])
+        for k in ("born_point", "narcissus_lenslens", "narcissus_rt"):
+            ax.loglog(ell, np.asarray(src["diff_cl"][k]) / tak, color=COLOURS[k], label=LABELS[k])
         ax = axes[2, j]
-        ax.loglog(ell, np.asarray(src["takahashi_omega"]), label="published")
-        if "narcissus_lenslens_omega" in src:
-            ax.loglog(ell, np.asarray(src["narcissus_lenslens_omega"]), ls="--", label="lens-lens only")
-        if "narcissus_rt_omega" in src:
-            ax.loglog(ell, np.asarray(src["narcissus_rt_omega"]), label="ray traced")
+        ax.loglog(ell, np.asarray(src["takahashi_omega"]), color=COLOURS["takahashi"], lw=3, alpha=0.5, label="published")
+        ax.loglog(ell, np.asarray(src["narcissus_rt_omega"]), color=COLOURS["narcissus_rt"], label="narcissus ray traced")
         if theory is not None:
             th = theory["sources"][f"zs{src['zs_file']}"]
-            ax.loglog(theory["ell"], th["cl_omega"], color="0.4", ls=":", label="Pratten & Lewis (2016), Limber")
+            ax.loglog(theory["ell"], th["cl_omega"], color=COLOURS["theory"], ls=":", label="Pratten & Lewis (2016)")
         ax.set_xlabel(r"multipole $\ell$")
-    axes[0, 0].set_ylabel(r"$C_\ell / C_\ell^{\rm published} - 1$")
-    axes[1, 0].set_ylabel(r"$C_\ell^{\Delta\kappa} / C_\ell^{\kappa}$ vs published")
+    axes[0, 0].set_ylabel("$\\Delta C_\\ell$ vs ray traced\n[Stage-IV $\\sigma$, one bin]")
+    axes[1, 0].set_ylabel("$C_\\ell^{\\Delta\\kappa} / C_\\ell^{\\kappa}$\nagainst published map")
     axes[2, 0].set_ylabel(r"rotation $C_\ell^{\omega\omega}$")
-    axes[0, -1].legend(fontsize="small")
-    axes[1, -1].legend(fontsize="small")
-    axes[2, -1].legend(fontsize="small")
+    for i in range(3):
+        axes[i, -1].legend(fontsize="x-small")
     fig.savefig(FIG / "raytrace_takahashi.png", dpi=150)
     plt.close(fig)
 
 
 def plot_one_point() -> None:
     rep = json.loads((ROOT / "results" / "raytrace_takahashi.json").read_text())
-    src = next(s for s in rep["sources"] if s["zs_file"] == 16)
+    src = next(s for s in rep["sources"] if s["zs_file"] == 25)
     fig, axes = plt.subplots(2, 2, figsize=(9, 6.5), sharex=True)
     for col, key in enumerate(("noiseless_2arcmin", "noisy_2arcmin")):
         one = src["one_point"][key]
         nu = 0.5 * (np.asarray(one["nu_edges"][:-1]) + np.asarray(one["nu_edges"][1:]))
-        for k, lab in (("born_point", "Born"), ("narcissus_rt", "ray traced"), ("narcissus_lenslens", "lens-lens only")):
-            if k not in one["stats"]:
-                continue
-            d = np.asarray(one["stats"][k]["delta_over_sigma_stage4"])
-            axes[0, col].plot(nu, d[4:24], marker="o", ms=3, label=lab)
-            axes[1, col].plot(nu, d[24:44], marker="o", ms=3, label=lab)
+        for k in ("born_point", "takahashi"):
+            st = one["stats"][k]
+            d = np.asarray(st["delta_over_sigma_vs_narcissus_rt"])
+            chi2 = st["chi2_vs_narcissus_rt"]
+            axes[0, col].plot(nu, d[4:24], marker="o", ms=3, color=COLOURS[k],
+                              label=f"{LABELS[k]}: $\\Delta\\chi^2 = {chi2['pdf']:.1f}$")
+            axes[1, col].plot(nu, d[24:44], marker="o", ms=3, color=COLOURS[k],
+                              label=f"{LABELS[k]}: $\\Delta\\chi^2 = {chi2['peaks']:.1f}$")
         for ax in axes[:, col]:
-            ax.axhspan(-1, 1, color="0.88", lw=0)
+            ax.axhspan(-1, 1, color="0.9", lw=0)
             ax.axhline(0, color="0.5", lw=0.5)
-        axes[0, col].set_title(key.replace("_", ", ").replace("arcmin", " arcmin smoothing"))
+            ax.legend(fontsize="x-small")
+        axes[0, col].set_title(("noiseless" if col == 0 else "Stage-IV shape noise") + ", 2 arcmin Gaussian smoothing",
+                               fontsize="medium")
         axes[1, col].set_xlabel(r"$\nu = \kappa / \sigma_\kappa$")
-    axes[0, 0].set_ylabel("PDF difference / Stage-IV $\\sigma$")
-    axes[1, 0].set_ylabel("peak-count difference / Stage-IV $\\sigma$")
-    axes[0, 1].legend(fontsize="small")
+    axes[0, 0].set_ylabel("PDF difference\n[Stage-IV $\\sigma$ per bin]")
+    axes[1, 0].set_ylabel("peak-count difference\n[Stage-IV $\\sigma$ per bin]")
     fig.savefig(FIG / "raytrace_one_point.png", dpi=150)
     plt.close(fig)
 
@@ -118,6 +122,7 @@ def plot_positions() -> None:
                 label=f"Born shear at observed positions, $z_s = {src['z_source']:.2f}$")
     ax.axhline(0, color="0.5", lw=0.5)
     ax.set_xscale("log")
+    ax.set_xlim(20, 3000)  # above, the remapped fields lose power to the l = 6000 band limit of the evaluation
     ax.set_xlabel(r"multipole $\ell$")
     ax.set_ylabel(r"$C_\ell^{EE} / C_\ell^{EE,\rm ray\ traced} - 1$")
     ax.legend(fontsize="x-small")
@@ -136,6 +141,8 @@ def plot_cmb() -> None:
     axes[1].loglog(ell, np.asarray(rep["kappa_born_cl"]), color="0.5", label=r"Born $\kappa$")
     axes[0].axhline(0, color="0.5", lw=0.5)
     axes[0].set_xscale("log")
+    for ax in axes:
+        ax.set_xlim(10, 3000)  # the ray-traced planes are band-limited at l = 4096
     axes[0].set_xlabel(r"multipole $\ell$")
     axes[1].set_xlabel(r"multipole $\ell$")
     axes[0].set_ylabel(r"$C_\ell^{\kappa\kappa} / C_\ell^{\kappa\kappa,\rm Born} - 1$")
@@ -174,8 +181,31 @@ def plot_landscape() -> None:
     plt.close(fig)
 
 
+def plot_tomography() -> None:
+    rep = json.loads((ROOT / "results" / "raytrace_tomography.json").read_text())
+    sv = rep["surveys"]["euclid_like"]
+    n_bins = sv["n_bins"]
+    pairs = [(a, b) for a in range(n_bins) for b in range(a, n_bins)]
+    ell = _centres(sv["band_edges"])
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    for ax, key, title in ((axes[0], "born_point_vs_narcissus_rt", "Born (plane centres) / ray traced"),
+                           (axes[1], "takahashi_vs_narcissus_rt", "published (lens-lens only) / ray traced")):
+        for b in range(n_bins):
+            p = pairs.index((b, b))
+            ax.plot(ell, np.asarray(sv["band_ratio"][key][p]) - 1.0, color=plt.cm.viridis(b / (n_bins - 1)),
+                    label=f"bin {b + 1}" if ax is axes[0] else None)
+        ax.axhline(0, color="0.5", lw=0.5)
+        ax.set_xscale("log")
+        ax.set_title(title, fontsize="medium")
+        ax.set_xlabel(r"multipole $\ell$")
+    axes[0].set_ylabel(r"$C_\ell^{ii}$ ratio $- 1$")
+    axes[0].legend(fontsize="x-small", ncol=2)
+    fig.savefig(FIG / "raytrace_tomography.png", dpi=150)
+    plt.close(fig)
+
+
 def main() -> None:
-    for f in (plot_takahashi, plot_one_point, plot_positions, plot_cmb, plot_landscape):
+    for f in (plot_takahashi, plot_one_point, plot_positions, plot_cmb, plot_tomography, plot_landscape):
         try:
             f()
         except FileNotFoundError as err:

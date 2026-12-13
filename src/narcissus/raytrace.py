@@ -87,7 +87,7 @@ def lens_plane_weights(
     its lensing potential `psi_k` solves `laplacian(psi_k) = 2 * kappa_k`. A source
     at `chi_s` behind a single plane sees `kappa_k * D(chi_k, chi_s) / D(chi_s)`,
     so in the Born limit these weights reproduce `lensing.born_weights(...,
-    quadrature=False)`. Arguments are as in `lensing.born_lensing`.
+    quadrature=False)`. Arguments are as in `lensing.born_lensing`. Differentiable.
     """
     z_eff = jnp.asarray(z_eff)
     dtype = z_eff.dtype
@@ -134,6 +134,9 @@ def raytrace(
     distortion matrix obeys the same recurrence with `alpha_k` replaced by
     `Psi_k(beta_k) A_k`, carried in a frame parallel-transported along the ray.
 
+    Differentiable with respect to the shells, `omega_m0` and the ray positions;
+    reverse mode keeps the ray state of every plane (one checkpoint per plane).
+
     Parameters
     ----------
     delta_shells
@@ -174,9 +177,10 @@ def raytrace(
     Returns
     -------
     RayTraceResult
-        `kappa`, `gamma1`, `gamma2`, `omega` and source positions `ra`, `dec`,
-        each `(M, N)` in the dtype of the shells (rays are traced in `float64`). Sources in front of the
-        first plane are unlensed.
+        `kappa`, `gamma1`, `gamma2`, `omega` and source positions `ra`, `dec`, each
+        `(M, N)` (or `(B, N)` with `nz_weights`, then `ra = dec = None`) in the dtype
+        of the shells; rays are traced in `float64`. Sources in front of the first
+        plane are unlensed.
     """
     n_shells = len(delta_shells)
     first = jnp.asarray(delta_shells[0])

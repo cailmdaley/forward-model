@@ -99,7 +99,7 @@ sbatch --account=<account> --cpus-per-task=4 --mem=16G --time=00:10:00 slurm/run
 
 ## Limits
 
-- **Born approximation.** No lens-lens coupling or ray deflection; post-Born corrections are absent.
+- **Born approximation.** No lens-lens coupling or ray deflection. Against ray tracing through the same shells this shifts the convergence power by less than $10^{-3}$ ($\Delta\chi^2 = 0.05$ for a Euclid-like ten-bin shear vector) but biases the skewness and PDF of arcminute maps of $z \gtrsim 1.5$ sources by 1–2.6 Stage-IV standard deviations ([validation](../validation/raytrace.md)); use [`raytrace`](raytrace.md) for those.
 - **Shell discretisation.** Representing a smooth lensing kernel by discrete shells still underestimates power slightly: at 120 Mpc linear shells, 16-node weights sit −0.53% below continuum theory at $z = 0.3$ and −0.15% at $z = 1.2$, converging as shells thin.
 - **Total matter in, total $\Omega_m$ weights.** The weights are exact only if the shells are total matter; CDM-only shells from `glass.ext.camb.matter_cls` bias lensing high by about 1%.
 - **You supply the background.** Curvature enters only through `omega_k0`; distances `chi` and Hubble rates come from you (for example from [`theory`](theory.md)), and `born_quadrature_weights` interpolates $z(D_M)$ by cubic Hermite through the origin and the shell centres you pass.
