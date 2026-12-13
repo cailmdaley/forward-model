@@ -12,6 +12,7 @@ Each tool is a plain function with explicit inputs (including its random numbers
 |---|---|---|---|
 | [`theory`](docs/tools/theory.md) | Angular power spectra of matter shells, exact at low $\ell$ where Limber fails | yes | CAMB |
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells with those spectra | yes | GLASS |
+| [`nbody`](docs/tools/nbody.md) | Matter shells from 2LPT or particle-mesh lightcones in a tiled periodic box | yes | Takahashi et al. (2017) N-body lightcones, `pmwd`, `jax-fli` |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB | yes | GLASS, CAMB |
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
@@ -20,10 +21,11 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`redshift`](docs/tools/redshift.md) | SOMs, single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | `sp_validation`, `sompz_y6`, CAMB, analytic 3sDir |
 | [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance and DES Y6-style $n(z)$ likelihood | likelihood only | `yet_another_wizz`, 12-sky mocks |
 | [`sampling`](docs/tools/sampling.md) | Paired truth catalogues to inject into a UNIONS tile | no | astropy, GalSim |
+| [`psf`](docs/tools/psf.md) | Focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and physical `psf_true` phase-screen simulations | no | synthetic recoveries, GalSim |
 | [`pixel`](docs/tools/pixel.md) | Galaxy and star images, injected into real exposures and coadded | with the JAX renderer | GalSim, real UNIONS exposures |
-| [`measure`](docs/tools/measure.md) | SExtractor and ShapePipe on the images, matched back to the truth | no | repeat runs on a real UNIONS tile |
+| [`measure`](docs/tools/measure.md) | SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, matched back to the truth | no | repeat runs on a real UNIONS tile, unit tests |
 | [`blending`](docs/tools/blending.md) | Joint calibration of shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | `sp_validation`, synthetic matched tables |
-| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions and PSF models | no | ShapePipe's PSFEx interpolation |
+| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions, CADC/Maunakea site metadata, and PSFEx models | no | ShapePipe's PSFEx interpolation, unit tests |
 | [`sht`](docs/tools/sht.md) | The spherical harmonic transforms underneath, with exact adjoints | yes | healpy |
 | [`contracts`](docs/tools/contracts.md) | The table formats tools exchange: truth, survey conditions, measurements | n/a | round-trip tests |
 
