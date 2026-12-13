@@ -388,7 +388,10 @@ def fit(steps: int, blend: bool) -> None:
     inp_det = {k: v[det] for k, v in inputs.items()}
     outputs = {k: d[f"out_{k}"] for k in OUTPUTS}
     t = time.time()
-    measurement = transfer.fit_measurement(inp_det, outputs, key=keys[1], steps=2 * steps)
+    # A larger mixture than the default: 16 components and 256-wide layers, trained 4x longer, halve the
+    # faint-end (i > 23.5) median offsets of the default model (results/transfer_mdn_capacity.json).
+    measurement = transfer.fit_measurement(inp_det, outputs, key=keys[1], n_components=16, hidden=(256, 256, 256),
+                                           steps=4 * steps)
     jax.block_until_ready(measurement.params)
     timing["measurement_s"] = time.time() - t
 
@@ -634,6 +637,8 @@ def check(blend: bool) -> None:
 
 NSIDE_TREND = 512
 NSIDE_JK = 8
+N_DRAWS = 6          # deep-field objects drawn per random position
+BLEND_REF_MAG = 22.0
 SP_TRENDS = ("depth_i", "depth_g", "depth_r", "depth_z", "fwhm_i", "fwhm_g", "sky_i", "sky_g", "airmass", "ebv", "stars")
 
 
@@ -647,13 +652,21 @@ def _uniform_randoms(n, rng):
     return ra[keep], dec[keep], mask
 
 
+def _rescale_blend(ref, mag):
+    """Blending features for objects of magnitude ``mag`` from those computed at ``BLEND_REF_MAG``."""
+    ratio = (10 ** ref["blend_flux"] - 1) * 10 ** (0.4 * (mag - BLEND_REF_MAG))
+    none = ref["blend_dmag"] >= 10
+    return {"blend_flux": np.log10(1 + ratio), "blend_dist": ref["blend_dist"],
+            "blend_dmag": np.where(none, 10.0, ref["blend_dmag"] + BLEND_REF_MAG - mag)}
+
+
 def _reddening_coefficients(d):
     """Least-squares ``A_b = R_b E(B-V)`` between Balrog's applied extinction and the CSFD map."""
     return {b: float(np.sum(d[f"ext_{b}"] * d["ebv"]) / np.sum(d["ebv"] ** 2)) for b in BANDS}
 
 
 def _balrog_direct(mask_pix_ok):
-    """Balrog's own MagLim++ selection fraction per trend pixel, per bin."""
+    """Balrog's own MagLim++ selection per trend pixel and bin, for all injections and the unweighted tier."""
     import healpy as hp
 
     inj = _mm("fiducial_injections")
@@ -665,9 +678,13 @@ def _balrog_direct(mask_pix_ok):
     j = _join(_key(ra, dec), _index(_key(np.asarray(maglim["ra"]), np.asarray(maglim["dec"]))))
     tb = np.where(j >= 0, np.asarray(maglim["tomo_bin"])[np.maximum(j, 0)], -1)
     npix = hp.nside2npix(NSIDE_TREND)
-    n_inj = np.bincount(pix[good], minlength=npix).astype(float)
-    sel = {b: np.bincount(pix[good & (tb == b)], minlength=npix).astype(float) for b in range(N_MAGLIM_BINS)}
-    return n_inj, sel
+    tier0 = np.asarray(inj["tier"]) == 0
+    out = {}
+    for name, rows in (("all", good), ("tier0", good & tier0)):
+        n_inj = np.bincount(pix[rows], minlength=npix).astype(float)
+        sel = {b: np.bincount(pix[rows & (tb == b)], minlength=npix).astype(float) for b in range(N_MAGLIM_BINS)}
+        out[name] = (n_inj, sel)
+    return out
 
 
 def _trend(sp_pix, weight_pix, num_pix, den_pix, regions, n_bins=10):
@@ -704,16 +721,14 @@ def sp(n_random: int) -> None:
     print(f"{len(ra):,} uniform randoms in the MagLim++ mask ({time.time()-t0:.0f} s)", flush=True)
 
     tr = np.load(WORK / "train.npz")
-    pop = np.nonzero(tr["tier"] == 0)[0]
-    draw = pop[rng.integers(0, len(pop), len(ra))]
-    cols = {k: tr[k][draw] for k in TRUTH_INPUTS}
     r_b = _reddening_coefficients({k: tr[k] for k in [f"ext_{b}" for b in BANDS] + ["ebv"]})
-    cols.update(cond)
-    cols.update({f"ext_{b}": r_b[b] * cond["ebv"] for b in BANDS})
-    add_margins(cols)
-    cols.update(_blend(ra, dec, cols["mag_i"], _gold_index()))
-    inputs = {k: np.asarray(cols[k], np.float32) for k in INPUTS}
-    print(f"population of {len(pop):,} unweighted deep-field injections; R_b = {r_b} ({time.time()-t0:.0f} s)", flush=True)
+    # Neighbour summaries depend only on position: compute them once for a reference magnitude and
+    # rescale to each drawn object (blend_flux through the flux ratio, blend_dmag through the offset).
+    ref = _blend(ra, dec, np.full(len(ra), BLEND_REF_MAG), _gold_index())
+    populations = {"tier0": np.nonzero(tr["tier"] == 0)[0], "all": np.arange(len(tr["tier"]))}
+    print(f"neighbour summaries; populations of {len(populations['tier0']):,} unweighted and "
+          f"{len(populations['all']):,} weighted-tier deep-field injections; R_b = {r_b} ({time.time()-t0:.0f} s)",
+          flush=True)
 
     jax = _jax()
     from narcissus import transfer
@@ -721,12 +736,21 @@ def sp(n_random: int) -> None:
     pix = hp.ang2pix(NSIDE_TREND, ra, dec, lonlat=True)
     npix = hp.nside2npix(NSIDE_TREND)
     n_rand = np.bincount(pix, minlength=npix).astype(float)
-    pred = {}
-    for b in range(N_MAGLIM_BINS):
-        sel = transfer.load(str(MAGLIM_PATH).format(b)).detection
-        fn = jax.jit(lambda inp: transfer.detection_probability(sel, inp))
-        p = _chunked(lambda s: np.asarray(fn({k: v[s] for k, v in inputs.items()})), len(ra))
-        pred[b] = np.bincount(pix, p, minlength=npix)
+    selectors = [transfer.load(str(MAGLIM_PATH).format(b)).detection for b in range(N_MAGLIM_BINS)]
+    fns = [jax.jit(lambda inp, sel=sel: transfer.detection_probability(sel, inp)) for sel in selectors]
+    pred = {name: {b: np.zeros((N_DRAWS, npix)) for b in range(N_MAGLIM_BINS)} for name in populations}
+    for name, pop in populations.items():
+        for k in range(N_DRAWS):
+            draw = pop[rng.integers(0, len(pop), len(ra))]
+            cols = {c: tr[c][draw] for c in TRUTH_INPUTS}
+            cols.update(cond)
+            cols.update({f"ext_{b}": r_b[b] * cond["ebv"] for b in BANDS})
+            add_margins(cols)
+            cols.update(_rescale_blend(ref, cols["mag_i"]))
+            inp = {c: np.asarray(cols[c], np.float32) for c in INPUTS}
+            for b, fn in enumerate(fns):
+                p = _chunked(lambda s: np.asarray(fn({c: v[s] for c, v in inp.items()})), len(ra))
+                pred[name][b][k] = np.bincount(pix, p, minlength=npix)
     sp_pix = {k: np.bincount(pix, cond[k], minlength=npix) / np.maximum(n_rand, 1) for k in SP_TRENDS}
     print(f"emulated selection probabilities ({time.time()-t0:.0f} s)", flush=True)
 
@@ -737,7 +761,7 @@ def sp(n_random: int) -> None:
     dw = data["weight"][in_mask].astype(float)
     counts = {b: np.bincount(dpix[dbin == b], minlength=npix).astype(float) for b in range(N_MAGLIM_BINS)}
     wsum = {b: np.bincount(dpix[dbin == b], dw[dbin == b], minlength=npix) for b in range(N_MAGLIM_BINS)}
-    n_inj, bal = _balrog_direct(n_rand > 0)
+    balrog = _balrog_direct(n_rand > 0)
     print(f"data and Balrog per-pixel counts ({time.time()-t0:.0f} s)", flush=True)
 
     theta, phi = hp.pix2ang(NSIDE_TREND, np.arange(npix))
@@ -749,25 +773,28 @@ def sp(n_random: int) -> None:
     for name, bins in samples.items():
         cnt = sum(counts[b] for b in bins)
         ws = sum(wsum[b] for b in bins)
-        pr = sum(pred[b] for b in bins)
-        bl = sum(bal[b] for b in bins)
         res["trends"][name] = {}
         res["chi2"][name] = {}
         for k in SP_TRENDS:
             c, data_r, err = _trend(sp_pix[k], n_rand, cnt, n_rand, regions)
             _, weighted_r, _ = _trend(sp_pix[k], n_rand, ws, n_rand, regions)
-            _, emu_r, _ = _trend(sp_pix[k], n_rand, pr, n_rand, regions)
-            _, bal_r, bal_err = _trend(sp_pix[k], n_rand, bl, n_inj, regions)
-            des_model = data_r / weighted_r
-            res["trends"][name][k] = {"center": c.tolist(), "data": data_r.tolist(), "data_err": err.tolist(),
-                                      "data_weighted": weighted_r.tolist(), "des_weight_model": des_model.tolist(),
-                                      "emulator": emu_r.tolist(), "balrog": bal_r.tolist(), "balrog_err": bal_err.tolist()}
-            res["chi2"][name][k] = {
-                "data_vs_flat": float(np.sum(((data_r - 1) / err) ** 2)),
-                "data_vs_emulator": float(np.sum(((data_r - emu_r) / err) ** 2)),
-                "data_vs_balrog": float(np.sum(((data_r - bal_r) / np.hypot(err, bal_err)) ** 2)),
-                "des_model_vs_emulator": float(np.sum(((des_model - emu_r) / err) ** 2)),
-            }
+            tr_k = {"center": c.tolist(), "data": data_r.tolist(), "data_err": err.tolist(),
+                    "data_weighted": weighted_r.tolist(), "des_weight_model": (data_r / weighted_r).tolist()}
+            chi = {"data_vs_flat": float(np.sum(((data_r - 1) / err) ** 2))}
+            for pop in pred:
+                draws = np.array([_trend(sp_pix[k], n_rand, sum(pred[pop][b][i] for b in bins), n_rand, regions)[1]
+                                  for i in range(N_DRAWS)])
+                _, emu_r, _ = _trend(sp_pix[k], n_rand, sum(pred[pop][b].sum(0) for b in bins), n_rand, regions)
+                emu_err = draws.std(0, ddof=1) / np.sqrt(N_DRAWS)
+                n_inj, bal = balrog[pop]
+                _, bal_r, bal_err = _trend(sp_pix[k], n_rand, sum(bal[b] for b in bins), n_inj, regions)
+                tr_k.update({f"emulator_{pop}": emu_r.tolist(), f"emulator_{pop}_err": emu_err.tolist(),
+                             f"balrog_{pop}": bal_r.tolist(), f"balrog_{pop}_err": bal_err.tolist()})
+                chi[f"data_vs_emulator_{pop}"] = float(np.sum(((data_r - emu_r) / np.hypot(err, emu_err)) ** 2))
+                chi[f"data_vs_balrog_{pop}"] = float(np.sum(((data_r - bal_r) / np.hypot(err, bal_err)) ** 2))
+                chi[f"balrog_vs_emulator_{pop}"] = float(np.sum(((bal_r - emu_r) / np.hypot(bal_err, emu_err)) ** 2))
+            res["trends"][name][k] = tr_k
+            res["chi2"][name][k] = chi
     tot = {m: float(np.sum([res["chi2"]["all"][k][m] for k in SP_TRENDS])) for m in res["chi2"]["all"][SP_TRENDS[0]]}
     res["chi2_all_sum"] = tot
     res["n_dof_all"] = 10 * len(SP_TRENDS)

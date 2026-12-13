@@ -46,7 +46,7 @@ def detection(v):
         ax.plot(cen, o, "o", ms=3, color=f"C{j}", label=f"Balrog, {lab}")
         ax.plot(cen, p, "-", color=f"C{j}", label=f"emulator, {lab}")
     ax.set(xlabel="true $i$ magnitude", ylabel="detected fraction", title=r"Completeness by $i$-band 10$\sigma$ depth")
-    ax.legend(fontsize=7)
+    ax.legend()
     fig.tight_layout()
     fig.savefig(FIG / "transfer_detection.png", dpi=150)
 
@@ -67,7 +67,7 @@ def measurement(v):
         ax.plot(cen, m[:, 2], "C0:")
         ax.set(xlabel="true $i$ magnitude", ylabel=LABELS[k])
         if j == 0:
-            ax.legend(fontsize=7)
+            ax.legend()
         h = np.array(v["pit"][k]["hist"])
         ax = axes[1, j]
         edges = np.linspace(0, 1, len(h) + 1)
@@ -88,14 +88,17 @@ def sp_trends(t):
         c = np.array(r["center"])
         ax.errorbar(c, r["data"], r["data_err"], fmt="ko", ms=3, label="MagLim++ data (unweighted)")
         ax.plot(c, r["des_weight_model"], "C1-", label="DES weights (1/w)")
-        ax.plot(c, r["balrog"], "C2:", label="Balrog injections")
-        ax.plot(c, r["emulator"], "C0--", lw=2, label="narcissus emulator")
+        ax.errorbar(c, r["balrog_tier0"], r["balrog_tier0_err"], fmt="C2s", ms=3, alpha=0.7,
+                    label="Balrog, unweighted tier")
+        ax.plot(c, r["emulator_tier0"], "C0--", label="emulator, uniform deep-field population")
         chi = t["chi2"]["all"][k]
-        ax.set(xlabel=SP_LABELS[k], title=rf"$\chi^2$ data–emulator {chi['data_vs_emulator']:.1f}, flat {chi['data_vs_flat']:.1f}")
+        ax.set(xlabel=SP_LABELS[k],
+               title=rf"$\chi^2_{{10}}$: emulator {chi['data_vs_emulator_tier0']:.0f}, "
+                     rf"Balrog {chi['data_vs_balrog_tier0']:.0f}, flat {chi['data_vs_flat']:.0f}")
         ax.axhline(1, color="0.6", lw=1)
     for ax in axes[:, 0]:
         ax.set_ylabel(r"$n / \langle n \rangle$")
-    axes[0, 0].legend(fontsize=7)
+    axes[0, 0].legend()
     fig.tight_layout()
     fig.savefig(FIG / "transfer_sp_trends.png", dpi=150)
 

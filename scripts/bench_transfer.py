@@ -395,7 +395,7 @@ def merge() -> None:
         p = np.load(BENCH / f"pred_{code}.npz")["p_det"]
         axes[0].plot(cen, np.bincount(idx[ok], p[ok], minlength=len(cen)) / nb, label=code)
     axes[0].set(xlabel="true $i$ magnitude", ylabel="detected fraction", title="Detection")
-    axes[0].legend(fontsize=8)
+    axes[0].legend()
     bins = np.linspace(-1.0, 1.0, 81)
     axes[1].hist(obs["dmag_i"], bins, histtype="step", color="k", density=True, label="Balrog")
     for code in summary:

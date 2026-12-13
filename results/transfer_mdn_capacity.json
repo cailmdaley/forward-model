@@ -1,0 +1,111 @@
+{
+ "command": "python scratch/desy6/transfer_experiments/mdn_capacity.py (one A100)",
+ "held_out": "5M test injections, detected",
+ "variants": [
+  {
+   "components": 8,
+   "hidden": [
+    128,
+    128,
+    128
+   ],
+   "steps": 80000,
+   "batch": 8192,
+   "fit_s": 71.6002767086029,
+   "dmag_i": {
+    "max_median_diff_faint": 0.04750734567642212,
+    "max_width_err_faint": 0.0542036750171736,
+    "pit_ks_faint": 0.01406955849499053,
+    "pit_ks_all": 0.006440061537481667
+   },
+   "dmag_z": {
+    "max_median_diff_faint": 0.14737260341644287,
+    "max_width_err_faint": 0.03761774197910661,
+    "pit_ks_faint": 0.029857395658382413,
+    "pit_ks_all": 0.009197018686602498
+   },
+   "log_T_ratio": {
+    "max_median_diff_faint": 0.047621533274650574,
+    "max_width_err_faint": 0.07685495089977068,
+    "pit_ks_faint": 0.027814860035362765,
+    "pit_ks_all": 0.0088064298684003
+   },
+   "log_flux_err_i": {
+    "max_median_diff_faint": 0.004745602607727051,
+    "max_width_err_faint": 0.11772611344666539,
+    "pit_ks_faint": 0.021135476137922327,
+    "pit_ks_all": 0.005613608441104256
+   }
+  },
+  {
+   "components": 16,
+   "hidden": [
+    256,
+    256,
+    256
+   ],
+   "steps": 160000,
+   "batch": 8192,
+   "fit_s": 284.41870880126953,
+   "dmag_i": {
+    "max_median_diff_faint": 0.012561380863189697,
+    "max_width_err_faint": 0.058280798047128046,
+    "pit_ks_faint": 0.014242134044170796,
+    "pit_ks_all": 0.004828413222112804
+   },
+   "dmag_z": {
+    "max_median_diff_faint": 0.08969449996948242,
+    "max_width_err_faint": 0.022416431095223066,
+    "pit_ks_faint": 0.019650461775017503,
+    "pit_ks_all": 0.006483413431155549
+   },
+   "log_T_ratio": {
+    "max_median_diff_faint": 0.05461317300796509,
+    "max_width_err_faint": 0.0271313391954211,
+    "pit_ks_faint": 0.020272694074970787,
+    "pit_ks_all": 0.005263082923193135
+   },
+   "log_flux_err_i": {
+    "max_median_diff_faint": 0.004384815692901611,
+    "max_width_err_faint": 0.08011123935015108,
+    "pit_ks_faint": 0.014181397151454223,
+    "pit_ks_all": 0.005485394037882285
+   }
+  },
+  {
+   "components": 16,
+   "hidden": [
+    256,
+    256,
+    256
+   ],
+   "steps": 320000,
+   "batch": 16384,
+   "fit_s": 1061.0613045692444,
+   "dmag_i": {
+    "max_median_diff_faint": 0.012656152248382568,
+    "max_width_err_faint": 0.051130618139257455,
+    "pit_ks_faint": 0.013646515744570376,
+    "pit_ks_all": 0.004524537614842283
+   },
+   "dmag_z": {
+    "max_median_diff_faint": 0.0315929651260376,
+    "max_width_err_faint": 0.02870740192388066,
+    "pit_ks_faint": 0.020294136332898338,
+    "pit_ks_all": 0.005992216053307353
+   },
+   "log_T_ratio": {
+    "max_median_diff_faint": 0.07298730313777924,
+    "max_width_err_faint": 0.03873226383804562,
+    "pit_ks_faint": 0.01829730400577556,
+    "pit_ks_all": 0.006480379732893532
+   },
+   "log_flux_err_i": {
+    "max_median_diff_faint": 0.0035668611526489258,
+    "max_width_err_faint": 0.04759506739676178,
+    "pit_ks_faint": 0.014619661718007049,
+    "pit_ks_all": 0.005993946587321497
+   }
+  }
+ ]
+}
