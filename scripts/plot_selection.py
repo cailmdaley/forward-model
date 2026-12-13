@@ -50,6 +50,8 @@ def main() -> None:
         errs = np.array([100 * mit[sc]["methods"][m]["frac_bias_ell_lt_100_err"] for m in methods])
         axes[2].bar(np.arange(len(methods)) + j * width, vals, width, yerr=errs, label=sc)
     axes[2].set_yscale("symlog", linthresh=5)
+    ticks = [-20, -10, -5, 0, 5, 20, 100, 300]
+    axes[2].set_yticks(ticks, [str(t) for t in ticks])
     axes[2].axhline(0, color="k", lw=0.5)
     axes[2].set_xticks(np.arange(len(methods)) + 0.4 - width / 2, labels, rotation=30)
     axes[2].set_ylabel(r"bias of cleaned $C_\ell$, $\ell < 100$ [%]")
