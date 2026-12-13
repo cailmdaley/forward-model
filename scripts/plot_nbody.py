@@ -375,14 +375,14 @@ def figure_landscape() -> None:
         ax.set_xticklabels(["256", "320", "384", "448", "512"])
     axes[0].legend(loc="upper left")
     # Peak-memory labels, placed in empty space; DISCO-DJ and pmwd nearly coincide at 384^3,
-    # so DISCO-DJ's labels go to the left and pmwd's there goes above the narcissus line.
+    # so DISCO-DJ's labels go to the left and pmwd's there goes further left, in the empty corner.
     memory_offset = {"narcissus": (5, -12), "pmwd": (6, -4), "discodj": (-6, 4), "jaxpm": (6, -4)}
     for i, code in enumerate(codes):
         times = dict(box(code, "wall time, gradient", 1))
         for n, v in box(code, "peak device memory, gradient", 1):
-            offset = (8, 10) if (code, n) == ("pmwd", 384) else memory_offset[code]
+            offset = (-50, 4) if (code, n) == ("pmwd", 384) else memory_offset[code]
             axes[1].annotate(f"{v:.0f} GiB", (n, times[n]), fontsize=7, color=f"C{i}", textcoords="offset points",
-                             xytext=offset, ha="right" if code == "discodj" else "left")
+                             xytext=offset, ha="right" if code == "discodj" or (code, n) == ("pmwd", 384) else "left")
     axes[1].set_xlim(228, 530)
 
     ax = axes[2]
@@ -405,10 +405,10 @@ def figure_landscape() -> None:
             continue
         s3 = val["models"][name]["kappa"]["Euclid-like"]["maps"]["5arcmin"]
         ax.scatter(timing[name], s3["s3"] / s3["s3_truth"], color=f"C{i % 6}", marker="s" if "jax-fli" in label else "o")
-        offset = {"PM 14 steps": (-48, 6), "2LPT": (4, -10), "lognormal": (4, 4), "PM 3 steps": (-46, 6), "PM 24 steps": (4, -10)}.get(label, (4, 3))
+        offset = {"PM 14 steps": (-48, 6), "2LPT": (4, -10), "lognormal": (4, 4), "PM 3 steps": (-46, 6)}.get(label, (4, 3))
         ha, va = "left", "baseline"
         if label.startswith("PM 24 steps, $500"):
-            label, offset, ha, va = label.replace(", ", ",\n"), (0, -6), "center", "top"
+            label, offset, ha, va = label.replace(", ", ",\n"), (0, 6), "center", "bottom"
         ax.annotate(label, (timing[name], s3["s3"] / s3["s3_truth"]), fontsize=7, textcoords="offset points",
                     xytext=offset, ha=ha, va=va)
     ax.axhline(1.0, color="0.6", lw=0.8)
