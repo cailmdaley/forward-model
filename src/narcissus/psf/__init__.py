@@ -12,7 +12,7 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   `AtmosphereConfig`, `OpticsConfig`, `SiteConfig`).
 """
 
-from . import atmosphere_gp, focal_plane, physical, wrappers
+from . import atmosphere_gp, focal_plane, physical, temporal_coherence, wrappers
 from .atmosphere_gp import (
     Gp8Hyperparams,
     Gp8Model,
@@ -54,6 +54,16 @@ from .physical import (
     sed_beta_from_gi,
     zenith_direction_sky,
 )
+from .temporal_coherence import (
+    DEFAULT_LAG_EDGES_HR,
+    DEFAULT_LAG_LABELS,
+    CausalPriorResult,
+    TemporalAcfResult,
+    causal_temporal_prior,
+    condition_on_metadata,
+    split_half_field_temporal_acf,
+    split_half_temporal_acf,
+)
 from .wrappers import (
     PiffPsfField,
     PsfExField,
@@ -62,8 +72,11 @@ from .wrappers import (
 )
 
 __all__ = [
+    "DEFAULT_LAG_EDGES_HR",
+    "DEFAULT_LAG_LABELS",
     "AtmosphereConfig",
     "AtmosphereLayer",
+    "CausalPriorResult",
     "FocalPlaneLayout",
     "Fp6Fit",
     "Fp6Prior",
@@ -77,12 +90,15 @@ __all__ = [
     "PsfExField",
     "PsfExModel",
     "SiteConfig",
+    "TemporalAcfResult",
     "anisotropic_zenith_stretch",
     "atmosphere_gp",
     "bufton_wind",
     "build_atmosphere_layers",
+    "causal_temporal_prior",
     "cn2_from_seeing",
     "coarse_cell_index",
+    "condition_on_metadata",
     "enu_sky_basis",
     "fine_cell_index",
     "fit_focal_plane_layout",
@@ -103,6 +119,9 @@ __all__ = [
     "r0_from_cn2",
     "render_gaussian_psf_stamp",
     "sed_beta_from_gi",
+    "split_half_field_temporal_acf",
+    "split_half_temporal_acf",
+    "temporal_coherence",
     "wrappers",
     "zenith_direction_sky",
 ]

@@ -4,10 +4,11 @@
 
 `narcissus.psf` separates the true physical PSF that enters a telescope (`psf_true`) from the fitted PSF model a survey measures from stars (`psf_model`), both conforming to the [`PsfField`](contracts.md) protocol and returning unit-sum [`PsfStamp`](contracts.md) postage stamps centered at `StampOrigin.TRUE_CENTER`.
 
-It has four parts.
+It has five parts.
 
 - **Focal-plane geometry and hierarchical moment correction** (`psf.focal_plane`): learns per-CCD affine maps from chip pixels to sky-tangent focal-plane coordinates `(u, v)` [arcmin] (`FocalPlaneLayout`, `fit_focal_plane_layout`) and applies the `fp6` hierarchical moment-space correction (`learn_fp6_prior`, `fit_fp6_exposure`, `predict_fp6_moments`). Every size correction acts as a dilation on `(T, e1*T, e2*T)`, leaving the base model ellipticity unchanged so size residuals do not leak PSF ellipticity into $\rho_1$. `MomentPsfField` renders any moment predictor as an elliptical-Gaussian `PsfStamp`.
 - **Atmospheric coherence GP interpolation** (`psf.atmosphere_gp`): `gp8`, an S/N-weighted Gaussian process over focal-plane `(u, v)` combining a von Kármán / Kolmogorov Matérn $\nu = 5/6$ spatial kernel (`matern_5_6`), per-CCD constant and linear gradient terms, low-rank focal-plane optical eigenmodes, optional multi-exposure temporal decay, and a magnitude-dependent size curve (`fit_gp8_hyperparams`, `predict_gp8`).
+- **Multi-timescale temporal coherence & metadata conditioning** (`psf.temporal_coherence`): noise-free split-half temporal autocorrelation estimators from minutes to months (`split_half_temporal_acf`, `split_half_field_temporal_acf`), cross-half OLS metadata conditioning on pointing/dome-thermal/wind telemetry (`condition_on_metadata`), and strictly causal held-out exponential temporal-prior variance reduction (`causal_temporal_prior`).
 - **Fitted PSF wrappers** (`psf.wrappers`): `PiffPsfField` and `fit_piff_ccd` for Piff `PixelGrid` + `BasisPolynomial` models, alongside re-exported `PsfExField` and `PsfExModel` from [`surveys`](surveys.md).
 - **Physical `psf_true` simulation** (`psf.physical`): `PhysicalPsfField` simulates ground-based exposures with frozen-flow von Kármán atmospheric phase screens (free-atmosphere MASS profile, ground layer from DIMM minus MASS, optional dome layer, Bufton wind speeds projected onto the sky plane), GalSim `SecondKick`, field-dependent Noll Zernike optics, chromatic SED sampling with differential chromatic refraction (`DCR`) toward local zenith, detector charge diffusion, and optional anisotropic zenith-aligned elongation (`anisotropic_zenith_stretch`).
 
@@ -52,6 +53,7 @@ Unit tests in `tests/test_psf.py` verify the invariants and synthetic recoveries
 | `cn2_from_seeing` / `r0_from_cn2` | analytic Kolmogorov relation | exact inverse to $10^{-12}$ |
 | `sed_beta_from_gi` + `powerlaw_lam_eff` | chromatic sign convention | redder $g - i$ gives larger $\beta$ and longer $\lambda_{\mathrm{eff}}$ |
 | `PhysicalPsfField.eval` | GalSim phase-screen photon shooting | satisfies `PsfField` protocol, unit-sum stamp |
+| `split_half_temporal_acf` + `condition_on_metadata` + `causal_temporal_prior` | synthetic noisy Ornstein-Uhlenbeck process (`tests/test_psf_temporal_coherence.py`) and 16,872 UNIONS v2.0.0 MegaCam exposures | recovers analytic $e^{-\Delta t/\tau}$ and $R^2$ under SNR $\sim 1$ noise; zero null-$R^2$ overfitting; predicts 53.9% of dynamic `L0` ellipticity variance (`<30m`) and 5.1% pure next-night (`16–36h`) |
 
 ## Limits
 
