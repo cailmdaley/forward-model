@@ -1,0 +1,325 @@
+"""Validate `narcissus.nbody` lightcone shells against the Takahashi et al. (2017) N-body lightcones.
+
+The reference is the full-sky Gadget-2 ray-tracing suite of Takahashi et al. (2017,
+ApJ 850, 24): WMAP9 cosmology, 42 lens shells 150 Mpc/h thick, HEALPix `nside` 4096.
+Every model is run on the same shells, in the same cosmology, from the same linear
+power spectrum, and compared on the same pixelisation (`nside` 1024):
+
+* `lognormal`: `narcissus.lognormal` fed the shell spectra measured on the reference,
+  so it reproduces their two-point statistics by construction;
+* `lpt`: `narcissus.nbody.lpt_shells` (2LPT);
+* `pm-<N>`: `narcissus.nbody.pm_shells` with `N` particle-mesh steps.
+
+Stages (run in this order; each reads what the previous wrote under `--work`):
+
+  truth      read the reference shells (`r000`), average them to `nside` 1024 and 2048,
+             measure all shell auto- and cross-spectra                          [CPU]
+  simulate   run one nbody model for two seeds; time the second (steady state)  [GPU]
+  lognormal  lognormal shells from the reference spectra                         [CPU]
+  compare    shell spectra, one-point moments, Born convergence spectra, moments,
+             peak and minimum counts for each model against the reference;
+             writes `results/nbody_validation.json` and the figures             [CPU]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+import time
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK = Path("/scratch/cdaley/narcissus-campaign/beyond-lognormal")
+H = 0.7
+COSMO_KW = dict(omega_m=0.279, omega_b=0.046, h=H, n_s=0.97, sigma_8=0.82, A_s=None, m_nu=0.0, w0=-1.0)
+N_SHELLS = 20
+CHI_EDGES = np.arange(N_SHELLS + 1) * 150.0 / H  # Mpc
+NSIDE = 1024
+LMAX = 2 * NSIDE
+NPIX_RAW = 12 * 4096**2
+HEADER_BYTES = 42 * 16
+SHELL_BYTES = 12 + 4 * NPIX_RAW + 8
+
+
+def linear_pk() -> tuple[np.ndarray, np.ndarray]:
+    """Reference linear power spectrum at z = 0, in Mpc^-1 and Mpc^3."""
+    k, pk = np.loadtxt(WORK / "takahashi" / "linear_matter_pk.txt", unpack=True)
+    return k * H, pk / H**3
+
+
+# ---------------------------------------------------------------------------
+# Stage: truth
+# ---------------------------------------------------------------------------
+
+
+def stage_truth(args) -> None:
+    import healpy as hp
+
+    raw = WORK / "takahashi" / "r000_delta_shells_1-20.dat"
+    out = WORK / "truth"
+    out.mkdir(exist_ok=True)
+    header = np.fromfile(raw, dtype=np.int32, count=4 * 42).reshape(42, 4)
+    z_shell = header[:, 2].view(np.float32)[:N_SHELLS]
+    maps = {1024: [], 2048: []}
+    for i in range(N_SHELLS):
+        offset = HEADER_BYTES + i * SHELL_BYTES
+        marker = np.fromfile(raw, dtype=np.int32, count=3, offset=offset)
+        assert marker[1] == i + 1, marker
+        delta = np.fromfile(raw, dtype=np.float32, count=NPIX_RAW, offset=offset + 16)
+        for nside in maps:
+            maps[nside].append(hp.ud_grade(delta, nside).astype(np.float32))
+        print(f"shell {i + 1}: z = {z_shell[i]:.4f}, mean {delta.mean():+.2e}, std {delta.std():.3f}", flush=True)
+    for nside, m in maps.items():
+        np.save(out / f"takahashi_r000_nside{nside}.npy", np.stack(m))
+    np.save(out / "takahashi_z_shell.npy", z_shell)
+    alm = np.stack([hp.map2alm(m, lmax=LMAX, iter=3) for m in maps[NSIDE]])
+    cls = np.zeros((N_SHELLS, N_SHELLS, LMAX + 1))
+    for i in range(N_SHELLS):
+        for j in range(i + 1):
+            cls[i, j] = cls[j, i] = hp.alm2cl(alm[i], alm[j])
+    np.save(out / f"takahashi_r000_cls_nside{NSIDE}.npy", cls)
+
+
+# ---------------------------------------------------------------------------
+# Stage: simulate (GPU)
+# ---------------------------------------------------------------------------
+
+
+def stage_simulate(args) -> None:
+    import healpy as hp
+    import jax
+    import jax.numpy as jnp
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import nbody, theory
+
+    cosmo = theory.Cosmology(**COSMO_KW)
+    k, pk = linear_pk()
+    box = args.box / H
+    kw = dict(box_size=box, chi_edges=CHI_EDGES, nside=args.nside_paint, n_blocks=args.n_blocks, margin=args.margin)
+    if args.model == "lpt":
+        shells_fn = lambda d: nbody.lpt_shells(cosmo, d, **kw)  # noqa: E731
+    else:
+        kw.update(n_steps_init=args.steps_init, shells_per_step=args.shells_per_step, mesh_factor=args.mesh_factor)
+        shells_fn = lambda d: nbody.pm_shells(cosmo, d, **kw)  # noqa: E731
+
+    @jax.jit
+    def run(latents):
+        delta = nbody.linear_field(latents, box, jnp.asarray(k), jnp.asarray(pk))
+        return shells_fn(delta)
+
+    out = WORK / "models"
+    out.mkdir(exist_ok=True)
+    timings = []
+    for seed in (args.seed, args.seed + 1):
+        latents = jax.random.normal(jax.random.key(seed), (args.n,) * 3, dtype=jnp.float32)
+        jax.block_until_ready(latents)
+        t0 = time.perf_counter()
+        shells = jax.block_until_ready(run(latents))
+        timings.append(time.perf_counter() - t0)
+        shells = np.asarray(shells)
+        print(f"seed {seed}: {timings[-1]:.1f} s; shell means {shells.mean(axis=1).round(4)}", flush=True)
+        low = np.stack([hp.ud_grade(s, NSIDE) for s in shells]).astype(np.float32)
+        np.save(out / f"{args.name}_seed{seed}_nside{NSIDE}.npy", low)
+    stats = jax.devices()[0].memory_stats() or {}
+    record = dict(
+        name=args.name,
+        model=args.model,
+        n=args.n,
+        box_mpc_h=args.box,
+        nside_paint=args.nside_paint,
+        steps_init=args.steps_init,
+        shells_per_step=args.shells_per_step,
+        mesh_factor=args.mesh_factor,
+        first_call_s=timings[0],
+        steady_s=timings[1],
+        peak_bytes=stats.get("peak_bytes_in_use"),
+        device=str(jax.devices()[0].device_kind),
+    )
+    print(json.dumps(record), flush=True)
+    with open(out / f"{args.name}_timing.json", "w") as f:
+        json.dump(record, f, indent=1)
+
+
+# ---------------------------------------------------------------------------
+# Stage: lognormal
+# ---------------------------------------------------------------------------
+
+
+def stage_lognormal(args) -> None:
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import lognormal, sht
+
+    cls = np.load(WORK / "truth" / f"takahashi_r000_cls_nside{NSIDE}.npy")
+    cls[:, :, :2] = 0.0
+    out = WORK / "models"
+    out.mkdir(exist_ok=True)
+    for seed in (args.seed, args.seed + 1):
+        n_real = 2 * sht.nalm(LMAX) - LMAX - 1
+        latents = jax.random.normal(jax.random.key(seed), (N_SHELLS, n_real))
+        t0 = time.perf_counter()
+        shells = lognormal.lognormal_shells(cls, latents, NSIDE, lmax=LMAX, nthreads=args.threads)
+        shells = np.asarray(jax.block_until_ready(shells), dtype=np.float32)
+        print(f"lognormal seed {seed}: {time.perf_counter() - t0:.1f} s", flush=True)
+        np.save(out / f"lognormal_seed{seed}_nside{NSIDE}.npy", shells)
+
+
+# ---------------------------------------------------------------------------
+# Stage: compare
+# ---------------------------------------------------------------------------
+
+# Survey-like settings: source plane (index of the shell edge), area, source density
+# (arcmin^-2) and shape noise per component.
+SURVEYS = {
+    "UNIONS-like": dict(edge=11, area_deg2=3500.0, n_gal=7.0, sigma_e=0.30),
+    "Euclid-like": dict(edge=16, area_deg2=14000.0, n_gal=30.0, sigma_e=0.26),
+}
+SMOOTHING_ARCMIN = (2.0, 5.0, 10.0)
+SHELLS_SHOWN = (2, 5, 9, 15)
+ELL_EDGES = np.unique(np.geomspace(8, LMAX, 25).astype(int))
+PEAK_NU = np.linspace(-4.0, 6.0, 21)
+PDF_NU = np.linspace(-4.0, 6.0, 41)
+
+
+def _born_weights(chi_sources: np.ndarray) -> np.ndarray:
+    """Born weights `(len(chi_sources), S)` of the reference shells (16-node quadrature per shell)."""
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import lensing, nbody, theory
+
+    bg = nbody.background(theory.Cosmology(**COSMO_KW))
+    d_h = 299792.458 / 100.0 / H
+    centres = 0.5 * (CHI_EDGES[1:] + CHI_EDGES[:-1])
+    a = np.asarray(bg.a_of_chi(jax.numpy.asarray(centres)))
+    z = 1.0 / a - 1.0
+    e = np.asarray(bg.at(bg.e, jax.numpy.asarray(a)))
+    w = lensing.born_weights(
+        chi_sources / d_h, z, np.ones_like(z), centres / d_h, e, COSMO_KW["omega_m"], chi_edges=CHI_EDGES / d_h
+    )
+    return np.asarray(w)
+
+
+def _binned_cl(cl: np.ndarray) -> np.ndarray:
+    ell = np.arange(len(cl))
+    return np.array([np.mean(cl[(ell >= lo) & (ell < hi)]) for lo, hi in zip(ELL_EDGES[:-1], ELL_EDGES[1:])])
+
+
+def _extrema(m: np.ndarray, neighbours: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Pixel indices of local maxima and minima over the 8 HEALPix neighbours."""
+    nb = m[neighbours]
+    nb = np.where(neighbours >= 0, nb, np.nan)
+    with np.errstate(invalid="ignore"):
+        peaks = np.flatnonzero(np.all((m[None] > nb) | np.isnan(nb), axis=0))
+        minima = np.flatnonzero(np.all((m[None] < nb) | np.isnan(nb), axis=0))
+    return peaks, minima
+
+
+def _map_statistics(m: np.ndarray, sigma_ref: float, neighbours: np.ndarray, patch: np.ndarray) -> dict:
+    """Moments, PDF, peak and minimum counts of a map, on the full sky and in 12 patches."""
+    nu = m / sigma_ref
+    peaks, minima = _extrema(m, neighbours)
+    out = {}
+    for name, idx in (("all", slice(None)),) + tuple((f"p{i}", patch == i) for i in range(12)):
+        x = nu[idx]
+        pk = nu[peaks][patch[peaks] == int(name[1:])] if name != "all" else nu[peaks]
+        mn = nu[minima][patch[minima] == int(name[1:])] if name != "all" else nu[minima]
+        out[name] = dict(
+            var=float(np.var(m[idx])),
+            s3=float(np.mean((x - x.mean()) ** 3) / np.var(x) ** 2),
+            pdf=np.histogram(x, PDF_NU)[0].tolist(),
+            peaks=np.histogram(pk, PEAK_NU)[0].tolist(),
+            minima=np.histogram(mn, PEAK_NU)[0].tolist(),
+        )
+    return out
+
+
+def stage_compare(args) -> None:
+    import healpy as hp
+
+    models = ["truth"] + args.models
+    seeds = (args.seed, args.seed + 1)
+    nside, npix = NSIDE, 12 * NSIDE**2
+    neighbours = hp.get_all_neighbours(nside, np.arange(npix)).astype(np.int32)
+    patch = (hp.ring2nest(nside, np.arange(npix)) // nside**2).astype(np.int8)
+    pix_area_arcmin2 = 4.0 * np.pi * (180.0 * 60.0 / np.pi) ** 2 / npix
+    chi_src = np.array([CHI_EDGES[s["edge"]] for s in SURVEYS.values()])
+    weights = _born_weights(chi_src)
+    rng = np.random.default_rng(7)
+    noise_alm = {
+        name: hp.map2alm(rng.normal(0.0, s["sigma_e"] / np.sqrt(s["n_gal"] * pix_area_arcmin2), npix), lmax=LMAX, iter=0)
+        for name, s in SURVEYS.items()
+    }
+    beams = {th: hp.gauss_beam(np.radians(th / 60.0), lmax=LMAX) for th in SMOOTHING_ARCMIN}
+
+    results = {"ell_edges": ELL_EDGES.tolist(), "peak_nu": PEAK_NU.tolist(), "pdf_nu": PDF_NU.tolist(), "models": {}}
+    sigma_ref = {}
+    for model in models:
+        files = [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"] if model == "truth" else [
+            WORK / "models" / f"{model}_seed{seed}_nside{NSIDE}.npy" for seed in seeds
+        ]
+        per_seed = []
+        for f in files:
+            shells = np.load(f, mmap_mode="r")
+            rec = {"shell_cl": {}, "shell_s3": {}, "kappa": {}}
+            for s in SHELLS_SHOWN:
+                d = np.asarray(shells[s], dtype=np.float64)
+                rec["shell_cl"][s] = _binned_cl(hp.anafast(d, lmax=LMAX, iter=1)).tolist()
+                sm = hp.smoothing(d, fwhm=np.radians(10.0 / 60.0), iter=1)
+                rec["shell_s3"][s] = [float(np.mean(d**3) / np.var(d) ** 2), float(np.mean((sm - sm.mean()) ** 3) / np.var(sm) ** 2)]
+            for (sname, survey), w in zip(SURVEYS.items(), weights):
+                kappa = np.tensordot(w, np.asarray(shells, dtype=np.float64), axes=(0, 0))
+                alm = hp.map2alm(kappa, lmax=LMAX, iter=1)
+                srec = {"cl": _binned_cl(hp.alm2cl(alm)).tolist()}
+                for th, b in beams.items():
+                    for noisy in (False, True):
+                        key = f"{th:g}arcmin" + ("+noise" if noisy else "")
+                        m = hp.alm2map(hp.almxfl(alm + noise_alm[sname] if noisy else alm, b), nside, lmax=LMAX)
+                        ref_key = (sname, key)
+                        if ref_key not in sigma_ref:
+                            sigma_ref[ref_key] = float(np.std(m))
+                        srec[key] = _map_statistics(m, sigma_ref[ref_key], neighbours, patch)
+                rec["kappa"][sname] = srec
+            per_seed.append(rec)
+            print(f"{model} {f.name} done", flush=True)
+        results["models"][model] = per_seed
+    timing = {}
+    for model in args.models:
+        f = WORK / "models" / f"{model}_timing.json"
+        if f.exists():
+            timing[model] = json.loads(f.read_text())
+    results["timing"] = timing
+    results["sigma_ref"] = {f"{a}|{b}": v for (a, b), v in sigma_ref.items()}
+    out = WORK / "compare.json"
+    out.write_text(json.dumps(results))
+    print(f"wrote {out}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("stage", choices=["truth", "simulate", "lognormal", "compare"])
+    parser.add_argument("--name", default="pm")
+    parser.add_argument("--model", choices=["lpt", "pm"], default="pm")
+    parser.add_argument("--n", type=int, default=256, help="particles per axis")
+    parser.add_argument("--box", type=float, default=1000.0, help="box side in Mpc/h")
+    parser.add_argument("--nside-paint", type=int, default=2048)
+    parser.add_argument("--steps-init", type=int, default=4)
+    parser.add_argument("--shells-per-step", type=int, default=1)
+    parser.add_argument("--mesh-factor", type=int, default=2)
+    parser.add_argument("--n-blocks", type=int, default=8)
+    parser.add_argument("--margin", type=float, default=64.0)
+    parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--models", nargs="*", default=[], help="model names to compare with the reference")
+    args = parser.parse_args()
+    stages = {"truth": stage_truth, "simulate": stage_simulate, "lognormal": stage_lognormal, "compare": stage_compare}
+    stages[args.stage](args)
+
+
+if __name__ == "__main__":
+    main()

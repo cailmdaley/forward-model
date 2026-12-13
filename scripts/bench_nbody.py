@@ -1,0 +1,231 @@
+"""Benchmark `narcissus.nbody` particle-mesh boxes against JaxPM and pmwd on one GPU.
+
+Every code evolves the same 2LPT initial conditions (the same white noise through the
+same linear power spectrum, the Takahashi et al. 2017 WMAP9 cosmology) from `a = 0.1`
+to `a = 1` in `--steps` steps uniform in `a`, in a box of `--box` Mpc/h with `--n`^3
+particles and a force mesh `--mesh` times finer per axis. The script times the forward
+model and, with `--grad`, the gradient of a scalar of the final density field with
+respect to the white noise, both after compilation; it records the device's peak
+memory and writes the final cloud-in-cell density on an `n^3` mesh for the accuracy
+comparison (`compare` stage, CPU).
+
+  python scripts/bench_nbody.py run --code narcissus --n 256 --mesh 2 --steps 10
+  python scripts/bench_nbody.py compare --runs <name> ... --reference <name>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK = Path("/scratch/cdaley/narcissus-campaign/beyond-lognormal/bench")
+H = 0.7
+OMEGA_M, OMEGA_B, N_S, SIGMA_8 = 0.279, 0.046, 0.97, 0.82
+A_INIT = 0.1
+
+
+def linear_pk_mpc() -> tuple[np.ndarray, np.ndarray]:
+    k, pk = np.loadtxt("/scratch/cdaley/narcissus-campaign/beyond-lognormal/takahashi/linear_matter_pk.txt", unpack=True)
+    return k * H, pk / H**3
+
+
+def cic_density(x: "jax.Array", n: int, box: float) -> "jax.Array":
+    """Cloud-in-cell density contrast of positions `(N, 3)` (box units) on an `n^3` mesh."""
+    import jax.numpy as jnp
+
+    from narcissus import nbody
+
+    idx, w = nbody._cic_indices(jnp.mod(x, box), n, box / n)
+    counts = jnp.zeros(n**3, x.dtype).at[idx.ravel()].add(w.ravel())
+    return counts.reshape(n, n, n) * (n**3 / x.shape[0]) - 1.0
+
+
+def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
+    """Return `simulate(delta_lin) -> positions (N, 3)` in Mpc/h for one code."""
+    import jax
+    import jax.numpy as jnp
+
+    if code == "narcissus":
+        from narcissus import nbody, theory
+
+        cosmo = theory.Cosmology(omega_m=OMEGA_M, omega_b=OMEGA_B, h=H, n_s=N_S, sigma_8=SIGMA_8, A_s=None, m_nu=0.0)
+
+        def simulate(delta):
+            x, _ = nbody.pm_particles(cosmo, delta, box_size=box_mpc_h / H, a_init=A_INIT, n_steps=steps, mesh_factor=mesh)
+            return x * H
+
+        return simulate
+
+    if code == "jaxpm":
+        import jax_cosmo as jc
+        from diffrax import ConstantStepSize, ODETerm, SaveAt, SemiImplicitEuler, diffeqsolve
+        from jaxpm.ode import symplectic_fpm_ode
+        from jaxpm.pm import lpt
+
+        if mesh != 1:
+            raise ValueError("JaxPM ties the force mesh to the particle grid")
+        cosmo = jc.Cosmology(
+            Omega_c=OMEGA_M - OMEGA_B, Omega_b=OMEGA_B, h=H, n_s=N_S, sigma8=SIGMA_8, Omega_k=0.0, w0=-1.0, wa=0.0
+        )
+        mesh_shape = (n, n, n)
+        dt0 = (1.0 - A_INIT) / steps
+
+        def simulate(delta):
+            dx, p, _ = lpt(cosmo, delta, a=A_INIT, order=2)
+            drift, kick, first_kick = symplectic_fpm_ode(mesh_shape, dt0, cosmo, initial_particles="uniform")
+            p = p + dt0 * first_kick(A_INIT, dx, cosmo)
+            sol = diffeqsolve(
+                (ODETerm(drift), ODETerm(kick)),
+                SemiImplicitEuler(),
+                t0=A_INIT,
+                t1=1.0,
+                dt0=dt0,
+                y0=(dx, p),
+                args=cosmo,
+                saveat=SaveAt(t1=True),
+                stepsize_controller=ConstantStepSize(),
+                max_steps=steps + 2,
+            )
+            g = jnp.arange(n, dtype=delta.dtype)
+            q = jnp.stack(jnp.meshgrid(g, g, g, indexing="ij"), axis=-1)
+            return ((q + sol.ys[0][-1]) * (box_mpc_h / n)).reshape(-1, 3)
+
+        return simulate
+
+    if code == "pmwd":
+        from pmwd import Configuration, Cosmology, boltzmann, lpt, nbody as pmwd_nbody
+
+        conf = Configuration(
+            box_mpc_h / n,
+            (n, n, n),
+            mesh_shape=mesh,
+            a_start=A_INIT,
+            a_stop=1.0,
+            a_nbody_maxstep=(1.0 - A_INIT) / steps * (1 + 1e-9),
+            lpt_order=2,
+        )
+        cosmo = boltzmann(Cosmology.from_sigma8(conf, SIGMA_8, n_s=N_S, Omega_m=OMEGA_M, Omega_b=OMEGA_B, h=H), conf)
+
+        def simulate(delta):
+            modes = jnp.fft.rfftn(delta) * conf.ptcl_cell_vol
+            ptcl, obsvbl = lpt(modes, cosmo, conf)
+            ptcl, _ = pmwd_nbody(ptcl, obsvbl, cosmo, conf)
+            return ptcl.pos(dtype=delta.dtype).reshape(-1, 3)
+
+        return simulate
+
+    raise ValueError(code)
+
+
+def stage_run(args) -> None:
+    import jax
+    import jax.numpy as jnp
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import nbody
+
+    k, pk = linear_pk_mpc()
+    box = args.box / H
+    latents = jax.random.normal(jax.random.key(args.seed), (args.n,) * 3, dtype=jnp.float32)
+    simulate = build(args.code, args.n, args.mesh, args.steps, args.box)
+
+    def density(lat):
+        delta = nbody.linear_field(lat, box, jnp.asarray(k), jnp.asarray(pk))
+        return cic_density(simulate(delta), args.n, args.box)
+
+    weights = jax.random.normal(jax.random.key(args.seed + 1), (args.n,) * 3, dtype=jnp.float32)
+    fn = jax.jit(jax.grad(lambda lat: jnp.sum(weights * density(lat)))) if args.grad else jax.jit(density)
+    times = []
+    for _ in range(args.repeats + 1):
+        t0 = time.perf_counter()
+        out = jax.block_until_ready(fn(latents))
+        times.append(time.perf_counter() - t0)
+    stats = jax.devices()[0].memory_stats() or {}
+    name = f"{args.code}-n{args.n}-m{args.mesh}-s{args.steps}" + ("-grad" if args.grad else "")
+    record = dict(
+        code=args.code,
+        n=args.n,
+        mesh=args.mesh,
+        steps=args.steps,
+        box_mpc_h=args.box,
+        grad=args.grad,
+        first_call_s=times[0],
+        steady_s=float(np.median(times[1:])),
+        peak_bytes=stats.get("peak_bytes_in_use"),
+        device=jax.devices()[0].device_kind,
+        version=_version(args.code),
+    )
+    print(json.dumps(record), flush=True)
+    WORK.mkdir(parents=True, exist_ok=True)
+    (WORK / f"{name}.json").write_text(json.dumps(record, indent=1))
+    if not args.grad:
+        np.save(WORK / f"{name}_density.npy", np.asarray(out, dtype=np.float32))
+
+
+def _version(code: str) -> str:
+    from importlib.metadata import version
+
+    return {"narcissus": "beyond-lognormal", "jaxpm": version("jaxpm"), "pmwd": version("pmwd")}[code]
+
+
+def power(delta: np.ndarray, box: float, other: np.ndarray | None = None, n_bins: int = 40):
+    """Binned (cross-)power spectrum of `n^3` fields in a box of side `box`."""
+    n = delta.shape[0]
+    fa = np.fft.rfftn(delta)
+    fb = fa if other is None else np.fft.rfftn(other)
+    kf = 2 * np.pi / box
+    kx = np.fft.fftfreq(n, 1 / n) * kf
+    kz = np.fft.rfftfreq(n, 1 / n) * kf
+    kk = np.sqrt(kx[:, None, None] ** 2 + kx[None, :, None] ** 2 + kz[None, None, :] ** 2)
+    weight = np.full(kk.shape, 2.0)
+    weight[..., 0] = 1.0
+    if n % 2 == 0:
+        weight[..., -1] = 1.0
+    edges = np.geomspace(kf, kf * n / 2, n_bins + 1)
+    idx = np.digitize(kk, edges) - 1
+    ok = (idx >= 0) & (idx < n_bins)
+    cross = np.real(fa * np.conj(fb)) * (box / n) ** 6 / box**3
+    norm = np.maximum(np.bincount(idx[ok], weight[ok], n_bins), 1)
+    p = np.bincount(idx[ok], (weight * cross)[ok], n_bins) / norm
+    kmean = np.bincount(idx[ok], (weight * kk)[ok], n_bins) / norm
+    return kmean, p
+
+
+def stage_compare(args) -> None:
+    ref = np.load(WORK / f"{args.reference}_density.npy")
+    k, p_ref = power(ref, args.box)
+    out = {"k_h_mpc": k.tolist(), "reference": args.reference, "runs": {}}
+    for name in args.runs:
+        d = np.load(WORK / f"{name}_density.npy")
+        _, p = power(d, args.box)
+        _, x = power(d, args.box, ref)
+        out["runs"][name] = dict(ratio=(p / p_ref).tolist(), r=(x / np.sqrt(p * p_ref)).tolist())
+        print(name, "P/Pref at k~0.1,0.5,1 h/Mpc:", [round(float(np.interp(kk, k, p / p_ref)), 4) for kk in (0.1, 0.5, 1.0)])
+    (WORK / f"compare_{args.reference}.json").write_text(json.dumps(out))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("stage", choices=["run", "compare"])
+    parser.add_argument("--code", choices=["narcissus", "jaxpm", "pmwd"], default="narcissus")
+    parser.add_argument("--n", type=int, default=256)
+    parser.add_argument("--mesh", type=int, default=1)
+    parser.add_argument("--steps", type=int, default=10)
+    parser.add_argument("--box", type=float, default=500.0, help="box side in Mpc/h")
+    parser.add_argument("--grad", action="store_true")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--runs", nargs="*", default=[])
+    parser.add_argument("--reference", default="")
+    args = parser.parse_args()
+    {"run": stage_run, "compare": stage_compare}[args.stage](args)
+
+
+if __name__ == "__main__":
+    main()
