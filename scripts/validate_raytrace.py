@@ -16,6 +16,9 @@ calculation from the matter model:
   cmb      ray tracing to the last-scattering surface (z = 1100) through all 42 shells at
            nside 2048: CMB-lensing convergence, rotation and curl against Born and against
            the published rotation map;
+  theory   the leading-order rotation spectrum (Pratten & Lewis 2016, Eq. 3.8) in the Limber
+           approximation with CAMB's nonlinear matter power for the simulation cosmology;
+  tracebins  narcissus ray tracing of the same tomographic samples (`raytrace(..., nz_weights=...)`);
   bins     tomographic convergence spectra of Euclid-like and UNIONS-like source samples
            built from the 30 published source planes to z = 2.94, Born against ray-traced,
            and the chi^2 shift of the full tomographic data vector under Gaussian errors.
@@ -25,6 +28,8 @@ Usage (one stage per Slurm job; see docs/validation/raytrace.md):
     python scripts/validate_raytrace.py trace   --realisation 0
     python scripts/validate_raytrace.py compare --realisation 0
     python scripts/validate_raytrace.py cmb     --realisation 0
+    python scripts/validate_raytrace.py theory
+    python scripts/validate_raytrace.py tracebins --realisation 0
     python scripts/validate_raytrace.py bins    --realisation 0
 
 Intermediate maps go to $RAYTRACE_WORK (default /scratch/$USER/narcissus-campaign/raytrace/work);
@@ -204,9 +209,25 @@ def _noise_cl() -> float:
     return SIGMA_E**2 / (N_EFF * (180.0 * 60.0 / np.pi) ** 2)
 
 
-def _sigma_cl(cl_signal: np.ndarray) -> np.ndarray:
-    ell = np.arange(cl_signal.size)
-    return np.sqrt(2.0 / ((2 * ell + 1) * FSKY)) * (cl_signal + _noise_cl())
+def _band_dchi2(cl_a, cl_b, cl_ref, ell_edges, ell, lmax_cut) -> float:
+    """Shift of a Stage-IV single-bin chi^2 when band powers move from `cl_b` to `cl_a` (Gaussian errors)."""
+    chi2 = 0.0
+    for lo, hi in zip(ell_edges[:-1], ell_edges[1:]):
+        sel = (ell >= lo) & (ell < min(hi, lmax_cut + 1))
+        if not sel.any():
+            continue
+        n_modes = np.sum((2 * ell[sel] + 1) * FSKY)
+        sigma = np.sqrt(2.0 / n_modes) * (np.mean(cl_ref[sel]) + _noise_cl())
+        chi2 += float((np.mean(cl_a[sel] - cl_b[sel]) / sigma) ** 2)
+    return chi2
+
+
+def _stat_chi2(delta: np.ndarray, patches: np.ndarray) -> float:
+    """Delta^T C^-1 Delta with the Stage-IV covariance from sky patches (Hartlap-corrected), non-empty bins."""
+    keep = np.std(patches, axis=0) > 0
+    n_p, n_d = patches.shape[0], int(keep.sum())
+    cov = np.cov(patches[:, keep].T) / (FSKY * n_p)
+    return float(delta[keep] @ np.linalg.solve(cov, delta[keep]) * (n_p - n_d - 2) / (n_p - 1))
 
 
 def _bands(ell_edges, ell, values):
@@ -326,7 +347,6 @@ def stage_compare(realisation: int) -> None:
         cls = {k: _cl(a) for k, a in alms.items()}
         entry = {"zs_file": zs, "z_source": float(z), "cl": {}, "diff_cl": {},
                  "cross_coeff": {}, "dchi2_stage4": {}, "band_ratio": {}}
-        sig = _sigma_cl(cls["takahashi"])
         for k in maps:
             entry["cl"][k] = _bands(ell_edges, ell, cls[k])
             if k == "takahashi":
@@ -338,9 +358,12 @@ def stage_compare(realisation: int) -> None:
             entry["cross_coeff"][k] = _bands(
                 ell_edges, ell, _cl(alms[k], alms["takahashi"]) / np.sqrt(cls[k] * cls["takahashi"] + 1e-300)
             )
-            for lmax_cut in (3000, 5000):
-                sel = (ell >= 20) & (ell <= lmax_cut)
-                entry["dchi2_stage4"][f"{k}_lmax{lmax_cut}"] = float(np.sum(((cls[k] - cls["takahashi"]) / sig)[sel] ** 2))
+            for ref_name in ("takahashi", "narcissus_rt"):
+                if ref_name == k or ref_name not in cls:
+                    continue
+                for lmax_cut in (3000, 5000):
+                    entry["dchi2_stage4"][f"{k}_vs_{ref_name}_lmax{lmax_cut}"] = _band_dchi2(
+                        cls[k], cls[ref_name], cls["takahashi"], np.asarray(ell_edges), ell, lmax_cut)
         # Shear E/B and rotation from the published and narcissus ray tracing.
         # The published shear has the opposite sign to `lensing.kappa_to_shear` (physical Hessian in
         # the (e_theta, e_phi) basis); flip it into the narcissus convention.
@@ -388,12 +411,84 @@ def stage_compare(realisation: int) -> None:
                         "pdf": st["full"][4:24].tolist(), "peaks_per_patch": st["full"][24:44].tolist(),
                         "delta_over_sigma_stage4": (d / np.where(err > 0, err, np.inf)).tolist(),
                     }
+                    for ref_name in ("takahashi", "narcissus_rt"):
+                        if ref_name == name or ref_name not in stats:
+                            continue
+                        dd = st["full"] - stats[ref_name]["full"]
+                        one[key]["stats"][name][f"chi2_vs_{ref_name}"] = {
+                            "moments": _stat_chi2(dd[1:3], ref["patches"][:, 1:3]),
+                            "pdf": _stat_chi2(dd[4:24], ref["patches"][:, 4:24]),
+                            "peaks": _stat_chi2(dd[24:44], ref["patches"][:, 24:44]),
+                        }
+                        one[key]["stats"][name][f"delta_over_sigma_vs_{ref_name}"] = (dd / np.where(err > 0, err, np.inf)).tolist()
                 one[key]["err_stage4"] = err.tolist()
         entry["one_point"] = one
         report["sources"].append(entry)
         print(f"zs{zs} (z = {z:.3f}) done in {time.perf_counter() - t0:.0f} s", flush=True)
         (ROOT / "results").mkdir(exist_ok=True)
         (ROOT / "results" / "raytrace_takahashi.json").write_text(json.dumps(report, indent=1))
+
+
+# ---------------------------------------------------------------------------
+# Leading-order post-Born theory
+# ---------------------------------------------------------------------------
+
+
+def stage_theory() -> None:
+    """Pratten & Lewis (2016) leading-order rotation spectrum, Limber.
+
+    With `c_L(chi; chi_s)` the Limber integrand of the convergence spectrum of a source at
+    `chi_s` (so `C_L(chi_s) = int dchi c_L`), the coupling is
+    `Mc(L, L') = int dchi c_L(chi; chi_s) C_L'(chi)` and
+        C^omega_L = 4 int d^2L'/(2 pi)^2 (L x L')^2 (L'.L'')^2 / (L'^4 L''^4) Mc(L', L''),   L'' = L - L'.
+    """
+    import camb
+    from scipy.interpolate import RectBivariateSpline
+
+    h = 0.7
+    pars = camb.set_params(H0=100 * h, ombh2=0.046 * h**2, omch2=(OMEGA_M - 0.046) * h**2, mnu=0.0,
+                           num_massive_neutrinos=0, ns=0.97, As=2.2e-9, halofit_version="takahashi")
+    pars.set_matter_power(redshifts=[0.0], kmax=10.0)
+    sigma8 = camb.get_results(pars).get_sigma8_0()
+    pars.InitPower.set_params(As=2.2e-9 * (0.82 / sigma8) ** 2, ns=0.97)
+    pk = camb.get_matter_power_interpolator(pars, nonlinear=True, hubble_units=True, k_hunit=True, kmax=200.0,
+                                            zmax=12.0, var1="delta_tot", var2="delta_tot")
+    results = camb.get_background(pars)
+    amp = (1.5 * OMEGA_M / D_H**2) ** 2
+    sources = {f"zs{n}": n * DCHI for n in SOURCES} | {"cmb": CHI_CMB}
+    ell_out = np.unique(np.round(np.geomspace(10, 6000, 40)).astype(int)).astype(float)
+    ells = np.geomspace(1.0, 3e4, 160)
+    out = {"ell": ell_out.tolist(), "sources": {}}
+    for name, chi_s in sources.items():
+        chi = np.linspace(1.0, chi_s, 400)
+        z = results.redshift_at_comoving_radial_distance(chi / h)
+        pkl = np.array([pk.P(z, l / chi, grid=False) for l in ells])  # (L, chi), k in h/Mpc
+        dchi = chi[1] - chi[0]
+        # C_L(chi') for sources at every chi' on the grid: Limber with kernel (chi' - chi)^2 / chi'^2
+        c_lens = np.zeros((ells.size, chi.size))
+        for j in range(1, chi.size):
+            g = ((chi[j] - chi[:j]) / chi[j]) ** 2 * (1 + z[:j]) ** 2
+            c_lens[:, j] = amp * np.sum(g * pkl[:, :j], axis=1) * dchi
+        c_int = amp * ((chi_s - chi) / chi_s) ** 2 * (1 + z) ** 2 * pkl  # integrand to chi_s
+        coupling = (c_int * dchi) @ c_lens.T  # Mc(L, L')
+        spline = RectBivariateSpline(np.log(ells), np.log(ells), np.log(np.maximum(coupling, 1e-300)), kx=1, ky=1)
+        mc = lambda a, b: np.exp(spline.ev(np.log(np.clip(a, ells[0], ells[-1])), np.log(np.clip(b, ells[0], ells[-1]))))
+        lp = np.geomspace(1.0, 2e4, 600)
+        phi = np.linspace(0.0, 2 * np.pi, 721)[:-1]
+        LP, PH = np.meshgrid(lp, phi, indexing="ij")
+        jac = LP * np.gradient(lp)[:, None] * (phi[1] - phi[0]) / (2 * np.pi) ** 2
+        c_omega = []
+        for L in ell_out:
+            l1x, l1y = LP * np.cos(PH), LP * np.sin(PH)
+            l2x, l2y = L - l1x, -l1y
+            l2 = np.hypot(l2x, l2y)
+            cross2 = (L * l1y) ** 2
+            dot12 = l1x * l2x + l1y * l2y
+            c_omega.append(4.0 * np.sum(jac * cross2 * dot12**2 / (LP**4 * l2**4) * mc(LP, l2)))
+        cl_kappa = np.interp(ell_out, ells, np.sum(c_int, axis=1) * dchi)
+        out["sources"][name] = {"chi_s_mpc_h": chi_s, "cl_kappa": cl_kappa.tolist(), "cl_omega": c_omega}
+        print(f"{name}: C_omega(100) = {np.interp(100, ell_out, c_omega):.3e}", flush=True)
+    (ROOT / "results" / "raytrace_theory.json").write_text(json.dumps(out, indent=1))
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +587,38 @@ def tomographic_plane_weights(survey: dict, z_planes: np.ndarray, z_cells: np.nd
     return np.asarray(weights)
 
 
+def _tomography_geometry(realisation: int):
+    chi, z_eff, h_over_h0, w_lens, edges, _ = geometry(shell_redshifts(realisation))
+    chi_planes = np.arange(1, N_PLANES_TOMO + 1) * DCHI / D_H
+    zz = np.linspace(0.0, 12.0, 200001)
+    e = np.sqrt(OMEGA_M * (1.0 + zz) ** 3 + 1.0 - OMEGA_M)
+    chi_z = np.concatenate([[0.0], np.cumsum(0.5 * (1.0 / e[1:] + 1.0 / e[:-1]) * np.diff(zz))])
+    cells = np.concatenate([[0.0], chi_planes + 0.5 * DCHI / D_H])
+    z_cells = np.interp(cells, chi_z, zz)
+    return chi, z_eff, h_over_h0, w_lens, edges, chi_planes, z_cells
+
+
+def stage_tracebins(realisation: int, nthreads: int) -> None:
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus import raytrace
+
+    shells = shells_memmap(realisation)
+    chi, z_eff, h_over_h0, w_lens, _, chi_planes, z_cells = _tomography_geometry(realisation)
+    n_used = int(np.searchsorted(chi, chi_planes.max()))
+    out = WORK / f"r{realisation:03d}"
+    for name, sv in SURVEYS.items():
+        nb = tomographic_plane_weights(sv, chi_planes, z_cells)
+        t0 = time.perf_counter()
+        res = raytrace.raytrace(
+            shells[:n_used], z_eff[:n_used], w_lens[:n_used], chi[:n_used], h_over_h0[:n_used], OMEGA_M, chi_planes,
+            nz_weights=nb, lmax=LMAX_TRACE, epsilon=1e-6, nthreads=nthreads,
+        )
+        np.save(out / f"tracebins_{name}.npy", np.asarray(res.kappa))
+        print(f"{name}: {nb.shape[0]} bins in {time.perf_counter() - t0:.0f} s, peak RSS {_rss_gb():.0f} GB", flush=True)
+
+
 def stage_bins(realisation: int) -> None:
     import healpy as hp
     import jax
@@ -500,14 +627,7 @@ def stage_bins(realisation: int) -> None:
     from narcissus import lensing
 
     shells = shells_memmap(realisation)
-    chi, z_eff, h_over_h0, w_lens, edges, _ = geometry(shell_redshifts(realisation))
-    chi_planes = np.arange(1, N_PLANES_TOMO + 1) * DCHI / D_H
-    zz = np.linspace(0.0, 12.0, 200001)
-    e = np.sqrt(OMEGA_M * (1.0 + zz) ** 3 + 1.0 - OMEGA_M)
-    chi_z = np.concatenate([[0.0], np.cumsum(0.5 * (1.0 / e[1:] + 1.0 / e[:-1]) * np.diff(zz))])
-    cells = np.concatenate([[0.0], chi_planes + 0.5 * DCHI / D_H])
-    cells[-1] = chi_planes[-1] + 0.5 * DCHI / D_H
-    z_cells = np.interp(cells, chi_z, zz)
+    chi, z_eff, h_over_h0, w_lens, edges, chi_planes, z_cells = _tomography_geometry(realisation)
     w_point = np.asarray(lensing.born_weights(chi_planes, z_eff, w_lens, chi, h_over_h0, OMEGA_M, quadrature=False))
     w_quad = np.asarray(lensing.born_weights(chi_planes, z_eff, w_lens, chi, h_over_h0, OMEGA_M, chi_edges=edges))
 
@@ -533,21 +653,27 @@ def stage_bins(realisation: int) -> None:
                 k = read_raytraced(realisation, i + 1)["kappa"].astype(np.float64)
                 for b in range(n_bins):
                     maps["takahashi"][b] += nb[b, i] * k
+        traced = WORK / f"r{realisation:03d}" / f"tracebins_{name}.npy"
+        if traced.exists():
+            maps["narcissus_rt"] = np.load(traced)
         alms = {k: [_alm(m) for m in v] for k, v in maps.items()}
         del maps
         pairs = [(a, b) for a in range(n_bins) for b in range(a, n_bins)]
         cls = {k: np.array([hp.alm2cl(v[a], v[b]) for a, b in pairs]) for k, v in alms.items()}
         noise = sv["sigma_e"] ** 2 / (sv["n_eff"] / n_bins * (180.0 * 60.0 / np.pi) ** 2)
-        ref = cls["takahashi"]
         full = np.zeros((n_bins, n_bins, ell.size))
-        for (a, b), c in zip(pairs, ref):
+        for (a, b), c in zip(pairs, cls["takahashi"]):
             full[a, b] = full[b, a] = c + (noise if a == b else 0.0)
-        out = {"n_bins": n_bins, "plane_weights": nb.tolist(), "band_edges": band_edges.tolist(),
-               "noise_cl": noise, "band_ratio": {}, "dchi2": {}}
-        for k in ("born_point", "born_quad"):
-            delta = cls[k] - ref
-            out["band_ratio"][k] = [[float(np.mean(cls[k][p][(ell >= lo) & (ell < hi)]) / np.mean(ref[p][(ell >= lo) & (ell < hi)]))
-                                     for lo, hi in zip(band_edges[:-1], band_edges[1:])] for p in range(len(pairs))]
+        out = {"n_bins": n_bins, "plane_weights": nb.tolist(), "band_edges": band_edges.tolist(), "noise_cl": noise,
+               "band_ratio": {}, "dchi2": {}}
+        comparisons = [("born_point", "takahashi"), ("born_quad", "takahashi")]
+        if "narcissus_rt" in cls:
+            comparisons += [("born_point", "narcissus_rt"), ("born_quad", "narcissus_rt"), ("takahashi", "narcissus_rt")]
+        for k, r in comparisons:
+            delta = cls[k] - cls[r]
+            label = f"{k}_vs_{r}"
+            out["band_ratio"][label] = [[float(np.mean(cls[k][p][(ell >= lo) & (ell < hi)]) / np.mean(cls[r][p][(ell >= lo) & (ell < hi)]))
+                                         for lo, hi in zip(band_edges[:-1], band_edges[1:])] for p in range(len(pairs))]
             for lmax_cut in (1500, 3000, 5000):
                 chi2 = 0.0
                 for lo, hi in zip(band_edges[:-1], band_edges[1:]):
@@ -560,7 +686,7 @@ def stage_bins(realisation: int) -> None:
                     cov = np.array([[cbar[a, c] * cbar[b, d] + cbar[a, d] * cbar[b, c] for c, d in pairs] for a, b in pairs]) / nl
                     dbar = delta[:, sel].mean(axis=-1)
                     chi2 += float(dbar @ np.linalg.solve(cov, dbar))
-                out["dchi2"][f"{k}_lmax{lmax_cut}"] = chi2
+                out["dchi2"][f"{label}_lmax{lmax_cut}"] = chi2
         report["surveys"][name] = out
         print(f"{name}: {time.perf_counter() - t0:.0f} s, dchi2 {out['dchi2']}", flush=True)
         (ROOT / "results" / "raytrace_tomography.json").write_text(json.dumps(report, indent=1))
@@ -568,7 +694,7 @@ def stage_bins(realisation: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["born", "trace", "compare", "cmb", "bins"])
+    parser.add_argument("stage", choices=["born", "trace", "compare", "theory", "cmb", "tracebins", "bins"])
     parser.add_argument("--realisation", type=int, default=0)
     parser.add_argument("--lens-lens-only", action="store_true", help="trace with deflect_rays=False")
     parser.add_argument("--nthreads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "1")))
@@ -579,8 +705,12 @@ def main() -> None:
         stage_trace(args.realisation, args.nthreads, not args.lens_lens_only)
     elif args.stage == "compare":
         stage_compare(args.realisation)
+    elif args.stage == "theory":
+        stage_theory()
     elif args.stage == "cmb":
         stage_cmb(args.realisation, args.nthreads)
+    elif args.stage == "tracebins":
+        stage_tracebins(args.realisation, args.nthreads)
     else:
         stage_bins(args.realisation)
 

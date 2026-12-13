@@ -49,10 +49,15 @@ def _rss_gb() -> float:
 
 
 def load_shells(nside: int, n_used: int) -> np.ndarray:
+    """First `n_used` shells averaged to `nside`, cached so that peak memory reflects the code, not the loader."""
     import healpy as hp
 
-    shells = shells_memmap(0)
-    return np.stack([hp.ud_grade(np.asarray(shells[j]), nside) for j in range(n_used)]).astype(np.float32)
+    cache = WORK / "bench" / f"shells_nside{nside}_n{n_used}.npy"
+    if not cache.exists():
+        shells = shells_memmap(0)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        np.save(cache, np.stack([hp.ud_grade(np.asarray(shells[j]), nside) for j in range(n_used)]).astype(np.float32))
+    return np.load(cache)
 
 
 def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, float, str]:
@@ -71,6 +76,8 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
 
         jax.config.update("jax_enable_x64", True)
         from narcissus import lensing, raytrace
+
+        deltas = jax.numpy.asarray(deltas)  # a JAX pipeline holds its shells as device arrays
 
         if code in ("narcissus_rt_grad", "narcissus_born_grad"):
             # Reverse mode: gradient of the summed squared convergence with respect to every shell pixel.
@@ -101,10 +108,15 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
                 return np.asarray(r.kappa[0])
         else:
             quad = code == "narcissus_born_quad"
-            def f():
+
+            @jax.jit
+            def born(d):
                 w = lensing.born_weights(chi_s, z_eff, w_lens, chi, h_over_h0, OMEGA_M, quadrature=quad,
                                          chi_edges=edges if quad else None)
-                return np.asarray(jax.numpy.tensordot(w.astype(np.float32), deltas, axes=1))
+                return jax.numpy.tensordot(w.astype(np.float32), d, axes=1)
+
+            def f():
+                return np.asarray(born(deltas))
         f()  # compile
         t0 = time.perf_counter()
         kappa = f()
@@ -122,7 +134,8 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
         quadrature = {"jaxfli_born_midpoint": "midpoint", "jaxfli_born_gl": "gauss_legendre"}[code]
         r = jax.numpy.asarray(chi * D_H)
         a = jax.numpy.asarray(1.0 / (1.0 + z_eff))
-        planes = jax.numpy.asarray(deltas)
+        planes = jax.numpy.asarray(deltas)  # a JAX pipeline holds its shells as device arrays
+        del deltas
         f = jax.jit(lambda d: _born_core_impl(cosmo, d, r, a, jax.numpy.asarray(z_s), DCHI, quadrature=quadrature))
         jax.block_until_ready(f(planes))
         t0 = time.perf_counter()

@@ -206,12 +206,12 @@ def raytrace(
     eye = jnp.broadcast_to(jnp.eye(2, dtype=jnp.float64), n0.shape[:1] + (2, 2))
     if nz_weights is None:
         fields = [jnp.zeros((4,) + n0.shape[:1], dtype=map_dtype)] * chi_src_np.size
-        positions = [n0.astype(map_dtype)] * chi_src_np.size
+        positions = [jnp.array(n0, dtype=map_dtype, copy=True)] * chi_src_np.size
     else:
         nw = jnp.asarray(nz_weights, dtype=map_dtype)
         nw = nw / jnp.sum(nw, axis=-1, keepdims=True)
         binned = jnp.zeros((nw.shape[0], 4) + n0.shape[:1], dtype=map_dtype)
-    state = (n0, n0, e_theta0, eye, eye)
+    state = tuple(jnp.array(x, copy=True) for x in (n0, n0, e_theta0, eye, eye))
     for k in range(n_shells):
         chi_prev = jnp.zeros((), dtype=chi.dtype) if k == 0 else chi[k - 1]
         record = np.flatnonzero(last_plane == k)
@@ -219,7 +219,9 @@ def raytrace(
         alm = weights[k].astype(map_dtype) * lensing.kappa_to_alm(
             jnp.asarray(delta_shells[k]), lmax=lmax, nthreads=nthreads
         )
-        state, rec_fields, rec_n = _plane_step(
+        # Outside autodiff and tracing the ray state is updated in place; under them it must survive.
+        traced = any(isinstance(x, jax.core.Tracer) for x in (alm, *state))
+        state, rec_fields, rec_n = (_plane_step if traced else _plane_step_in_place)(
             state, alm, chi_prev, chi[k], jnp.asarray(targets, dtype=chi.dtype), ok0,
             lmax, eps, int(nthreads), bool(deflect_rays), k < n_shells - 1,
         )
@@ -352,6 +354,7 @@ def _plane_step_impl(state, alm, chi_prev, chi_k, targets, ok0, lmax, epsilon, n
 _plane_step = jax.jit(
     jax.checkpoint(_plane_step_impl, static_argnums=(6, 7, 8, 9, 10)), static_argnums=(6, 7, 8, 9, 10)
 )
+_plane_step_in_place = jax.jit(_plane_step_impl, static_argnums=(6, 7, 8, 9, 10), donate_argnums=(0,))
 
 
 def _lensing_fields(a):
