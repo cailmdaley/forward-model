@@ -1058,6 +1058,7 @@ def shear() -> None:
         print(f"sim {i}: {ra.size} sources", flush=True)
     t_sim = (time.time() - t0) / n_sims
     m = {k: np.asarray(v) for k, v in meas.items()}
+    np.savez(RESULTS / "selection_shear_mocks.npz", exp_ee=exp_ee, exp_ge=exp_ge, iso_ee=iso_ee, iso_ge=iso_ge, **m)
     noise = 0.5 * (m["noise_ee"].mean(0) + m["noise_bb"].mean(0))
 
     bins = np.unique(np.geomspace(2, lmax + 1, 21).astype(int))
@@ -1091,7 +1092,7 @@ def shear() -> None:
         ax.set_title(label + (" (sign flipped)" if name == "ge" else ""))
         ax.set_ylabel(r"pseudo-$C_\ell$")
         axr.axhline(0, color="k", lw=0.5)
-        ref = tb if name != "bb" else binned(exp_ee[0] + noise)
+        ref = np.abs(tb if name != "bb" else binned(exp_ee[0] + noise))
         axr.errorbar(lb, (mb - tb) / ref, eb / ref, fmt="o", ms=3)
         axr.plot(lb, (ib - tb) / ref, ls="--", color="C2")
         axr.set_xscale("log")
