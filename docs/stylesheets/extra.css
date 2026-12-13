@@ -56,3 +56,15 @@
   background: #ffffff;
   padding: 6px;
 }
+
+.md-typeset__scrollwrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.md-typeset mjx-container[display="true"],
+.md-typeset mjx-container {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}

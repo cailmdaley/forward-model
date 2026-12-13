@@ -1,4 +1,4 @@
-# `redshift_clustering`: clustering redshifts and marginalised $n(z)$ likelihood
+# `redshift_clustering`: clustering redshifts and marginalised n(z) likelihood
 
 ## What it does
 
