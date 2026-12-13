@@ -1026,11 +1026,11 @@ def summarize_fit(fit: wz.ShiftStretchFit, som_mean: float) -> dict:
     }
 
 
-def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
+def run_wz(num_threads: int = 16, n_patch: int = 48, only_sdss: bool = False) -> dict:
     import treecorr
 
     t0 = time.perf_counter()
-    print(f"=== Stage 3: narcissus.redshift_clustering (threads={num_threads}, n_patch={n_patch}) ===", flush=True)
+    print(f"=== Stage 3: narcissus.redshift_clustering (threads={num_threads}, n_patch={n_patch}, only_sdss={only_sdss}) ===", flush=True)
 
     src = np.load(WORK_DIR / "unions_sources.npz")
     som = np.load(WORK_DIR / "som_results.npz")
@@ -1175,22 +1175,31 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
             )
         return meas_list
 
-    m_desi_1p5_5 = measure_all_bins(desi_pack, (1.5, 5.0), estimator="LS", label="DESI 1.5-5 LS")
-    m_desi_5_15 = measure_all_bins(desi_pack, (5.0, 15.0), estimator="LS", label="DESI 5-15 LS")
-    m_desi_1p5_5_dp = measure_all_bins(desi_pack, (1.5, 5.0), estimator="DP", label="DESI 1.5-5 DP")
+    if not only_sdss:
+        m_desi_1p5_5 = measure_all_bins(desi_pack, (1.5, 5.0), estimator="LS", label="DESI 1.5-5 LS")
+        m_desi_5_15 = measure_all_bins(desi_pack, (5.0, 15.0), estimator="LS", label="DESI 5-15 LS")
+        m_desi_1p5_5_dp = measure_all_bins(desi_pack, (1.5, 5.0), estimator="DP", label="DESI 1.5-5 DP")
+    else:
+        m_desi_1p5_5 = m_desi_5_15 = m_desi_1p5_5_dp = None
     m_sdss_1p5_5 = measure_all_bins(sdss_pack, (1.5, 5.0), estimator="LS", label="SDSS 1.5-5 LS")
     m_sdss_5_15 = measure_all_bins(sdss_pack, (5.0, 15.0), estimator="LS", label="SDSS 5-15 LS")
 
     # Precompute forward operators (nonlinear Halofit, linear P(k), and constant-w_mm)
     print("Precomputing WZ forward operators...", flush=True)
-    ops_desi_1p5 = wz.build_wz_operators(COSMO, z_edges_desi, z_grid_fine, scale_range=(1.5, 5.0), nonlinear=True)
-    ops_desi_5 = wz.build_wz_operators(COSMO, z_edges_desi, z_grid_fine, scale_range=(5.0, 15.0), nonlinear=True)
-    ops_desi_1p5_lin = wz.build_wz_operators(COSMO, z_edges_desi, z_grid_fine, scale_range=(1.5, 5.0), nonlinear=False)
-    ops_desi_1p5_nowmm = make_const_wmm_ops(ops_desi_1p5)
-    ops_desi_5_nowmm = make_const_wmm_ops(ops_desi_5)
+    if not only_sdss:
+        ops_desi_1p5 = wz.build_wz_operators(COSMO, z_edges_desi, z_grid_fine, scale_range=(1.5, 5.0), nonlinear=True)
+        ops_desi_5 = wz.build_wz_operators(COSMO, z_edges_desi, z_grid_fine, scale_range=(5.0, 15.0), nonlinear=True)
+        ops_desi_1p5_lin = wz.build_wz_operators(COSMO, z_edges_desi, z_grid_fine, scale_range=(1.5, 5.0), nonlinear=False)
+        ops_desi_1p5_nowmm = make_const_wmm_ops(ops_desi_1p5)
+        ops_desi_5_nowmm = make_const_wmm_ops(ops_desi_5)
+    else:
+        ops_desi_1p5 = ops_desi_5 = ops_desi_1p5_lin = ops_desi_1p5_nowmm = ops_desi_5_nowmm = None
 
     ops_sdss_1p5 = wz.build_wz_operators(COSMO, z_edges_sdss, z_grid_fine, scale_range=(1.5, 5.0), nonlinear=True)
     ops_sdss_5 = wz.build_wz_operators(COSMO, z_edges_sdss, z_grid_fine, scale_range=(5.0, 15.0), nonlinear=True)
+    ops_sdss_1p5_lin = wz.build_wz_operators(COSMO, z_edges_sdss, z_grid_fine, scale_range=(1.5, 5.0), nonlinear=False)
+    ops_sdss_1p5_nowmm = make_const_wmm_ops(ops_sdss_1p5)
+    ops_sdss_5_nowmm = make_const_wmm_ops(ops_sdss_5)
 
     # Fit matrix: evaluate shift-and-stretch posteriors per tomographic bin
     print("Fitting SOM templates with fit_nz_shift_stretch across scale cuts & priors...", flush=True)
@@ -1205,6 +1214,9 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
 
     configs = {}
     nz_map_store = {}
+    if only_sdss and (WORK_DIR / "wz_summary.json").exists():
+        prev_j = json.loads((WORK_DIR / "wz_summary.json").read_text())
+        configs.update(prev_j["fits"])
 
     def run_cfg(name: str, meas_list, ops, *, bins_run=(0, 1, 2, 3), **kw):
         out = []
@@ -1221,84 +1233,157 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
         deltas = [f"{r['delta_mean_z']:+.4f}±{r['z_mean_std']:.4f}" if r else "—" for r in out]
         print(f"  {name:34s}: " + "  |  ".join(deltas), flush=True)
 
-    # DESI 1.5-5 cMpc ablations
-    run_cfg("desi_1p5_5_fid_diag", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_1p5_5_fullcov_hartlap", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=False, hartlap=True)
-    run_cfg("desi_1p5_5_dp_diag", m_desi_1p5_5_dp, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_1p5_5_alpha_0_fixed", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(0.0, 0.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_1p5_5_alpha_0_1", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(0.0, 1.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_1p5_5_alpha_0_2p5", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(0.0, 2.5), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_1p5_5_exp_poly", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="exp_poly", poly_order=2, include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_1p5_5_no_mag", m_desi_1p5_5, ops_desi_1p5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+    if not only_sdss:
+        # DESI 1.5-5 cMpc ablations
+        run_cfg("desi_1p5_5_fid_diag", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_1p5_5_fullcov_hartlap", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=False, hartlap=True)
+        run_cfg("desi_1p5_5_dp_diag", m_desi_1p5_5_dp, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_1p5_5_alpha_0_fixed", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(0.0, 0.0), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_1p5_5_alpha_0_1", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(0.0, 1.0), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_1p5_5_alpha_0_2p5", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(0.0, 2.5), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_1p5_5_exp_poly", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="exp_poly", poly_order=2, include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_1p5_5_no_mag", m_desi_1p5_5, ops_desi_1p5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
 
-    # w_mm(z) ablations on DESI 1.5-5 cMpc
-    wmm_lin = np.asarray(ops_desi_1p5_lin.w_mm_slice, dtype=np.float64)
-    wmm_one = np.ones_like(wmm_lin)
-    m_desi_1p5_lin = [reweight_measurement_wmm(m, wmm_lin) for m in m_desi_1p5_5]
-    m_desi_1p5_nowmm = [reweight_measurement_wmm(m, wmm_one) for m in m_desi_1p5_5]
-    run_cfg("desi_1p5_5_linear_wmm", m_desi_1p5_lin, ops_desi_1p5_lin,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
-    run_cfg("desi_1p5_5_no_wmm", m_desi_1p5_nowmm, ops_desi_1p5_nowmm,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+        # w_mm(z) ablations on DESI 1.5-5 cMpc
+        wmm_lin = np.asarray(ops_desi_1p5_lin.w_mm_slice, dtype=np.float64)
+        wmm_one = np.ones_like(wmm_lin)
+        m_desi_1p5_lin = [reweight_measurement_wmm(m, wmm_lin) for m in m_desi_1p5_5]
+        m_desi_1p5_nowmm = [reweight_measurement_wmm(m, wmm_one) for m in m_desi_1p5_5]
+        run_cfg("desi_1p5_5_linear_wmm", m_desi_1p5_lin, ops_desi_1p5_lin,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+        run_cfg("desi_1p5_5_no_wmm", m_desi_1p5_nowmm, ops_desi_1p5_nowmm,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
 
-    # DESI 5-15 cMpc ablations
-    run_cfg("desi_5_15_fid_diag", m_desi_5_15, ops_desi_5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_5_15_fullcov_hartlap", m_desi_5_15, ops_desi_5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=False, hartlap=True)
-    run_cfg("desi_5_15_alpha_0_fixed", m_desi_5_15, ops_desi_5,
-            bias_model="powerlaw", alpha_prior=(0.0, 0.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_5_15_alpha_0_2p5", m_desi_5_15, ops_desi_5,
-            bias_model="powerlaw", alpha_prior=(0.0, 2.5), include_magnification=True, diagonal_cov=True)
-    run_cfg("desi_5_15_no_mag", m_desi_5_15, ops_desi_5,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
-    m_desi_5_nowmm = [reweight_measurement_wmm(m, np.ones_like(m_desi_5_15[0].w_mm)) for m in m_desi_5_15]
-    run_cfg("desi_5_15_no_wmm", m_desi_5_nowmm, ops_desi_5_nowmm,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+        # DESI 5-15 cMpc ablations
+        run_cfg("desi_5_15_fid_diag", m_desi_5_15, ops_desi_5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_5_15_fullcov_hartlap", m_desi_5_15, ops_desi_5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=False, hartlap=True)
+        run_cfg("desi_5_15_alpha_0_fixed", m_desi_5_15, ops_desi_5,
+                bias_model="powerlaw", alpha_prior=(0.0, 0.0), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_5_15_alpha_0_2p5", m_desi_5_15, ops_desi_5,
+                bias_model="powerlaw", alpha_prior=(0.0, 2.5), include_magnification=True, diagonal_cov=True)
+        run_cfg("desi_5_15_no_mag", m_desi_5_15, ops_desi_5,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+        m_desi_5_nowmm = [reweight_measurement_wmm(m, np.ones_like(m_desi_5_15[0].w_mm)) for m in m_desi_5_15]
+        run_cfg("desi_5_15_no_wmm", m_desi_5_nowmm, ops_desi_5_nowmm,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
 
-    # Independent SDSS DR17 cross-check (bins 1-3 well inside z < 0.90; include bin 4 for completeness)
+    # Full SDSS DR17 ablation suite (173.1 deg^2, bins 1-3 well inside z < 0.90)
     run_cfg("sdss_1p5_5_fid_diag", m_sdss_1p5_5, ops_sdss_1p5,
             bins_run=(0, 1, 2),
             bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
-    run_cfg("sdss_5_15_fid_diag", m_sdss_5_15, ops_sdss_5,
+    run_cfg("sdss_1p5_5_fullcov_hartlap", m_sdss_1p5_5, ops_sdss_1p5,
             bins_run=(0, 1, 2),
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=False, hartlap=True)
     run_cfg("sdss_1p5_5_alpha_0_fixed", m_sdss_1p5_5, ops_sdss_1p5,
             bins_run=(0, 1, 2),
             bias_model="powerlaw", alpha_prior=(0.0, 0.0), include_magnification=True, diagonal_cov=True)
+    run_cfg("sdss_1p5_5_alpha_0_1", m_sdss_1p5_5, ops_sdss_1p5,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(0.0, 1.0), include_magnification=True, diagonal_cov=True)
+    run_cfg("sdss_1p5_5_alpha_0_2p5", m_sdss_1p5_5, ops_sdss_1p5,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(0.0, 2.5), include_magnification=True, diagonal_cov=True)
+    run_cfg("sdss_1p5_5_exp_poly", m_sdss_1p5_5, ops_sdss_1p5,
+            bins_run=(0, 1, 2),
+            bias_model="exp_poly", poly_order=2, include_magnification=True, diagonal_cov=True)
+    run_cfg("sdss_1p5_5_no_mag", m_sdss_1p5_5, ops_sdss_1p5,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+    wmm_s_lin = np.asarray(ops_sdss_1p5_lin.w_mm_slice, dtype=np.float64)
+    m_sdss_1p5_lin = [reweight_measurement_wmm(m, wmm_s_lin) for m in m_sdss_1p5_5]
+    m_sdss_1p5_nowmm = [reweight_measurement_wmm(m, np.ones_like(wmm_s_lin)) for m in m_sdss_1p5_5]
+    run_cfg("sdss_1p5_5_linear_wmm", m_sdss_1p5_lin, ops_sdss_1p5_lin,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+    run_cfg("sdss_1p5_5_no_wmm", m_sdss_1p5_nowmm, ops_sdss_1p5_nowmm,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
+    run_cfg("sdss_5_15_fid_diag", m_sdss_5_15, ops_sdss_5,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=True)
+    run_cfg("sdss_5_15_fullcov_hartlap", m_sdss_5_15, ops_sdss_5,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=True, diagonal_cov=False, hartlap=True)
+    run_cfg("sdss_5_15_alpha_0_fixed", m_sdss_5_15, ops_sdss_5,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(0.0, 0.0), include_magnification=True, diagonal_cov=True)
+    m_sdss_5_nowmm = [reweight_measurement_wmm(m, np.ones_like(m_sdss_5_15[0].w_mm)) for m in m_sdss_5_15]
+    run_cfg("sdss_5_15_no_wmm", m_sdss_5_nowmm, ops_sdss_5_nowmm,
+            bins_run=(0, 1, 2),
+            bias_model="powerlaw", alpha_prior=(1.0, 1.0), include_magnification=False, diagonal_cov=True)
 
     # Mode-amplitude WZ fit using SOM 3sDir WL-modes basis (interpolated onto z_grid_fine)
     z_mid_3s = som["z_mid_3s"].astype(np.float64)
     dec_3s = som["modes_3s_decoder"].astype(np.float64)  # (K, 4, n_z3)
     mean_3s = som["modes_3s_mean"].astype(np.float64)
     n_k_modes = min(dec_3s.shape[0], 6)
-    mode_fits = []
-    for b in range(N_BINS):
-        m_interp = np.interp(z_grid_fine, z_mid_3s, mean_3s[b], left=0.0, right=0.0)
-        d_interp = np.vstack([
-            np.interp(z_grid_fine, z_mid_3s, dec_3s[k, b], left=0.0, right=0.0)
-            for k in range(n_k_modes)
-        ])
-        mf = wz.fit_nz_modes(
-            m_desi_1p5_5[b], ops_desi_1p5, m_interp, d_interp,
-            bias_model="powerlaw", alpha_prior=(1.0, 1.0),
-            include_magnification=True, diagonal_cov=True,
+
+    def _fit_modes(meas_list, ops, bins_run=(0, 1, 2, 3)):
+        out_m = []
+        for b in range(N_BINS):
+            if b not in bins_run:
+                out_m.append(None)
+                continue
+            m_interp = np.interp(z_grid_fine, z_mid_3s, mean_3s[b], left=0.0, right=0.0)
+            d_interp = np.vstack([
+                np.interp(z_grid_fine, z_mid_3s, dec_3s[k, b], left=0.0, right=0.0)
+                for k in range(n_k_modes)
+            ])
+            mf = wz.fit_nz_modes(
+                meas_list[b], ops, m_interp, d_interp,
+                bias_model="powerlaw", alpha_prior=(1.0, 1.0),
+                include_magnification=True, diagonal_cov=True,
+            )
+            out_m.append({
+                "z_mean_som": float(fid_mean_z[b]),
+                "z_mean_post": float(mf.z_mean_post),
+                "z_mean_std": float(mf.z_mean_std),
+                "delta_mean_z": float(mf.z_mean_post - fid_mean_z[b]),
+                "u_map": mf.u_map.tolist(),
+            })
+        return out_m
+
+    mode_fits_sdss = _fit_modes(m_sdss_1p5_5, ops_sdss_1p5, bins_run=(0, 1, 2))
+    print(
+        "  WL-mode WZ fit (SDSS 1.5-5):       "
+        + "  |  ".join(f"{r['delta_mean_z']:+.4f}±{r['z_mean_std']:.4f}" if r else "—" for r in mode_fits_sdss),
+        flush=True,
+    )
+
+    if only_sdss:
+        prev_npz = dict(np.load(WORK_DIR / "wz_results.npz"))
+        prev_npz.update(
+            z_mid_sdss=m_sdss_1p5_5[0].z_mid,
+            b_r_sdss_1p5=m_sdss_1p5_5[0].b_r,
+            b_r_sdss_5=m_sdss_5_15[0].b_r,
+            nz_bias_sdss_1p5=np.stack([m.nz_bias for m in m_sdss_1p5_5], axis=0),
+            nz_bias_err_sdss_1p5=np.stack([m.nz_bias_err for m in m_sdss_1p5_5], axis=0),
+            nz_bias_sdss_5=np.stack([m.nz_bias for m in m_sdss_5_15], axis=0),
+            nz_bias_err_sdss_5=np.stack([m.nz_bias_err for m in m_sdss_5_15], axis=0),
+            nz_map_sdss_1p5=nz_map_store["sdss_1p5_5_fid_diag"],
+            nz_map_sdss_5=nz_map_store["sdss_5_15_fid_diag"],
         )
-        mode_fits.append({
-            "z_mean_som": float(fid_mean_z[b]),
-            "z_mean_post": float(mf.z_mean_post),
-            "z_mean_std": float(mf.z_mean_std),
-            "delta_mean_z": float(mf.z_mean_post - fid_mean_z[b]),
-            "u_map": mf.u_map.tolist(),
-        })
+        np.savez(WORK_DIR / "wz_results.npz", **prev_npz)
+        wz_summary = json.loads((WORK_DIR / "wz_summary.json").read_text())
+        wz_summary["sdss_1p5_5_b_r"] = np.asarray(m_sdss_1p5_5[0].b_r, dtype=np.float64).tolist()
+        wz_summary["sdss_5_15_b_r"] = np.asarray(m_sdss_5_15[0].b_r, dtype=np.float64).tolist()
+        wz_summary["fits"] = configs
+        wz_summary["wl_mode_fits_sdss_1p5_5"] = mode_fits_sdss
+        (WORK_DIR / "wz_summary.json").write_text(json.dumps(wz_summary, indent=2))
+        print(f"SDSS WZ ablation stage completed in {time.perf_counter()-t0:.1f}s", flush=True)
+        return wz_summary
+
+    mode_fits = _fit_modes(m_desi_1p5_5, ops_desi_1p5, bins_run=(0, 1, 2, 3))
     print(
         "  WL-mode WZ fit (DESI 1.5-5):       "
         + "  |  ".join(f"{r['delta_mean_z']:+.4f}±{r['z_mean_std']:.4f}" for r in mode_fits),
@@ -1320,11 +1405,15 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
         nz_bias_err_desi_5=np.stack([m.nz_bias_err for m in m_desi_5_15], axis=0),
         z_mid_sdss=m_sdss_1p5_5[0].z_mid,
         b_r_sdss_1p5=m_sdss_1p5_5[0].b_r,
+        b_r_sdss_5=m_sdss_5_15[0].b_r,
         nz_bias_sdss_1p5=np.stack([m.nz_bias for m in m_sdss_1p5_5], axis=0),
         nz_bias_err_sdss_1p5=np.stack([m.nz_bias_err for m in m_sdss_1p5_5], axis=0),
+        nz_bias_sdss_5=np.stack([m.nz_bias for m in m_sdss_5_15], axis=0),
+        nz_bias_err_sdss_5=np.stack([m.nz_bias_err for m in m_sdss_5_15], axis=0),
         nz_map_desi_1p5=nz_map_store["desi_1p5_5_fid_diag"],
         nz_map_desi_5=nz_map_store["desi_5_15_fid_diag"],
         nz_map_sdss_1p5=nz_map_store["sdss_1p5_5_fid_diag"],
+        nz_map_sdss_5=nz_map_store["sdss_5_15_fid_diag"],
     )
 
     wz_summary = {
@@ -1338,8 +1427,10 @@ def run_wz(num_threads: int = 16, n_patch: int = 48) -> dict:
         "desi_1p5_5_b_r": np.asarray(m_desi_1p5_5[0].b_r, dtype=np.float64).tolist(),
         "desi_5_15_b_r": np.asarray(m_desi_5_15[0].b_r, dtype=np.float64).tolist(),
         "sdss_1p5_5_b_r": np.asarray(m_sdss_1p5_5[0].b_r, dtype=np.float64).tolist(),
+        "sdss_5_15_b_r": np.asarray(m_sdss_5_15[0].b_r, dtype=np.float64).tolist(),
         "fits": configs,
         "wl_mode_fits_desi_1p5_5": mode_fits,
+        "wl_mode_fits_sdss_1p5_5": mode_fits_sdss,
         "elapsed_seconds": time.perf_counter() - t0,
     }
     (WORK_DIR / "wz_summary.json").write_text(json.dumps(wz_summary, indent=2))
@@ -1445,58 +1536,71 @@ def run_plots() -> None:
     zm_d = wzr["z_mid_desi"]
     nzb_1p5 = wzr["nz_bias_desi_1p5"]
     err_1p5 = wzr["nz_bias_err_desi_1p5"]
+    zm_s = wzr["z_mid_sdss"]
+    nzb_s1 = wzr["nz_bias_sdss_1p5"]
+    err_s1 = wzr["nz_bias_err_sdss_1p5"]
     map_1p5 = wzr["nz_map_desi_1p5"]
-    map_5 = wzr["nz_map_desi_5"]
+    map_s1 = wzr["nz_map_sdss_1p5"]
 
-    fig, axes = plt.subplots(2, 2, figsize=(9.6, 6.2), sharex=True, sharey=True)
+    fig, axes = plt.subplots(2, 2, figsize=(9.8, 6.4), sharex=True, sharey=True)
     for b, ax in enumerate(axes.flat):
-        # Rescale raw nz_bias points to unit integral over overlapping slices for visual comparison
-        y = nzb_1p5[b]
-        e = err_1p5[b]
-        good = np.isfinite(y) & np.isfinite(e) & (e > 0)
-        # Scale by weighted best-fit amplitude against MAP n(z) so b_u amplitude matches on plot
-        pred_b = np.interp(zm_d[good], z_fine, map_1p5[b])
-        iv = 1.0 / (e[good] ** 2)
-        amp = float(np.sum(iv * y[good] * pred_b) / np.maximum(np.sum(iv * pred_b * pred_b), 1e-12))
-        if amp <= 0:
-            amp = 1.0
+        # Rescale raw nz_bias points by weighted best-fit bias amplitude against fiducial SOM n(z)
+        def _scale_pts(zm_arr, y_arr, e_arr, ref_nz):
+            good = np.isfinite(y_arr) & np.isfinite(e_arr) & (e_arr > 0)
+            pred = np.interp(zm_arr[good], z_fine, ref_nz)
+            iv = 1.0 / (e_arr[good] ** 2)
+            amp = float(np.sum(iv * y_arr[good] * pred) / np.maximum(np.sum(iv * pred * pred), 1e-12))
+            return good, (amp if amp > 0.2 else 1.0)
 
+        gd_d, amp_d = _scale_pts(zm_d, nzb_1p5[b], err_1p5[b], map_1p5[b])
         ax.errorbar(
-            zm_d[good], y[good] / amp, yerr=e[good] / amp,
-            fmt="o", color="#5b6470", ms=3.2, lw=0.9, alpha=0.85,
-            label=r"DESI $w_{ur}/\sqrt{\Delta z\,w_{rr}\,w_{mm}}$ (1.5–5 cMpc)" if b == 0 else None,
+            zm_d[gd_d], nzb_1p5[b, gd_d] / amp_d, yerr=err_1p5[b, gd_d] / amp_d,
+            fmt="s", color="#8c96a4", ms=2.8, lw=0.8, alpha=0.75,
+            label=r"DESI DR1 (38 deg², 1.5–5 cMpc)" if b == 0 else None,
         )
-        ax.plot(z_grid, fid_nz[b], color=colors[0], lw=1.7,
-                label="SOM Euclidean (all zensus)" if b == 0 else None)
-        ax.plot(z_grid, nz_egs[b], color=colors[2], lw=1.2, ls=":",
-                label="SOM Euclidean (EGS DEEP2/3)" if b == 0 else None)
-        ax.plot(z_grid, nz_as[b], color=colors[3], lw=1.2, ls="-.",
-                label="SOM asinh fluxes (32×32)" if b == 0 else None)
-        ax.plot(z_fine, map_1p5[b], color=colors[1], lw=1.5, ls="--",
-                label="WZ fit 1.5–5 cMpc (MAP)" if b == 0 else None)
-        ax.plot(z_fine, map_5[b], color=colors[5], lw=1.2, ls="-", alpha=0.8,
-                label="WZ fit 5–15 cMpc (MAP)" if b == 0 else None)
+        if b < 3:
+            gd_s, amp_s = _scale_pts(zm_s, nzb_s1[b], err_s1[b], map_s1[b])
+            ax.errorbar(
+                zm_s[gd_s], nzb_s1[b, gd_s] / amp_s, yerr=err_s1[b, gd_s] / amp_s,
+                fmt="o", color="#0c121b", ms=3.4, lw=1.0, zorder=4,
+                label=r"SDSS DR17 (173 deg², 1.5–5 cMpc)" if b == 0 else None,
+            )
 
-        f1 = wz_j["fits"]["desi_1p5_5_fid_diag"][b]
-        f5 = wz_j["fits"]["desi_5_15_fid_diag"][b]
-        ax.axvline(fid_m[b], color=colors[0], ls=":", lw=1.0, alpha=0.8)
-        ax.axvline(f1["z_mean_post"], color=colors[1], ls="--", lw=1.0, alpha=0.8)
+        ax.plot(z_grid, fid_nz[b], color=colors[0], lw=1.8,
+                label="SOM Euclidean (all zensus)" if b == 0 else None)
+        ax.plot(z_grid, nz_egs[b], color=colors[2], lw=1.25, ls=":",
+                label="SOM Euclidean (EGS DEEP2/3)" if b == 0 else None)
+        ax.plot(z_grid, nz_as[b], color=colors[3], lw=1.25, ls="-.",
+                label="SOM asinh fluxes (32×32)" if b == 0 else None)
+        if b < 3:
+            ax.plot(z_fine, map_s1[b], color=colors[1], lw=1.5, ls="--",
+                    label="WZ fit SDSS 1.5–5 cMpc (MAP)" if b == 0 else None)
+        ax.plot(z_fine, map_1p5[b], color=colors[5], lw=1.35, ls="-", alpha=0.85,
+                label="WZ fit DESI 1.5–5 cMpc (MAP)" if b == 0 else None)
+
+        fd = wz_j["fits"]["desi_1p5_5_fid_diag"][b]
+        fs = wz_j["fits"]["sdss_1p5_5_fid_diag"][b]
+        ax.axvline(fid_m[b], color=colors[0], ls=":", lw=1.0, alpha=0.85)
+        if fs is not None:
+            ax.axvline(fs["z_mean_post"], color=colors[1], ls="--", lw=1.0, alpha=0.85)
+            title_wz = f"SDSS ${fs['delta_mean_z']:+.3f}\\pm{fs['z_mean_std']:.3f}$, DESI ${fd['delta_mean_z']:+.3f}\\pm{fd['z_mean_std']:.3f}$"
+        else:
+            ax.axvline(fd["z_mean_post"], color=colors[5], ls="--", lw=1.0, alpha=0.85)
+            title_wz = f"DESI ${fd['delta_mean_z']:+.3f}\\pm{fd['z_mean_std']:.3f}$"
         ax.set_title(
-            f"Bin {b+1} ($Z_B\\in[{bpz_edges[b]:.2f},{bpz_edges[b+1]:.2f})$): "
-            f"SOM ${fid_m[b]:.3f}$, WZ $\\Delta\\langle z\\rangle={f1['delta_mean_z']:+.3f}\\pm{f1['z_mean_std']:.3f}$ "
-            f"(5–15: ${f5['delta_mean_z']:+.3f}$)",
-            fontsize=8.3,
+            f"Bin {b+1} ($Z_B\\in[{bpz_edges[b]:.2f},{bpz_edges[b+1]:.2f})$, SOM ${fid_m[b]:.3f}$): {title_wz}",
+            fontsize=8.1,
         )
-        ax.set_xlim(0.0, 1.55)
-        ax.set_ylim(-0.3, 4.2)
+        ax.set_xlim(0.0, 1.48)
+        ax.set_ylim(-0.6, 3.8)
 
     axes[1, 0].set_xlabel("Redshift $z$")
     axes[1, 1].set_xlabel("Redshift $z$")
     axes[0, 0].set_ylabel("$n(z)$")
     axes[1, 0].set_ylabel("$n(z)$")
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.03), fontsize=8.3)
-    fig.tight_layout(rect=[0, 0, 1, 0.93])
+    fig.legend(handles, labels, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.03), fontsize=8.1)
+    fig.tight_layout(rect=[0, 0, 1, 0.92])
     fig.savefig(FIGURES_DIR / "unions_som_vs_wz_nz.png")
     plt.close(fig)
 
@@ -1504,47 +1608,49 @@ def run_plots() -> None:
     # Figure 3: WZ shift delta<z> = <z>_WZ - <z>_SOM across ablations
     # ------------------------------------------------------------------
     rows = [
+        ("sdss_1p5_5_fid_diag", "SDSS 1.5–5 cMpc (α=1±1, mag, diag)"),
+        ("sdss_1p5_5_fullcov_hartlap", "SDSS 1.5–5 cMpc (full cov + Hartlap)"),
+        ("sdss_1p5_5_alpha_0_fixed", "SDSS 1.5–5 cMpc (fixed α=0)"),
+        ("sdss_1p5_5_alpha_0_1", "SDSS 1.5–5 cMpc (α=0±1)"),
+        ("sdss_1p5_5_alpha_0_2p5", "SDSS 1.5–5 cMpc (α=0±2.5)"),
+        ("sdss_1p5_5_exp_poly", "SDSS 1.5–5 cMpc (exp_poly, DES Y6)"),
+        ("sdss_1p5_5_no_mag", "SDSS 1.5–5 cMpc (no magnification)"),
+        ("sdss_1p5_5_linear_wmm", "SDSS 1.5–5 cMpc (linear w_mm, no mag)"),
+        ("sdss_1p5_5_no_wmm", "SDSS 1.5–5 cMpc (omit w_mm, no mag)"),
+        ("sdss_5_15_fid_diag", "SDSS 5–15 cMpc (α=1±1, mag, diag)"),
+        ("sdss_5_15_no_wmm", "SDSS 5–15 cMpc (omit w_mm, no mag)"),
         ("desi_1p5_5_fid_diag", "DESI 1.5–5 cMpc (α=1±1, mag, diag)"),
-        ("desi_1p5_5_fullcov_hartlap", "DESI 1.5–5 cMpc (full cov + Hartlap)"),
-        ("desi_1p5_5_dp_diag", "DESI 1.5–5 cMpc (DP estimator)"),
         ("desi_1p5_5_alpha_0_fixed", "DESI 1.5–5 cMpc (fixed α=0)"),
-        ("desi_1p5_5_alpha_0_1", "DESI 1.5–5 cMpc (α=0±1)"),
-        ("desi_1p5_5_alpha_0_2p5", "DESI 1.5–5 cMpc (α=0±2.5)"),
-        ("desi_1p5_5_exp_poly", "DESI 1.5–5 cMpc (exp_poly, DES Y6)"),
         ("desi_1p5_5_no_mag", "DESI 1.5–5 cMpc (no magnification)"),
-        ("desi_1p5_5_linear_wmm", "DESI 1.5–5 cMpc (linear w_mm, no mag)"),
         ("desi_1p5_5_no_wmm", "DESI 1.5–5 cMpc (omit w_mm, no mag)"),
         ("desi_5_15_fid_diag", "DESI 5–15 cMpc (α=1±1, mag, diag)"),
-        ("desi_5_15_alpha_0_fixed", "DESI 5–15 cMpc (fixed α=0)"),
-        ("desi_5_15_no_wmm", "DESI 5–15 cMpc (omit w_mm, no mag)"),
-        ("sdss_1p5_5_fid_diag", "SDSS DR17 1.5–5 cMpc (α=1±1, mag)"),
-        ("sdss_5_15_fid_diag", "SDSS DR17 5–15 cMpc (α=1±1, mag)"),
     ]
 
-    fig, axes = plt.subplots(1, 4, figsize=(11.4, 5.4), sharey=True)
+    fig, axes = plt.subplots(1, 4, figsize=(11.4, 5.7), sharey=True)
     y_pos = np.arange(len(rows))
     for b, ax in enumerate(axes):
         sig_som = som_j["ensembles"]["sigma_mean_z_3sdir_2deg2"][b]
         ax.axvspan(-sig_som, sig_som, color="#e4e1d8", alpha=0.8, zorder=0)
         ax.axvline(0.0, color="#0c121b", lw=0.85)
+        ax.axhline(10.5, color="#c8c4b8", ls=":", lw=0.8)
         for i, (key, _) in enumerate(rows):
-            entry = wz_j["fits"][key][b]
+            entry = wz_j["fits"].get(key, [None] * N_BINS)[b]
             if entry is None:
                 continue
             d = entry["delta_mean_z"]
             s = entry["z_mean_std"]
-            if "sdss" in key:
-                col = colors[2]
+            if "no_wmm" in key or "linear_wmm" in key:
+                col = colors[1]
             elif "5_15" in key:
                 col = colors[5]
-            elif "no_wmm" in key or "linear_wmm" in key:
-                col = colors[1]
+            elif "desi" in key:
+                col = colors[2]
             else:
                 col = colors[0]
             ax.errorbar(d, i, xerr=s, fmt="o", color=col, ms=4.2, lw=1.2, zorder=3)
         ax.set_title(f"Bin {b+1} (SOM $\\langle z\\rangle={fid_m[b]:.3f}$)", fontsize=9.2)
         ax.set_xlabel(r"$\langle z\rangle_{\rm WZ} - \langle z\rangle_{\rm SOM}$")
-        ax.set_xlim(-0.12, 0.12)
+        ax.set_xlim(-0.14, 0.14)
 
     axes[0].set_yticks(y_pos)
     axes[0].set_yticklabels([lbl for _, lbl in rows], fontsize=8.2)
@@ -1566,6 +1672,7 @@ def main() -> None:
     parser.add_argument("--n-patch", type=int, default=48)
     parser.add_argument("--asinh-train-max", type=int, default=120_000)
     parser.add_argument("--asinh-assign-max", type=int, default=400_000)
+    parser.add_argument("--only-sdss", action="store_true")
     args = parser.parse_args()
 
     if args.part in ("prep", "all"):
@@ -1573,7 +1680,7 @@ def main() -> None:
     if args.part in ("som", "all"):
         run_som(asinh_train_max=args.asinh_train_max, asinh_assign_max=args.asinh_assign_max)
     if args.part in ("wz", "all"):
-        run_wz(num_threads=args.threads, n_patch=args.n_patch)
+        run_wz(num_threads=args.threads, n_patch=args.n_patch, only_sdss=args.only_sdss)
     if args.part in ("plots", "all"):
         run_plots()
 
