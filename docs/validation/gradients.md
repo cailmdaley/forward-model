@@ -1,6 +1,6 @@
 # Gradients
 
-Every differentiable function in `narcissus` is checked in `float64` by one parametrised test, `tests/test_gradients.py`: 79 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory` and `contracts`.
+Every differentiable function in `narcissus` is checked in `float64` by one parametrised test, `tests/test_gradients.py`: 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `contracts` and `pixel.render(backend="jax")`.
 Each case passes three checks:
 
 1. **Forward against reverse mode.** $\langle J\,dx, u \rangle = \langle dx, J^{\sf T} u \rangle$ for random $dx$ and $u$, to $10^{-12}$.
@@ -10,13 +10,14 @@ Each case passes three checks:
 | Module | Cases | Forward vs reverse | Reverse vs finite differences | Per output, worst |
 |---|---:|---:|---:|---:|
 | `sht` (HEALPix, rings, GL, off-grid, filters) | 25 | 5.8e-15 | 3.6e-11 | 4.6e-11 |
-| `lognormal` | 12 | 1.7e-14 | 2.4e-11 | 7.7e-11 |
-| `lensing` (including `stream_born_lensing`) | 16 | 5.1e-15 | 3.9e-11 | 8.4e-11 |
+| `lognormal` | 16 | 1.7e-14 | 2.4e-11 | 7.7e-11 |
+| `lensing` (including `stream_born_lensing` and `from_key`) | 25 | 2.7e-14 | 4.2e-11 | 9.5e-11 |
 | `condition` | 10 | 8.5e-15 | 5.3e-11 | 8.1e-11 |
-| `cmb` | 4 | 1.0e-14 | 4.6e-11 | 9.0e-11 |
+| `cmb` | 5 | 1.0e-14 | 4.6e-11 | 9.0e-11 |
 | `catalog` (`paint_sources`, `inject_systematics`) | 4 | 7.6e-15 | 8.6e-12 | 8.1e-11 |
 | `theory` (analytic, `PowerSpectrumCorrection`, `cloelib`) | 7 | 4.6e-15 | 7.5e-11 | 1.8e-10 |
 | `contracts` (`ParametricTransferBaseline`) | 1 | 3.5e-16 | 6.9e-11 | 2.9e-10 |
+| `pixel.render` (`backend="jax"`, Gaussian & interpolated PSFs) | 3 | 2.2e-15 | 2.8e-11 | 5.8e-11 |
 
 Numbers are the maximum relative error in each module; the medians over all cases are 4.5e-16, 3.1e-12 and 2.2e-11.
 
@@ -40,5 +41,5 @@ Three things made correct derivatives look wrong, and the test avoids them:
 
 ## Not covered
 
-- `pixel.render(backend="jax")`: `jax_galsim` does not import in the current environment.
+- `pixel.render` with `Moffat` PSFs: `jax_galsim`'s `Moffat` uses a `custom_vjp`, so it supports reverse mode only (not `jax.jvp`) and has a known upstream `beta`-gradient bug; `Gaussian` and `InterpolatedImage` PSFs are covered in `tests/test_gradients.py`.
 - Sign convention when comparing with `jax-fli`: `narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do; `jax-fli` uses the opposite sign.

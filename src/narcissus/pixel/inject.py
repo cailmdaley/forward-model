@@ -57,12 +57,7 @@ DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
 NANOMAGGY_ZP = 22.5
 
-_FFT_SIZE_WARNING = getattr(galsim, "GalSimFFTSizeWarning", None)
-_FFT_SIZE_EXCEPTIONS: tuple[type[BaseException], ...] = (
-    (galsim.GalSimFFTSizeError, _FFT_SIZE_WARNING)
-    if _FFT_SIZE_WARNING is not None
-    else (galsim.GalSimFFTSizeError,)
-)
+_FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
 
 
 def default_gsparams(
@@ -763,8 +758,7 @@ def inject_arms(
 
                 try:
                     with warnings.catch_warnings():
-                        if _FFT_SIZE_WARNING is not None:
-                            warnings.simplefilter("error", _FFT_SIZE_WARNING)
+                        warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
                         base_prof = _build_base_profile(
                             object_type=int(rc["object_type"][oi]),
                             morph_type=int(rc["morph_type"][oi]),
@@ -823,8 +817,7 @@ def inject_arms(
 
                     try:
                         with warnings.catch_warnings():
-                            if _FFT_SIZE_WARNING is not None:
-                                warnings.simplefilter("error", _FFT_SIZE_WARNING)
+                            warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
                             if flux_adu == ref_flux_adu:
                                 prof = base_prof
                             else:
@@ -849,19 +842,13 @@ def inject_arms(
                                 )
                                 else galsim.Convolve([lensed, psf_here], gsparams=gs_params)
                             )
-                            # The stamp bounds and sub-pixel offset are set explicitly:
-                            # GalSim 2.6.1 `drawImage(nx=even, center=pos)` lands the object
-                            # one pixel high when the fractional position is below 0.5.
-                            x_lo = int(np.floor(pos.x + 0.5)) - stamp_n // 2
-                            y_lo = int(np.floor(pos.y + 0.5)) - stamp_n // 2
-                            stamp_im = galsim.ImageD(
-                                galsim.BoundsI(x_lo, x_lo + stamp_n - 1, y_lo, y_lo + stamp_n - 1),
+                            stamp_im = conv.drawImage(
+                                nx=stamp_n,
+                                ny=stamp_n,
                                 wcs=lw,
-                            )
-                            conv.drawImage(
-                                image=stamp_im,
-                                offset=pos - stamp_im.true_center,
+                                center=pos,
                                 method=draw_method,
+                                dtype=np.float64,
                             )
                     except _FFT_SIZE_EXCEPTIONS:
                         for name in group_arms:

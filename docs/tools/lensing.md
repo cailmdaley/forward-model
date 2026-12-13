@@ -60,7 +60,7 @@ When `alms` have a higher band limit than `lmax`, each shell is exponentiated on
 | CMB-lensing convergence and $\kappa_{\rm CMB} \times \kappa_{\rm src}$ | CAMB `PxP`, `PxW` | within 0.05% across all three source bins with 16-node weights | [`cmb`](cmb.md) |
 | Ring-buffered `stream_born_lensing_from_key`, banded and hybrid low-$\ell$ (`HEALPix` and `GL`) | `correlate_latents` + `stream_born_lensing`; central FD | $\le 1.9 \times 10^{-16}$ relative L2 (`float64`), $\le 6.7 \times 10^{-8}$ (`float32`); VJP vs FD $\le 4.2 \times 10^{-11}$ | `tests/test_lensing.py`, `tests/test_gradients.py` |
 
-The GLASS and neutrino comparisons used `ducc0 0.41.0`; the accuracy run used `0.42.0`.
+All numbers above were measured with `ducc0 0.42.0`.
 At UNIONS scale (54 shells, `lmax = 8192`, `ncorr = 3`, `ncorr_full_below_ell = 50`, `GL` at `1.5x` oversampling, 4 source bins in `float32`, 32 CPUs), `stream_born_lensing_from_key` runs in 86.9 s steady state (92.8 s including compilation) with 11.2 GiB (12.0 GB) peak RSS, down from ~58 GB when materialising all shell latents and $a_{\ell m}$ (`results/stream_key_bench.json`, via `sbatch --account=<account> --cpus-per-task=32 --mem=64G --time=00:20:00 slurm/run.sh python scripts/bench_stream_key.py`).
 
 ![Ensemble convergence and shear spectra relative to GLASS and theory](../figures/cl_ratios_nside1024.png)

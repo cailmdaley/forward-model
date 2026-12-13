@@ -53,6 +53,9 @@ case $set_name in
             for m in $modes; do
                 run "${m}_$ns" "$nt" --code narcissus --mode "$m" --nside "$ns" --nruns "$nruns" --skip-solve --stages
             done
+            if [ "$ns" -eq 1024 ]; then
+                run "gl125_to_hpx_f64_$ns" "$nt" --code narcissus --mode gl125_to_hpx_f64 --nside "$ns" --nruns "$nruns" --skip-solve
+            fi
         done
         ;;
     4core)

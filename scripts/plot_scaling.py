@@ -23,11 +23,8 @@ def load_all() -> dict:
     order = [
         RESULTS_DIR / "scale_base.jsonl",
         RESULTS_DIR / "scale_8192.jsonl",
-        RESULTS_DIR / "scale_grad_hi.jsonl",
-        RESULTS_DIR / "scale_followup_base.jsonl",
-        RESULTS_DIR / "scale_followup_8192.jsonl",
-        RESULTS_DIR / "scale_final_base.jsonl",
-        RESULTS_DIR / "scale_final_8192.jsonl",
+        RESULTS_DIR / "scale_8192_stages.jsonl",
+        RESULTS_DIR / "scale_8192_grad.jsonl",
     ]
     raw = {}
     overhead = {}
@@ -177,37 +174,40 @@ def make_plot_stage_breakdown(data: dict) -> None:
     ax1.set_title("Share of time per stage: G = GLASS (hatched), N = narcissus", pad=44)
     ax1.legend(loc="upper center", bbox_to_anchor=(0.5, 1.15), ncol=3)
 
-    # Right: Absolute wall time (e2e) at 64 threads, SHT vs Non-SHT
+    # Right: Side-by-side (non-stacked) SHT vs non-SHT wall times at 64 threads on log scale
     g_sht, g_non, f_sht, f_non = [], [], [], []
     for ns, lmax, _ in configs:
         rg = stages[("glass", ns, lmax, 64)]
         rf = stages[("narcissus", ns, lmax, 64)]
         g_sht.append(rg["synthesis_s"] + rg["kappa_to_shear_s"])
         g_non.append(rg["alm_gen_corr_s"] + rg["lognormal_s"] + rg["born_s"])
-        # For narcissus, use e2e_s for total, split by stage ratio (JIT fuses lognormal+born)
+        # Split narcissus e2e time by stage ratio (JIT fuses lognormal + born)
         f_sum = rf["synthesis_s"] + rf["kappa_to_shear_s"] + rf["alm_gen_corr_s"] + rf["lognormal_s"] + rf["born_s"]
         f_sht_frac = (rf["synthesis_s"] + rf["kappa_to_shear_s"]) / f_sum
         f_sht.append(rf["e2e_s"] * f_sht_frac)
         f_non.append(rf["e2e_s"] * (1.0 - f_sht_frac))
 
-    ax2.bar(x - w / 2, g_non, w, color="C1", hatch="//", edgecolor="white", label="GLASS non-SHT (NumPy)")
-    ax2.bar(x - w / 2, g_sht, w, bottom=g_non, color="C2", hatch="//", edgecolor="white", label="GLASS SHT (healpy)")
-    ax2.bar(x + w / 2, f_non, w, color="C1", edgecolor="black", lw=0.8, label="narcissus non-SHT (XLA)")
-    ax2.bar(x + w / 2, f_sht, w, bottom=f_non, color="C2", edgecolor="black", lw=0.8, label="narcissus SHT (ducc0/jaxbind)")
+    bw = 0.18
+    ax2.bar(x - 1.5 * bw, g_sht, bw, color="C2", hatch="//", edgecolor="white", label="GLASS SHT (healpy)")
+    ax2.bar(x - 0.5 * bw, g_non, bw, color="C1", hatch="//", edgecolor="white", label="GLASS non-SHT (NumPy)")
+    ax2.bar(x + 0.5 * bw, f_sht, bw, color="C2", edgecolor="black", lw=0.7, label="narcissus SHT (ducc0)")
+    ax2.bar(x + 1.5 * bw, f_non, bw, color="C1", edgecolor="black", lw=0.7, label="narcissus non-SHT (XLA)")
 
     for i, (ns, lmax, _) in enumerate(configs):
         tg = stages[("glass", ns, lmax, 64)]["e2e_s"]
         tf = stages[("narcissus", ns, lmax, 64)]["e2e_s"]
-        ax2.text(x[i] - w / 2, tg * 1.12, f"{tg:.1f}s", ha="center", va="bottom")
-        ax2.text(x[i] + w / 2, tf * 1.12, f"{tf:.1f}s", ha="center", va="bottom")
+        top_y = max(g_sht[i], g_non[i], f_sht[i], f_non[i])
+        ax2.text(x[i], top_y * 1.18, f"{tg / tf:.1f}×", ha="center", va="bottom")
 
     ax2.set_yscale("log")
-    ax2.set_ylim(0.3, 450)
+    ymin = min(f_non) * 0.5
+    ymax = max(max(g_sht), max(g_non)) * 6.0
+    ax2.set_ylim(ymin, ymax)
     ax2.set_xticks(x)
     ax2.set_xticklabels([c[2] for c in configs])
-    ax2.set_ylabel("5-shell realization wall time [s] (64 threads)")
-    ax2.set_title("Transforms and everything else")
-    ax2.legend(loc="upper left")
+    ax2.set_ylabel("Wall time per stage group [s] (64 threads)")
+    ax2.set_title("SHT against non-SHT time (labels: total speedup)")
+    ax2.legend(loc="upper left", ncol=2)
 
     fig.tight_layout()
     out = PLOTS_DIR / "scaling_stage_breakdown.png"
@@ -220,77 +220,62 @@ def make_plot_grad_memory(data: dict) -> None:
     grad = data["grad"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.2))
 
-    # Left: Reverse-mode peak RSS vs shell count S at nside=4096 and 8192
-    # Plot measured points + linear trend for ckpt_stream
-    # nside=4096, lmax=8192
-    s_std_4096 = [5, 20]
-    m_std_4096 = [grad[("standard_f64", 4096, 8192, s, 64)]["rss_vg_mb"] / 1024.0 for s in s_std_4096]
-    ax1.plot(s_std_4096, m_std_4096, "o--", color="C1", ms=7,
-             label="standard f64, $N_{\\mathrm{side}}=4096$ (OOM 6.55 TB @ S=50)")
-    ax1.scatter([50], [6552.0], marker="x", s=80, color="C1", zorder=5)
+    # Left: Reverse-mode peak RSS vs shell count S for current code (all measured points)
+    curves = [
+        ("ckpt_stream_f64", 2048, 4096, "streamed f64, $N_{\\mathrm{side}}=2048$", "C2", "-", "o"),
+        ("ckpt_stream_f64", 4096, 8192, "streamed f64, $N_{\\mathrm{side}}=4096$", "C0", "-", "s"),
+        ("ckpt_stream_f32", 4096, 8192, "streamed f32, $N_{\\mathrm{side}}=4096$", "C5", "-", "^"),
+        ("standard_f64", 4096, 8192, "all shells held f64, $N_{\\mathrm{side}}=4096$", "C1", "--", "o"),
+        ("ckpt_stream_f64", 8192, 16384, "streamed f64, $N_{\\mathrm{side}}=8192$", "C4", "-", "s"),
+        ("ckpt_stream_f32", 8192, 16384, "streamed f32, $N_{\\mathrm{side}}=8192$", "C3", "-", "^"),
+        ("standard_f64", 8192, 16384, "all shells held f64, $N_{\\mathrm{side}}=8192$", "C1", ":", "D"),
+    ]
+    ymax_rss = 100.0
+    for mode, ns, lmax, label, color, ls, marker in curves:
+        pts = sorted(
+            (s, grad[(mode, ns, lmax, s, 64)]["rss_vg_mb"] / 1024.0)
+            for s in (5, 20, 50)
+            if (mode, ns, lmax, s, 64) in grad
+        )
+        if not pts:
+            continue
+        ss, ms = zip(*pts)
+        ymax_rss = max(ymax_rss, max(ms))
+        ax1.plot(ss, ms, linestyle=ls, marker=marker, color=color, ms=6.5, label=label)
 
-    s_ck_4096 = [5, 20]
-    m_ck64_4096 = [grad[("ckpt_stream_f64", 4096, 8192, s, 64)]["rss_vg_mb"] / 1024.0 for s in s_ck_4096]
-    m_ck32_4096 = [grad[("ckpt_stream_f32", 4096, 8192, s, 64)]["rss_vg_mb"] / 1024.0 for s in s_ck_4096]
-    # Extrapolate S=50 linearly from S=5, 20
-    slope64_4 = (m_ck64_4096[1] - m_ck64_4096[0]) / 15.0
-    ext64_4 = m_ck64_4096[0] + slope64_4 * 45.0
-    slope32_4 = (m_ck32_4096[1] - m_ck32_4096[0]) / 15.0
-    ext32_4 = m_ck32_4096[0] + slope32_4 * 45.0
-
-    ax1.plot([20, 50], [m_ck64_4096[1], ext64_4], ":", color="C0")
-    ax1.scatter([50], [ext64_4], marker="s", s=45, facecolors="white", edgecolors="C0", zorder=5)
-    ax1.plot(s_ck_4096, m_ck64_4096, "s-", color="C0", ms=7, label="ckpt+stream f64, $N_{\\mathrm{side}}=4096$")
-
-    ax1.plot([20, 50], [m_ck32_4096[1], ext32_4], ":", color="C5")
-    ax1.scatter([50], [ext32_4], marker="^", s=45, facecolors="white", edgecolors="C5", zorder=5)
-    ax1.plot(s_ck_4096, m_ck32_4096, "^-", color="C5", ms=7, label="ckpt+stream f32, $N_{\\mathrm{side}}=4096$")
-
-    # nside=8192, lmax=16384
-    m_std_8192_5 = grad[("standard_f64", 8192, 16384, 5, 64)]["rss_vg_mb"] / 1024.0
-    ax1.plot([5, 20], [m_std_8192_5, 4039.0], "D--", color="C3", ms=7,
-             label="standard f64, $N_{\\mathrm{side}}=8192$ (OOM 4.04 TB @ S=20)")
-    ax1.scatter([20], [4039.0], marker="x", s=80, color="C3", zorder=5)
-
-    m_ck64_8192 = [grad[("ckpt_stream_f64", 8192, 16384, s, 64)]["rss_vg_mb"] / 1024.0 for s in [5, 20]]
-    slope64_8 = (m_ck64_8192[1] - m_ck64_8192[0]) / 15.0
-    ext64_8 = m_ck64_8192[0] + slope64_8 * 45.0
-    ax1.plot([20, 50], [m_ck64_8192[1], ext64_8], ":", color="C4")
-    ax1.scatter([50], [ext64_8], marker="s", s=45, facecolors="white", edgecolors="C4", zorder=5)
-    ax1.plot([5, 20], m_ck64_8192, "s-", color="C4", ms=7, label="ckpt+stream f64, $N_{\\mathrm{side}}=8192$")
-
-    m_ck32_8192_5 = grad[("ckpt_stream_f32", 8192, 16384, 5, 64)]["rss_vg_mb"] / 1024.0
-    ax1.scatter([5], [m_ck32_8192_5], marker="^", s=65, color="C2", label="ckpt+stream f32, $N_{\\mathrm{side}}=8192$ (S=5: 52 GiB)")
-
-    ax1.axhline(249, color="gray", ls="--")
-    ax1.text(51, 265, "Narval std node (249 GiB)", ha="right", va="bottom", color="gray")
-    ax1.axhline(2000, color="black", ls=":")
-    ax1.text(51, 2120, "Narval cpularge (2 TiB)", ha="right", va="bottom", color="black")
+    ax1.axhline(249, color="gray", ls="--", lw=0.9)
+    ax1.text(24, 234, "Narval std node (249 GiB)", ha="left", va="top", color="gray")
+    ax1.axhline(2000, color="0.2", ls=":", lw=0.9)
+    ax1.text(3.5, 2120, "Narval cpularge (2 TiB)", ha="left", va="bottom", color="0.2")
 
     ax1.set_yscale("log")
     ax1.set_xticks([5, 20, 50])
     ax1.set_xlim(2, 54)
-    ax1.set_ylim(10, 12000)
+    ax1.set_ylim(5, max(3200, ymax_rss * 2.2))
     ax1.set_xlabel("Number of shells $S$ ($n_{\\mathrm{corr}}=3$, 64 threads)")
     ax1.set_ylabel("Reverse-mode (value_and_grad) peak RSS [GiB]")
     ax1.set_title("Reverse-mode peak memory")
-    ax1.legend(ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.14), fontsize=8)
+    ax1.legend(ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.14))
 
     # Right: Forward vs value_and_grad wall time across nside (S=5, 64 threads)
     nsides = [1024, 2048, 4096, 8192]
-    t_fwd_std = [grad[("standard_f64", ns, 2 * ns, 5, 64)]["t_fwd_s"] for ns in nsides]
-    t_vg_std = [grad[("standard_f64", ns, 2 * ns, 5, 64)]["t_vg_s"] for ns in nsides]
+    t_fwd = [grad[("ckpt_stream_f64", ns, 2 * ns, 5, 64)]["t_fwd_s"] for ns in nsides]
     t_vg_ck64 = [grad[("ckpt_stream_f64", ns, 2 * ns, 5, 64)]["t_vg_s"] for ns in nsides]
     t_vg_ck32 = [grad[("ckpt_stream_f32", ns, 2 * ns, 5, 64)]["t_vg_s"] for ns in nsides]
+    t_vg_std = [grad[("standard_f64", ns, 2 * ns, 5, 64)]["t_vg_s"] for ns in nsides]
 
-    ax2.plot(nsides, t_fwd_std, "o-", color="C0", ms=7, label="Forward (standard f64)")
-    ax2.plot(nsides, t_vg_std, "s--", color="C1", ms=7, label="value_and_grad (standard f64)")
-    ax2.plot(nsides, t_vg_ck64, "D-", color="C4", ms=6, label="value_and_grad (ckpt+stream f64)")
-    ax2.plot(nsides, t_vg_ck32, "^-", color="C5", ms=7, label="value_and_grad (ckpt+stream f32)")
+    ax2.plot(nsides, t_fwd, "o-", color="C0", ms=6.5, label="Forward (streamed f64)")
+    ax2.plot(nsides, t_vg_ck64, "s-", color="C4", ms=6.5, label="value_and_grad (streamed f64)")
+    ax2.plot(nsides, t_vg_ck32, "^-", color="C5", ms=6.5, label="value_and_grad (streamed f32)")
+    ax2.plot(nsides, t_vg_std, "D--", color="C1", ms=6.0, label="value_and_grad (all shells held f64)")
 
-    for ns, tf, tv in zip(nsides, t_fwd_std, t_vg_std):
-        ax2.annotate(f"{tv/tf:.2f}×", xy=(ns, tv), xytext=(ns * 0.85, tv * 1.25),
-                     color="C1")
+    for ns, tf, tv in zip(nsides, t_fwd, t_vg_ck64):
+        if ns == 1024:
+            xytext, ha = (0, 10), "left"
+        else:
+            xytext, ha = (-4, 7), "right"
+        ax2.annotate(f"{tv / tf:.2f}×", xy=(ns, tv), xytext=xytext,
+                     textcoords="offset points", ha=ha, color="C4")
 
     ax2.set_xscale("log", base=2)
     ax2.set_yscale("log")

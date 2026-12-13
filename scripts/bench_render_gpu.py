@@ -8,13 +8,7 @@ import time
 from pathlib import Path
 
 import galsim
-import galsim.errors
 import numpy as np
-
-if not hasattr(galsim.errors, "GalSimFFTSizeWarning"):
-    class _GalSimFFTSizeWarning(galsim.errors.GalSimWarning):
-        pass
-    galsim.errors.GalSimFFTSizeWarning = _GalSimFFTSizeWarning
 
 import jax
 jax.config.update("jax_enable_x64", True)

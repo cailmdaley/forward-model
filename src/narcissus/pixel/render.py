@@ -81,21 +81,12 @@ class GalaxyParams:
 
 @lru_cache(maxsize=2)
 def get_backend_module(backend: BackendName = "galsim"):
-    """Return ``galsim`` or ``jax_galsim``, shimming GalSim 2.6.1 if needed."""
+    """Return ``galsim`` or ``jax_galsim``."""
     if backend == "galsim":
         import galsim
 
         return galsim
     if backend == "jax":
-        import galsim
-        import galsim.errors
-
-        if not hasattr(galsim.errors, "GalSimFFTSizeWarning"):
-            class _GalSimFFTSizeWarning(galsim.errors.GalSimWarning):
-                pass
-
-            galsim.errors.GalSimFFTSizeWarning = _GalSimFFTSizeWarning
-
         import jax_galsim
 
         return jax_galsim
@@ -180,7 +171,12 @@ def build_psf(
     else:
         raise ValueError(f"Unknown PSF kind {psf.kind!r}.")
 
-    if psf.g1 != 0.0 or psf.g2 != 0.0:
+    if (
+        not isinstance(psf.g1, (int, float))
+        or not isinstance(psf.g2, (int, float))
+        or psf.g1 != 0.0
+        or psf.g2 != 0.0
+    ):
         obj = obj.shear(g1=psf.g1, g2=psf.g2)
     return obj
 

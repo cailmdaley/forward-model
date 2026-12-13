@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import time
 
@@ -36,10 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR = ROOT / "results"
-SP_PAINTED_PATH = Path(
-    "/home/cdaley/.gemini/antigravity-cli/brain/69b863fa-8797-44c6-9f34-01d2175396b7"
-    "/scratch/sp_validation_painted.py"
-)
+SP_PAINTED_ENV = "SP_VALIDATION_PAINTED"
 
 
 def _load_sp_validation_functions(path: Path) -> dict:
@@ -242,8 +240,11 @@ def validate_1_pixel_centers(nthreads: int = 4) -> dict:
 
 
 def validate_2_sp_validation(nthreads: int = 4) -> dict:
-    """Validation (2): exact value-for-value match against sp_validation/mocks/painted.py (PR #543)."""
-    sp_funcs = _load_sp_validation_functions(SP_PAINTED_PATH)
+    """Validation (2): exact value-for-value match against sp_validation/mocks/painted.py."""
+    raw = os.environ.get(SP_PAINTED_ENV)
+    if not raw or not Path(raw).exists():
+        return {"skipped": f"Set {SP_PAINTED_ENV} to sp_validation's mocks/painted.py to run this check."}
+    sp_funcs = _load_sp_validation_functions(Path(raw))
     lmax = 512
     n_pts = 100_000
     rng = np.random.default_rng(202)
@@ -506,7 +507,7 @@ def validate_4_pseudo_cl_no_pixel_window(nthreads: int = 4) -> dict:
             ra, dec, g1_ngp, g2_ngp, weight, lmax, spin2="IAU", nthreads=nthreads
         )
         pw0, pw2 = hp.pixwin(
-            nside_ngp, lmax=lmax, pol=True, datapath=str(RESULTS_DIR / "healpy_data")
+            nside_ngp, lmax=lmax, pol=True, datapath=os.environ.get("HEALPY_DATAPATH")
         )
         ngp_results[nside_ngp] = {
             "cl_ee": cl_ee_ngp,

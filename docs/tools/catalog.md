@@ -33,23 +33,23 @@ e1_obs, e2_obs, e1_inj, e2_inj = catalog.inject_systematics(
 **Large catalogues.** With `tomo_bin`, each bin's fields are evaluated only at that bin's galaxies, one transform call per bin.
 Leave `block_size=None`: it is the fastest, and the only differentiable path.
 A finite `block_size` streams a bin in row blocks: the Legendre transform and azimuthal FFT run once per field per bin (`sht.prepare_synthesis_points`, on `ducc0.totalconvolve.ConvolverPlan`) and only the interpolation runs per block (`sht.eval_prepared_points`).
-It buys little at high `lmax`, where the fixed grid dominates memory: at `lmax = 8192` with $10^8$ galaxies in `float32`, 8M-row blocks take 15.0 s and 11.6 GB against 9.0 s and 12.9 GB in one call; at `lmax = 2048` in `float64`, 16M-row blocks take 10.1 s and 10.4 GB against 6.6 s and 15.4 GB.
+It buys little at high `lmax`, where the fixed grid dominates memory: at `lmax = 8192` with $10^8$ galaxies in `float32`, 8M-row blocks take 16.7 s and 11.4 GB against 9.7 s and 12.9 GB in one call; at `lmax = 2048` in `float64`, 16M-row blocks take 11.9 s and 10.3 GB against 6.9 s and 15.3 GB.
 
 ## Checked against
 
 | What | Reference | Agreement | Source |
 |---|---|---|---|
-| Spin-0 and spin-2 fields at all `nside = 128` pixel centres | `hp.alm2map`, `hp.alm2map_spin` | 9.3e-12 relative RMS (`epsilon = 1e-10`), 2.8e-7 (`float32`) | `results/catalog_validation.json` |
+| Spin-0 and spin-2 fields at all `nside = 128` pixel centres | `hp.alm2map`, `hp.alm2map_spin` | 9.3e-12 relative RMS (`epsilon = 1e-10`), 2.7e-7 (`float32`) | `results/catalog_validation.json` |
 | Painted shear at the same points, reduced and linear | `glass.galaxy_shear` | 2.2e-16 RMS | same |
-| All columns, 100,000 points, all four `spin2` and shear choices | `sp_validation` `mocks/painted.py` | below 3.7e-15 maximum; shape noise identical | same |
-| Chunked against one call, `lmax = 8192`, 24 million galaxies in 8M-row blocks | `block_size=None` | below 1.0e-13 maximum in `float64`, 9e-8 in `float32`; one Legendre pass per field | `results/bench_catalog_parity.jsonl` (measured once, script not kept; `tests/test_paint.py` repeats it at small size) |
-| Gradients with respect to `kappa_alm`, 2 bins | forward against reverse mode; finite differences | 2.1e-13; 1.1e-8 at step $10^{-5}$ | same |
+| All columns, 100,000 points, all four `spin2` and shear choices | `sp_validation` `mocks/painted.py` | below 2.2e-16 maximum; shape noise identical | same |
+| Chunked against one call, `lmax = 8192`, 24 million galaxies in 8M-row blocks | `block_size=None` | below 1.1e-13 maximum in `float64`, 8.9e-8 in `float32`; one Legendre pass per field | `results/bench_catalog_parity.jsonl` (`scripts/bench_catalog_parity.py`) |
+| Gradients with respect to `kappa_alm`, 2 bins | forward against reverse mode; finite differences | 8.7e-14; 2.8e-9 at step $10^{-5}$ | same |
 | Pseudo-$C_\ell^{EE}$ of 4 million painted galaxies, $\ell \le 2048$ | input realisation | flat; 1.0021 in $\ell \in [1900, 2048]$ | same |
 | Shape-noise level, $\sigma_e = 0.26$ | analytic $N_\ell$ | B-mode within 0.09% of it | same |
 | Nearest-pixel lookup on HEALPix maps, for comparison | HEALPix pixel window $w_0(\ell)^2$ | follows it: 0.7067 at `nside = 1024`, 0.9187 at 2048, in $\ell \in [1900, 2048]$ | same |
 
-All with `ducc0 0.41.0`.
-At UNIONS scale (`lmax = 8192`, $1.4 \times 10^8$ galaxies in 4 bins, 16 threads), painting reduced shear takes 27.1 s and 20.3 GB in `float32` and 40.2 s and 30.2 GB in `float64` (`results/bench_catalog.jsonl`, figure [`paint_scaling.png`](../figures/paint_scaling.png)).
+All with `ducc0 0.42.0`.
+At UNIONS scale (`lmax = 8192`, $1.4 \times 10^8$ galaxies in 4 bins, 16 threads), painting reduced shear takes 35.7 s and 20.2 GB in `float32` and 44.8 s and 30.2 GB in `float64` (`results/bench_catalog.jsonl`, figure [`paint_scaling.png`](../figures/paint_scaling.png)).
 
 ![Pseudo-Cl of 4 million painted galaxies, off-grid against nearest-pixel lookup](../figures/paint_pseudo_cl_pixel_window.png)
 

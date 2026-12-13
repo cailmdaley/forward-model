@@ -45,14 +45,14 @@ On a Gauss-Legendre grid (`ntheta ≥ lmax + 1`), `map2alm_gl` is exact in one p
 | What | Reference | Agreement | Source |
 |---|---|---|---|
 | Spin-0 synthesis inside the lightcone, `nside` 256 and 1024 | `healpy` (through GLASS) | 3.6e-14 and 1.5e-13 relative RMS | [GLASS](../validation/glass.md) |
-| `synthesis_points` at all `nside = 128` pixel centres, spin 0 and 2, `lmax = 256` | `hp.alm2map`, `hp.alm2map_spin` | 9.3e-12 relative RMS (`epsilon = 1e-10`), 3.6e-14 (`1e-12`), 2.8e-7 (`float32`, `1e-5`) | `results/catalog_validation.json` |
-| Adjoint of `synthesis_points`, 50,000 points, `lmax = 128` | dot-product identity | 1.4e-16 (spin 0), 1.9e-16 (spin 2) | `results/catalog_validation.json` |
+| `synthesis_points` at all `nside = 128` pixel centres, spin 0 and 2, `lmax = 256` | `hp.alm2map`, `hp.alm2map_spin` | 9.3e-12 relative RMS (`epsilon = 1e-10`), 3.6e-14 (`1e-12`), 2.7e-7 (`float32`, `1e-5`) | `results/catalog_validation.json` |
+| Adjoint of `synthesis_points`, 50,000 points, `lmax = 128` | dot-product identity | 2.7e-16 (spin 0), 1.9e-16 (spin 2) | `results/catalog_validation.json` |
 | Shear analysis accuracy by method, `nside` 64 to 1024 | exact bandlimited shear | GL 2.1e-13; HEALPix pixel weights `niter = 1`, 9.3e-7 at `nside = 1024` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
-| `alm2map_rings` on a cap and a Galactic cut | full-sky synthesis | below 2e-12 | `results/speed_validation.json` |
+| `alm2map_rings` on a cap and a Galactic cut | full-sky synthesis | below 1.9e-12 | `results/speed_validation.json` |
 | `cosine_taper` on a point source, `nside = 64`, `l_cut = 96`, `l_width = 32` | hard cut at the same $\ell$ | ringing beyond 15° down 7.5× in RMS and 12.5× in peak; window matches the analytic form to 1e-14 | `tests/test_sht.py` |
 | `alm2map`, `map2alm` for every spin and `niter`; adjoints; gradients through a nonlinearity | `healpy`; dot-product identities; finite differences | to test tolerance | `tests/test_sht.py` |
 
-The `synthesis_points` and lightcone measurements used `ducc0 0.41.0`; the speed-page accuracy run used `0.42.0`.
+All measurements above used `ducc0 0.42.0`.
 
 ![Shear quadrature error against nside for each analysis method](../figures/speed_validation_accuracy.png)
 

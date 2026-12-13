@@ -1,5 +1,5 @@
 .venv/
-.healpy_data/
+.healpy_data
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -11,3 +11,4 @@ results/healpy_data/
 *.err
 build/
 dist/
+site/

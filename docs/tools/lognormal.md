@@ -57,7 +57,7 @@ Called eagerly with `nthreads > 1`, it solves independent shell pairs in paralle
 | Solve time, `lmax = 2048`, 4 threads | GLASS | 5.47 s against 17.42 s | [speed](../validation/speed.md) |
 | 54 shells 120 Mpc thick, `nside = 1024` | positive definiteness | smallest eigenvalue 1.1e-8, no shrinkage needed | `results/neutrino_validation.json` |
 
-The GLASS comparisons used `ducc0 0.41.0`; the speed, accuracy and aliasing runs used `0.42.0`.
+All numbers above were measured with `ducc0 0.42.0`.
 
 ![Skewness of each shell and of the Born convergence, narcissus against GLASS and the lognormal prediction](../figures/skewness_comparison.png)
 
