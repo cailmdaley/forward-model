@@ -13,15 +13,16 @@ Start with the design, then read the page of the tool you need. Every tool page 
 From cosmology to catalogue, in the order the data flows:
 
 1. [`theory`](tools/theory.md): shell power spectra.
-2. [`lognormal`](tools/lognormal.md): matter shells.
-3. [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
-4. [`lensing`](tools/lensing.md): convergence and shear.
-5. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
-6. [`condition`](tools/condition.md): realisations constrained by data.
-7. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
-8. [`catalog`](tools/catalog.md): shear at galaxy positions.
-9. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-10. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+2. [`spectra`](tools/spectra.md): the tomographic 3×2pt and 6×2pt theory data vector, without the Limber approximation.
+3. [`lognormal`](tools/lognormal.md): matter shells.
+4. [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
+5. [`lensing`](tools/lensing.md): convergence and shear.
+6. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
+7. [`condition`](tools/condition.md): realisations constrained by data.
+8. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+9. [`catalog`](tools/catalog.md): shear at galaxy positions.
+10. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+11. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 

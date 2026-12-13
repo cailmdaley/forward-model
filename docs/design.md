@@ -12,7 +12,7 @@ A covariance mock uses `theory`, `lognormal`, `lensing` and `catalog`; a Balrog-
 The lightcone engine is written from scratch in JAX rather than wrapped around GLASS, so that gradients flow through it.
 GLASS is kept as the test oracle that every lightcone tool is compared with ([validation](validation/glass.md)).
 All spherical harmonic transforms go through `ducc0`, wrapped as JAX primitives with exact adjoints ([`sht`](tools/sht.md)); there is no second backend.
-Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the projection onto thin shells, without the Limber approximation, is ours ([`theory`](tools/theory.md)).
+Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the projection onto thin shells, without the Limber approximation, is ours ([`theory`](tools/theory.md)), and so is the tomographic theory data vector of a 3×2pt or 6×2pt analysis ([`spectra`](tools/spectra.md)). The estimators that measure two-point statistics from data, and the likelihoods that compare them with theory, stay outside the package.
 
 ## What flows between tools
 
@@ -64,7 +64,7 @@ Downstream, **`MeasuredCatalog`** is what a measurement code returned and **`Mat
 
 ## What exists
 
-Built and checked: [`theory`](tools/theory.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`lensing`](tools/lensing.md), [`cmb`](tools/cmb.md), [`condition`](tools/condition.md), [`catalog`](tools/catalog.md) (painting sources and systematics), [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane and atmospheric models, Piff/PSFEx wrappers, physical phase-screen simulation), [`surveys`](tools/surveys.md) (UNIONS tiles, exposures and CADC/Maunakea site metadata) and [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor and genshear adapters, matching).
+Built and checked: [`theory`](tools/theory.md), [`spectra`](tools/spectra.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`lensing`](tools/lensing.md), [`cmb`](tools/cmb.md), [`condition`](tools/condition.md), [`catalog`](tools/catalog.md) (painting sources and systematics), [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane and atmospheric models, Piff/PSFEx wrappers, physical phase-screen simulation), [`surveys`](tools/surveys.md) (UNIONS tiles, exposures and CADC/Maunakea site metadata) and [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor and genshear adapters, matching).
 
 Designed but not built:
 

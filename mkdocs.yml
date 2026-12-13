@@ -58,6 +58,7 @@ nav:
   - Design: design.md
   - Tools:
       - theory: tools/theory.md
+      - spectra: tools/spectra.md
       - lognormal: tools/lognormal.md
       - nbody: tools/nbody.md
       - lensing: tools/lensing.md
@@ -86,4 +87,5 @@ nav:
       - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
       - "Against the field: lightcone engines and transforms": validation/landscape/engine.md
       - "Against the field: particle lightcones": validation/landscape/beyond-lognormal.md
+      - "Against the field: angular power spectra": validation/landscape/spectra.md
   - Development: development.md

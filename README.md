@@ -11,6 +11,7 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | Tool | What it does | Differentiable | Checked against |
 |---|---|---|---|
 | [`theory`](docs/tools/theory.md) | Angular power spectra of matter shells, exact at low $\ell$ where Limber fails | yes | CAMB |
+| [`spectra`](docs/tools/spectra.md) | Tomographic 3×2pt and 6×2pt angular spectra, non-Limber, with TATT alignments and one-loop bias | yes | N5K challenge benchmark, CCL, CAMB |
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells with those spectra | yes | GLASS |
 | [`nbody`](docs/tools/nbody.md) | Matter shells from 2LPT or particle-mesh lightcones in a tiled periodic box | yes | Takahashi et al. (2017) N-body lightcones, `pmwd`, `jax-fli` |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB | yes | GLASS, CAMB |

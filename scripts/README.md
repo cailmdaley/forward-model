@@ -41,3 +41,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_cmb.py` | Gaussian CMB-lensing planes against `lenspyx`, `pixell` and `healpy` | [lightcone engines](../docs/validation/landscape/engine.md) |
 | `validate_lognormal.py`, `bench_lognormal.py` | Latent draw speed and reproducibility, and lognormal shell statistics against input spectra | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/validation/landscape/engine.md) |
 | `plot_lognormal.py` | Figures for the `lognormal` page and the lightcone-engine benchmark | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/validation/landscape/engine.md) |
+| `validate_spectra.py` | Tomographic spectra against the N5K benchmark, CCL (including TATT and one-loop bias) and CAMB, and against lognormal mocks | [`spectra`](../docs/tools/spectra.md) |
+| `bench_spectra.py`, `bench_spectra.sh`, `bench_spectra_limberjack.jl` | Data-vector and Jacobian wall time, memory and N5K accuracy against CCL, LimberJack and the other codes | [angular power spectra](../docs/validation/landscape/spectra.md) |
+| `bench_spectra_n5k_entries.py`, `bench_spectra_n5k_entries.sh` | The N5K challenge entries rerun on the same problem | [angular power spectra](../docs/validation/landscape/spectra.md) |
+| `plot_spectra.py` | Figures for the `spectra` pages | [`spectra`](../docs/tools/spectra.md), [angular power spectra](../docs/validation/landscape/spectra.md) |
