@@ -19,6 +19,7 @@ _SUBMODULES = frozenset(
         "contracts",
         "lensing",
         "lognormal",
+        "redshift",
         "sht",
         "theory",
     }
@@ -34,6 +35,7 @@ __all__ = [
     "lensing",
     "lognormal",
     "observe_cmb",
+    "redshift",
     "sht",
     "stream_born_lensing",
     "theory",
