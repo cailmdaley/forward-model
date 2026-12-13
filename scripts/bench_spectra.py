@@ -105,7 +105,7 @@ def bench_narcissus(inp: dict, *, ell_limber: int) -> list[dict]:
     jac = jax.jit(jax.jacfwd(nuisance))
     p0 = jnp.concatenate([jnp.asarray(N5K_BIAS), jnp.zeros(15)])
     jfirst, jsteady, _ = timed(lambda: jac(p0).block_until_ready(), n=3)
-    label = "non-Limber below ell 1000" if ell_limber else "Limber"
+    label = f"non-Limber below ell {ell_limber}" if ell_limber else "Limber"
     note = f"{label}; {device}; jax {jax.__version__}; Jacobian over 10 biases and 15 redshift shifts by jax.jacfwd"
     timings = {
         "wall_time_data_vector": (steady, "s"),
@@ -172,9 +172,10 @@ def bench_jax_cosmo(inp: dict) -> list[dict]:
             return jnp.interp(z, zg, n, left=0.0, right=0.0)
 
     c = inp["cosmo"]
-    cosmo = jc.Cosmology(Omega_c=c.omega_m - c.omega_b, Omega_b=c.omega_b, h=c.h, n_s=c.n_s, sigma8=0.831, Omega_k=0.0, w0=-1.0, wa=0.0)
 
     def model(params):
+        # jax-cosmo caches background quantities on the cosmology object, so it is built per trace
+        cosmo = jc.Cosmology(Omega_c=c.omega_m - c.omega_b, Omega_b=c.omega_b, h=c.h, n_s=c.n_s, sigma8=0.831, Omega_k=0.0, w0=-1.0, wa=0.0)
         bias, shifts = params[:10], params[10:]
         z_cl, z_sh = jnp.asarray(inp["z_cl"]), jnp.asarray(inp["z_sh"])
         probes = [
@@ -261,6 +262,34 @@ def bench_pylevin(inp: dict, *, ell_max: int = 200) -> list[dict]:
         "relative accuracy 1e-4), narcissus Limber above and narcissus kernels; repeat calls reuse the stored quadrature rules"
     )
     return rows_for(f"pylevin (non-Limber below ell {ell_max})", "2.1.1", timings, chi2, note)
+
+
+def bench_limberjack(inp: dict) -> list[dict]:
+    """LimberJack.jl (Julia, ForwardDiff), run through `bench_spectra_limberjack.jl`.
+
+    Needs `julia` on PATH (or `$JULIA`) and a Julia project with LimberJack, NPZ and
+    ForwardDiff (`$JULIA_PROJECT`).
+    """
+    out = Path(os.environ.get("SCRATCH_SPECTRA", ROOT / "results")) / "limberjack_n5k.npz"
+    julia = os.environ.get("JULIA", "julia")
+    script = Path(__file__).resolve().parent / "bench_spectra_limberjack.jl"
+    subprocess.run([julia, "--startup-file=no", str(script), os.environ["N5K_DIR"], str(out)], check=True)
+    d = np.load(out)
+    cl = d["cl"]
+    chi2 = float(spurious_chi2(cl, inp["bench"], inp["noise"], inp["nmodes"]).sum())
+    print(f"LimberJack: {float(d['t_run']):.3f} s, jacobian {float(d['t_jac']):.2f} s, chi2 {chi2:.3f}", flush=True)
+    timings = {
+        "wall_time_data_vector": (float(d["t_run"]), "s"),
+        "wall_time_first_call": (float(d["t_first"]), "s"),
+        "wall_time_jacobian_10_biases": (float(d["t_jac"]), "s"),
+    }
+    rows = rows_for("LimberJack.jl (Limber)", "0.1.6", timings, chi2,
+                    "Limber only; Julia 1.10, N5K P(k) table interpolated linearly in (ln k, z); Jacobian by ForwardDiff over the 10 biases only (redshift shifts need a dual-number cosmology)")
+    rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0
+    for r in rows:
+        if r["metric"] == "peak_rss":
+            r["value"] = rss
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +403,7 @@ def bench_narcissus_sources(inp: dict) -> list[dict]:
     nz = np.stack([np.exp(-0.5 * ((z - zz) / ss) ** 2) for zz, ss in zip(b["z"], b["sigma"])])
     tracers = [spectra.NumberCounts(z, nz, bias=np.array(b["bias"]), magnification_slope=np.array(b["s"]), rsd=True)]
     ells = np.arange(2, SOURCES_LMAX + 1)
-    f = jax.jit(lambda cosmo, t: spectra.angular_cls(cosmo, t, ells, pk, pk_lin_fn=pk, ell_limber=1000))
+    f = jax.jit(lambda cosmo, t: spectra.angular_cls(cosmo, t, ells, pk, pk_lin_fn=pk))
     first, steady, cl = timed(lambda: f(theory.Cosmology(**c), tracers).block_until_ready())
     acc = _sources_accuracy(np.asarray(cl))
     print(f"narcissus sources: {steady * 1e3:.1f} ms, max dev {acc:.2e}", flush=True)
@@ -384,7 +413,7 @@ def bench_narcissus_sources(inp: dict) -> list[dict]:
 
 
 CODES = {
-    "narcissus": lambda inp: bench_narcissus(inp, ell_limber=1000),
+    "narcissus": lambda inp: bench_narcissus(inp, ell_limber=800),
     "narcissus-limber": lambda inp: bench_narcissus(inp, ell_limber=0),
     "ccl-limber": lambda inp: bench_ccl(inp, method="limber"),
     "ccl-fkem": lambda inp: bench_ccl(inp, method="fkem", l_limber=400),
@@ -394,6 +423,7 @@ CODES = {
     "camb-sources": bench_camb_sources,
     "class-sources": bench_class_sources,
     "narcissus-sources": bench_narcissus_sources,
+    "limberjack": bench_limberjack,
 }
 
 

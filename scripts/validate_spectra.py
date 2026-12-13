@@ -6,10 +6,11 @@ Parts (``--part``, default all):
   narcissus against the brute-force benchmark spectra, as the challenge's spurious chi^2.
 - ``ccl``: a Stage-IV 6x2pt set-up (N5K redshift distributions plus redshift-space
   distortions, magnification, NLA intrinsic alignments and CMB lensing) against CCL's
-  Limber and FKEM spectra computed from the same tabulated power spectrum.
+  Limber spectra computed from the same tabulated power spectrum.
 - ``camb``: non-Limber number counts with redshift-space distortions and magnification
   against CAMB's line-of-sight source spectra, both on CAMB's linear power spectrum.
-- ``real``: w(theta), gamma_t(theta) and xi_+/-(theta) against CCL's Legendre sums.
+- ``real``: w(theta), gamma_t(theta) and xi_+/-(theta) against direct sums of the series,
+  and against CCL.
 - ``grad``: the Jacobian of the data vector against central finite differences.
 - ``mocks``: spectra measured on narcissus lognormal mocks (number counts with bias and
   magnification, convergence of two source bins, CMB lensing) against the theory vector.
@@ -120,7 +121,7 @@ def part_n5k(store: dict, arrays: dict) -> None:
     inp = n5k_inputs()
     tracers = n5k_tracers(inp)
     out = {}
-    for ell_limber in (0, 200, 1000, 2000):
+    for ell_limber in (0, 200, 800, 2000):
         f = jax.jit(lambda c, t: spectra.angular_cls(c, t, inp["ells"], inp["pk_nl"], pk_lin_fn=inp["pk_lin"], ell_limber=ell_limber))
         cl = np.asarray(f(inp["cosmo"], tracers))
         per = spurious_chi2(cl, inp["bench"], inp["noise"], inp["nmodes"])
@@ -139,9 +140,9 @@ def part_n5k(store: dict, arrays: dict) -> None:
     store["n5k"] = out
 
 
-def _stage4_tracers(inp: dict, *, ia: float = 0.5, mag: float = 0.4) -> list:
+def _stage4_tracers(inp: dict, *, ia: float = 0.5, mag: float = 0.4, rsd: bool = True) -> list:
     return [
-        spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS, magnification_slope=mag, rsd=True),
+        spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS, magnification_slope=mag, rsd=rsd),
         spectra.WeakLensing(inp["z_sh"], inp["nz_sh"], ia_amplitude=ia),
         spectra.CMBLensing(),
     ]
@@ -160,41 +161,29 @@ def _ccl_cosmology(inp: dict):
     )
 
 
-def _ccl_tracers(cosmo_ccl, inp: dict, *, ia: float = 0.5, mag: float = 0.4) -> list[list]:
-    """CCL tracers of the 6x2pt fields, each split into its single-component tracers.
-
-    CCL 3.3's FKEM fails on tracers with more than one component (see
-    `docs/validation/landscape/spectra-upstream.md`), so every field is a list of
-    one-component tracers whose spectra are summed.
-    """
+def _ccl_tracers(cosmo_ccl, inp: dict, *, ia: float = 0.5, mag: float = 0.4, rsd: bool = True) -> list:
+    """CCL's tracers of the 6x2pt fields, with its default kernel sampling."""
     import pyccl as ccl
 
     out = []
     z = inp["z_cl"]
     for n, b in zip(inp["nz_cl"], N5K_BIAS):
-        out.append([
-            ccl.NumberCountsTracer(cosmo_ccl, has_rsd=False, dndz=(z, n), bias=(z, np.full(z.size, b))),
-            ccl.NumberCountsTracer(cosmo_ccl, has_rsd=True, dndz=(z, n), bias=None),
-            ccl.NumberCountsTracer(cosmo_ccl, has_rsd=False, dndz=(z, n), bias=None, mag_bias=(z, np.full(z.size, mag))),
-        ])
+        out.append(ccl.NumberCountsTracer(cosmo_ccl, has_rsd=rsd, dndz=(z, n), bias=(z, np.full(z.size, b)), mag_bias=(z, np.full(z.size, mag))))
     z = inp["z_sh"]
     for n in inp["nz_sh"]:
-        out.append([
-            ccl.WeakLensingTracer(cosmo_ccl, dndz=(z, n)),
-            ccl.WeakLensingTracer(cosmo_ccl, dndz=(z, n), has_shear=False, ia_bias=(z, np.full(z.size, ia))),
-        ])
-    out.append([ccl.CMBLensingTracer(cosmo_ccl, z_source=spectra.Z_CMB)])
+        out.append(ccl.WeakLensingTracer(cosmo_ccl, dndz=(z, n), ia_bias=(z, np.full(z.size, ia))))
+    out.append(ccl.CMBLensingTracer(cosmo_ccl, z_source=spectra.Z_CMB))
     return out
 
 
-def _ccl_cls(cosmo_ccl, fields: list[list], ells: np.ndarray, **kw) -> np.ndarray:
+def _ccl_cls(cosmo_ccl, tracers: list, ells: np.ndarray) -> np.ndarray:
     import pyccl as ccl
 
-    n = len(fields)
+    n = len(tracers)
     cl = np.zeros((n, n, ells.size))
     for i in range(n):
         for j in range(i, n):
-            cl[i, j] = cl[j, i] = sum(ccl.angular_cl(cosmo_ccl, a, b, ells, **kw) for a in fields[i] for b in fields[j])
+            cl[i, j] = cl[j, i] = ccl.angular_cl(cosmo_ccl, tracers[i], tracers[j], ells, limber_integration_method="qag_quad")
     return cl
 
 
@@ -205,35 +194,38 @@ def stage4_covariance_terms(inp: dict, ells: np.ndarray) -> tuple[np.ndarray, np
 
 
 def part_ccl(store: dict, arrays: dict) -> None:
+    """Limber spectra of the Stage-IV 6x2pt set-up against CCL's, from the same P(k, z) table.
+
+    CCL's Limber form of the redshift-space-distortion term (`j_ell''` through `j_ell` and
+    `j_(ell+1)`) differs from narcissus's (`j_(ell-2)`, `j_ell`, `j_(ell+2)`, each at its own
+    Limber distance); both are approximations to the exact projection, which narcissus uses
+    below `ell_limber`, so the comparison is made with and without the term.
+    """
     inp = n5k_inputs()
     ells = np.arange(2, 2001)
-    tracers = _stage4_tracers(inp)
     cosmo_ccl = _ccl_cosmology(inp)
-    t_ccl = _ccl_tracers(cosmo_ccl, inp)
     noise, nmodes = stage4_covariance_terms(inp, ells)
+    blocks = {"gg": np.s_[:10, :10], "gs": np.s_[:10, 10:15], "ss": np.s_[10:15, 10:15], "gk": np.s_[:10, 15:], "sk": np.s_[10:15, 15:], "kk": np.s_[15:, 15:]}
     out = {}
-    for label, ell_limber, ccl_kw in [
-        ("limber", 0, dict(limber_integration_method="qag_quad")),
-        ("nonlimber", 200, dict(l_limber=200, non_limber_integration_method="FKEM")),
-    ]:
-        ours = np.asarray(spectra.angular_cls(inp["cosmo"], tracers, ells, inp["pk_nl"], pk_lin_fn=inp["pk_lin"], ell_limber=ell_limber))
-        ref = _ccl_cls(cosmo_ccl, t_ccl, ells, **ccl_kw)
+    for label, rsd in [("limber_without_rsd", False), ("limber_with_rsd", True)]:
+        ours = np.asarray(spectra.angular_cls(inp["cosmo"], _stage4_tracers(inp, rsd=rsd), ells, inp["pk_nl"]))
+        ref = _ccl_cls(cosmo_ccl, _ccl_tracers(cosmo_ccl, inp, rsd=rsd), ells)
         per = spurious_chi2(ours, ref, noise, nmodes)
         sigma = np.sqrt(
             (np.einsum("iil,jjl->ijl", ref + np.diag(noise)[..., None], ref + np.diag(noise)[..., None]) + ref**2) / nmodes
         )
         frac = np.abs(ours - ref) / sigma
-        blocks = {"gg": np.s_[:10, :10], "gs": np.s_[:10, 10:15], "ss": np.s_[10:15, 10:15], "gk": np.s_[:10, 15:], "sk": np.s_[10:15, 15:], "kk": np.s_[15:, 15:]}
+        auto = np.abs(np.diagonal(ours / ref - 1, axis1=0, axis2=1))
         out[label] = {
             "chi2": _chi2_summary(per, ells),
             "max_abs_diff_over_sigma": {name: float(frac[sl].max()) for name, sl in blocks.items()},
-            "median_rel_diff_auto": float(np.median(np.abs(np.diagonal(ours / ref - 1, axis1=0, axis2=1)))),
+            "max_rel_diff_auto": float(auto.max()),
+            "median_rel_diff_auto": float(np.median(auto)),
         }
         # per multipole, the largest |difference| / sigma over the pairs of each block
         arrays[f"ccl_{label}_max_dev_over_sigma"] = np.stack([frac[sl].reshape(-1, ells.size).max(axis=0) for sl in blocks.values()])
         print(f"CCL {label}: {out[label]}", flush=True)
     arrays["ccl_ells"] = ells
-    arrays["ccl_noise"] = noise
     store["ccl"] = out
 
 
@@ -286,7 +278,7 @@ def part_camb(store: dict, arrays: dict) -> None:
     z = np.linspace(0, 2, 2001)
     nz = np.stack([np.exp(-0.5 * ((z - zz) / ss) ** 2) for zz, ss in zip(zc, sig)])
     tracers = [spectra.NumberCounts(z, nz, bias=np.array(b), magnification_slope=np.array(s), rsd=True), spectra.CMBLensing()]
-    ours = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk, ell_limber=1000))
+    ours = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk))
     limber = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk))
     rel = ours / ref - 1
     rel_limber = limber / ref - 1
@@ -305,7 +297,15 @@ def part_camb(store: dict, arrays: dict) -> None:
 
 
 def part_real(store: dict, arrays: dict) -> None:
+    """Real-space transforms against direct sums of the same series, and against CCL.
+
+    The references are evaluated point by point at the bin centres (the narcissus bins are
+    0.01% wide): `w` with scipy's Legendre polynomials, `gamma_t` with its associated
+    Legendre functions, and `xi_+/-` with the flat-sky Bessel sum at `(ell + 1/2) theta`,
+    which equals the curved-sky sum to O(theta^2) and is checked below one degree.
+    """
     import pyccl as ccl
+    from scipy.special import eval_legendre, jv, lpmv
 
     inp = n5k_inputs()
     lmax = 30000
@@ -317,17 +317,30 @@ def part_real(store: dict, arrays: dict) -> None:
     cl = np.asarray(spectra.angular_cls(inp["cosmo"], tracers, ells, inp["pk_nl"], pk_lin_fn=inp["pk_lin"]))
     theta = np.geomspace(2.5 / 60, 250 / 60, 20)  # degrees
     edges = np.sort(np.concatenate([theta * (1 - 5e-5), theta * (1 + 5e-5)]))
+    rad = np.radians(theta)
+    x = np.cos(rad)
+    l = ells.astype(float)
+    norm2 = np.where(ells >= 2, 1.0 / np.sqrt(np.maximum((l + 2) * (l + 1) * l * (l - 1), 1.0)), 0.0)
+    basis = {
+        "w": np.array([eval_legendre(ells, xx) for xx in x]),
+        "gamma_t": np.array([norm2 * lpmv(2, ells, xx) for xx in x]),
+        "xi_plus": np.array([jv(0, (l + 0.5) * t) for t in rad]),
+        "xi_minus": np.array([jv(4, (l + 0.5) * t) for t in rad]),
+    }
     cosmo_ccl = _ccl_cosmology(inp)
     out = {}
     for kind, (i, j), ccl_type in [("w", (0, 0), "NN"), ("gamma_t", (0, 1), "NG"), ("xi_plus", (1, 1), "GG+"), ("xi_minus", (1, 1), "GG-")]:
         ours = np.asarray(spectra.correlation(jnp.asarray(cl[i, j]), edges, kind))[::2]
-        ref = ccl.correlation(cosmo_ccl, ell=ells, C_ell=cl[i, j], theta=theta, type=ccl_type, method="Legendre")
-        flat = ccl.correlation(cosmo_ccl, ell=ells, C_ell=cl[i, j], theta=theta, type=ccl_type, method="fftlog")
+        ref = basis[kind] @ ((2 * l + 1) / (4 * np.pi) * cl[i, j])
+        method = "Bessel" if kind.startswith("xi") else "Legendre"
+        ccl_ref = ccl.correlation(cosmo_ccl, ell=ells, C_ell=cl[i, j], theta=theta, type=ccl_type, method=method)
+        sel = theta < 1.0 if kind.startswith("xi") else np.ones(theta.size, bool)
         out[kind] = {
-            "max_rel_diff_legendre": float(np.max(np.abs(ours / ref - 1))),
-            "max_rel_diff_flat_sky_fftlog": float(np.max(np.abs(flat / ref - 1))),
+            "reference": "flat-sky Bessel sum, theta < 1 deg" if kind.startswith("xi") else ("Legendre sum" if kind == "w" else "associated-Legendre sum"),
+            "max_rel_diff": float(np.max(np.abs(ours / ref - 1)[sel])),
+            "max_rel_diff_ccl": float(np.max(np.abs(ccl_ref / ref - 1)[sel])),
         }
-        arrays[f"real_{kind}_ours"], arrays[f"real_{kind}_ccl"], arrays[f"real_{kind}_flat"] = ours, ref, flat
+        arrays[f"real_{kind}_ours"], arrays[f"real_{kind}_ref"], arrays[f"real_{kind}_ccl"] = ours, ref, ccl_ref
         print(f"real {kind}: {out[kind]}", flush=True)
     arrays["real_theta_deg"] = theta
     store["real"] = out
@@ -410,7 +423,7 @@ def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256,
         spectra.WeakLensing(z, src),
         spectra.CMBLensing(),
     ]
-    cl_th = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk, pk_lin_fn=pk_lin, ell_limber=1000))
+    cl_th = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk, pk_lin_fn=pk_lin))
     cl_lim = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk))
     # Convergence instead of E-mode shear for the two source bins
     conv = np.ones((5, ells.size))

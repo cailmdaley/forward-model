@@ -1,0 +1,109 @@
+# `spectra`: tomographic angular power spectra
+
+## What it does
+
+`spectra` computes the theory data vector of a 3×2pt or 6×2pt analysis: every auto- and cross-spectrum $C_\ell^{ab}$ of galaxy number counts, cosmic shear and CMB lensing convergence in tomographic bins, as a JAX function of the cosmology, the galaxy bias, magnification and intrinsic-alignment parameters, and the redshift distributions $n(z)$ themselves.
+On the LSST DESC N5K non-Limber challenge (10 lens and 5 source bins, LSST Y10 errors) it reaches a spurious $\Delta\chi^2$ of 0.54 against the brute-force benchmark, below the challenge's target of 1, in 43 ms on one CPU core and 4.3 ms on a 1/7 slice of an A100; its Jacobian with respect to 25 nuisance parameters takes 2.1 s and 54 ms.
+
+Each observed field is a sum of terms with a radial kernel $K(\chi)$ per unit comoving distance $\chi$:
+
+- **number counts**, $\delta_g = b(z)\,\delta + \delta_{\rm RSD} + (5s - 2)\,\kappa$: linear bias $b(z)$, linear (Kaiser) redshift-space distortions, and lensing magnification with the slope $s = {\rm d}\log_{10} N / {\rm d}m$ of the cumulative counts;
+- **cosmic shear** (E-mode), with intrinsic alignments in the nonlinear-alignment model, $-A_{\rm IA}\,C_1\rho_{\rm crit}\Omega_m / D(z)\,[(1+z)/(1+z_0)]^{\eta}$ times the tidal field;
+- **CMB lensing convergence**, with the source plane at the last-scattering surface.
+
+A term enters the spectrum through $\Delta_\ell(k) = F(\ell)\int {\rm d}\chi\,K(\chi)\,J_\ell(k\chi)$, where $J_\ell$ is the spherical Bessel function $j_\ell$ (density), its second derivative $j_\ell''$ (redshift-space distortions) or $j_\ell/x^2$ (lensing and alignments, through the Poisson equation), and $F(\ell)$ is 1, $\ell(\ell+1)$ (convergence) or $\sqrt{(\ell+2)!/(\ell-2)!}$ (shear); then $C_\ell^{ab} = (2/\pi)\int {\rm d}k\,k^2 P(k)\,\Delta^a_\ell \Delta^b_\ell$, with the power at two times taken as $\sqrt{P(k,z_1)P(k,z_2)}$.
+These are CCL's conventions (Chisari et al. 2019).
+
+The Limber approximation evaluates this at every multipole with the full nonlinear $P(k,z)$.
+Below `ell_limber` (default 800), `spectra` adds the difference between the exact projection and Limber for the linear power spectrum, whose time dependence factorises, $P_{\rm lin}(k,z) = D(z)^2 P_{\rm lin}(k,0)$; each term's exact projection is then one FFTLog, the kernel expanded in powers $\chi^{i\eta}$ whose Bessel integrals are analytic.
+This is the split of Fang et al. (2020), the FKEM method CCL adopted after N5K.
+What makes it accurate to $\ell = 800$ is that the subtracted Limber integral is evaluated on the FFTLog grid with the same interpolated kernels as the exact one, so the correction carries no quadrature difference; computed on separate grids, the error of the correction above $\ell \approx 300$ is as large as the correction itself.
+
+`correlation` turns spectra into the real-space statistics analyses use, curved-sky and averaged over angular bins: $w(\theta)$, $\gamma_t(\theta)$ and $\xi_\pm(\theta)$ through Wigner $d^\ell_{00}$, $d^\ell_{20}$, $d^\ell_{2\pm2}$.
+`bandpower_windows` gives top-hat band-power windows.
+
+## Use it
+
+```python
+import jax
+import numpy as np
+from narcissus import spectra, theory
+
+cosmo = theory.Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.81, A_s=None,
+                         w0=-1.0, m_nu=0.06, log10_T_AGN=7.8)
+pk = theory.make_cloelib_pk(nonlinear_model="mead2020_feedback")        # P(k, z) with baryonic feedback
+pk_lin = theory.make_cloelib_pk(nonlinear_model="linear")                # for the non-Limber correction
+
+tracers = [
+    spectra.NumberCounts(z, nz_lens, bias=b, magnification_slope=s, rsd=True),   # nz_lens: (n_lens, n_z)
+    spectra.WeakLensing(z, nz_src, ia_amplitude=a_ia, ia_eta=eta),               # nz_src: (n_src, n_z)
+    spectra.CMBLensing(),
+]
+ell = np.arange(2, 3001)
+cls = spectra.angular_cls(cosmo, tracers, ell, pk, pk_lin_fn=pk_lin)   # (N, N, n_ell), N = n_lens + n_src + 1
+
+theta = np.geomspace(2.5, 250, 21) / 60                                 # bin edges in degrees
+cl_all = spectra.angular_cls(cosmo, tracers, np.arange(30001), pk, pk_lin_fn=pk_lin)
+xi_p = spectra.correlation(cl_all[n_lens, n_lens], theta, "xi_plus")   # also "xi_minus", "gamma_t", "w"
+```
+
+The tracers are JAX pytrees, so `jax.jit`, `jax.grad` and `jax.jacfwd` differentiate with respect to their arrays as well as the cosmology.
+A redshift shift is `NumberCounts(z + dz, nz, ...)`; `shift_stretch_nz(z, nz, shift=..., stretch=...)` shifts and stretches distributions about their means; any perturbation of `nz` itself works too.
+`bias` and `magnification_slope` are scalars, per-bin arrays or functions of redshift sampled on `z`.
+Without `pk_lin_fn`, every multipole is Limber.
+`pk_cb_fn` gives the density and redshift-space-distortion terms the power spectrum of cold dark matter and baryons (what galaxies trace when neutrinos are massive), with $\sqrt{P_{cb}P}$ in cross-spectra with lensing.
+`pk_fn` can be any $P(k,z)$ with the [`theory`](theory.md) contract; `theory.TabulatedPowerSpectrum(k, z, pk)` interpolates a table, differentiably in its values.
+Above the power spectrum's `z_max` (CMB lensing reaches $z = 1090$) $P$ is extrapolated with the linear growth.
+
+## Checked against
+
+| What | Reference | Agreement | Source |
+|---|---|---|---|
+| 120 spectra of the N5K challenge, $2 \le \ell \le 2000$ | brute-force non-Limber benchmark | spurious $\Delta\chi^2$ = 0.54 for LSST Y10 (Limber: 80.3; exact only below $\ell = 200$: 5.2) | `results/spectra_validation.json` |
+| Exact projection of density, redshift-space distortions, magnification, shear, alignments and CMB lensing, $\ell$ = 2 to 40 | direct Bessel quadrature | $2\times10^{-3}$ of each spectrum or $10^{-3}$ of $\sqrt{C^{aa}C^{bb}}$; single terms $10^{-4}$ (lensing terms at $\ell = 2$: $10^{-3}$) | `tests/test_spectra.py` |
+| Limber spectra of a 6×2pt set-up (N5K bins with magnification, alignments, CMB lensing), same $P(k,z)$ table | CCL 3.3.0 Limber | within $0.023\sigma$ of Stage-IV Gaussian errors for every block and multipole $2 \le \ell \le 2000$; auto-spectra $1.5\times10^{-5}$ median | same |
+| Same, with redshift-space distortions | CCL 3.3.0 Limber | up to $1\sigma$ below $\ell = 100$: the two codes use different Limber forms of the $j_\ell''$ term, both replaced by the exact projection below `ell_limber` | same |
+| Number counts with redshift-space distortions and magnification, two Gaussian bins and CMB lensing, $\ell \le 300$ | CAMB line-of-sight sources on the same linear $P(k)$ | 0.1% to 0.2% median; at $\ell = 2$, 0.8% and 1.6% (CAMB's general-relativistic terms); Limber off by up to 66% | same |
+| Lognormal mocks (48 skies, `nside` 256, 100-Mpc shells): two lens bins with bias and magnification, two source bins, CMB lensing | the shells' own projection | $\chi^2$ = 123 for 150 band powers | same |
+| $w(\theta)$, $\gamma_t(\theta)$, 2.5' to 250' | direct Legendre and associated-Legendre sums | $8\times10^{-6}$, $10^{-6}$ (CCL's Legendre method: 1.2%, 1.8%) | same |
+| $\xi_\pm(\theta)$ below 1° | flat-sky Bessel sum at $(\ell+\tfrac12)\theta$ | $6\times10^{-4}$, $8\times10^{-6}$, the flat-sky error; closed-form $d^\ell_{2\pm2}$ to $10^{-4}$ in `tests/test_spectra.py` | same |
+| Jacobian of a 6×2pt data vector, 12 parameters (cosmology with `cloelib`, baryons, neutrino mass, bias, magnification, alignments, a redshift shift) | central finite differences | $2.6\times10^{-5}$ of the derivative's scale for $h$, $1.4\times10^{-6}$ or better for the others; the Jacobian takes 2.5 s on 8 cores | same |
+
+![N5K accuracy](../figures/spectra_n5k.png)
+
+*Left: the largest deviation from the N5K benchmark in each block of spectra, in units of its LSST Y10 Gaussian error, for Limber (dashed) and narcissus (solid). Right: the spurious $\Delta\chi^2$ accumulated up to each multipole; the grey line is the challenge's target of 1. Exact projection to $\ell = 200$ leaves the Limber error of $\ell$ = 200 to 500 in the data vector; to $\ell = 800$ it does not.*
+
+![Mock closure](../figures/spectra_mocks.png)
+
+*Spectra measured on 48 lognormal skies (points, error of the mean), over the non-Limber theory. The mocks follow the projection of their own 100-Mpc shells (dashed), which broadens the lens bins ($\sigma_z = 0.08$) and lowers their auto-spectra by 1.8% and 3.0% at every $\ell$; cross-spectra and lensing are unaffected. Below $\ell \approx 20$ the mocks follow the exact projection, not Limber (orange).*
+
+Command: `sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=3:00:00 slurm/run.sh python scripts/validate_spectra.py` with `N5K_DIR` pointing at a clone of the N5K repository and CCL on `PYTHONPATH`; figures from `python scripts/plot_spectra.py`.
+
+## Speed
+
+On the N5K problem, steady state after compilation:
+
+| Code | $\Delta\chi^2$ | Data vector, 1 core | GPU slice | Jacobian (25 nuisance parameters), 1 core |
+|---|---|---|---|---|
+| narcissus, exact below $\ell = 800$ | 0.54 | 43 ms | 4.3 ms | 2.1 s |
+| narcissus, Limber | 80.3 | 13 ms | 2.9 ms | 0.25 s |
+| CCL 3.3.0, FKEM below $\ell = 200$ | 11.2 | 7.5 s | | 381 s (finite differences) |
+| CCL 3.3.0, Limber | 80.1 | 0.79 s | | 41 s (finite differences) |
+| jax-cosmo 0.1.0, Limber | 81.4 | 125 ms | | 1.4 s |
+
+Peak memory is the one loss: 1.1 to 1.7 GB, against 0.2 GB for CCL.
+Reproduce with `scripts/bench_spectra.sh` (command in the [landscape page](../validation/landscape/spectra.md)).
+
+The [landscape page](../validation/landscape/spectra.md) has every code, the memory and the capability comparison.
+
+## Limits
+
+- **The nonlinear part is Limber.** Only the linear power is projected exactly; with a geometric-mean unequal-time spectrum this is what N5K measured, to $\Delta\chi^2$ below 1. Non-separable linear growth (massive neutrinos) enters the correction with $D(z)$ alone, a second-order error.
+- **`ell_limber` at most about 1000.** The FFTLog grid reaches $k = 48$ Mpc$^{-1}$; above $\ell \approx 1000$ low-redshift lensing kernels need more, and the correction degrades (N5K $\Delta\chi^2$ = 8.8 with `ell_limber=2000`). Above 1000 the Limber error is far below Stage-IV errors.
+- **Kernels below 10 Mpc are Limber** in the exact projection (they are tapered to avoid aliasing), which costs $10^{-3}$ of lensing spectra at $\ell = 2$.
+- **No relativistic or gauge terms** in number counts: CAMB's line-of-sight counts include them, about 1% at $\ell \le 4$ for $z \lesssim 1$.
+- **Linear bias and Kaiser redshift-space distortions** only: no nonlinear or scale-dependent bias, no fingers of God. The Limber form of the redshift-space term is a choice (three Bessel orders at their own distances); it matters only above `ell_limber`, where the term is negligible.
+- **Intrinsic alignments are NLA** (with redshift power law). TATT needs one-loop perturbation-theory spectra of $P_{\rm lin}$, which are not built.
+- **Redshift distributions are truncated at `z_max`** (default 4) and interpolated with cubic Hermite polynomials, which ring slightly at the edges of top-hat bins.
+- **Real-space transforms need $C_\ell$ at every $\ell$ up to the band limit**; `angular_cls` evaluates long $\ell$ lists on log-spaced nodes and interpolates (to $2\times10^{-4}$), and the monopole and dipole are Limber.
+- **Flat cosmologies only**, as in [`theory`](theory.md).

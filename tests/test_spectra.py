@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from scipy.special import eval_legendre, lpmv, spherical_jn
+from scipy.special import eval_jacobi, eval_legendre, lpmv, spherical_jn
 
 from narcissus import spectra, theory
 
@@ -161,6 +161,12 @@ def test_correlation_matrices_match_closed_forms():
     l = np.arange(2, 61)
     d20 = np.sqrt(1.0 / ((l + 2.0) * (l + 1.0) * l * (l - 1.0))) * lpmv(2, l, xc)
     np.testing.assert_allclose(m_g[2:], (2 * l + 1) / (4 * np.pi) * d20, rtol=1e-4)
+
+    # d^ell_{2, +-2} = ((1 +- x) / 2)^2 P^{(0, 4) or (4, 0)}_{ell - 2}(x), Jacobi polynomials
+    for kind, (a, b), half in [("xi_plus", (0, 4), (1 + xc) / 2), ("xi_minus", (4, 0), (1 - xc) / 2)]:
+        m = spectra._correlation_matrix(tuple(narrow), 60, kind)[0]
+        d = half**2 * eval_jacobi(l - 2, a, b, xc)
+        np.testing.assert_allclose(m[2:], (2 * l + 1) / (4 * np.pi) * d, rtol=1e-4, atol=1e-12)
 
 
 def test_bandpower_windows_average_flat_spectrum():

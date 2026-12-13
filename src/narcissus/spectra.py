@@ -297,7 +297,7 @@ def angular_cls(
     *,
     pk_lin_fn: PkFn | None = None,
     pk_cb_fn: PkFn | None = None,
-    ell_limber: int = 200,
+    ell_limber: int = 800,
     z_max: float = 4.0,
     n_z: int = 801,
 ) -> jax.Array:
