@@ -69,6 +69,7 @@ nav:
       - selection: tools/selection.md
       - catalog: tools/catalog.md
       - redshift: tools/redshift.md
+      - frostz: tools/frostz.md
       - redshift_clustering: tools/redshift_clustering.md
       - fullshape (3D clustering overview): fullshape.md
       - fullshape.eft: tools/fullshape_eft.md
