@@ -87,5 +87,8 @@ docs = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+narcissus = ["data/*.npz"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

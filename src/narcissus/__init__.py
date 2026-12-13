@@ -12,11 +12,13 @@ import importlib
 
 _SUBMODULES = frozenset(
     {
+        "beyond2pt",
         "blending",
         "catalog",
         "cmb",
         "condition",
         "contracts",
+        "eft",
         "galaxies",
         "lensing",
         "lognormal",
@@ -24,17 +26,22 @@ _SUBMODULES = frozenset(
         "redshift",
         "redshift_clustering",
         "sht",
+        "surveys",
         "theory",
+        "transfer",
+        "unions_mocks",
     }
 )
 
 __all__ = [
+    "beyond2pt",
     "blending",
     "born_lensing",
     "catalog",
     "cmb",
     "condition",
     "contracts",
+    "eft",
     "galaxies",
     "lensing",
     "lognormal",
@@ -45,7 +52,10 @@ __all__ = [
     "sht",
     "stream_born_lensing",
     "stream_born_lensing_from_key",
+    "surveys",
     "theory",
+    "transfer",
+    "unions_mocks",
 ]
 
 

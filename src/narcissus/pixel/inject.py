@@ -57,7 +57,12 @@ DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
 NANOMAGGY_ZP = 22.5
 
-_FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
+_FFT_SIZE_WARNING = getattr(galsim, "GalSimFFTSizeWarning", None)
+_FFT_SIZE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    (galsim.GalSimFFTSizeError, _FFT_SIZE_WARNING)
+    if _FFT_SIZE_WARNING is not None
+    else (galsim.GalSimFFTSizeError,)
+)
 
 
 def default_gsparams(
@@ -267,6 +272,8 @@ def _psf_to_gsobject(
             x_interpolant=interp,
             gsparams=gsparams,
         )
+        if psf_val.offset != (0.0, 0.0):
+            pix_obj = pix_obj.shift(-float(psf_val.offset[0]), -float(psf_val.offset[1]))
         sky_obj = local_wcs.toWorld(pix_obj)
     else:
         sky_obj = galsim.InterpolatedImage(
@@ -275,6 +282,11 @@ def _psf_to_gsobject(
             x_interpolant=interp,
             gsparams=gsparams,
         )
+        if psf_val.offset != (0.0, 0.0):
+            sky_obj = sky_obj.shift(
+                -float(psf_val.offset[0]) * float(psf_val.pixel_scale),
+                -float(psf_val.offset[1]) * float(psf_val.pixel_scale),
+            )
     return sky_obj, psf_val.draw_method
 
 
@@ -381,6 +393,9 @@ def _evaluate_ccd_psfs(
     y_1based: np.ndarray,
     locals_: list[galsim.LocalWCS],
     gsparams: galsim.GSParams,
+    *,
+    z_true: np.ndarray | None = None,
+    sed_id: np.ndarray | None = None,
 ) -> tuple[list[galsim.GSObject], str]:
     """Evaluate sky-frame GalSim PSF objects for all candidate objects on one CCD."""
     n = len(locals_)
@@ -406,16 +421,28 @@ def _evaluate_ccd_psfs(
 
     out = []
     draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
-    for r, d, lw in zip(ra, dec, locals_):
+    for idx, (r, d, lw) in enumerate(zip(ra, dec, locals_)):
+        color_arg: dict[str, float] | None = None
+        if z_true is not None and np.isfinite(z_true[idx]) and float(z_true[idx]) > 0.0:
+            color_arg = {"z_true": float(z_true[idx])}
+        sed_arg = int(sed_id[idx]) if sed_id is not None else None
+        rm = getattr(getattr(psf_field, "config", None), "render_mode", RenderMode.POSITION)
         val = psf_field.eval(
             float(r),
             float(d),
             exp_id=exp_id,
             ccd_id=ccd_id,
             band=band,
-            render_mode=RenderMode.POSITION,
+            sed_id=sed_arg,
+            color=color_arg,
+            render_mode=rm,
         )
-        obj, dm = _psf_to_gsobject(val, lw, pixel_frame=False, gsparams=gsparams)
+        obj, dm = _psf_to_gsobject(
+            val,
+            lw,
+            pixel_frame=isinstance(val, PsfStamp),
+            gsparams=gsparams,
+        )
         out.append(obj)
         draw_method = dm
     return out, draw_method
@@ -556,6 +583,8 @@ def inject_arms(
             "gamma1": truth["gamma1"],
             "gamma2": truth["gamma2"],
             "kappa": truth["kappa"],
+            "z_true": truth["z_true"],
+            "sed_id": truth["sed_id"],
             "spin2": truth.metadata.spin2,
             "ellipticity_type": truth.metadata.ellipticity_type,
         }
@@ -664,6 +693,8 @@ def inject_arms(
             eval_dec: list[float] = []
             eval_x: list[float] = []
             eval_y: list[float] = []
+            eval_z: list[float] = []
+            eval_sed: list[int] = []
             eval_locals: list[galsim.LocalWCS] = []
             eval_bad_wcs: set[int] = set()
 
@@ -693,6 +724,8 @@ def inject_arms(
                         eval_dec.append(float(cols["dec"][obj_idx]))
                         eval_x.append(xi)
                         eval_y.append(yi)
+                        eval_z.append(float(cols["z_true"][obj_idx]))
+                        eval_sed.append(int(cols["sed_id"][obj_idx]))
                         try:
                             lw = gwcs.local(galsim.PositionD(xi, yi))
                             min_scale = float(lw.minLinearScale())
@@ -713,6 +746,8 @@ def inject_arms(
                 v_dec = np.array([eval_dec[i] for i in valid_eval_indices], dtype=np.float64)
                 v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
                 v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
+                v_z = np.array([eval_z[i] for i in valid_eval_indices], dtype=np.float64)
+                v_sed = np.array([eval_sed[i] for i in valid_eval_indices], dtype=np.int32)
                 v_lw = [eval_locals[i] for i in valid_eval_indices]
                 psfs, draw_method = _evaluate_ccd_psfs(
                     psf_field,
@@ -725,6 +760,8 @@ def inject_arms(
                     v_y,
                     v_lw,
                     gs_params,
+                    z_true=v_z,
+                    sed_id=v_sed,
                 )
                 for eidx, psf_obj in zip(valid_eval_indices, psfs):
                     psf_by_eval[eidx] = psf_obj
@@ -758,7 +795,8 @@ def inject_arms(
 
                 try:
                     with warnings.catch_warnings():
-                        warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
+                        if _FFT_SIZE_WARNING is not None:
+                            warnings.simplefilter("error", _FFT_SIZE_WARNING)
                         base_prof = _build_base_profile(
                             object_type=int(rc["object_type"][oi]),
                             morph_type=int(rc["morph_type"][oi]),
@@ -817,7 +855,8 @@ def inject_arms(
 
                     try:
                         with warnings.catch_warnings():
-                            warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
+                            if _FFT_SIZE_WARNING is not None:
+                                warnings.simplefilter("error", _FFT_SIZE_WARNING)
                             if flux_adu == ref_flux_adu:
                                 prof = base_prof
                             else:
@@ -842,13 +881,16 @@ def inject_arms(
                                 )
                                 else galsim.Convolve([lensed, psf_here], gsparams=gs_params)
                             )
-                            stamp_im = conv.drawImage(
-                                nx=stamp_n,
-                                ny=stamp_n,
+                            x_lo = int(np.floor(pos.x + 0.5)) - stamp_n // 2
+                            y_lo = int(np.floor(pos.y + 0.5)) - stamp_n // 2
+                            stamp_im = galsim.ImageD(
+                                galsim.BoundsI(x_lo, x_lo + stamp_n - 1, y_lo, y_lo + stamp_n - 1),
                                 wcs=lw,
-                                center=pos,
+                            )
+                            conv.drawImage(
+                                image=stamp_im,
+                                offset=pos - stamp_im.true_center,
                                 method=draw_method,
-                                dtype=np.float64,
                             )
                     except _FFT_SIZE_EXCEPTIONS:
                         for name in group_arms:

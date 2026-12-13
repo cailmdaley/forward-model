@@ -13,14 +13,17 @@ Start with the design, then read the page of the tool you need. Every tool page 
 From cosmology to catalogue, in the order the data flows:
 
 1. [`theory`](tools/theory.md): shell power spectra.
-2. [`lognormal`](tools/lognormal.md): matter shells.
-3. [`lensing`](tools/lensing.md): convergence and shear.
-4. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
-5. [`condition`](tools/condition.md): realisations constrained by data.
-6. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
-7. [`catalog`](tools/catalog.md): shear at galaxy positions.
-8. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-9. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+2. [`eft`](tools/eft.md): pure-JAX 1-loop EFTofLSS nonlinear galaxy bias.
+3. [`lognormal`](tools/lognormal.md): matter shells.
+4. [`lensing`](tools/lensing.md): convergence and shear.
+5. [`beyond2pt`](tools/beyond2pt.md): differentiable peak counts, 1-pt PDF & moments, and wavelet scattering transforms ($S_1, S_2$).
+6. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
+7. [`condition`](tools/condition.md): realisations constrained by data.
+8. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+9. [`catalog`](tools/catalog.md): shear at galaxy positions.
+10. [`unions_mocks`](tools/unions_mocks.md): UNIONS v2.0.0 3×2pt systematics-injected mocks with Wiener PSF filtering and HEALPix geometry.
+11. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+12. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 
 Injection into real images, in the order the data flows:
 
@@ -29,6 +32,7 @@ Injection into real images, in the order the data flows:
 3. [`pixel`](tools/pixel.md): images, injected into real exposures and coadded.
 4. [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
 5. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+6. [`transfer`](tools/transfer.md): differentiable `JointTransferEmulator` mapping truth catalogues to measured observables.
 
 Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats) and [`surveys`](tools/surveys.md) (UNIONS observing conditions).
 
