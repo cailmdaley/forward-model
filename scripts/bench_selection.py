@@ -46,7 +46,7 @@ import numpy as np
 from narcissus import galaxies, selection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_selection import R_DECAM, RESULTS, _galaxy_cl, dr9_south, dr9_templates, population  # noqa: E402
+from validate_selection import RESULTS, _galaxy_cl, dr9_conditions, dr9_south, dr9_templates, population  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 NCPU = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
@@ -205,9 +205,7 @@ def case_photometry() -> list[dict]:
     mag = rng.uniform(20, 25, (n, 3))
     depth = geo["depth"][:, pix].T[rng.integers(0, pix.size, n)]
     hlr = rng.uniform(0.1, 1.0, n)
-    obs = jax.jit(lambda k, m, d, s: selection.observe_fluxes(k, m, ebv=jnp.zeros(n), depth=d,
-                                                               extinction_coefficients=jnp.asarray(R_DECAM), size=s,
-                                                               psf_fwhm=jnp.full(n, 1.2)))
+    obs = jax.jit(lambda k, m, d, s: selection.observe_fluxes(k, m, depth=d, size=s, psf_fwhm=jnp.full(n, 1.2)))
     dt, _ = _steady(lambda: jax.block_until_ready(obs(jax.random.key(0), jnp.asarray(mag), jnp.asarray(depth), jnp.asarray(hlr))))
     prob = f"{n} galaxies, 3 bands, per-object depth, extended sources"
     rows.append(_row("photometric noise", "narcissus.selection.observe_fluxes", "branch selection", prob, "wall time", dt, "s", cmd))
@@ -231,14 +229,12 @@ def case_throughput(device: str) -> list[dict]:
     idx = rng.choice(pop["z"].size, n, replace=False)
     draws = 8
 
-    def cut(flux, err, res):
-        return jax.nn.sigmoid((flux[..., 1] - 0.4) / 0.02) * jax.nn.sigmoid((res - 0.3) / 0.03)
+    def cut(m):
+        return jax.nn.sigmoid((m["flux"][..., 1] - 0.4) / 0.02) * jax.nn.sigmoid((m["resolution"] - 0.3) / 0.03)
 
     f = lambda: jax.block_until_ready(selection.selection_function(
-        cut, jnp.asarray(pop["mag"][idx]), jnp.asarray(pop["z"][idx]), jax.random.key(0),
-        z_edges=jnp.linspace(0, 2, 41), ebv=jnp.asarray(geo["ebv"][pix]), depth=jnp.asarray(geo["depth"][:, pix].T),
-        extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(pop["hlr"][idx]),
-        psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=draws,
+        cut, {"mag": jnp.asarray(pop["mag"][idx]), "size": jnp.asarray(pop["hlr"][idx])}, jnp.asarray(pop["z"][idx]),
+        jax.random.key(0), z_edges=jnp.linspace(0, 2, 41), conditions=dr9_conditions(geo, pix), n_draws=draws,
         batch_size=64 if device == "gpu" else 8))
     dt, _ = _steady(f, repeat=2)
     rate = pix.size * n * draws / dt

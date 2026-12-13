@@ -361,10 +361,23 @@ def population() -> dict:
                 ra=p["ra"], dec=p["dec"])
 
 
+def dr9_conditions(geo: dict, pix: np.ndarray, ebv_sky: np.ndarray | None = None) -> dict:
+    """Per-pixel observing conditions for `selection.observe_photometry` (DR9 g, r, z).
+
+    The sky is reddened by `ebv_sky` (default: the DR9 SFD map) and the
+    photometry is dereddened with the DR9 SFD map, as the DESI selection is.
+    """
+    ebv = geo["ebv"][pix]
+    sky = ebv if ebv_sky is None else ebv_sky[pix]
+    return {"depth": jnp.asarray(geo["depth"][:, pix].T), "psf_fwhm": jnp.asarray(geo["psf"][:, pix].T),
+            "extinction": jnp.asarray(sky[:, None] * R_DECAM), "dereddening": jnp.asarray(ebv[:, None] * R_DECAM)}
+
+
 def elg_cut(fib: jax.Array) -> selection.Cut:
     """DESI main ELG (LOP + VLO) selection on dereddened g, r, z fluxes (Raichoor et al. 2023)."""
 
-    def cut(flux, flux_err, res):
+    def cut(measured):
+        flux = measured["flux"]
         g, r, z = (selection.magnitude(flux[..., i]) for i in range(3))
         gfib = selection.magnitude(flux[..., 0] * fib)
         rz, gr = r - z, g - r
@@ -390,25 +403,23 @@ def trend() -> None:
     rfac = noise_radius_factor(geo256)
     # Stars are an unclustered population whose density scales with the local Gaia stellar density.
     stardens_cosmos = float(np.median(geo256["stardens"][hp.ang2pix(256, pop["ra"], pop["dec"], lonlat=True)]))
-    noiseless = elg_cut(jnp.asarray(fib[keep]))(jnp.asarray(10 ** (-0.4 * (mag - 22.5))), None, None)
+    noiseless = elg_cut(jnp.asarray(fib[keep]))({"flux": jnp.asarray(10 ** (-0.4 * (mag - 22.5)))})
     print(f"population: {keep.sum()} of {keep.size} objects with true gfib < 25, area {pop['area']:.3f} deg^2, "
           f"noise radius factor {rfac:.3f}")
 
     z_edges = np.linspace(0.0, 2.0, 41)
     t0 = time.time()
+    conditions = dr9_conditions(geo, pix)
     frac, nz = selection.selection_function(
-        elg_cut(jnp.asarray(fib[keep])), jnp.asarray(mag), jnp.asarray(z), jax.random.key(0),
-        z_edges=jnp.asarray(z_edges), ebv=jnp.asarray(geo["ebv"][pix]), depth=jnp.asarray(geo["depth"][:, pix].T),
-        extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(rfac * hlr),
-        psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=8, batch_size=8,
+        elg_cut(jnp.asarray(fib[keep])), {"mag": jnp.asarray(mag), "size": jnp.asarray(rfac * hlr)}, jnp.asarray(z),
+        jax.random.key(0), z_edges=jnp.asarray(z_edges), conditions=conditions, n_draws=8, batch_size=8,
     )
     frac, nz = np.asarray(frac), np.asarray(nz)
     t_sel = time.time() - t0
     frac_star, _ = selection.selection_function(
-        elg_cut(jnp.asarray(fib[stars])), jnp.asarray(pop["mag"][stars]), jnp.zeros(stars.sum()), jax.random.key(1),
-        z_edges=jnp.asarray(z_edges), ebv=jnp.asarray(geo["ebv"][pix]), depth=jnp.asarray(geo["depth"][:, pix].T),
-        extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(rfac * pop["hlr"][stars]),
-        psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=8, batch_size=8,
+        elg_cut(jnp.asarray(fib[stars])), {"mag": jnp.asarray(pop["mag"][stars]), "size": jnp.asarray(rfac * pop["hlr"][stars])},
+        jnp.zeros(stars.sum()), jax.random.key(1), z_edges=jnp.asarray(z_edges), conditions=conditions,
+        n_draws=8, batch_size=8,
     )
     star_density = np.asarray(frac_star) * stars.sum() / pop["area"] * geo["stardens"][pix] / stardens_cosmos
     density_gal = frac * keep.sum() / pop["area"]
@@ -417,10 +428,9 @@ def trend() -> None:
     # Dust-map error: the sky is reddened by CSFD, the selection dereddens with SFD (as DR9 does).
     sfd, csfd = dust_maps(nside)
     frac_dust, _ = selection.selection_function(
-        elg_cut(jnp.asarray(fib[keep])), jnp.asarray(mag), jnp.asarray(z), jax.random.key(0),
-        z_edges=jnp.asarray(z_edges), ebv=jnp.asarray(csfd[pix]), depth=jnp.asarray(geo["depth"][:, pix].T),
-        extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(rfac * hlr),
-        psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=8, batch_size=8,
+        elg_cut(jnp.asarray(fib[keep])), {"mag": jnp.asarray(mag), "size": jnp.asarray(rfac * hlr)}, jnp.asarray(z),
+        jax.random.key(0), z_edges=jnp.asarray(z_edges), conditions=dr9_conditions(geo, pix, ebv_sky=csfd),
+        n_draws=8, batch_size=8,
     )
     density_dust = np.asarray(frac_dust) * keep.sum() / pop["area"] + star_density
     density_obs = geo["elg"][pix]
@@ -694,15 +704,15 @@ def sources_nz() -> None:
     keep = (pop["mag"][:, 1] < 25.0) & ~pop["star"]
     z_edges = np.linspace(0.0, 2.0, 41)
 
-    def cut(flux, flux_err, res):
+    def cut(measured):
+        flux, flux_err = measured["flux"], measured["flux_err"]
         snr = flux[..., 1] / flux_err[..., 1]
-        return ((snr > 10.0) & (flux[..., 1] > 10 ** (-0.4 * (23.5 - 22.5))) & (res > 0.3)).astype(flux.dtype)
+        return ((snr > 10.0) & (flux[..., 1] > 10 ** (-0.4 * (23.5 - 22.5))) & (measured["resolution"] > 0.3)).astype(flux.dtype)
 
+    truth = {"mag": jnp.asarray(pop["mag"][keep]), "size": jnp.asarray(noise_radius_factor(dr9_south(256)) * pop["hlr"][keep])}
     frac, nz = selection.selection_function(
-        cut, jnp.asarray(pop["mag"][keep]), jnp.asarray(pop["z"][keep]), jax.random.key(1),
-        z_edges=jnp.asarray(z_edges), ebv=jnp.asarray(geo["ebv"][pix]), depth=jnp.asarray(geo["depth"][:, pix].T),
-        extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(noise_radius_factor(dr9_south(256)) * pop["hlr"][keep]),
-        psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=4, batch_size=8,
+        cut, truth, jnp.asarray(pop["z"][keep]), jax.random.key(1), z_edges=jnp.asarray(z_edges),
+        conditions=dr9_conditions(geo, pix), n_draws=4, batch_size=8,
     )
     np.savez(RESULTS / "selection_sources_nz.npz", pix=pix, frac=np.asarray(frac), nz=np.asarray(nz), z_edges=z_edges)
 

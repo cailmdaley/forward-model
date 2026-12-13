@@ -17,7 +17,7 @@ contamination; the bandpower difference between a cleaned contaminated mock
 and its clean twin is the method's residual bias, free of cosmic variance.
 
 Usage:
-    python scripts/validate_selection_mitigation.py run --scenario linear --first 0 --count 10 [--heavy]
+    python scripts/validate_selection_mitigation.py run --scenario linear --first 0 --count 10 [--methods rf,nn]
     python scripts/validate_selection_mitigation.py collect
 """
 
@@ -140,19 +140,22 @@ def _sysnet_weight(counts, t, pix):
         table["label"], table["hpix"], table["features"], table["fracgood"] = counts[pix], pix, t[:, pix].T, 1.0
         path = os.path.join(tmp, "in.fits")
         fitsio.write(path, table, clobber=True)
+        # DESI Y1 settings (desihub/LSS scripts/run_sysnet.sh): 4 x 20 network, Poisson likelihood,
+        # 5-fold, 5 chains, 200 epochs, batch 1024, learning rate 0.003 from their range test.
         cmd = [sys.executable, "-m", "sysnet", "-i", path, "-o", os.path.join(tmp, "out"), "-ax",
-               *[str(k) for k in range(t.shape[0])], "-k", "-ne", "70", "-nc", "1", "-bs", "4096",
-               "--model", "dnnp", "--loss", "pnll", "-lr", "0.01"]
+               *[str(k) for k in range(t.shape[0])], "-k", "-ne", "200", "-nc", "5", "-bs", "1024",
+               "--model", "dnnp", "--loss", "pnll", "--nn_structure", "4", "20", "-lr", "0.003",
+               "--eta_min", "1e-5"]
         subprocess.run(cmd, check=True, capture_output=True)
         res = fitsio.read(os.path.join(tmp, "out", "nn-weights.fits"))
     pred = np.zeros(12 * NSIDE**2)
     pred[res["hpix"]] = res["weight"].reshape(res["weight"].shape[0], -1).mean(axis=1)
     w = np.zeros_like(pred)
-    w[pix] = pred[pix].mean() / np.clip(pred[pix], 0.1 * pred[pix].mean(), None)
+    w[pix] = np.clip(np.median(pred[pix]) / pred[pix], 0.5, 2.0)  # DESI's normalisation and weight clipping
     return w
 
 
-def run(scenario: str, first: int, count: int, heavy: bool) -> None:
+def run(scenario: str, first: int, count: int, methods: list[str]) -> None:
     import pymaster as nmt
     from sys_mapping import elasticnet_contamination_fit, iterative_systematics_decontamination
 
@@ -182,8 +185,7 @@ def run(scenario: str, first: int, count: int, heavy: bool) -> None:
             pcl = pcl - nmt.deprojection_bias(f, f, cl[None] + noise * 4 * np.pi / mask.size)
         return wsp.decouple_cell(pcl)[0]
 
-    methods = HEAVY if heavy else LIGHT
-    cal = None if heavy else _isd_calibration(t, pix, cl, mask)
+    cal = _isd_calibration(t, pix, cl, mask) if "isd" in methods else None
     out = {m: [] for m in methods}
     rec = {m: [] for m in methods}
     out["clean"] = []
@@ -228,7 +230,7 @@ def run(scenario: str, first: int, count: int, heavy: bool) -> None:
         print(f"mock {i}: " + ", ".join(f"{m} {timing[m] / (i - first + 1):.1f}s" for m in methods), flush=True)
 
     OUT.mkdir(parents=True, exist_ok=True)
-    np.savez(OUT / f"{scenario}_{first:03d}_{'heavy' if heavy else 'light'}.npz",
+    np.savez(OUT / f"{scenario}_{first:03d}_{'-'.join(methods)}.npz",
              ell=b.get_effective_ells(), cl_in=b.bin_cell(cl[None])[0],
              **{f"cl_{m}": np.asarray(v) for m, v in out.items()},
              **{f"rec_{m}": np.asarray(v) for m, v in rec.items() if v},
@@ -258,11 +260,13 @@ def collect() -> None:
             if not diffs:
                 continue
             diff = np.concatenate(diffs)
+            low = ell < 100
             mean, err = diff.mean(0), diff.std(0) / math.sqrt(len(diff))
             recs = np.concatenate([d[f"rec_{m}"] for d in data if f"rec_{m}" in d]) if m != "namaster" else None
-            low = ell < 100
+            frac = (diff[:, low] / np.mean(clean_all, 0)[low]).mean(1)  # per mock, averaged over l < 100
             summary[sc]["methods"][m] = {
                 "n_mocks": int(len(diff)),
+                "frac_bias_ell_lt_100_err": float(frac.std() / math.sqrt(len(frac))),
                 "bias_over_sigma_ell_lt_100": (mean[low] / sigma[low]).tolist(),
                 "max_abs_bias_over_sigma_ell_lt_100": float(np.max(np.abs(mean[low] / sigma[low]))),
                 "chi2_bias_all_bins": float(np.sum((mean / sigma) ** 2)),
@@ -295,10 +299,10 @@ def main() -> None:
     p.add_argument("--scenario", default="linear")
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--count", type=int, default=10)
-    p.add_argument("--heavy", action="store_true")
+    p.add_argument("--methods", default=",".join(LIGHT), help="comma-separated subset of " + ",".join(LIGHT + HEAVY))
     a = p.parse_args()
     if a.command == "run":
-        run(a.scenario, a.first, a.count, a.heavy)
+        run(a.scenario, a.first, a.count, a.methods.split(","))
     else:
         collect()
 

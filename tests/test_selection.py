@@ -86,9 +86,9 @@ def test_flux_error_and_observe():
     mag = jnp.full((n, 2), 23.0)
     ebv = jnp.full((n,), 0.1)
     coeffs = jnp.asarray([3.2, 2.2])
+    a = ebv[:, None] * coeffs
     flux, err = selection.observe_fluxes(
-        jax.random.key(0), mag, ebv=ebv, depth=jnp.broadcast_to(depth, (n, 2)),
-        extinction_coefficients=coeffs, ebv_map=ebv,
+        jax.random.key(0), mag, depth=jnp.broadcast_to(depth, (n, 2)), extinction=a, dereddening=a,
     )
     truth = 10 ** (-0.4 * (23.0 - 22.5))
     assert np.allclose(np.mean(flux, axis=0), truth, rtol=5e-3)
@@ -105,11 +105,12 @@ def test_selection_function_matches_gaussian_threshold():
     ebv = jnp.asarray([0.0, 0.05, 0.1])
     coeffs = jnp.asarray([2.0])
     flux_cut = 10 ** (-0.4 * (23.8 - 22.5))
-    hard = lambda f, e, r: (f[..., 0] > flux_cut).astype(f.dtype)
+    hard = lambda m: (m["flux"][..., 0] > flux_cut).astype(m["flux"].dtype)
+    ext = ebv[:, None] * coeffs
 
     frac, nz = selection.selection_function(
-        hard, mag, z, jax.random.key(1), z_edges=jnp.linspace(0, 1, 5), ebv=ebv,
-        depth=depth, extinction_coefficients=coeffs, n_draws=4000,
+        hard, {"mag": mag}, z, jax.random.key(1), z_edges=jnp.linspace(0, 1, 5),
+        conditions={"depth": depth, "extinction": ext}, n_draws=4000,
     )
     f_true = 10 ** (-0.4 * (np.asarray(mag[:, 0])[None] + 2.0 * np.asarray(ebv)[:, None] - 22.5))
     sig = 10 ** (-0.4 * (np.asarray(depth) - 22.5)) / 5.0
@@ -117,16 +118,33 @@ def test_selection_function_matches_gaussian_threshold():
     assert np.allclose(frac, exact, atol=4e-3)
     assert np.allclose(np.sum(nz * 0.25, axis=1), frac, rtol=1e-12)
 
-    soft = lambda f, e, r: jax.nn.sigmoid((f[..., 0] - flux_cut) / (0.05 * flux_cut))
+    soft = lambda m: jax.nn.sigmoid((m["flux"][..., 0] - flux_cut) / (0.05 * flux_cut))
 
     def total(d):
         fr, _ = selection.selection_function(
-            soft, mag, z, jax.random.key(1), z_edges=jnp.linspace(0, 1, 5), ebv=ebv,
-            depth=d, extinction_coefficients=coeffs, n_draws=8,
+            soft, {"mag": mag}, z, jax.random.key(1), z_edges=jnp.linspace(0, 1, 5),
+            conditions={"depth": d, "extinction": ext}, n_draws=8,
         )
         return jnp.sum(fr)
 
     assert np.allclose(jax.grad(total)(depth), _fd(total, depth), rtol=1e-5)
+
+
+def test_custom_observer_replaces_photometry():
+    """An Observer that returns detection probabilities directly drives selection_function unchanged."""
+    z = jnp.asarray([0.2, 0.5, 0.8])
+    truth = {"mag": jnp.asarray([[22.0], [23.0], [24.0]])}
+    conditions = {"depth": jnp.asarray([[23.5], [24.5]])}
+
+    def observe(key, truth, cond):
+        return {"p_detect": jax.nn.sigmoid(2.0 * (cond["depth"][0] - truth["mag"][:, 0]))}
+
+    frac, nz = selection.selection_function(
+        lambda m: m["p_detect"], truth, z, jax.random.key(0), z_edges=jnp.asarray([0.0, 0.5, 1.0]),
+        conditions=conditions, observe=observe, n_draws=2,
+    )
+    expect = np.mean(1 / (1 + np.exp(-2.0 * (np.array([[23.5], [24.5]]) - np.array([22.0, 23.0, 24.0])))), axis=1)
+    assert np.allclose(frac, expect, rtol=1e-12)
 
 
 def test_shell_visibility_and_weights():
@@ -212,12 +230,12 @@ def test_end_to_end_gradient_depth_to_spectrum():
     ell = np.arange(3 * nside)
     cls = jnp.asarray(np.einsum("ij,l->ijl", np.eye(3) + 0.3 * np.eye(3, k=1) + 0.3 * np.eye(3, k=-1), 1 / (ell + 3.0) ** 2))
     flux_cut = 10 ** (-0.4 * (23.5 - 22.5))
-    cut = lambda f, e, r: jax.nn.sigmoid((f[..., 0] - flux_cut) / (0.1 * flux_cut))
+    cut = lambda m: jax.nn.sigmoid((m["flux"][..., 0] - flux_cut) / (0.1 * flux_cut))
 
     def spectrum(dm):
         _, nz = selection.selection_function(
-            cut, mag, z, jax.random.key(0), z_edges=jnp.asarray(z_edges), ebv=jnp.zeros(npix),
-            depth=depth_map + dm, extinction_coefficients=jnp.asarray([3.0]), n_draws=4, batch_size=64,
+            cut, {"mag": mag}, z, jax.random.key(0), z_edges=jnp.asarray(z_edges),
+            conditions={"depth": depth_map + dm}, n_draws=4, batch_size=64,
         )
         vis = selection.shell_visibility(nz, nz_parent, z_edges, shells)
         w, c = selection.overdensity_weights(vis, jnp.ones(npix))

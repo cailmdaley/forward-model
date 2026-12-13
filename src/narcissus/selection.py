@@ -15,7 +15,9 @@ quadratic or product forms (`template_selection`), stellar obscuration
 magnitudes, sizes, redshifts) and the conditions at a position (extinction,
 depth, seeing), `observe_fluxes` draws the observed photometry and
 `selection_function` computes the expected fraction of the population a cut
-keeps, and the redshift distribution of what it keeps, pixel by pixel. The
+keeps, and the redshift distribution of what it keeps, pixel by pixel; the
+observation model is an argument, so a learned transfer function can replace
+the Gaussian photometry. The
 selection is then a consequence of the conditions rather than a fitted
 coefficient, and the redshift distribution varies across the footprint.
 
@@ -54,6 +56,7 @@ __all__ = [
     "flux_error",
     "resolution",
     "observe_fluxes",
+    "observe_photometry",
     "magnitude",
     "selection_function",
     "shell_visibility",
@@ -64,7 +67,8 @@ __all__ = [
     "organised_visibility",
 ]
 
-Cut = Callable[[jax.Array, jax.Array, jax.Array], jax.Array]
+Observer = Callable[[jax.Array, dict, dict], dict]
+Cut = Callable[[dict], jax.Array]
 
 _FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
 
@@ -310,20 +314,11 @@ def magnitude(flux: jax.Array, *, floor: float = 1e-4) -> jax.Array:
     return 22.5 - 2.5 * jnp.log10(jnp.maximum(jnp.asarray(flux), floor))
 
 
-def _true_flux(mag, ebv, extinction_coefficients):
-    a = jnp.asarray(ebv)[..., None] * jnp.asarray(extinction_coefficients)
-    return 10.0 ** (-0.4 * (jnp.asarray(mag) + a - 22.5))
-
-
-def _deredden_factor(ebv_map, extinction_coefficients):
-    return 10.0 ** (0.4 * jnp.asarray(ebv_map)[..., None] * jnp.asarray(extinction_coefficients))
-
-
 def _band_flux_error(depth, snr, size, psf_fwhm):
     if size is None:
         return flux_error(depth, snr=snr)
     psf = jnp.asarray(psf_fwhm)
-    psf = psf[..., None] if psf.ndim == jnp.ndim(depth) - 1 else psf
+    psf = psf[..., None] if psf.ndim and psf.shape == jnp.shape(depth)[:-1] else psf
     return flux_error(depth, snr=snr, size=jnp.asarray(size)[..., None], psf_fwhm=psf)
 
 
@@ -331,21 +326,21 @@ def observe_fluxes(
     key: jax.Array,
     mag: jax.Array,
     *,
-    ebv: jax.Array,
     depth: jax.Array,
-    extinction_coefficients: jax.Array,
+    extinction: jax.Array | None = None,
+    dereddening: jax.Array | None = None,
     snr: float = 5.0,
     size: jax.Array | None = None,
     psf_fwhm: jax.Array | None = None,
-    ebv_map: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Draw observed fluxes of galaxies through dust and noisy imaging.
 
-    Each band's intrinsic magnitude is dimmed by `A_b = R_b E(B-V)`, and
-    Gaussian sky noise of `flux_error(depth, size, psf_fwhm)` is added. If
-    `ebv_map` is given, the returned fluxes and errors are dereddened with it,
-    as survey selections are: equal to `ebv` it undoes the dimming but not the
-    extra noise, and different from `ebv` it models dust-map errors.
+    Each band's intrinsic magnitude is dimmed by its extinction
+    `A_b = R_b E(B-V)`, and Gaussian sky noise of
+    `flux_error(depth, size, psf_fwhm)` is added. If `dereddening` is given,
+    the returned fluxes and errors are corrected by it, as survey selections
+    are: equal to `extinction` it undoes the dimming but not the extra noise,
+    and different from it, it models dust-map errors.
 
     Parameters
     ----------
@@ -353,20 +348,18 @@ def observe_fluxes(
         JAX PRNG key.
     mag
         Intrinsic AB magnitudes, shape `(N, B)`.
-    ebv
-        True reddening `E(B-V)` at each galaxy, shape `(N,)`.
     depth
-        Point-source limiting magnitudes at each galaxy, shape `(N, B)`.
-    extinction_coefficients
-        `R_b = A_b / E(B-V)` per band, shape `(B,)`.
+        Point-source limiting magnitudes, broadcastable to `(N, B)`.
+    extinction
+        True extinction `A_b` in magnitudes, broadcastable to `(N, B)`.
+    dereddening
+        Extinction used to deredden, broadcastable to `(N, B)`.
     snr
         Signal-to-noise that defines `depth`.
     size
         Optional half-light radii in arcsec, shape `(N,)`.
     psf_fwhm
-        PSF FWHM in arcsec, shape `(N,)` or `(N, B)`; required with `size`.
-    ebv_map
-        Optional reddening used to deredden, shape `(N,)`.
+        PSF FWHM in arcsec, shape `(N,)`, `(B,)` or `(N, B)`; required with `size`.
 
     Returns
     -------
@@ -374,29 +367,62 @@ def observe_fluxes(
         Observed fluxes and their uncertainties in nanomaggies, `(N, B)`.
         Differentiable in every input except `key` (reparameterised noise).
     """
-    flux_true = _true_flux(mag, ebv, extinction_coefficients)
+    a = 0.0 if extinction is None else jnp.asarray(extinction)
+    flux_true = 10.0 ** (-0.4 * (jnp.asarray(mag) + a - 22.5))
     sigma = _band_flux_error(depth, snr, size, psf_fwhm)
     flux = flux_true + sigma * jax.random.normal(key, flux_true.shape, dtype=flux_true.dtype)
-    if ebv_map is not None:
-        factor = _deredden_factor(ebv_map, extinction_coefficients)
+    if dereddening is not None:
+        factor = 10.0 ** (0.4 * jnp.asarray(dereddening))
         flux, sigma = flux * factor, sigma * factor
     return flux, jnp.broadcast_to(sigma, flux.shape)
 
 
+def observe_photometry(
+    key: jax.Array, truth: dict[str, jax.Array], conditions: dict[str, jax.Array]
+) -> dict[str, jax.Array]:
+    """The default observation model of `selection_function`: Gaussian sky-limited photometry.
+
+    An `Observer` maps a population's true properties and the conditions at
+    one position to what the survey measures for each object. This one calls
+    `observe_fluxes` with 5-sigma depths.
+
+    Parameters
+    ----------
+    key
+        JAX PRNG key.
+    truth
+        `"mag"`: intrinsic magnitudes `(N, B)`; optional `"size"`: half-light
+        radii `(N,)` in arcsec.
+    conditions
+        One position's conditions: `"depth"` `(B,)` 5-sigma point-source
+        limiting magnitudes; optional `"extinction"` and `"dereddening"`
+        `(B,)` in magnitudes, and `"psf_fwhm"` `(B,)` in arcsec.
+
+    Returns
+    -------
+    `{"flux", "flux_err"}` `(N, B)` in nanomaggies, and `"resolution"` `(N,)`
+    (first band's PSF) when sizes and PSF are given.
+    """
+    size, psf = truth.get("size"), conditions.get("psf_fwhm")
+    flux, flux_err = observe_fluxes(
+        key, truth["mag"], depth=conditions["depth"], extinction=conditions.get("extinction"),
+        dereddening=conditions.get("dereddening"), size=size, psf_fwhm=psf,
+    )
+    out = {"flux": flux, "flux_err": flux_err}
+    if size is not None and psf is not None:
+        out["resolution"] = resolution(size, jnp.asarray(psf)[0])
+    return out
+
+
 def selection_function(
     cut: Cut,
-    mag: jax.Array,
+    truth: dict[str, jax.Array],
     z: jax.Array,
     key: jax.Array,
     *,
     z_edges: jax.Array,
-    ebv: jax.Array,
-    depth: jax.Array,
-    extinction_coefficients: jax.Array,
-    snr: float = 5.0,
-    size: jax.Array | None = None,
-    psf_fwhm: jax.Array | None = None,
-    ebv_map: jax.Array | None = None,
+    conditions: dict[str, jax.Array],
+    observe: Observer = observe_photometry,
     weights: jax.Array | None = None,
     n_draws: int = 8,
     batch_size: int = 16,
@@ -404,53 +430,51 @@ def selection_function(
     """Expected selected fraction and redshift distribution under each set of conditions.
 
     For every pixel `p` (any set of condition vectors), the probability that
-    population member `i` passes `cut` is averaged over `n_draws` noise
-    realisations, `P_ip = < cut(F_obs, sigma, R) >`. The same noise draws
-    are reused for every pixel, so the result is a smooth function of the
-    conditions with no pixel-to-pixel Monte Carlo noise. Then
+    population member `i` passes `cut` is averaged over `n_draws`
+    realisations of the observation, `P_ip = < cut(observe(key_d, truth,
+    conditions_p)) >`. The same keys are reused for every pixel, so the result
+    is a smooth function of the conditions with no pixel-to-pixel Monte Carlo
+    noise. Then
 
     - `fraction[p] = sum_i w_i P_ip / sum_i w_i`, the selected fraction of
       the population, which is the visibility of the sample;
     - `nz[p, j] = sum_{i in bin j} w_i P_ip / (sum_i w_i * dz_j)`, its
       redshift distribution, normalised so `sum_j nz[p, j] dz_j = fraction[p]`.
 
+    The observation model is an argument: `observe_photometry` (Gaussian
+    noise) by default, or any `Observer`, such as a transfer function learned
+    from image injections, with the same signature.
+
     Parameters
     ----------
     cut
-        `cut(flux, flux_err, resolution) -> weight in [0, 1]`, called with
-        observed (and, with `ebv_map`, dereddened) fluxes and errors of shape
-        `(..., N, B)` and resolution `(..., N)`. A smooth cut (sigmoids rather
-        than steps) makes the result differentiable.
-    mag
-        Population intrinsic magnitudes, shape `(N, B)`.
+        `cut(measured) -> weight in [0, 1]` of shape `(N,)`, called with the
+        dictionary `observe` returns. A smooth cut (sigmoids rather than steps)
+        makes the result differentiable; an `Observer` that returns detection
+        probabilities can be used with a cut that multiplies by them.
+    truth
+        Population properties, each an array with leading dimension `N`
+        (for the default observer: `"mag"` `(N, B)` and optional `"size"`).
     z
         Population redshifts, shape `(N,)`.
     key
-        JAX PRNG key for the noise draws.
+        JAX PRNG key for the observation draws.
     z_edges
         Redshift bin edges, shape `(Z + 1,)`.
-    ebv
-        True reddening per pixel, shape `(P,)`.
-    depth
-        Limiting magnitudes per pixel, shape `(P, B)`.
-    extinction_coefficients
-        `R_b` per band, shape `(B,)`.
-    snr
-        Signal-to-noise that defines `depth`.
-    size
-        Population half-light radii in arcsec, shape `(N,)`.
-    psf_fwhm
-        PSF FWHM per pixel in arcsec, shape `(P,)` or `(P, B)`; required with
-        `size`. The resolution passed to `cut` uses the first band's PSF.
-    ebv_map
-        Reddening used to deredden, per pixel, shape `(P,)`.
+    conditions
+        Conditions per pixel, each an array with leading dimension `P`
+        (for the default observer: `"depth"` `(P, B)` and optional
+        `"extinction"`, `"dereddening"`, `"psf_fwhm"` `(P, B)`).
+    observe
+        `observe(key, truth, conditions_p) -> measured`, with `conditions_p`
+        one pixel's conditions.
     weights
         Optional population weights, shape `(N,)`.
     n_draws
-        Noise realisations per population member.
+        Observation realisations per population member.
     batch_size
-        Pixels evaluated together; memory scales as
-        `batch_size * n_draws * N * B`.
+        Pixels evaluated together; memory scales as `batch_size * n_draws`
+        times the size of one observation of the population.
 
     Returns
     -------
@@ -459,50 +483,26 @@ def selection_function(
     nz
         `(P, Z)` selected redshift distribution.
 
-    Differentiable in the conditions, `mag`, `size`, `extinction_coefficients`
-    and any parameters closed over by `cut`, when `cut` is smooth.
+    Differentiable in the conditions, the population and any parameters
+    closed over by `cut` and `observe`, when both are smooth.
     """
-    mag = jnp.asarray(mag)
-    dtype = mag.dtype
-    n_obj, n_band = mag.shape
+    z = jnp.asarray(z)
+    dtype = z.dtype
+    n_obj = z.shape[0]
     w = jnp.ones(n_obj, dtype=dtype) if weights is None else jnp.asarray(weights, dtype=dtype)
     w = w / jnp.sum(w)
     z_edges = jnp.asarray(z_edges, dtype=dtype)
     nbin = z_edges.shape[0] - 1
-    zbin = jnp.clip(jnp.searchsorted(z_edges, jnp.asarray(z), side="right") - 1, 0, nbin - 1)
-    inside = (jnp.asarray(z) >= z_edges[0]) & (jnp.asarray(z) < z_edges[-1])
+    zbin = jnp.clip(jnp.searchsorted(z_edges, z, side="right") - 1, 0, nbin - 1)
+    inside = (z >= z_edges[0]) & (z < z_edges[-1])
     hist = jax.nn.one_hot(zbin, nbin, dtype=dtype) * (w * inside)[:, None] / jnp.diff(z_edges)
-    eps = jax.random.normal(key, (n_draws, n_obj, n_band), dtype=dtype)
-    coeffs = jnp.asarray(extinction_coefficients, dtype=dtype)
-
-    ebv = jnp.asarray(ebv, dtype=dtype)
-    depth = jnp.asarray(depth, dtype=dtype)
-    n_pix = ebv.shape[0]
-    psf = None
-    if size is not None:
-        psf = jnp.asarray(psf_fwhm, dtype=dtype)
-        psf = jnp.broadcast_to(psf[:, None] if psf.ndim == 1 else psf, (n_pix, n_band))
-    dered = ebv if ebv_map is None else jnp.asarray(ebv_map, dtype=dtype)
+    keys = jax.random.split(key, n_draws)
 
     def one_pixel(cond):
-        ebv_p, depth_p, psf_p, dered_p = cond
-        flux_true = _true_flux(mag, ebv_p, coeffs)
-        if size is None:
-            sigma = flux_error(depth_p, snr=snr)[None, :]
-            res = jnp.ones(n_obj, dtype=dtype)
-        else:
-            sigma = flux_error(depth_p, snr=snr, size=size[:, None], psf_fwhm=psf_p)
-            res = resolution(size, psf_p[0])
-        flux = flux_true + sigma * eps
-        if ebv_map is not None:
-            factor = _deredden_factor(dered_p, coeffs)
-            flux, sigma = flux * factor, sigma * factor
-        prob = jnp.mean(cut(flux, jnp.broadcast_to(sigma, flux.shape), res), axis=0)
+        prob = jnp.mean(jax.vmap(lambda k: cut(observe(k, truth, cond)))(keys), axis=0)
         return jnp.dot(prob, w), prob @ hist
 
-    psf_in = jnp.zeros((n_pix, n_band), dtype=dtype) if psf is None else psf
-    fraction, nz = jax.lax.map(one_pixel, (ebv, depth, psf_in, dered), batch_size=batch_size)
-    return fraction, nz
+    return jax.lax.map(one_pixel, conditions, batch_size=batch_size)
 
 
 # ---------------------------------------------------------------------------
