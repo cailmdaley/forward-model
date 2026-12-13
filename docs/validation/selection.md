@@ -50,7 +50,7 @@ The predicted mean density is 3,086 deg⁻² (2,869 noiseless galaxies plus 91 s
 
 The ELG selection's per-pixel $n(z)$, which spans mean redshifts 1.05 to 1.12 (5th to 95th percentile of pixels), is turned into per-shell visibilities with `shell_visibility` for 20 matter shells to $z = 2$ (CAMB spectra).
 A source sample (S/N > 10 and $r < 23.5$ in DR9, resolution > 0.3) gives per-pixel lensing weights through `lensing.born_source_weights`.
-Forty lognormal shell mocks, sampled with `galaxies.sample_galaxies` and the per-shell visibility, plus stars, test `expected_cls` for the lens auto-spectrum, the lens–convergence cross-spectrum and the convergence auto-spectrum. The $\chi^2/\ell$ values are 1.17, 1.12 and 1.15 over $2 \le \ell \le 512$; every spectrum is within 1.5% for $\ell \ge 50$.
+Forty lognormal shell mocks, sampled with `galaxies.sample_galaxies` and the per-shell visibility, plus stars, test `expected_cls` for the lens auto-spectrum, the lens–convergence cross-spectrum and the convergence auto-spectrum. The $\chi^2/\ell$ values are 1.14, 1.12 and 1.15 over $2 \le \ell \le 512$; every spectrum is within 1.5% for $\ell \ge 50$.
 Against the same angular selection with the footprint-mean $n(z)$, the varying $n(z)$ changes the lens auto-spectrum by 0.3–0.6% for $\ell > 30$, the cross-spectrum by −7 to −9% and the convergence auto-spectrum by +3 to +7%.
 Deep regions hold both more sources and more distant ones, so source density and lensing efficiency are correlated across the sky.
 
