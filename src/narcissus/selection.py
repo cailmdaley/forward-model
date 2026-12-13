@@ -681,7 +681,7 @@ def expected_cls(
 
     alm_a = jnp.stack([sht.map2alm(wa[s], lw, nthreads=nthreads) for s in range(n_shell)])
     alm_b = alm_a if same else jnp.stack([sht.map2alm(wb[s], lw, nthreads=nthreads) for s in range(n_shell)])
-    win = sht.alm2cl(alm_a[:, None, :], alm_b[None, :, :], lmax=lw)  # (S, S, lw + 1)
+    win = jnp.stack([sht.alm2cl(alm_a[s][None, :], alm_b, lmax=lw) for s in range(n_shell)])  # (S, S, lw + 1)
 
     n_gl = (lmax + l_in + lw) // 2 + 2
     pad_c = jnp.zeros((n_shell, n_shell, n_gl), dtype=cls.dtype).at[..., : l_in + 1].set(cls)

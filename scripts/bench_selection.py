@@ -29,6 +29,13 @@ import sys
 import time
 from pathlib import Path
 
+if "gpu" in sys.argv:
+    # The GPU environment's JAX cannot load the jaxbind SHT primitives; selection_function uses none of them.
+    import types
+
+    for _name in ("narcissus.sht", "narcissus.lognormal", "narcissus.galaxies"):
+        sys.modules[_name] = types.ModuleType(_name)
+
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -178,7 +185,7 @@ def case_photometry() -> list[dict]:
     rows = []
     cmd = "python scripts/bench_selection.py case photometry"
     # DR9 GALDEPTH is the depth for a round exponential galaxy of half-light radius 0.45 arcsec.
-    data = 10 ** (-0.4 * (geo["depth"][:, pix] - geo["galdepth"][:, pix]))
+    data = 10 ** (0.4 * (geo["depth"][:, pix] - geo["galdepth"][:, pix]))
     psf = geo["psf"][:, pix]
     ours = np.asarray(selection.flux_error(0.0, size=0.45, psf_fwhm=psf) / selection.flux_error(0.0))
     sig = psf / 2.3548

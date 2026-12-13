@@ -357,7 +357,8 @@ def population() -> dict:
     mag = p["mag_griz"][:, [0, 1, 3]]
     pix = np.unique(hp.ang2pix(2048, p["ra"], p["dec"], lonlat=True))
     area = pix.size * hp.nside2pixarea(2048, degrees=True)
-    return dict(mag=mag, hlr=np.clip(p["hlr"], 0.02, 3.0), z=p["z"], area=area)
+    return dict(mag=mag, hlr=np.clip(p["hlr"], 0.02, 3.0), z=p["z"], area=area, star=p["star"] > 0,
+                ra=p["ra"], dec=p["dec"])
 
 
 def elg_cut(fib: jax.Array) -> selection.Cut:
@@ -382,9 +383,13 @@ def trend() -> None:
     pop = population()
     fib = _fiber_fraction(pop["hlr"])
     gfib_true = pop["mag"][:, 0] - 2.5 * np.log10(fib)
-    keep = gfib_true < 25.0
+    keep = (gfib_true < 25.0) & ~pop["star"]
+    stars = (gfib_true < 25.0) & pop["star"]
     mag, hlr, z = pop["mag"][keep], pop["hlr"][keep], pop["z"][keep]
-    rfac = noise_radius_factor(dr9_south(256))
+    geo256 = dr9_south(256)
+    rfac = noise_radius_factor(geo256)
+    # Stars are an unclustered population whose density scales with the local Gaia stellar density.
+    stardens_cosmos = float(np.median(geo256["stardens"][hp.ang2pix(256, pop["ra"], pop["dec"], lonlat=True)]))
     noiseless = elg_cut(jnp.asarray(fib[keep]))(jnp.asarray(10 ** (-0.4 * (mag - 22.5))), None, None)
     print(f"population: {keep.sum()} of {keep.size} objects with true gfib < 25, area {pop['area']:.3f} deg^2, "
           f"noise radius factor {rfac:.3f}")
@@ -399,7 +404,15 @@ def trend() -> None:
     )
     frac, nz = np.asarray(frac), np.asarray(nz)
     t_sel = time.time() - t0
-    density_pred = frac * keep.sum() / pop["area"]
+    frac_star, _ = selection.selection_function(
+        elg_cut(jnp.asarray(fib[stars])), jnp.asarray(pop["mag"][stars]), jnp.zeros(stars.sum()), jax.random.key(1),
+        z_edges=jnp.asarray(z_edges), ebv=jnp.asarray(geo["ebv"][pix]), depth=jnp.asarray(geo["depth"][:, pix].T),
+        extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(rfac * pop["hlr"][stars]),
+        psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=8, batch_size=8,
+    )
+    star_density = np.asarray(frac_star) * stars.sum() / pop["area"] * geo["stardens"][pix] / stardens_cosmos
+    density_gal = frac * keep.sum() / pop["area"]
+    density_pred = density_gal + star_density
 
     # Dust-map error: the sky is reddened by CSFD, the selection dereddens with SFD (as DR9 does).
     sfd, csfd = dust_maps(nside)
@@ -409,7 +422,7 @@ def trend() -> None:
         extinction_coefficients=jnp.asarray(R_DECAM), size=jnp.asarray(rfac * hlr),
         psf_fwhm=jnp.asarray(geo["psf"][:, pix].T), ebv_map=jnp.asarray(geo["ebv"][pix]), n_draws=8, batch_size=8,
     )
-    density_dust = np.asarray(frac_dust) * keep.sum() / pop["area"]
+    density_dust = np.asarray(frac_dust) * keep.sum() / pop["area"] + star_density
     density_obs = geo["elg"][pix]
     zc = 0.5 * (z_edges[1:] + z_edges[:-1])
     zmean = (nz @ zc) / nz.sum(1)
@@ -429,6 +442,8 @@ def trend() -> None:
            "population_objects": int(keep.sum()), "population_area_deg2": pop["area"],
            "noise_radius_factor": rfac, "time_selection_function_s": t_sel,
            "density_noiseless_cosmos_deg2": float(np.sum(noiseless) / pop["area"]),
+           "stellar_density_cosmos_deg2": stardens_cosmos, "population_stars": int(stars.sum()),
+           "mean_star_contamination_deg2": float(star_density.mean()),
            "sfd_file_vs_dr9_ebv_corr": float(np.corrcoef(sfd[pix], geo["ebv"][pix])[0, 1]),
            "sfd_file_vs_dr9_ebv_median_ratio": float(np.median(sfd[pix] / geo["ebv"][pix])),
            "regions": {}}
@@ -488,7 +503,8 @@ def trend() -> None:
     axes.flat[0].legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(FIGURES / "selection_desi_elg_trends.png", dpi=130)
-    np.savez(RESULTS / "selection_desi_elg_trend.npz", pix=pix, frac=frac, nz=nz, z_edges=z_edges, obs=density_obs)
+    np.savez(RESULTS / "selection_desi_elg_trend.npz", pix=pix, frac=frac, nz=nz, z_edges=z_edges, obs=density_obs,
+             star_rel=star_density / (keep.sum() / pop["area"]))
     _dump("selection_desi_elg_trend.json", out)
 
 
@@ -510,7 +526,7 @@ def _shell_setup(lmax: int, zmax: float = 2.0, nshell: int = 20) -> dict:
     """Matter shells, their CAMB spectra and Born lensing geometry (Planck 2018 flat LCDM)."""
     import camb
 
-    shells = theory.linear_windows(np.linspace(0.0, zmax, nshell + 1))
+    shells = theory.linear_windows(np.r_[0.0, 0.05, np.linspace(0.1, zmax, nshell)])
     path = SCRATCH / "data" / f"shell_cls_{nshell}_{lmax}.npy"
     if path.exists():
         cls = np.load(path)
@@ -556,13 +572,16 @@ def variable_depth() -> None:
     z_edges = tr["z_edges"]
     zc = 0.5 * (z_edges[1:] + z_edges[:-1])
     pop = population()
-    nz_parent = np.histogram(pop["z"], z_edges)[0] / pop["z"].size / np.diff(z_edges)
+    fib = _fiber_fraction(pop["hlr"])
+    gal = (pop["mag"][:, 0] - 2.5 * np.log10(fib) < 25.0) & ~pop["star"]
+    nz_parent = np.histogram(pop["z"][gal], z_edges)[0] / gal.sum() / np.diff(z_edges)
 
     geo = dr9_south(nside)
     mask = geo["mask"] * (_upgrade_rows(np.ones(tr["pix"].size), 128, tr["pix"], nside) > 0)
     nz = _upgrade_rows(tr["nz"], 128, tr["pix"], nside) * mask[:, None]
     nz_mean = np.sum(nz * mask[:, None], 0) / np.sum(mask)
     frac = nz @ np.diff(z_edges)
+    star_rel = _upgrade_rows(tr["star_rel"], 128, tr["pix"], nside) * mask
     vis_var = np.asarray(selection.shell_visibility(nz, nz_parent, z_edges, shells)) * mask
     nz_iso = frac[:, None] * nz_mean[None] / (nz_mean @ np.diff(z_edges))
     vis_iso = np.asarray(selection.shell_visibility(nz_iso, nz_parent, z_edges, shells)) * mask
@@ -579,7 +598,8 @@ def variable_depth() -> None:
     wsrc = mask * (nz_src @ np.diff(z_edges))
     wsrc = wsrc / np.mean(wsrc[mask > 0])
 
-    lens = {k: selection.overdensity_weights(jnp.asarray(v), jnp.asarray(mask), shell_fractions=jnp.asarray(f_s))
+    lens = {k: selection.overdensity_weights(jnp.asarray(v), jnp.asarray(mask), shell_fractions=jnp.asarray(f_s),
+                                             additive=jnp.asarray(star_rel))
             for k, v in [("var", vis_var), ("iso", vis_iso)]}
     kap = {"var": wsrc[None] * q_var.T, "iso": wsrc[None] * q_iso.T}
     cl_in = jnp.asarray(cls)
@@ -593,7 +613,7 @@ def variable_depth() -> None:
     t_pred = (time.time() - t0) / 6
 
     npix = mask.size
-    lam_rel = np.tensordot(f_s, vis_var, axes=(0, 0))
+    lam_rel = np.tensordot(f_s, vis_var, axes=(0, 0)) + star_rel
     ngal = 0.6 / (np.sum(mask * lam_rel) / np.sum(mask))  # parent density giving 0.6 selected galaxies per arcmin^2
     lam = mask * lam_rel * ngal * galaxies.ARCMIN2_SPHERE / npix
     shot = (4 * np.pi / npix) ** 2 / (4 * np.pi) * np.sum(lam) / (np.sum(lam) / np.sum(mask)) ** 2
@@ -609,7 +629,9 @@ def variable_depth() -> None:
         deltas = np.asarray(lognormal.lognormal_shells(cl_in, lat, nside, nthreads=NTHREADS))
         cat = galaxies.sample_galaxies(deltas, shells, zc, nz_parent, ngal, ks,
                                        visibility=vis_var, bias=1.0)
-        counts = np.bincount(selection._pixel_index(nside, cat.ra, cat.dec), minlength=npix).astype(float)
+        rs, ds, _ = galaxies.sample_uniform_randoms(ngal, jax.random.fold_in(ks, 1), visibility=star_rel)
+        counts = np.bincount(selection._pixel_index(nside, np.r_[cat.ra, rs], np.r_[cat.dec, ds]),
+                             minlength=npix).astype(float)
         dg = mask * (counts / (np.sum(counts * mask) / np.sum(mask)) - 1.0)
         kappa = np.sum(kap["var"] * deltas, axis=0)
         sims["gg"].append(hp.anafast(dg, lmax=lmax, iter=3))
@@ -624,7 +646,9 @@ def variable_depth() -> None:
         return np.array([x[a:b].mean() for a, b in zip(bins[:-1], bins[1:])])
 
     out = {"n_sims": n_sims, "nside": nside, "lmax": lmax, "time_expected_cls_s": t_pred, "time_per_sim_s": t_sims,
-           "mean_z_selected_range": [float(x) for x in np.percentile((nz[mask > 0] @ zc) / frac[mask > 0], [5, 95])],
+           "mean_z_selected_range": [float(x) for x in np.percentile((nz[mask > 0] @ (zc * np.diff(z_edges)))
+                                                                     / frac[mask > 0], [5, 95])],
+           "star_fraction_mean": float(np.sum(mask * star_rel) / np.sum(mask * lam_rel)),
            "spectra": {}}
     fig, axes = plt.subplots(2, 3, figsize=(15, 7), sharex=True, gridspec_kw={"height_ratios": [2, 1]})
     for j, (name, label) in enumerate([("gg", "lens auto"), ("gk", "lens x convergence"), ("kk", "convergence auto")]):
@@ -667,7 +691,7 @@ def sources_nz() -> None:
     geo = dr9_south(nside)
     pix = np.flatnonzero(geo["mask"] > 0)
     pop = population()
-    keep = pop["mag"][:, 1] < 25.0
+    keep = (pop["mag"][:, 1] < 25.0) & ~pop["star"]
     z_edges = np.linspace(0.0, 2.0, 41)
 
     def cut(flux, flux_err, res):

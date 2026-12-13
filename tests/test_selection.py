@@ -195,3 +195,34 @@ def test_organised_visibility_recovers_step():
     counts = rng.poisson(200.0 * truth)
     vis = selection.organised_visibility(counts, t, np.ones(npix), n_groups=16, key=jax.random.key(0))
     assert np.corrcoef(vis, truth)[0, 1] > 0.9
+
+
+def test_end_to_end_gradient_depth_to_spectrum():
+    """d C_ell / d(depth offset) through selection_function, shell_visibility and expected_cls."""
+    nside, lmax = 8, 12
+    npix = 12 * nside**2
+    rng = np.random.default_rng(6)
+    n_obj = 200
+    mag = jnp.asarray(rng.uniform(22.0, 25.0, size=(n_obj, 1)))
+    z = jnp.asarray(rng.uniform(0.1, 1.1, size=n_obj))
+    z_edges = np.linspace(0.0, 1.2, 13)
+    shells = theory.linear_windows(np.linspace(0.0, 1.2, 5))
+    depth_map = jnp.asarray(24.0 + 0.3 * rng.normal(size=(npix, 1)))
+    nz_parent = jnp.asarray(np.histogram(np.asarray(z), z_edges)[0] / n_obj / np.diff(z_edges))
+    ell = np.arange(3 * nside)
+    cls = jnp.asarray(np.einsum("ij,l->ijl", np.eye(3) + 0.3 * np.eye(3, k=1) + 0.3 * np.eye(3, k=-1), 1 / (ell + 3.0) ** 2))
+    flux_cut = 10 ** (-0.4 * (23.5 - 22.5))
+    cut = lambda f, e, r: jax.nn.sigmoid((f[..., 0] - flux_cut) / (0.1 * flux_cut))
+
+    def spectrum(dm):
+        _, nz = selection.selection_function(
+            cut, mag, z, jax.random.key(0), z_edges=jnp.asarray(z_edges), ebv=jnp.zeros(npix),
+            depth=depth_map + dm, extinction_coefficients=jnp.asarray([3.0]), n_draws=4, batch_size=64,
+        )
+        vis = selection.shell_visibility(nz, nz_parent, z_edges, shells)
+        w, c = selection.overdensity_weights(vis, jnp.ones(npix))
+        return selection.expected_cls(cls, w, lmax=lmax, offset_a=c)[4]
+
+    dm = jnp.asarray(0.1)
+    fd = (float(spectrum(dm + 1e-5)) - float(spectrum(dm - 1e-5))) / 2e-5
+    assert np.isclose(float(jax.grad(spectrum)(dm)), fd, rtol=1e-5)

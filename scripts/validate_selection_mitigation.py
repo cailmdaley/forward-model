@@ -146,7 +146,7 @@ def _sysnet_weight(counts, t, pix):
         subprocess.run(cmd, check=True, capture_output=True)
         res = fitsio.read(os.path.join(tmp, "out", "nn-weights.fits"))
     pred = np.zeros(12 * NSIDE**2)
-    pred[res["hpix"]] = res["weight"].mean(axis=1)
+    pred[res["hpix"]] = res["weight"].reshape(res["weight"].shape[0], -1).mean(axis=1)
     w = np.zeros_like(pred)
     w[pix] = pred[pix].mean() / np.clip(pred[pix], 0.1 * pred[pix].mean(), None)
     return w
@@ -182,8 +182,8 @@ def run(scenario: str, first: int, count: int, heavy: bool) -> None:
             pcl = pcl - nmt.deprojection_bias(f, f, cl[None] + noise * 4 * np.pi / mask.size)
         return wsp.decouple_cell(pcl)[0]
 
-    cal = _isd_calibration(t, pix, cl, mask)
-    methods = LIGHT + (HEAVY if heavy else [])
+    methods = HEAVY if heavy else LIGHT
+    cal = None if heavy else _isd_calibration(t, pix, cl, mask)
     out = {m: [] for m in methods}
     rec = {m: [] for m in methods}
     out["clean"] = []
