@@ -1,0 +1,28 @@
+{
+  "nshells": 54,
+  "lmax": 8192,
+  "ncorr": 3,
+  "ncorr_full_below_ell": 50,
+  "grid": "GL",
+  "gl_oversample": 1.5,
+  "dtype": "float32",
+  "nbins": 4,
+  "mode": "jit",
+  "nthreads": 32,
+  "output_shape": [
+    4,
+    12289,
+    25000
+  ],
+  "kappa_rms_key0": 0.004983094439602259,
+  "kappa_rms_key1": 0.004983597999256433,
+  "t_compile_and_run_s": 92.77910624304786,
+  "t_run_s": 86.8920022319071,
+  "peak_rss_vmhwm_gib": 11.189079284667969,
+  "peak_rss_vmhwm_gb": 12.0141824,
+  "peak_rss_ru_maxrss_gib": 11.189079284667969,
+  "peak_rss_ru_maxrss_gb": 12.0141824,
+  "ring_buffer_gb": 1.074135072,
+  "materialized_latents_plus_alms_gb": 28.999877255999998,
+  "baseline_materialized_peak_gb": 58.0
+}

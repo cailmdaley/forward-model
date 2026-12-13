@@ -11,6 +11,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_glass.py` | Lognormal shells, Born lensing and shear against GLASS, map for map and in ensembles; end-to-end gradients | [GLASS](../docs/validation/glass.md) |
 | `validate_speed.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing, `float32` | [speed](../docs/validation/speed.md) |
 | `bench_speed.py`, `bench_speed.sh`, `bench_stream_4096.py` | Wall time and memory per realisation against GLASS; streamed 20-shell gradient at `nside` 4096 | [speed](../docs/validation/speed.md), [GLASS](../docs/validation/glass.md) |
+| `bench_stream_key.py` | UNIONS-scale wall time and peak RSS for ring-buffered `stream_born_lensing_from_key` | [`lensing`](../docs/tools/lensing.md) |
 | `plot_speed.py` | Figures for the speed page | [speed](../docs/validation/speed.md) |
 | `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/validation/scaling.md) |
 | `plot_scaling.py` | Figures and `results/scaling_summary.json` for the scaling page | [scaling](../docs/validation/scaling.md) |

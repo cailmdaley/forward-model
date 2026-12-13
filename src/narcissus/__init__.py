@@ -38,6 +38,7 @@ __all__ = [
     "redshift",
     "sht",
     "stream_born_lensing",
+    "stream_born_lensing_from_key",
     "theory",
 ]
 
@@ -47,7 +48,7 @@ def __getattr__(name: str):
         mod = importlib.import_module(f".{name}", __name__)
         globals()[name] = mod
         return mod
-    if name in ("born_lensing", "stream_born_lensing"):
+    if name in ("born_lensing", "stream_born_lensing", "stream_born_lensing_from_key"):
         val = getattr(importlib.import_module(".lensing", __name__), name)
         globals()[name] = val
         return val
