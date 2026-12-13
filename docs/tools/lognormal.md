@@ -13,8 +13,7 @@ import jax
 import jax.numpy as jnp
 from narcissus import lognormal, sht
 
-n_real = 2 * sht.nalm(lmax) - lmax - 1
-latents = jax.random.normal(key, (n_shells, n_real))          # one white-noise vector per shell
+latents = lognormal.white_noise_latents(key, lmax, shape=(n_shells,))   # (S, (lmax + 1)**2) standard normals
 
 delta = lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=3,
                                    ncorr_full_below_ell=50, nthreads=8)
@@ -25,6 +24,10 @@ delta_gl = lognormal.lognormal_shells(cls, latents, lmax=lmax, ncorr=3,
 ```
 
 `cls` comes from [`theory.shell_cls`](theory.md) or [`lensing.camb_matter_shell_cls`](../validation/neutrinos.md); `shifts` sets the lognormal shift $\lambda$ (default 1.0), `ncorr` the largest shell lag correlated at high $\ell$ (`None` correlates all shells), `ncorr_full_below_ell` a multipole below which all shell pairs are solved and correlated with the full $(S, S)$ Cholesky factor (default 0; 50 retains distant-shell anticorrelations on large scales), `dtype=jnp.float32` halves memory.
+
+**The latents.** `white_noise_latents` seeds XLA's counter-based random-number generator (Philox) from any JAX key; drawing five shells' latents at `lmax = 8192` takes 0.38 s in `float64` (0.24 s in `float32`) on 32 cores, against 1.21 s (1.58 s) with `jax.random.normal`'s default threefry generator and 4.4 s with NumPy's default generator, which GLASS uses (`results/landscape/latents.json`).
+Any standard-normal array of that shape works as `latents`; for one realisation at a time with the least memory, draw them shell by shell inside [`lensing.stream_born_lensing_from_key`](lensing.md).
+With `sht_backend="shtns"` the Gauss-Legendre syntheses run on SHTns, on a GPU if SHTns was built with CUDA ([`sht`](sht.md)).
 
 `lognormal_shells` is the composition of four steps you can call separately, for example to solve the spectra once per cosmology and draw many realisations:
 
@@ -52,9 +55,13 @@ Called eagerly with `nthreads > 1`, it solves independent shell pairs in paralle
 | Lognormal shells from identical Gaussian $a_{\ell m}$, `nside` 256 and 1024 | GLASS | 3.8e-14 and 1.5e-13 relative RMS | [GLASS](../validation/glass.md#map-for-map) |
 | Shell spectra and skewness over ensembles of 40 and 16 skies | GLASS; analytic lognormal skewness | within sample variance; skewness within 0.96σ | [GLASS](../validation/glass.md#in-ensembles) |
 | Low-$\ell$ hybrid Cholesky (`ncorr = 3`, `ncorr_full_below_ell = 50`), 56 shells to $z = 6$ | full Cholesky; CAMB `PxP` | removes the +1.1% ($\ell = 15$) and +6.3% ($\ell = 10$) banded overshoot; exact CMB closure for $\ell \ge 12$ | [`cmb`](cmb.md) |
-| GL grid against HEALPix, convergence spectra | HEALPix path | +0.10% for $\ell \le 0.8\,\ell_{\max}$ at `nside = 1024`; +0.93% in the top decile, +0.10% with `gl_oversample = 1.25` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
+| Shell spectra, skewness and excess kurtosis over 64 skies at `nside = 256`, five shells | GLASS, FLASK, a `healpy` pipeline; shifted-lognormal moments | all four codes: auto-spectra within 0.4% and adjacent cross-spectra within 0.9% of target for $\ell \ge 100$; skewness within 0.6%, kurtosis within 2.7% (about two standard errors) | [landscape](../validation/landscape/engine.md#accuracy) |
+| `white_noise_latents` | standard normal | mean, variance, third and fourth moments within 5σ on $3 \times 65536$ draws; independent rows, also under `jax.vmap` | `tests/test_lognormal.py` |
+| GL grid against HEALPix, convergence spectra | HEALPix path | +0.10% for $\ell \le 0.8\,\ell_{\max}$ at `nside = 1024`; +0.90% in the top decile, +0.09% with `gl_oversample = 1.25` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
+| Shell syntheses with `sht_backend="shtns"` on an A100, `nside` 1024 and 2048 | `ducc0` | 1.1e-12 and 2.1e-12 relative RMS (`float64`); gradients 1.1e-11 | [`sht`](sht.md) |
 | Band-limit aliasing on nonlinear shells ($z = 0.07$ to $0.12$, $\sigma_g^2 = 0.32$ to $0.35$, top 15% of $\ell$) | target CAMB `delta_tot` | `GL 1.0x`: 1.0234 ± 0.0017 (`nside` 128) and 1.0205 ± 0.0029 (`nside` 256) auto; `gen_lmax = 3 nside - 1`: 1.0016 ± 0.0016 and 0.9967 ± 0.0026 auto, 1.0022 ± 0.0028 and 1.0006 ± 0.0036 cross | `results/gen_lmax_validation.json` |
-| Solve time, `lmax = 2048`, 4 threads | GLASS | 5.47 s against 17.42 s | [speed](../validation/speed.md) |
+| Solve time, `lmax = 2048`, 4 threads | GLASS | 2.3 s against 17.4 s | [speed](../validation/speed.md) |
+| Wall time and memory, seed to shear | GLASS, FLASK, `healpy`, CoLoRe, `jax-fli` | 6.6× to 8.0× faster than GLASS (`float64`), 11× to 14× to shear $a_{\ell m}$ in `float32` | [speed](../validation/speed.md), [landscape](../validation/landscape/engine.md) |
 | 54 shells 120 Mpc thick, `nside = 1024` | positive definiteness | smallest eigenvalue 1.1e-8, no shrinkage needed | `results/neutrino_validation.json` |
 
 All numbers above were measured with `ducc0 0.42.0`.
