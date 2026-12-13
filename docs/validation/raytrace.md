@@ -60,7 +60,7 @@ One-point statistics of the convergence smoothed with a 2 or 5 arcmin Gaussian, 
 | 2.05 | 2′, noiseless | +2.56$\sigma$ | 22.2 | 6.9 | −1.41$\sigma$ |
 
 At $z_s \le 0.71$ every Born skewness shift is below $0.25\sigma$ and every $\Delta\chi^2$ at most 3.4, except the noiseless 2′ peak counts at $z_s = 0.21$ (5.6), where the published lens-lens-only map scores the same (5.7): there the difference is noise in the peak finder, not physics.
-The Born approximation overestimates the skewness, lens-lens coupling alone overcorrects it, and the Born correction brings it back: the two post-Born pieces partly cancel, as Petri, Haiman & May (2017) found in flat-sky ray tracing (up to $2.5\sigma$ skewness bias for an LSST-like survey).
+The Born approximation overestimates the skewness, lens-lens coupling alone overcorrects it, and the Born correction brings it back: the two post-Born pieces partly cancel. Petri, Haiman & May (2017) likewise found Born skewness biases up to $2.5\sigma$ for an LSST-like survey in flat-sky ray tracing, and a cancellation among the higher-order post-Born terms.
 Peak counts move less than the PDF; at $z_s = 2.05$ no single peak-height bin moves by more than $1.4\sigma$.
 
 ![PDF and peak-count differences from ray tracing at z = 2.05](../figures/raytrace_one_point.png)
@@ -79,7 +79,7 @@ Tomographic convergence spectra built from the 30 published source planes up to 
 | UNIONS-like, 1 spectrum | Born (plane centres) vs ray traced | 0.0001 | 0.0002 | 0.0002 |
 | | 16-node Born vs thin-plane ray traced | 0.18 | 0.20 | 0.21 |
 
-The Born approximation is negligible for Stage-IV cosmic-shear two-point statistics. The 16-node line measures how much the thin planes of the simulation lose against the kernel integrated through 150 $h^{-1}$Mpc shells, not a Born error; it says that thin-plane simulations with shells this thick are not adequate for Euclid without the shell-thickness correction Takahashi et al. (2017, Appendix B) provide.
+The Born approximation is negligible for Stage-IV cosmic-shear two-point statistics. The 16-node line measures how much the thin planes of the simulation lose against the kernel integrated through 150 $h^{-1}$Mpc shells, not a Born error; it suggests that thin-plane simulations with shells this thick need the shell-thickness correction Takahashi et al. (2017, Appendix B) provide before they are compared with Euclid-precision theory.
 
 ![Euclid-like tomographic auto-spectra, Born and published over ray traced](../figures/raytrace_tomography.png)
 
@@ -87,7 +87,7 @@ The Born approximation is negligible for Stage-IV cosmic-shear two-point statist
 
 ## CMB lensing
 
-Ray tracing the 42 shells (to $z = 7.1$) at `nside` 2048 to the last-scattering surface (9900 $h^{-1}$Mpc) changes the CMB-lensing convergence power by less than $2.4 \times 10^{-3}$ for $\ell \le 3000$, with no trend, in line with the $\lesssim 0.2\%$ post-Born correction Pratten & Lewis (2016) predict. The rotation spectrum peaks at $5 \times 10^{-12}$ near $\ell = 200$, five orders of magnitude below the convergence; the published rotation map, which also includes Gaussian planes from $z = 7.1$ to 1100, is 1.7 times higher and correlates with ours at 0.92 ($\ell \approx 10$) to 0.68 ($\ell \approx 3000$), the missing high-redshift planes accounting for the rest. In full ray tracing the shear B modes equal the rotation; with lens-lens coupling alone they do not (about 40 times the rotation at $\ell = 10$), so the Born correction is needed for a consistent curl field.
+Ray tracing the 42 shells (to $z = 7.1$) at `nside` 2048 to the last-scattering surface (9900 $h^{-1}$Mpc) changes the CMB-lensing convergence power by less than $2.4 \times 10^{-3}$ for $\ell \le 3000$, with no trend, in line with the $\lesssim 0.2\%$ post-Born correction Pratten & Lewis (2016) predict. The rotation spectrum peaks at $5 \times 10^{-12}$ near $\ell = 200$, five orders of magnitude below the convergence; the published rotation map, which also includes Gaussian planes from $z = 7.1$ to 1100, is 1.7 times higher and correlates with ours at 0.92 ($\ell \approx 10$) to 0.68 ($\ell \approx 3000$), presumably the missing high-redshift planes. In full ray tracing the shear B modes equal the rotation; with lens-lens coupling alone they do not (about 40 times the rotation at $\ell = 10$), so the Born correction is needed for a consistent curl field.
 
 ![CMB-lensing convergence ratio and rotation spectrum](../figures/raytrace_cmb.png)
 
