@@ -10,6 +10,7 @@ import math
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from . import sht
 
@@ -102,13 +103,30 @@ def tail_power_spectrum(
     cl_full: jax.Array,
     cls_shells: jax.Array,
     w_cmb: jax.Array,
+    *,
+    ncorr: int | None = None,
+    ncorr_full_below_ell: int = 0,
 ) -> jax.Array:
-    """Compute exact power-matched residual `z > z_max` tail spectrum `max(0, C_full - w^T C_shells w)`."""
+    """Compute exact power-matched residual `z > z_max` tail spectrum `max(0, C_full - w^T C_shells w)`.
+
+    When `ncorr` is given, only shell pairs retained by banded correlation
+    (`|i - j| <= ncorr`, plus all pairs for `ell < ncorr_full_below_ell`) contribute
+    to the shell convergence spectrum so `C_shells + C_tail == C_full` wherever
+    `C_shells <= C_full`.
+    """
     cl_full = jnp.asarray(cl_full)
     cls_shells = jnp.asarray(cls_shells, dtype=cl_full.dtype)
     w_cmb = jnp.asarray(w_cmb, dtype=cl_full.dtype)
     nl = min(cl_full.shape[0], cls_shells.shape[-1])
-    cl_shells = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, cls_shells[:, :, :nl])
+    cls_eff = cls_shells[:, :, :nl]
+    if ncorr is not None:
+        n_shells = cls_eff.shape[0]
+        idx = np.arange(n_shells)
+        in_band = np.abs(idx[:, None] - idx[None, :]) <= int(ncorr)
+        ell_mask = np.arange(nl) < int(ncorr_full_below_ell)
+        keep = jnp.asarray(in_band[:, :, None] | ell_mask[None, None, :])
+        cls_eff = jnp.where(keep, cls_eff, jnp.asarray(0.0, dtype=cl_full.dtype))
+    cl_shells = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, cls_eff)
     return jnp.maximum(cl_full[:nl] - cl_shells, 0.0)
 
 

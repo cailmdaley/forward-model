@@ -16,9 +16,11 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`cmb`](docs/tools/cmb.md) | The CMB-lensing map as an experiment reconstructs it | yes | CAMB, GLASS |
 | [`condition`](docs/tools/condition.md) | Realisations constrained to agree with observed maps | yes | analytic Gaussian posterior, earlier implementations |
 | [`catalog`](docs/tools/catalog.md) | Shear evaluated at real galaxy positions, no pixel window | yes | healpy, `sp_validation` |
+| [`redshift`](docs/tools/redshift.md) | SOMs, single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | `sp_validation`, `sompz_y6`, CAMB, analytic 3sDir |
 | [`sampling`](docs/tools/sampling.md) | Paired truth catalogues to inject into a UNIONS tile | no | astropy, GalSim |
 | [`pixel`](docs/tools/pixel.md) | Galaxy and star images, injected into real exposures and coadded | with the JAX renderer | GalSim, real UNIONS exposures |
 | [`measure`](docs/tools/measure.md) | SExtractor and ShapePipe on the images, matched back to the truth | no | repeat runs on a real UNIONS tile |
+| [`blending`](docs/tools/blending.md) | Joint calibration of shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | `sp_validation`, synthetic matched tables |
 | [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions and PSF models | no | ShapePipe's PSFEx interpolation |
 | [`sht`](docs/tools/sht.md) | The spherical harmonic transforms underneath, with exact adjoints | yes | healpy |
 | [`contracts`](docs/tools/contracts.md) | The table formats tools exchange: truth, survey conditions, measurements | n/a | round-trip tests |

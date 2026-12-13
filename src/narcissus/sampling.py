@@ -8,11 +8,12 @@ importance weighting reserving a 1/3 unweighted anchor, and locked CRN seeds acr
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 import zlib
 
 import numpy as np
@@ -365,6 +366,62 @@ def with_zero_flux(truth: TruthCatalog) -> TruthCatalog:
     return TruthCatalog(table=updated, metadata=truth.metadata)
 
 
+def _with_shear_slice(truth: TruthCatalog, shear_slice: np.ndarray) -> TruthCatalog:
+    arr = pa.array(np.asarray(shear_slice, dtype=np.int16), type=pa.int16())
+    updated = truth._with_column(truth.table, "shear_slice", arr)
+    return TruthCatalog(table=updated, metadata=truth.metadata)
+
+
+def assign_shear_slices(
+    truth: TruthCatalog,
+    z_slices: Sequence[tuple[float, float]],
+) -> np.ndarray:
+    """Assign each extragalactic row to its 0-indexed `[z_lo, z_hi)` slice (`-1` for stars/outside)."""
+    z = truth["z_true"].astype(np.float64)
+    extragal = truth["object_type"] != int(ObjectType.STAR)
+    out = np.full(len(truth), -1, dtype=np.int16)
+    for alpha, (z_lo, z_hi) in enumerate(z_slices):
+        in_slice = extragal & (z >= float(z_lo)) & (z < float(z_hi))
+        out[in_slice] = np.int16(alpha)
+    return out
+
+
+def with_slice_shear(
+    truth: TruthCatalog,
+    z_range: tuple[float, float],
+    dg1: float,
+    dg2: float = 0.0,
+    *,
+    background_dg1: float = 0.0,
+    background_dg2: float = 0.0,
+    shear_positions: bool = True,
+    tangent_center: tuple[float, float] | None = None,
+) -> TruthCatalog:
+    """Apply `(dg1, dg2)` only to extragalactic rows with `z_range[0] <= z_true < z_range[1]`.
+
+    Optionally applies `(background_dg1, background_dg2)` to extragalactic rows outside
+    `z_range` (for DES Y3 `minus`-background mode). Stars are never sheared or moved.
+    """
+    z = truth["z_true"].astype(np.float64)
+    in_slice = (z >= float(z_range[0])) & (z < float(z_range[1]))
+    out = truth.with_added_shear(
+        dg1,
+        dg2,
+        shear_positions=shear_positions,
+        tangent_center=tangent_center,
+        mask=in_slice,
+    )
+    if background_dg1 != 0.0 or background_dg2 != 0.0:
+        out = out.with_added_shear(
+            background_dg1,
+            background_dg2,
+            shear_positions=shear_positions,
+            tangent_center=tangent_center,
+            mask=~in_slice,
+        )
+    return out
+
+
 def make_paired_arms(
     truth_base: TruthCatalog,
     *,
@@ -372,26 +429,126 @@ def make_paired_arms(
     dg1: float = 0.025,
     dg2: float = 0.0,
     dkappa: float = 0.01,
+    z_slice: tuple[float, float] | None = None,
 ) -> dict[str, TruthCatalog]:
     """Build the five CRN paired Balrog arms: `noshear`, `1p`, `1m`, `mag_p`, and `dark`.
 
     - `1p` / `1m`: extragalactic shear `(±dg1, ±dg2)` with gnomonic position shearing around
-      `tangent_center` (stars strictly unmoved and unsheared).
+      `tangent_center` (stars strictly unmoved and unsheared). When `z_slice=(z_lo, z_hi)`
+      is given, only galaxies with `z_lo <= z_true < z_hi` receive the shear and position
+      displacement, and `shear_slice` is recorded (`0` inside the slice, `-1` outside/stars).
     - `mag_p`: extragalactic `dkappa` added while keeping pre-magnification `flux_<band>` and
       `hlr` unmutated so `pixel.render` applies magnification once without double-counting.
     - `dark`: zero flux in all bands with locked positions, IDs, and CRN `seed_manifest`.
     """
-    return {
-        "noshear": truth_base,
-        "1p": truth_base.with_added_shear(
+    if z_slice is None:
+        arm_1p = truth_base.with_added_shear(
             +dg1, +dg2, shear_positions=True, tangent_center=tangent_center
-        ),
-        "1m": truth_base.with_added_shear(
+        )
+        arm_1m = truth_base.with_added_shear(
             -dg1, -dg2, shear_positions=True, tangent_center=tangent_center
+        )
+        return {
+            "noshear": truth_base,
+            "1p": arm_1p,
+            "1m": arm_1m,
+            "mag_p": truth_base.with_magnification(dkappa),
+            "dark": with_zero_flux(truth_base),
+        }
+
+    base = _with_shear_slice(truth_base, assign_shear_slices(truth_base, [z_slice]))
+    return {
+        "noshear": base,
+        "1p": with_slice_shear(
+            base, z_slice, +dg1, +dg2, shear_positions=True, tangent_center=tangent_center
         ),
-        "mag_p": truth_base.with_magnification(dkappa),
-        "dark": with_zero_flux(truth_base),
+        "1m": with_slice_shear(
+            base, z_slice, -dg1, -dg2, shear_positions=True, tangent_center=tangent_center
+        ),
+        "mag_p": base.with_magnification(dkappa),
+        "dark": with_zero_flux(base),
     }
+
+
+def make_zslice_arms(
+    truth_base: TruthCatalog,
+    z_slices: Sequence[tuple[float, float]],
+    *,
+    tangent_center: tuple[float, float],
+    g_in: float = 0.025,
+    components: Sequence[int] = (1, 2),
+    background: Literal["minus", "zero", "noshear"] = "minus",
+    shear_positions: bool = True,
+) -> dict[str, TruthCatalog]:
+    """Build paired constant-shear and true-redshift-sliced arms for joint `(m, n(z))` calibration.
+
+    Stamps `shear_slice` (`0..K-1` for extragalactic rows in each `[z_lo, z_hi)` slice, `-1` for
+    stars and out-of-range rows) onto every arm. Always includes `"noshear"` and constant-shear
+    arms (`"1p"`, `"1m"`, `"2p"`, `"2m"` for the requested `components`).
+
+    Slice arms follow `background`:
+    - `"minus"` (DES Y3 / UNIONS pilot): `"{c}p_z{a}"` applies `+g_in` inside slice `a` and
+      `-g_in` to all other extragalactic galaxies (differenced against `"{c}m"` for `dg = 2 g_in`).
+    - `"zero"`: paired `"{c}p_z{a}"` (`+g_in` in slice `a`, `0` outside) and `"{c}m_z{a}"`
+      (`-g_in` in slice `a`, `0` outside) for `dg = 2 g_in`.
+    - `"noshear"`: one-sided `"{c}p_z{a}"` (`+g_in` in slice `a`, `0` outside), differenced
+      against `"noshear"` for `dg = g_in`.
+    """
+    slices = tuple((float(lo), float(hi)) for lo, hi in z_slices)
+    base = _with_shear_slice(truth_base, assign_shear_slices(truth_base, slices))
+    arms: dict[str, TruthCatalog] = {"noshear": base}
+
+    for comp in components:
+        dg = (g_in, 0.0) if comp == 1 else (0.0, g_in)
+        arms[f"{comp}p"] = base.with_added_shear(
+            +dg[0], +dg[1], shear_positions=shear_positions, tangent_center=tangent_center
+        )
+        arms[f"{comp}m"] = base.with_added_shear(
+            -dg[0], -dg[1], shear_positions=shear_positions, tangent_center=tangent_center
+        )
+        for alpha, z_range in enumerate(slices):
+            if background == "minus":
+                arms[f"{comp}p_z{alpha}"] = with_slice_shear(
+                    base,
+                    z_range,
+                    +dg[0],
+                    +dg[1],
+                    background_dg1=-dg[0],
+                    background_dg2=-dg[1],
+                    shear_positions=shear_positions,
+                    tangent_center=tangent_center,
+                )
+            elif background == "zero":
+                arms[f"{comp}p_z{alpha}"] = with_slice_shear(
+                    base,
+                    z_range,
+                    +dg[0],
+                    +dg[1],
+                    shear_positions=shear_positions,
+                    tangent_center=tangent_center,
+                )
+                arms[f"{comp}m_z{alpha}"] = with_slice_shear(
+                    base,
+                    z_range,
+                    -dg[0],
+                    -dg[1],
+                    shear_positions=shear_positions,
+                    tangent_center=tangent_center,
+                )
+            elif background == "noshear":
+                arms[f"{comp}p_z{alpha}"] = with_slice_shear(
+                    base,
+                    z_range,
+                    +dg[0],
+                    +dg[1],
+                    shear_positions=shear_positions,
+                    tangent_center=tangent_center,
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported background={background!r}; expected 'minus', 'zero', or 'noshear'."
+                )
+    return arms
 
 
 def _pixel_bounds(tile: TileGeometry, truth: TruthCatalog) -> dict[str, float]:

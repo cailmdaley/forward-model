@@ -384,6 +384,23 @@ def _build_case(name: str) -> GradCase:
         fn = lambda p: lognormal.solve_gaussian_spectra(p[0], shifts=p[1], ncorr=1, cltol=1e-14, maxiter=40)
         return GradCase(fn, (cls0, sh0), (dcls, dsh), step=5e-5)
 
+    if name == "lognormal.solve_gaussian_spectra[hybrid]":
+        n_s, l_cut = 4, 6
+        cls_np = _toy_shell_cls(n_s, lmax, ncorr=None, zero_l01=False)
+        ell = np.arange(lmax + 1, dtype=np.float64)
+        for i in range(n_s):
+            for j in range(n_s):
+                if abs(i - j) > 1:
+                    cls_np[i, j] = np.where((ell >= 1) & (ell < l_cut), -0.02 * cls_np[i, j], 0.0)
+        cls0 = jnp.asarray(cls_np)
+        sh0 = jnp.asarray([0.9, 1.0, 1.05, 1.15], dtype=jnp.float64)
+        dcls = _sym_tangent(rng, cls_np, zero_l01=False)
+        dsh = _unit_dir(rng, (n_s,), scale=0.1)
+        fn = lambda p: lognormal.solve_gaussian_spectra(
+            p[0], shifts=p[1], ncorr=1, ncorr_full_below_ell=l_cut, cltol=1e-14, maxiter=40
+        )
+        return GradCase(fn, (cls0, sh0), (dcls, dsh), step=5e-5)
+
     if name == "lognormal.ensure_positive_definite":
         # 3 shells where ell=3 violates CORRELATION_FLOOR while ell=1,2 are valid
         auto = np.array([0.0, 1.0, 2.0, 3.0, 2.5], dtype=np.float64)
@@ -428,6 +445,23 @@ def _build_case(name: str) -> GradCase:
         fn = lambda p: sht.complex_alm_to_real(lognormal.correlate_latents(p[0], p[1], lmax=lmax, ncorr=2), lmax)
         return GradCase(fn, (gls0, z0), (dgls, dz), step=5e-5)
 
+    if name == "lognormal.correlate_latents[hybrid]":
+        n_s, l_cut = 4, 6
+        cls_np = _toy_shell_cls(n_s, lmax)
+        ell = np.arange(lmax + 1, dtype=np.float64)
+        for i in range(n_s):
+            for j in range(n_s):
+                if abs(i - j) > 1:
+                    cls_np[i, j] = np.where((ell >= 2) & (ell < l_cut), -0.02 * cls_np[i, j], 0.0)
+        gls0 = jnp.asarray(cls_np)
+        z0 = jnp.asarray(rng.standard_normal((n_s, n_real)))
+        dgls = _sym_tangent(rng, cls_np)
+        dz = _unit_dir(rng, (n_s, n_real))
+        fn = lambda p: sht.complex_alm_to_real(
+            lognormal.correlate_latents(p[0], p[1], lmax=lmax, ncorr=1, ncorr_full_below_ell=l_cut), lmax
+        )
+        return GradCase(fn, (gls0, z0), (dgls, dz), step=2e-5)
+
     if name == "lognormal.gaussian_alms_to_lognormal_shells[healpix]":
         n_s = 3
         a_r0 = jnp.asarray(0.05 * rng.standard_normal((n_s, n_real)))
@@ -469,6 +503,25 @@ def _build_case(name: str) -> GradCase:
             p[0], p[1], shifts=p[2], lmax=lmax, ncorr=None, cltol=1e-14, maxiter=40, grid="GL", gl_oversample=1.25
         )
         return GradCase(fn, (cls0, z0, sh0), (_sym_tangent(rng, cls_np, zero_l01=False) * 0.5, _unit_dir(rng, (n_s, n_real), 1.5), _unit_dir(rng, (n_s,), 0.05)), step=5e-5)
+
+    if name in ("lognormal.lognormal_shells[gen_lmax,healpix]", "lognormal.lognormal_shells[gen_lmax,GL]"):
+        n_s, l_out, l_gen, l_cut = 3, 8, 12, 5
+        n_real_gen = (l_gen + 1) ** 2
+        grid_mode = "healpix" if name.endswith("healpix]") else "GL"
+        cls_np = _toy_shell_cls(n_s, l_gen, ncorr=None, zero_l01=False)
+        ell = np.arange(l_gen + 1, dtype=np.float64)
+        for i in range(n_s):
+            for j in range(n_s):
+                if abs(i - j) > 1:
+                    cls_np[i, j] = np.where((ell >= 1) & (ell < l_cut), -0.02 * cls_np[i, j], 0.0)
+        cls0 = jnp.asarray(cls_np)
+        z0 = jnp.asarray(rng.standard_normal((n_s, n_real_gen)))
+        sh0 = jnp.asarray([0.95, 1.0, 1.05], dtype=jnp.float64)
+        fn = lambda p: lognormal.lognormal_shells(
+            p[0], p[1], nside, shifts=p[2], lmax=l_out, gen_lmax=l_gen,
+            ncorr=1, ncorr_full_below_ell=l_cut, cltol=1e-14, maxiter=40, grid=grid_mode,
+        )
+        return GradCase(fn, (cls0, z0, sh0), (_sym_tangent(rng, cls_np, zero_l01=False) * 0.5, _unit_dir(rng, (n_s, n_real_gen), 1.5), _unit_dir(rng, (n_s,), 0.05)), step=5e-5)
 
     # -----------------------------------------------------------------------
     # 3. lensing primitives (Born, streaming Born, Kaiser-Squires, kappa->shear)
@@ -541,6 +594,76 @@ def _build_case(name: str) -> GradCase:
             lensing.born_weights_matrix(p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
             lensing.born_source_weights(p[0], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
             lensing.born_cmb_weights(p[1], p[2], p[3], p[4], p[5], p[6], omega_k0=p[7]),
+        )
+        return GradCase(fn, p0, dp, step=5e-5)
+
+    if name == "lensing.shell_cells":
+        return GradCase(lensing.shell_cells, chi0, _unit_dir(rng, (4,), 0.02), step=1e-2)
+
+    if name == "lensing.born_quadrature_weights":
+        edges0 = lensing.shell_cells(chi0)
+        chi_s0 = jnp.asarray([
+            0.5 * float(edges0[1]),
+            0.5 * float(edges0[1] + edges0[2]),
+            0.5 * float(edges0[2] + edges0[3]),
+            0.5 * float(edges0[3] + edges0[4]),
+            float(chi_cmb0),
+        ])
+        p0 = (chi_s0, z_eff0, chi0, h0, om0, ok0, edges0)
+        dp = (
+            _unit_dir(rng, chi_s0.shape, 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            jnp.asarray(0.03),
+            jnp.asarray(0.005),
+            _unit_dir(rng, edges0.shape, 0.01).at[0].set(0.0),
+        )
+        fn = lambda p: lensing.born_quadrature_weights(
+            p[0], p[1], p[2], p[3], p[4], omega_k0=p[5], chi_edges=p[6]
+        )
+        return GradCase(fn, p0, dp, step=5e-5)
+
+    if name == "lensing.born_weights[point]":
+        chi_s0 = jnp.asarray([0.5 * float(chi0[0] + chi0[1]), 0.5 * float(chi0[2] + chi0[3]), float(chi_cmb0)])
+        p0 = (chi_s0, z_eff0, w_lens0, chi0, h0, om0, ok0)
+        dp = (
+            _unit_dir(rng, chi_s0.shape, 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            jnp.asarray(0.03),
+            jnp.asarray(0.005),
+        )
+        fn = lambda p: lensing.born_weights(
+            p[0], p[1], p[2], p[3], p[4], p[5], omega_k0=p[6], quadrature=False
+        )
+        return GradCase(fn, p0, dp, step=5e-5)
+
+    if name == "lensing.born_source_weights[chi_sources]":
+        edges0 = lensing.shell_cells(chi0)
+        chi_s0 = jnp.asarray([
+            0.4 * float(edges0[1]),
+            0.3 * float(edges0[1]) + 0.7 * float(edges0[2]),
+            0.5 * float(edges0[2] + edges0[3]),
+            0.6 * float(edges0[3]) + 0.4 * float(edges0[4]),
+            float(edges0[4]) + 0.15,
+        ])
+        nz_s0 = jnp.asarray([[0.1, 0.35, 0.35, 0.15, 0.05], [0.05, 0.1, 0.25, 0.35, 0.25]], dtype=jnp.float64)
+        p0 = (nz_s0, chi_s0, z_eff0, chi0, h0, om0, ok0, edges0)
+        dp = (
+            _unit_dir(rng, nz_s0.shape, 0.04),
+            _unit_dir(rng, chi_s0.shape, 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, (4,), 0.01),
+            jnp.asarray(0.03),
+            jnp.asarray(0.005),
+            _unit_dir(rng, edges0.shape, 0.01).at[0].set(0.0),
+        )
+        fn = lambda p: lensing.born_source_weights(
+            p[0], p[2], w_lens0, p[3], p[4], p[5], omega_k0=p[6], chi_sources=p[1], chi_edges=p[7]
         )
         return GradCase(fn, p0, dp, step=5e-5)
 
@@ -650,6 +773,55 @@ def _build_case(name: str) -> GradCase:
             r = lensing.stream_born_lensing(
                 sht.real_to_complex_alm(p[0], lmax), p[1], z_eff0, w_lens0, chi0, h0, p[3],
                 lmax=lmax, grid="GL", gl_oversample=1.25, nz_weights=p[2], chi_cmb=chi_cmb0, cl_tail=p[4], tail_latents=p[5], checkpoint=True,
+            )
+            return (r.kappa_sources, r.kappa_cmb)
+        return GradCase(fn, p0, dp, step=5e-5)
+
+    if name == "lensing.stream_born_convergence[gen_lmax,healpix]":
+        l_out, l_gen = 8, 12
+        nr_gen = (l_gen + 1) ** 2
+        a_r0 = jnp.asarray(0.05 * rng.standard_normal((4, nr_gen)))
+        var0 = jnp.asarray([0.02, 0.03, 0.025, 0.02], dtype=jnp.float64)
+        w0 = jnp.asarray([[0.1, 0.3, 0.4, 0.2], [0.0, 0.2, 0.5, 0.3]], dtype=jnp.float64)
+        sh0 = jnp.asarray([0.9, 1.0, 1.05, 1.1], dtype=jnp.float64)
+        p0 = (a_r0, var0, w0, sh0)
+        dp = (_unit_dir(rng, (4, nr_gen), 0.1), _unit_dir(rng, (4,), 0.01), _unit_dir(rng, (2, 4), 0.05), _unit_dir(rng, (4,), 0.05))
+        fn = lambda p: lensing.stream_born_convergence(
+            sht.real_to_complex_alm(p[0], l_gen), p[1], p[2], nside=nside, lmax=l_out, shifts=p[3], grid="healpix", checkpoint=True
+        )
+        return GradCase(fn, p0, dp, step=1e-4)
+
+    if name == "lensing.stream_born_lensing[gen_lmax,GL,power_matched_tail]":
+        l_out, l_gen, l_cut = 8, 12, 5
+        nr_gen, nr_out = (l_gen + 1) ** 2, (l_out + 1) ** 2
+        a_r0 = jnp.asarray(0.05 * rng.standard_normal((4, nr_gen)))
+        var0 = jnp.asarray([0.02, 0.03, 0.025, 0.02], dtype=jnp.float64)
+        cls_np = _toy_shell_cls(4, l_out)
+        w_cmb_ref = np.asarray(lensing.born_cmb_weights(z_eff0, w_lens0, chi0, h0, chi_cmb0, om0))
+        cl_sh = np.einsum("i,j,ijl->l", w_cmb_ref, w_cmb_ref, cls_np)
+        ell_out = np.arange(l_out + 1, dtype=np.float64)
+        cl_full0 = jnp.asarray(np.where(ell_out >= 2, 1.8 * cl_sh, -1e-6))
+        zt0 = jnp.asarray(rng.standard_normal(nr_out))
+        edges0 = lensing.shell_cells(chi0)
+        chi_s0 = jnp.asarray([0.5 * float(edges0[1] + edges0[2]), 0.5 * float(edges0[2] + edges0[3]), 0.5 * float(edges0[3] + edges0[4])])
+        nz_s0 = jnp.asarray([[0.5, 0.35, 0.15], [0.1, 0.4, 0.5]], dtype=jnp.float64)
+        p0 = (a_r0, var0, nz_s0, chi_s0, om0, cl_full0, jnp.asarray(cls_np), zt0)
+        dp = (
+            _unit_dir(rng, (4, nr_gen), 0.1),
+            _unit_dir(rng, (4,), 0.01),
+            _unit_dir(rng, nz_s0.shape, 0.04),
+            _unit_dir(rng, chi_s0.shape, 0.01),
+            jnp.asarray(0.03),
+            _prop_tangent(rng, jnp.where(ell_out >= 2, cl_full0, 0.0), 0.05),
+            _sym_tangent(rng, cls_np),
+            _unit_dir(rng, (nr_out,), 0.5),
+        )
+        def fn(p):
+            r = lensing.stream_born_lensing(
+                sht.real_to_complex_alm(p[0], l_gen), p[1], z_eff0, w_lens0, chi0, h0, p[4],
+                lmax=l_out, grid="GL", chi_sources=p[3], nz_weights=p[2], chi_cmb=chi_cmb0,
+                cl_cmb_full=p[5], shell_cls=p[6], ncorr=1, ncorr_full_below_ell=l_cut,
+                tail_latents=p[7], checkpoint=True,
             )
             return (r.kappa_sources, r.kappa_cmb)
         return GradCase(fn, p0, dp, step=5e-5)
@@ -914,6 +1086,17 @@ def _build_case(name: str) -> GradCase:
         p0 = (cl_full0, jnp.asarray(cls_np), w0)
         dp = (dcl_full, _sym_tangent(rng, cls_np), _unit_dir(rng, (3,), 0.05))
         fn = lambda p: cmb.tail_power_spectrum(p[0], p[1], p[2])
+        return GradCase(fn, p0, dp, step=1e-4)
+
+    if name == "cmb.tail_power_spectrum[hybrid]":
+        cls_np = _toy_shell_cls(4, lmax)
+        w0 = jnp.asarray([0.15, 0.25, 0.3, 0.3], dtype=jnp.float64)
+        cl_sh = np.einsum("i,j,ijl->l", np.asarray(w0), np.asarray(w0), cls_np)
+        cl_full0 = jnp.asarray(np.where(np.arange(lmax + 1) >= 2, 1.8 * cl_sh, -1e-6))
+        dcl_full = _prop_tangent(rng, jnp.where(np.arange(lmax + 1) >= 2, cl_full0, 0.0), 0.05)
+        p0 = (cl_full0, jnp.asarray(cls_np), w0)
+        dp = (dcl_full, _sym_tangent(rng, cls_np), _unit_dir(rng, (4,), 0.05))
+        fn = lambda p: cmb.tail_power_spectrum(p[0], p[1], p[2], ncorr=1, ncorr_full_below_ell=6)
         return GradCase(fn, p0, dp, step=1e-4)
 
     if name == "cmb.observe_cmb[shared_mask]":
@@ -1230,28 +1413,38 @@ ALL_PRIMITIVES = [
     "lognormal.gaussian_to_lognormal_spectrum",
     "lognormal.solve_gaussian_spectrum",
     "lognormal.solve_gaussian_spectra",
+    "lognormal.solve_gaussian_spectra[hybrid]",
     "lognormal.ensure_positive_definite",
     "lognormal.iternorm_weights",
     "lognormal.correlate_latents[cholesky]",
     "lognormal.correlate_latents[iternorm]",
+    "lognormal.correlate_latents[hybrid]",
     "lognormal.gaussian_alms_to_lognormal_shells[healpix]",
     "lognormal.gaussian_alms_to_lognormal_shells[GL]",
     "lognormal.lognormal_shells[healpix]",
     "lognormal.lognormal_shells[GL]",
+    "lognormal.lognormal_shells[gen_lmax,healpix]",
+    "lognormal.lognormal_shells[gen_lmax,GL]",
     # lensing
     "lensing.shell_lensing_weight",
     "lensing.flat_lcdm_background",
     "lensing.born_recurrence_coeffs",
     "lensing.born_convergence",
     "lensing.born_weights_matrix_and_source_cmb",
+    "lensing.shell_cells",
+    "lensing.born_quadrature_weights",
+    "lensing.born_weights[point]",
+    "lensing.born_source_weights[chi_sources]",
     "lensing.born_cmb_convergence[healpix]",
     "lensing.born_cmb_convergence[GL]",
     "lensing.born_lensing[healpix]",
     "lensing.born_lensing[GL,return_shells=False]",
     "lensing.stream_born_convergence[healpix]",
     "lensing.stream_born_convergence[GL]",
+    "lensing.stream_born_convergence[gen_lmax,healpix]",
     "lensing.stream_born_lensing[healpix]",
     "lensing.stream_born_lensing[GL]",
+    "lensing.stream_born_lensing[gen_lmax,GL,power_matched_tail]",
     "lensing.kappa_alm_to_shear_alm",
     "lensing.kappa_to_shear[healpix]",
     "lensing.kappa_to_shear[GL]",
@@ -1269,6 +1462,7 @@ ALL_PRIMITIVES = [
     # cmb
     "cmb.gaussian_alm_and_map",
     "cmb.tail_power_spectrum",
+    "cmb.tail_power_spectrum[hybrid]",
     "cmb.observe_cmb[shared_mask]",
     "cmb.observe_cmb[alm_separate_noise_mask]",
     # catalog

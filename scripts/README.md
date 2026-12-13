@@ -15,6 +15,8 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/validation/scaling.md) |
 | `plot_scaling.py` | Figures and `results/scaling_summary.json` for the scaling page | [scaling](../docs/validation/scaling.md) |
 | `validate_neutrinos.py` | What CAMB "counts" shells contain, and the lensing bias from weighting them by total $\Omega_m$ | [neutrinos](../docs/validation/neutrinos.md) |
+| `validate_born_weights.py` | Shell-discretisation bias of point and 16-node Born weights across shell widths and source redshifts | [`lensing`](../docs/tools/lensing.md) |
+| `validate_gen_lmax.py` | Band-limit aliasing of the lognormal transform and `gen_lmax` oversampling | [`lognormal`](../docs/tools/lognormal.md) |
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
@@ -24,3 +26,6 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`pixel`](../docs/tools/pixel.md) |
 | `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`pixel`](../docs/tools/pixel.md) |
 | `plot_render.py` | Figures for the rendering section | [`pixel`](../docs/tools/pixel.md) |
+| `validate_blending.py` | Parity against `sp_validation`, synthetic `(m, n_eff(z))` recovery, jackknife pulls and tile scaling | [`blending`](../docs/tools/blending.md), [`sampling`](../docs/tools/sampling.md) |
+| `validate_redshift.py` | SOMs, direct & two-SOM calibration, 3sDir, cosmic-shear $C_\ell$ and WL-modes against `sp_validation`, `sompz_y6`, CAMB and closed-form mocks | [`redshift`](../docs/tools/redshift.md) |
+| `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`redshift`](../docs/tools/redshift.md) |

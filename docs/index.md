@@ -16,12 +16,14 @@ From cosmology to catalogue, in the order the data flows:
 4. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 5. [`condition`](tools/condition.md): realisations constrained by data.
 6. [`catalog`](tools/catalog.md): shear at galaxy positions.
+7. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
 
 Injection into real images, in the order the data flows:
 
 1. [`sampling`](tools/sampling.md): paired truth catalogues for a UNIONS tile.
 2. [`pixel`](tools/pixel.md): images, injected into real exposures and coadded.
 3. [`measure`](tools/measure.md): SExtractor and ShapePipe, matched back to the truth.
+4. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
 Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats) and [`surveys`](tools/surveys.md) (UNIONS observing conditions).
 

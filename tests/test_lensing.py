@@ -81,6 +81,12 @@ def test_born_convergence_and_matrix_match_glass():
     )
     np.testing.assert_allclose(wmat_ours, wmat_glass, rtol=1e-11, atol=1e-11)
     np.testing.assert_allclose(wmat_ours @ delta, kappas_ours, rtol=1e-13, atol=1e-14)
+    # Closed-form point weights at the shell planes are the same matrix
+    wmat_closed = lensing.born_weights(
+        jnp.asarray(chi), jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0),
+        cosmo.Omega_m0, quadrature=False,
+    )
+    np.testing.assert_allclose(np.asarray(wmat_closed), wmat_ours, rtol=1e-12, atol=1e-15)
 
 
 def test_flat_lcdm_background_matches_camb():
@@ -328,6 +334,7 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
             om0,
             nz_weights=nz_bins,
             chi_cmb=chi_cmb,
+            quadrature=False,
             return_shells=False,
         )
 
@@ -346,6 +353,7 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
             grid=grid,
             nz_weights=nz_bins,
             chi_cmb=chi_cmb,
+            quadrature=False,
             checkpoint=True,
         )
 
@@ -368,7 +376,8 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     def streamed_last(z):
         alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
         return lensing.stream_born_lensing(
-            alms, variances, z_eff, w_lens, chi, h_over_h0, om0, nside=nside, lmax=lmax, grid=grid
+            alms, variances, z_eff, w_lens, chi, h_over_h0, om0, nside=nside, lmax=lmax, grid=grid,
+            quadrature=False,
         ).kappa_sources
 
     def stacked_last(z):
@@ -395,3 +404,126 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     g_str = np.asarray(jax.jit(jax.grad(loss_str))(z0))
     np.testing.assert_allclose(g_str, g_ref, rtol=rtol, atol=atol)
     assert g_str.dtype == np.dtype(dtype)
+
+
+def _flat_shells(n_shells: int, z_max: float, om0: float = 0.31):
+    """Top-hat shells uniform in distance to `z_max` in flat LCDM: edges, centres, z, E."""
+    z_tab = jnp.linspace(0.0, z_max * 1.2 + 0.5, 4001)
+    chi_tab, _ = lensing.flat_lcdm_background(z_tab, om0)
+    chi_max, _ = lensing.flat_lcdm_background(jnp.asarray(z_max), om0)
+    edges = jnp.linspace(0.0, chi_max, n_shells + 1)
+    chi_mid = 0.5 * (edges[1:] + edges[:-1])
+    z_eff = jnp.interp(chi_mid, chi_tab, z_tab)
+    for _ in range(3):
+        chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+        z_eff = z_eff - (chi - chi_mid) * h_over_h0
+    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    return edges, chi, z_eff, h_over_h0, (chi_tab, z_tab)
+
+
+def test_born_quadrature_weights():
+    """16-node cell quadrature: exact against 512 nodes, truncation at the source, z(chi), thin-shell limit."""
+    om0 = 0.31
+    edges, chi, z_eff, h, (chi_tab, z_tab) = _flat_shells(4, 3.0, om0)  # ~1600 Mpc shells
+    w_lens = jnp.ones_like(chi)  # unused by the quadrature
+    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_src = jnp.asarray([0.0, 0.12, float(edges[1]), 0.48, float(edges[2]), 1.12, float(edges[-1]), float(chi_cmb)])
+
+    # Default cells are the midpoints between centres, which here are the edges
+    np.testing.assert_allclose(np.asarray(lensing.shell_cells(chi)), np.asarray(edges), rtol=1e-14, atol=1e-15)
+
+    # 16 vs 512 nodes on ~1600 Mpc shells (~1e-8 from C^1 Hermite knot at the cell midpoint)
+    w16 = lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0)
+    w512 = lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, n_quad=512)
+    np.testing.assert_allclose(np.asarray(w16), np.asarray(w512), rtol=1e-7, atol=1e-15)
+    for ok0 in (-0.02, 0.02):
+        np.testing.assert_allclose(
+            np.asarray(lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, ok0)),
+            np.asarray(lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, ok0, n_quad=512)),
+            rtol=1e-7, atol=1e-15,
+        )
+
+    # Zero weight behind the source; a source inside a shell is lensed by the matter in front of it there
+    assert float(jnp.max(jnp.abs(w16[0]))) == 0.0
+    assert float(w16[1, 0]) > 0.0 and float(jnp.max(jnp.abs(w16[1, 1:]))) == 0.0
+    assert float(w16[3, 1]) > 0.0 and float(jnp.max(jnp.abs(w16[3, 2:]))) == 0.0
+
+    # z(chi) through 20 shell centres (~150 Mpc at z ~ 1) is accurate to 1e-6, and 16 vs 512 nodes to 1e-11
+    edges20, chi20, z20, h20, _ = _flat_shells(20, 1.0, om0)
+    chi_q = jnp.linspace(0.0, float(edges20[-1]), 2001)
+    z_q = lensing._z_of_chi(chi_q, z20, chi20, h20, jnp.asarray(0.0))
+    assert float(jnp.max(jnp.abs(z_q - jnp.interp(chi_q, chi_tab, z_tab)))) < 1e-6
+    chi_src20 = jnp.asarray([0.1, 0.35, 0.65, float(edges20[-1]), float(chi_cmb)])
+    np.testing.assert_allclose(
+        np.asarray(lensing.born_quadrature_weights(chi_src20, z20, chi20, h20, om0)),
+        np.asarray(lensing.born_quadrature_weights(chi_src20, z20, chi20, h20, om0, n_quad=512)),
+        rtol=1e-11, atol=1e-15,
+    )
+
+    # Thin shells: cell quadrature and point weights (w_lens = dz = E dchi) agree for the CMB plane to 0.3%
+    w_lens20 = (edges20[1] - edges20[0]) * h20
+    w_pt = lensing.born_cmb_weights(z20, w_lens20, chi20, h20, chi_cmb, om0, quadrature=False)
+    w_q = lensing.born_cmb_weights(z20, w_lens20, chi20, h20, chi_cmb, om0)
+    np.testing.assert_allclose(np.asarray(w_q)[1:], np.asarray(w_pt)[1:], rtol=3e-3)
+
+    # Source bins on a distance grid contract the per-source weights
+    chi_grid = jnp.linspace(0.05, 2.0, 80)
+    nz = jnp.stack([jnp.exp(-0.5 * ((chi_grid - 0.8) / 0.2) ** 2), jnp.exp(-0.5 * ((chi_grid - 1.5) / 0.3) ** 2)])
+    w_src = lensing.born_source_weights(nz, z_eff, w_lens, chi, h, om0, chi_sources=chi_grid)
+    w_ref = (nz / nz.sum(-1, keepdims=True)) @ lensing.born_quadrature_weights(chi_grid, z_eff, chi, h, om0)
+    np.testing.assert_allclose(np.asarray(w_src), np.asarray(w_ref), rtol=1e-14, atol=1e-16)
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+def test_born_quadrature_stacked_vs_streaming_both_grids(grid: str):
+    """Quadrature weights give the same maps and gradients stacked and streamed, on HEALPix and GL."""
+    from narcissus import lognormal
+
+    n_shells, nside, lmax = 4, 16, 24
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    base = np.zeros(lmax + 1, dtype=np.float64)
+    base[1:] = 2e-4 / (ell[1:] + 20.0) ** 1.3
+    gls = jnp.asarray([[np.exp(-0.5 * abs(i - j)) * base for j in range(n_shells)] for i in range(n_shells)])
+    variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+    n_real = 2 * sht.nalm(lmax) - lmax - 1
+    z0 = jnp.asarray(np.random.default_rng(555).standard_normal((n_shells, n_real)))
+
+    om0 = 0.31
+    edges, chi, z_eff, h, _ = _flat_shells(n_shells, 2.0, om0)
+    w_lens = jnp.ones_like(chi)
+    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_src = jnp.linspace(0.05, float(edges[-1]) * 0.98, 25)
+    nz = jnp.stack([
+        jnp.exp(-0.5 * ((chi_src - 0.35 * edges[-1]) / (0.15 * edges[-1])) ** 2),
+        jnp.exp(-0.5 * ((chi_src - 0.75 * edges[-1]) / (0.20 * edges[-1])) ** 2),
+    ])
+    geometry = (z_eff, w_lens, chi, h, om0)
+
+    def stacked(z, return_shells=True):
+        alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        deltas = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, nside, lmax=lmax, grid=grid)
+        return lensing.born_lensing(
+            deltas, *geometry, chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb, return_shells=return_shells
+        )
+
+    def streamed(z, **kw):
+        alms = lognormal.correlate_latents(gls, z, lmax=lmax, ncorr=2)
+        return lensing.stream_born_lensing(alms, variances, *geometry, nside=nside, lmax=lmax, grid=grid, **kw)
+
+    r_stk = jax.jit(lambda z: stacked(z, True))(z0)
+    r_stk_ns = jax.jit(lambda z: stacked(z, False))(z0)
+    r_str = jax.jit(lambda z: streamed(z, chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb))(z0)
+    np.testing.assert_allclose(np.asarray(r_str.kappa_sources), np.asarray(r_stk.kappa_sources), rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(r_stk_ns.kappa_sources), np.asarray(r_stk.kappa_sources), rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(r_str.kappa_cmb), np.asarray(r_stk.kappa_cmb), rtol=1e-12, atol=1e-14)
+
+    # At the last shell plane, the last shell's own front half lenses
+    k_last = jax.jit(lambda z: streamed(z).kappa_sources)(z0)
+    np.testing.assert_allclose(np.asarray(k_last), np.asarray(r_stk.kappa_shells[-1]), rtol=1e-12, atol=1e-14)
+
+    g_stk = np.asarray(jax.jit(jax.grad(lambda z: jnp.mean(stacked(z, False).kappa_sources ** 2)))(z0))
+    g_str = np.asarray(jax.jit(jax.grad(
+        lambda z: jnp.mean(streamed(z, chi_sources=chi_src, nz_weights=nz).kappa_sources ** 2)
+    ))(z0))
+    np.testing.assert_allclose(g_str, g_stk, rtol=1e-12, atol=1e-13)
+    assert float(np.linalg.norm(g_str[-1])) > 0.0
