@@ -210,7 +210,7 @@ def suppressed_pk(
 
     Both callables follow the `pk_fn(cosmo, k, z)` convention of
     `theory.shell_cls_from_pk` (`k` in Mpc^-1, shape `(Nk,)` or `(Nz, Nk)`;
-    returns `(Nz, Nk)`). For example, with BCemu:
+    returns `(Nz, Nk)`); a `z_max` attribute of `pk_fn` is kept. For example, with BCemu:
 
     `suppressed_pk(pk, lambda c, k, z: bcemu_suppression(emu, params, k, z, h=c.h))`.
     """
@@ -218,6 +218,8 @@ def suppressed_pk(
     def pk_bary(cosmo: theory.Cosmology, k: jax.Array, z: jax.Array) -> jax.Array:
         return pk_fn(cosmo, k, z) * suppression(cosmo, k, z)
 
+    if hasattr(pk_fn, "z_max"):
+        pk_bary.z_max = pk_fn.z_max
     return pk_bary
 
 
@@ -233,6 +235,8 @@ def amod_pk(pk_lin_fn: PkFn, pk_nl_fn: PkFn, a_mod: float | jax.Array) -> PkFn:
         p_lin = pk_lin_fn(cosmo, k, z)
         return p_lin + a_mod * (pk_nl_fn(cosmo, k, z) - p_lin)
 
+    if hasattr(pk_nl_fn, "z_max"):
+        pk.z_max = pk_nl_fn.z_max
     return pk
 
 

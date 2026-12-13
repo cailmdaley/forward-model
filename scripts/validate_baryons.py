@@ -87,25 +87,37 @@ def sim_curve(name, z_target):
     return float(z[i]), k[sel], s[i, sel]
 
 
+FREE = np.array([i for i in range(8) if baryons.BCEMU_PARAMS[i] != "fb"])
+N_PAD = 400
+
+
+@jax.jit
+def _fit_loss(x, k, s, mask, z, fb):
+    p = jnp.asarray(FID).at[FREE].set(x).at[7].set(fb)
+    model = baryons.bcemu_suppression(emu, p, k, z[None], h=1.0)[0]
+    return jnp.sum(mask * (model - s) ** 2) / jnp.sum(mask)
+
+
+_fit_vg = jax.jit(jax.value_and_grad(_fit_loss))
+
+
 def fit_bcemu(k, s, z, fb):
-    free = [i for i in range(8) if baryons.BCEMU_PARAMS[i] != "fb"]
-
-    def loss(x):
-        p = jnp.asarray(FID).at[jnp.asarray(free)].set(x).at[7].set(fb)
-        model = baryons.bcemu_suppression(emu, p, jnp.asarray(k), jnp.array([z]), h=1.0)[0]
-        return jnp.mean((model - s) ** 2)
-
-    vg = jax.jit(jax.value_and_grad(loss))
+    """Least-squares BCemu fit with fb fixed, by L-BFGS-B on JAX gradients (padded to one shape)."""
+    n = k.size
+    k_p = np.concatenate([k, np.full(N_PAD - n, k[-1])])
+    s_p = np.concatenate([s, np.full(N_PAD - n, s[-1])])
+    m_p = np.concatenate([np.ones(n), np.zeros(N_PAD - n)])
+    args = tuple(jnp.asarray(a) for a in (k_p, s_p, m_p)) + (jnp.asarray(z), jnp.asarray(fb))
     best = None
-    for start in range(6):
-        x0 = np.clip(FID[free] + (0 if start == 0 else 1) * scale0[free] * rng.uniform(-1, 1, 7),
-                     lo[free], hi[free])
-        r = minimize(lambda x: tuple(np.asarray(v, dtype=float) for v in vg(jnp.asarray(x))), x0,
-                     jac=True, method="L-BFGS-B", bounds=list(zip(lo[free], hi[free])))
+    for start in range(4):
+        x0 = np.clip(FID[FREE] + (0 if start == 0 else 1) * scale0[FREE] * rng.uniform(-1, 1, 7),
+                     lo[FREE], hi[FREE])
+        r = minimize(lambda x: tuple(np.asarray(v, dtype=float) for v in _fit_vg(jnp.asarray(x), *args)), x0,
+                     jac=True, method="L-BFGS-B", bounds=list(zip(lo[FREE], hi[FREE])))
         if best is None or r.fun < best.fun:
             best = r
     p = FID.copy()
-    p[free] = best.x
+    p[FREE] = best.x
     p[7] = fb
     return p, float(np.sqrt(best.fun))
 

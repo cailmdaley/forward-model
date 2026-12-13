@@ -110,11 +110,9 @@ def test_tatt_residual_spectra_and_gradient():
     basis = _basis_cls(rng, n, LMAX + 1)
     cd = jnp.full(n, -0.01)
     c2 = jnp.full(n, 0.02)
-    a, r_e, r_b = alignments._tatt_split(cls, basis, cd, c2)
-    for r in (r_e, r_b):
-        lam = np.linalg.eigvalsh(np.moveaxis(np.asarray(r), -1, 0))
-        assert lam.min() >= -1e-14 * np.abs(lam).max()
-    _, _, r_b2 = alignments._tatt_split(cls, basis, jnp.zeros(n), c2)
+    a, f_e, f_b = alignments._tatt_split(cls, basis, cd, c2)
+    _, _, f_b2 = alignments._tatt_split(cls, basis, jnp.zeros(n), c2)
+    r_b2 = jnp.einsum("lij,lkj->ikl", f_b2, f_b2)
     np.testing.assert_allclose(r_b2[:, :, 10], 4e-4 * basis["c2_c2_bb"][:, :, 10], rtol=1e-8, atol=1e-16)
 
     delta = _random_alm(rng, n)
@@ -126,6 +124,16 @@ def test_tatt_residual_spectra_and_gradient():
 
     fd = (power(1.0 + 1e-6) - power(1.0 - 1e-6)) / 2e-6
     np.testing.assert_allclose(jax.grad(power)(1.0), fd, rtol=1e-5)
+
+
+def test_correlated_alm_has_target_spectra():
+    lmax = 300
+    target = np.array([[2.0, 0.6], [0.6, 1.0]])
+    factor = jnp.asarray(np.broadcast_to(np.linalg.cholesky(target), (lmax + 1, 2, 2)))
+    alm = alignments._correlated_alm(factor, jax.random.key(7), lmax, jnp.float64)
+    for i, j in ((0, 0), (1, 1), (0, 1)):
+        cl = np.asarray(sht.alm2cl(alm[i], alm[j], lmax=lmax))[50:]
+        np.testing.assert_allclose(cl.mean(), target[i, j], rtol=0.03, atol=0.02)
 
 
 def test_intrinsic_shear_at_reads_each_galaxy_field():

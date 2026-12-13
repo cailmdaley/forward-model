@@ -13,21 +13,43 @@ second-order effects change it, each switchable here:
   weighted by $1 + b\\,\\delta$ at each shell, correlating the weight with the
   shear of the matter in front.
 
-`source_shear_maps` forms the number-weighted mean shape per pixel,
-$\\bar e_b = \\sum_s n_{bs} e_s / \\sum_s n_{bs}$ with
+`source_shear_maps` forms the relative source number $N_b = \\sum_s n_{bs}$ and the
+number-weighted mean shape per pixel $\\bar e_b = \\sum_s n_{bs} e_s / N_b$, with
 $n_{bs} = p_{bs} (1 + b_s\\delta_s)(1 + 2(\\alpha_b - 1)\\kappa_s)$ and
 $e_s = g_s + \\gamma^I_s$, which is the expectation of a catalogue painted with
 `catalog.paint_sources` from sources drawn by `galaxies.sample_galaxies` with the
-same bias and magnification slope. It is pure map algebra on any grid
+same bias and magnification slope. Which combination a two-point measurement
+sees depends on its estimator: a shear map averaged per pixel correlates
+$\\bar e_b$, while a pair-count estimator such as TreeCorr's correlates
+$N_b\\,\\bar e_b$ and divides by the correlation of $N_b$, so magnification bias
+and source clustering enter the two differently. It is pure map algebra on any grid
 (HEALPix or Gauss-Legendre) and differentiable with respect to every input.
 """
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 
-__all__ = ["source_shear_maps"]
+__all__ = ["SourceShear", "source_shear_maps"]
+
+
+class SourceShear(NamedTuple):
+    """Output of `source_shear_maps`.
+
+    Attributes
+    ----------
+    mean
+        Number-weighted mean shape per pixel, `(B, 2, *map)`, HEALPix spin-2 convention.
+    number
+        Relative number of sources per pixel, `(B, *map)`; one everywhere when no
+        effect changes the counts.
+    """
+
+    mean: jax.Array
+    number: jax.Array
 
 
 def source_shear_maps(
@@ -40,8 +62,8 @@ def source_shear_maps(
     bias: float | jax.Array | None = None,
     mag_alpha: float | jax.Array | None = None,
     intrinsic_shells: jax.Array | None = None,
-) -> jax.Array:
-    """Number-weighted mean shape of each source bin, with switchable higher-order terms.
+) -> SourceShear:
+    """Number-weighted mean shape and relative number of each source bin, with switchable higher-order terms.
 
     Parameters
     ----------
@@ -70,7 +92,7 @@ def source_shear_maps(
 
     Returns
     -------
-    `(B, 2, *map)` mean shape per bin, HEALPix spin-2 convention.
+    `SourceShear(mean, number)`: `(B, 2, *map)` mean shape and `(B, *map)` relative number.
     """
     kappa = jnp.asarray(kappa_shells)
     shape_s = jnp.asarray(gamma_shells)
@@ -95,4 +117,4 @@ def source_shear_maps(
         number = number * jnp.maximum(1.0 + 2.0 * (alpha - 1.0) * kappa[None], 0.0)
     total = jnp.sum(number, axis=1)  # (B, *map)
     mean = jnp.einsum("bs...,sc...->bc...", number, shape_s)
-    return mean / total[:, None]
+    return SourceShear(mean=mean / total[:, None], number=total)

@@ -25,6 +25,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 import pyccl as ccl
+import treecorr
 
 from narcissus import alignments, lensing, lognormal, sht, sources, theory
 
@@ -36,6 +37,9 @@ BIN_Z = (0.4, 0.75, 1.1)
 BIAS = 1.0
 ALPHA = 2.0
 NT, NP = sht.gl_shape(LMAX, oversample=1.5)
+NSIDE_TC = 256  # pair-count estimator on HEALPix pixel centres (13.7 arcmin)
+N_TC = N_MOCK  # mocks measured with TreeCorr
+TC_CFG = dict(min_sep=30.0, max_sep=300.0, nbins=7, sep_units="arcmin", bin_slop=0.0, num_threads=8)
 
 cosmo_ccl = ccl.Cosmology(
     Omega_c=0.2607, Omega_b=0.0493, h=0.6736, n_s=0.9649, sigma8=0.811, m_nu=0.06,
@@ -79,6 +83,9 @@ p = alignments.shell_nz_weights(shells, z_nz, jnp.asarray(nz))  # (B, S)
 B = len(BIN_Z)
 f_nla = alignments.nla_amplitude(cosmo, jnp.asarray(z_eff), a_ia=1.0)
 ks = lensing.kappa_to_shear_factor(LMAX)
+import healpy as hp
+
+hp_radec = hp.pix2ang(NSIDE_TC, np.arange(12 * NSIDE_TC**2), lonlat=True)
 
 CASES = {
     "reduced shear": dict(reduced_shear=True),
@@ -92,12 +99,34 @@ def syn(alm, spin=0):
     return sht.alm2map_gl(alm, LMAX, spin=spin, ntheta=NT, nphi=NP, nthreads=8)
 
 
+def xip(res, weighted):
+    """TreeCorr xi_+ of each bin on HEALPix pixel centres; pair-weighted by the source number or uniform."""
+    lm = 3 * NSIDE_TC - 1
+    ra, dec = hp_radec
+    out = []
+    for b in range(B):
+        e = sht.alm2map(_trunc(sht.map2alm_gl(res.mean[b], LMAX, spin=2, nthreads=8), lm), NSIDE_TC, lmax=lm, spin=2)
+        w = sht.alm2map(_trunc(sht.map2alm_gl(res.number[b], LMAX, nthreads=8), lm), NSIDE_TC, lmax=lm) if weighted else None
+        cat = treecorr.Catalog(ra=ra, dec=dec, ra_units="deg", dec_units="deg", g1=np.asarray(e[0]), g2=np.asarray(e[1]),
+                               w=None if w is None else np.asarray(w))
+        gg = treecorr.GGCorrelation(**TC_CFG)
+        gg.process(cat)
+        out.append(gg.xip.copy())
+    return np.array(out), gg.meanr.copy()
+
+
+def _trunc(alm, lm):
+    """Keep multipoles up to `lm` of HEALPix-ordered coefficients with band limit LMAX."""
+    ell, m = sht.alm_ell_m(LMAX)
+    return alm[..., (ell <= lm) & (m <= lm)]
+
+
 def spectra(maps):
     alm = jnp.stack([sht.map2alm_gl(m, LMAX, spin=2, nthreads=8) for m in maps])  # (B, 2, nalm)
     return np.asarray(sht.alm2cl(alm[:, 0], lmax=LMAX)), np.asarray(sht.alm2cl(alm[:, 1], lmax=LMAX))
 
 
-acc = {name: {"dE": [], "B": []} for name in CASES}
+acc = {name: {"dE": [], "B": [], "dxi_map": [], "dxi_pair": []} for name in CASES}
 ia_acc = {"II": [], "II_clustered": []}
 base_e = []
 t0 = time.perf_counter()
@@ -112,17 +141,23 @@ for r in range(N_MOCK):
     kappa = jnp.stack([syn(a) for a in k_alm])
     gamma = jnp.stack([syn(jnp.stack([sht.almxfl(a, ks, LMAX), jnp.zeros_like(a)]), spin=2) for a in k_alm])
     base = sources.source_shear_maps(kappa, gamma, p, reduced_shear=False)
-    e0, _ = spectra(base)
+    e0, _ = spectra(base.mean)
     base_e.append(e0)
+    if r < N_TC:
+        xi0, theta = xip(base, weighted=False)
     for name, kw in CASES.items():
-        e, b = spectra(sources.source_shear_maps(kappa, gamma, p, delta_shells=delta, **kw))
+        res = sources.source_shear_maps(kappa, gamma, p, delta_shells=delta, **kw)
+        e, b = spectra(res.mean)
         acc[name]["dE"].append(e / e0 - 1.0)
         acc[name]["B"].append(b / e0)
+        if r < N_TC:
+            acc[name]["dxi_map"].append(xip(res, weighted=False)[0] / xi0 - 1.0)
+            acc[name]["dxi_pair"].append(xip(res, weighted=True)[0] / xi0 - 1.0)
     ia = jnp.stack([syn(a, spin=2) for a in alignments.intrinsic_shear_alm(d_alm, f_nla)])
     zero = jnp.zeros_like(gamma)
-    ia_acc["II"].append(spectra(sources.source_shear_maps(kappa, zero, p, reduced_shear=False, intrinsic_shells=ia))[0])
+    ia_acc["II"].append(spectra(sources.source_shear_maps(kappa, zero, p, reduced_shear=False, intrinsic_shells=ia).mean)[0])
     ia_acc["II_clustered"].append(spectra(sources.source_shear_maps(
-        kappa, zero, p, reduced_shear=False, intrinsic_shells=ia, delta_shells=delta, bias=BIAS))[0])
+        kappa, zero, p, reduced_shear=False, intrinsic_shells=ia, delta_shells=delta, bias=BIAS).mean)[0])
     print(f"mock {r + 1}/{N_MOCK} at {time.perf_counter() - t0:.0f} s", flush=True)
 
 ell = np.arange(LMAX + 1)
@@ -135,7 +170,7 @@ def binned(x):
     return np.stack([x[..., a:b].mean(-1) for a, b in zip(edges[:-1], edges[1:])], axis=-1)
 
 
-results = {"setup": dict(lmax=LMAX, n_mock=N_MOCK, n_shells=S, dx_mpc=DX, bins=BIN_Z, bias=BIAS, mag_alpha=ALPHA,
+results = {"theta_arcmin": theta.tolist(), "setup": dict(lmax=LMAX, n_mock=N_MOCK, n_shells=S, dx_mpc=DX, bins=BIN_Z, bias=BIAS, mag_alpha=ALPHA,
                          grid=f"GL {NT}x{NP}"), "ell_bin_centres": cen.tolist(), "cases": {}}
 for name in CASES:
     de = binned(acc[name]["dE"])  # (N, B, nb)
@@ -143,6 +178,10 @@ for name in CASES:
     results["cases"][name] = dict(
         dE_over_E_mean=de.mean(0).tolist(), dE_over_E_err=(de.std(0) / np.sqrt(N_MOCK)).tolist(),
         B_over_E_mean=bb.mean(0).tolist(),
+        dxip_over_xip_map=np.mean(acc[name]["dxi_map"], 0).tolist(),
+        dxip_over_xip_map_err=(np.std(acc[name]["dxi_map"], 0) / np.sqrt(N_TC)).tolist(),
+        dxip_over_xip_pair=np.mean(acc[name]["dxi_pair"], 0).tolist(),
+        dxip_over_xip_pair_err=(np.std(acc[name]["dxi_pair"], 0) / np.sqrt(N_TC)).tolist(),
     )
     print(name, "dE/E at ell~", np.round(cen[[3, 8, 13]]), np.round(de.mean(0)[:, [3, 8, 13]], 5), flush=True)
 
@@ -172,21 +211,29 @@ with open("results/sources_validation.json", "w") as f:
     json.dump(results, f, indent=1)
 
 plt.style.use("docs/assets/narcissus.mplstyle")
-fig, axes = plt.subplots(1, 3, figsize=(14, 4.2))
+fig, axes = plt.subplots(2, 3, figsize=(14, 7.5))
+th = np.array(results["theta_arcmin"])
 for b in range(B):
-    ax = axes[b]
+    ax, axr = axes[0, b], axes[1, b]
     for i, name in enumerate(CASES):
-        m = np.array(results["cases"][name]["dE_over_E_mean"])[b]
-        e = np.array(results["cases"][name]["dE_over_E_err"])[b]
-        ax.errorbar(cen, 100 * m, 100 * e, color=f"C{i}", marker="o", ms=3, label=name)
-        bb = np.array(results["cases"][name]["B_over_E_mean"])[b]
-        ax.plot(cen, 100 * bb, color=f"C{i}", ls=":", lw=1)
-    ax.axhline(0, color="k", lw=0.5)
-    ax.set_xscale("log")
+        e = results["cases"][name]
+        ax.errorbar(cen, 100 * np.array(e["dE_over_E_mean"])[b], 100 * np.array(e["dE_over_E_err"])[b],
+                    color=f"C{i}", marker="o", ms=3, label=name)
+        ax.plot(cen, 100 * np.array(e["B_over_E_mean"])[b], color=f"C{i}", ls=":", lw=1)
+        axr.errorbar(th, 100 * np.array(e["dxip_over_xip_pair"])[b], 100 * np.array(e["dxip_over_xip_pair_err"])[b],
+                     color=f"C{i}", marker="o", ms=3, label=f"{name}, pair-weighted")
+        axr.plot(th, 100 * np.array(e["dxip_over_xip_map"])[b], color=f"C{i}", ls="--", lw=1)
+    for a_ in (ax, axr):
+        a_.axhline(0, color="k", lw=0.5)
+        a_.set_xscale("log")
     ax.set_xlabel(r"multipole $\ell$")
+    axr.set_xlabel(r"separation $\theta$ [arcmin]")
     ax.set_title(f"source bin $z = {BIN_Z[b]}$", fontsize=9)
-axes[0].set_ylabel(r"$\Delta C_\ell^{EE}/C_\ell^{EE}$ [%] (solid), $C_\ell^{BB}/C_\ell^{EE}$ [%] (dotted)")
-axes[0].legend(fontsize=7)
+axes[0, 0].set_ylabel(r"$\Delta C_\ell^{EE}/C_\ell^{EE}$, $C_\ell^{BB}/C_\ell^{EE}$ [%]")
+axes[1, 0].set_ylabel(r"$\Delta\xi_+/\xi_+$ [%]")
+axes[0, 1].set_title("source bin $z = 0.75$\nper-pixel mean shear map: E change (solid), B/E (dotted)", fontsize=9)
+axes[1, 1].set_title("pair-weighted estimator (solid) and per-pixel mean (dashed)", fontsize=9)
+axes[0, 0].legend(fontsize=7)
 fig.tight_layout()
 fig.savefig("docs/figures/sources_validation.png", dpi=150)
 print("done", flush=True)

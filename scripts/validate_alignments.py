@@ -27,6 +27,11 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 import pyccl as ccl
+from astropy.cosmology import FlatLambdaCDM
+from bornraytrace import intrinsic_alignments as brt_ia
+from cosmology.compat.camb import Cosmology as CambCosmology
+from glass.galaxies import _kappa_ia_nla
+from UFalcon import probe_weights
 
 from narcissus import alignments, lensing, lognormal, sht, theory
 
@@ -168,7 +173,9 @@ def narcissus_expected(par):
         cosmo, jnp.asarray(z_eff), a1=par["a1"], a1delta=par["a1delta"], a2=par["a2"],
         eta1=eta, z_pivot=Z_PIVOT,
     )
-    gain, r_e, r_b = alignments._tatt_split(jnp.asarray(cls), basis_cls, cd, c2)
+    gain, f_e, f_b = alignments._tatt_split(jnp.asarray(cls), basis_cls, cd, c2)
+    r_e = jnp.einsum("lij,lkj->ikl", f_e, f_e)
+    r_b = jnp.einsum("lij,lkj->ikl", f_b, f_b)
     lin = np.asarray(c1)[:, None] + np.asarray(gain)  # (S, nl)
     a_ia = p_ia[:, :, None] * lin[None]  # (B, S, nl)
     gg = np.einsum("bs,stl,ct->bcl", w_born, cls, w_born) * ks2
@@ -180,6 +187,17 @@ def narcissus_expected(par):
 
 
 # ----------------------------------------------------------------------------- mocks
+@jax.jit
+def _tatt_draw(d_alm, cls_m, basis_m, w, c1, cd, c2, key):
+    return alignments.tatt_intrinsic_shear_alm(d_alm, cls_m, basis_m, c1, cd, c2, key, weights=w)
+
+
+def tatt_draw(d_alm, c1, cd, c2, key):
+    lm = LMAX_MOCK
+    return _tatt_draw(d_alm, jnp.asarray(cls[:, :, : lm + 1]), {n: v[:, :, : lm + 1] for n, v in basis_cls.items()},
+                      jnp.asarray(p_ia), c1, cd, c2, key)
+
+
 def mock_spectra(par, n_mock, key):
     eta = par.get("eta", 0.0)
     c1, cd, c2 = alignments.tatt_amplitudes(
@@ -193,10 +211,7 @@ def mock_spectra(par, n_mock, key):
         k_ia = jax.random.fold_in(key, r)
         kap = jnp.asarray(w_born) @ d_alm
         e_g = sht.almxfl(kap, lensing.kappa_to_shear_factor(lm), lmax=lm)
-        ia = alignments.tatt_intrinsic_shear_alm(
-            d_alm, cls[:, :, : lm + 1], {n: v[:, :, : lm + 1] for n, v in basis_cls.items()},
-            c1, cd, c2, k_ia, weights=jnp.asarray(p_ia),
-        )
+        ia = tatt_draw(d_alm, c1, cd, c2, k_ia)
         for i in range(B):
             for j in range(B):
                 gi = np.asarray(sht.alm2cl(e_g[i], ia[j, 0], lmax=lm))
@@ -229,54 +244,11 @@ for r in range(N_MOCK):
 print(f"{N_MOCK} lognormal mocks in {time.perf_counter() - t0:.1f} s", flush=True)
 
 
-# ----------------------------------------------------------------------------- run
-def band(x, lo, hi, ell_axis):
-    sel = (ell_axis >= lo) & (ell_axis <= hi)
-    return float(np.mean(x[..., sel]))
-
-
 results = {"setup": dict(lmax=LMAX, lmax_mock=LMAX_MOCK, n_mock=N_MOCK, n_shells=S, dx_mpc=DX,
                          bins=BIN_Z, sigma_z="0.1(1+z)", omega_m=OM, z_pivot=Z_PIVOT),
            "timing_s": dict(shell_cls=t_cls, fastpt_basis=t_basis, tatt_shell_spectra=t_basis_cls),
            "fastpt_basis_vs_ccl": basis_err, "cases": {}}
-plots = {}
-key = jax.random.key(42)
-for name, par in TATT_CASES.items():
-    print(f"--- {name}", flush=True)
-    ref = ccl_case(par)
-    exp = narcissus_expected(par)
-    mock, mock_err = mock_spectra(par, N_MOCK, jax.random.fold_in(key, len(plots)))
-    case = {}
-    for kind in ("GG", "GI", "II", "BB"):
-        for i, j in pairs:
-            r_exp = np.interp(ell_ccl, ell, exp[kind][i, j])
-            r_ccl = ref[kind][(i, j)]
-            r_mock = np.interp(ell_ccl, np.arange(LMAX_MOCK + 1), mock[kind][i, j])
-            ii_scale = np.abs(ref["II"][(i, j)]) if kind == "BB" else np.abs(r_ccl)
-            entry = {
-                "expected_over_ccl_100_1500": band(r_exp / np.where(r_ccl == 0, 1, r_ccl), 100, 1500, ell_ccl)
-                if kind != "BB" else None,
-                "expected_over_ccl_10_100": band(r_exp / np.where(r_ccl == 0, 1, r_ccl), 10, 100, ell_ccl)
-                if kind != "BB" else None,
-                "max_abs_dev_over_ccl_ii_20_1500": band(np.abs(r_exp - r_ccl) / ii_scale, 20, 1500, ell_ccl)
-                if kind == "BB" else None,
-                "mock_over_expected_100_1000": band(r_mock / np.interp(ell_ccl, ell, exp[kind][i, j]), 100, 1000, ell_ccl),
-            }
-            case[f"{kind}_{i}{j}"] = entry
-        print(kind, {k: (v["expected_over_ccl_100_1500"], v["mock_over_expected_100_1000"])
-                     for k, v in case.items() if k.startswith(kind)}, flush=True)
-    results["cases"][name] = case
-    plots[name] = dict(ref=ref, exp=exp, mock=mock, mock_err=mock_err)
-
 # ----------------------------------------------------------------------------- amplitude vs other codes
-import sys
-
-from bornraytrace import intrinsic_alignments as brt_ia
-from cosmology.compat.camb import Cosmology as CambCosmology
-from glass.galaxies import _kappa_ia_nla
-from UFalcon import probe_weights
-from astropy.cosmology import FlatLambdaCDM
-
 pars = camb.set_params(H0=100 * H, ombh2=OB * H**2, omch2=0.2607 * H**2, mnu=MNU, ns=NS, As=2.1e-9)
 camb_bg = camb.get_background(pars)
 
@@ -302,19 +274,40 @@ amp["glass_omega_m0_excludes_massive_nu"] = float(glass_cosmo.Omega_m0)
 print("NLA amplitude over CCL:", amp, flush=True)
 results["nla_amplitude_vs_ccl"] = amp
 
-# UFalcon integrates F(z) n(z) across each shell; narcissus evaluates F at z_eff.
-ufa_w, narc_w = [], []
-zb_arr = np.asarray(zb)
-for b in range(B):
-    cont = probe_weights.Continuous_intrinsic_alignment(
-        lambda z, b=b: np.interp(z, z_nz, nz[b]), z_lim_low=0.0, z_lim_up=Z_MAX, IA=1.0, eta=0.0, z_0=0.0
-    )
-    ufa_w.append([cont(zb_arr[s], zb_arr[s + 1], astro) for s in range(len(zb_arr) - 1)])
-results["ufalcon_note"] = "UFalcon uses top-hat shells [z_s, z_s+1]; compared as a sum over shells below"
-ufa_w = np.array(ufa_w)
-results["ufalcon_total_ia_weight_over_narcissus"] = [
-    float(np.sum(ufa_w[b]) / np.sum(p_ia[b] * f_narc * 1.0)) for b in range(B)
-]
+# ----------------------------------------------------------------------------- run
+def band(x, lo, hi, ell_axis):
+    sel = (ell_axis >= lo) & (ell_axis <= hi)
+    return float(np.mean(x[..., sel]))
+
+
+plots = {}
+key = jax.random.key(42)
+for name, par in TATT_CASES.items():
+    print(f"--- {name}", flush=True)
+    ref = ccl_case(par)
+    exp = narcissus_expected(par)
+    mock, mock_err = mock_spectra(par, N_MOCK, jax.random.fold_in(key, len(plots)))
+    case = {}
+    for kind in ("GG", "GI", "II", "BB"):
+        for i, j in pairs:
+            r_exp = np.interp(ell_ccl, ell, exp[kind][i, j])
+            r_ccl = ref[kind][(i, j)]
+            r_mock = np.interp(ell_ccl, np.arange(LMAX_MOCK + 1), mock[kind][i, j])
+            ii_scale = np.abs(ref["II"][(i, j)]) if kind == "BB" else np.abs(r_ccl)
+            entry = {
+                "expected_over_ccl_100_1500": band(r_exp / np.where(r_ccl == 0, 1, r_ccl), 100, 1500, ell_ccl)
+                if kind != "BB" else None,
+                "expected_over_ccl_10_100": band(r_exp / np.where(r_ccl == 0, 1, r_ccl), 10, 100, ell_ccl)
+                if kind != "BB" else None,
+                "max_abs_dev_over_ccl_ii_20_1500": band(np.abs(r_exp - r_ccl) / ii_scale, 20, 1500, ell_ccl)
+                if kind == "BB" else None,
+                "mock_over_expected_100_700": band(r_mock / np.interp(ell_ccl, ell, exp[kind][i, j]), 100, 700, ell_ccl),
+            }
+            case[f"{kind}_{i}{j}"] = entry
+        print(kind, {k: (v["expected_over_ccl_100_1500"], v["mock_over_expected_100_700"])
+                     for k, v in case.items() if k.startswith(kind)}, flush=True)
+    results["cases"][name] = case
+    plots[name] = dict(ref=ref, exp=exp, mock=mock, mock_err=mock_err)
 
 # ----------------------------------------------------------------------------- timing
 c1, cd, c2 = alignments.tatt_amplitudes(cosmo, jnp.asarray(z_eff), a1=1.0, a1delta=1.0, a2=1.0)

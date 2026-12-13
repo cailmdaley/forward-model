@@ -25,14 +25,19 @@ NTHREADS = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
 Z_EFF = [0.05 + 2.0 * i / S for i in range(S)]
 
 
+def _weights():
+    import numpy as np
+
+    p = np.random.default_rng(0).uniform(0, 1, size=(B, S))
+    return p / p.sum(1, keepdims=True)
+
+
 def _inputs():
     import numpy as np
 
-    rng = np.random.default_rng(0)
     npix = 12 * NSIDE**2
-    delta = np.expm1(rng.normal(0.0, 0.3, size=(S, npix)) - 0.045).astype(np.float64)
-    p = rng.uniform(0, 1, size=(B, S))
-    return delta, p / p.sum(1, keepdims=True)
+    delta = np.expm1(np.random.default_rng(1).normal(0.0, 0.3, size=(S, npix)) - 0.045)
+    return delta, _weights()
 
 
 def _timeit(fn, n=3):
@@ -50,10 +55,11 @@ def bench_narcissus():
     import jax.numpy as jnp
     from narcissus import alignments, lensing, theory
 
-    delta, p = _inputs()
+    p = _weights()
     cosmo = theory.Cosmology(omega_m=0.311, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.811, A_s=None)
     f = alignments.nla_amplitude(cosmo, jnp.asarray(Z_EFF))
-    d = jnp.asarray(delta)
+    # narcissus shells are JAX arrays; draw the same distribution in JAX rather than copying from NumPy
+    d = jnp.expm1(0.3 * jax.random.normal(jax.random.key(0), (S, 12 * NSIDE**2)) - 0.045)
     conv = jax.jit(lambda d: alignments.intrinsic_convergence(d, f, weights=jnp.asarray(p)))
 
     def run():
@@ -93,6 +99,10 @@ def bench_glass():
 
 def bench_bornraytrace():
     import numpy as np
+    import scipy.integrate
+
+    scipy.integrate.trapz = scipy.integrate.trapezoid  # BornRaytrace imports removed SciPy aliases
+    scipy.integrate.simps = scipy.integrate.simpson
     from bornraytrace import intrinsic_alignments as ia
     from bornraytrace import lensing as brl
 
@@ -121,22 +131,27 @@ def bench_ufalcon():
     z = np.linspace(0, 2.2, 400)
     nzs = [np.exp(-0.5 * ((z - zc) / 0.15) ** 2) for zc in (0.4, 0.7, 1.0, 1.3)]
 
+    n_w = 8  # UFalcon's nested quadrature is slow: time 8 (bin, shell) weights and scale to B * S
+    t0 = time.perf_counter()
+    w = probe_weights.Continuous_intrinsic_alignment(lambda x: np.interp(x, z, nzs[1]),
+                                                     z_lim_low=0.0, z_lim_up=2.2, IA=1.0, eta=0.0, z_0=0.0)
+    w_vals = [w(edges[s], edges[s + 1], cosmo) for s in range(S // 2, S // 2 + n_w)]
+    t_weight = (time.perf_counter() - t0) / n_w
+    weights = np.full((B, S), np.mean(w_vals))
+
     def run():
         out = []
+        ell = np.arange(LMAX + 1)
+        fl = np.zeros(LMAX + 1)
+        fl[2:] = -np.sqrt((ell[2:] + 2) * (ell[2:] - 1) / (ell[2:] * (ell[2:] + 1)))
         for b in range(B):
-            w = probe_weights.Continuous_intrinsic_alignment(lambda x, b=b: np.interp(x, z, nzs[b]),
-                                                             z_lim_low=0.0, z_lim_up=2.2, IA=1.0, eta=0.0, z_0=0.0)
-            kappa = np.zeros(delta.shape[1])
-            for s in range(S):
-                kappa += w(edges[s], edges[s + 1], cosmo) * delta[s]
+            kappa = np.tensordot(weights[b], delta, axes=(0, 0))
             alm = hp.map2alm(kappa, lmax=LMAX, iter=0, use_pixel_weights=False)
-            ell = np.arange(LMAX + 1)
-            fl = np.zeros(LMAX + 1)
-            fl[2:] = -np.sqrt((ell[2:] + 2) * (ell[2:] - 1) / (ell[2:] * (ell[2:] + 1)))
             out.append(hp.alm2map_spin([hp.almxfl(alm, fl), np.zeros_like(alm)], NSIDE, 2, LMAX))
         return out
 
-    return _timeit(run, n=1)
+    return {"maps_s": _timeit(run, n=1), "weight_s_each": t_weight, "total_s": _timeit(run, n=1) + B * S * t_weight}
+
 
 
 def bench_stream_marginal():
@@ -191,7 +206,14 @@ def bench_tatt():
 
 
 def _child(name, q):
-    out = globals()[name]()
+    if name in ("bench_narcissus", "bench_stream_marginal", "bench_tatt"):
+        # JAX's LAPACK calls under jit stall when OpenMP spawns a full team per call; ducc0 takes nthreads
+        os.environ["OMP_NUM_THREADS"] = "1"
+    try:
+        out = globals()[name]()
+    except Exception as err:  # report the failure instead of leaving the parent waiting
+        q.put((repr(err), None))
+        raise
     q.put((out, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2))
 
 
@@ -203,7 +225,7 @@ if __name__ == "__main__":
         q = ctx.Queue()
         proc = ctx.Process(target=_child, args=(name, q))
         proc.start()
-        t, rss = q.get()
+        t, rss = q.get(timeout=1800)
         proc.join()
         results[name] = {"wall_s": t, "peak_rss_gb": rss}
         print(name, results[name], flush=True)

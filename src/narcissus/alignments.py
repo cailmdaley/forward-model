@@ -352,15 +352,38 @@ def tatt_shell_spectra(
     return {name: project(basis[name]) for name in _TATT_BASIS}
 
 
-def _psd_per_ell(cov: jax.Array) -> jax.Array:
-    """Clip negative eigenvalues of `(S, S, nl)` spectra matrices at each multipole."""
+def _psd_factor(cov: jax.Array) -> jax.Array:
+    """Factor `F` with `F F^T` the positive part of each `(S, S)` matrix of `(S, S, nl)` spectra.
+
+    Negative eigenvalues are clipped to zero; returns `(nl, S, S)`.
+    """
     g = jnp.moveaxis(cov, -1, 0)
     g = 0.5 * (g + jnp.swapaxes(g, -1, -2))
     lam, vec = jnp.linalg.eigh(g)
-    top = jnp.max(jnp.abs(lam), axis=-1, keepdims=True)
-    lam = jnp.maximum(lam, 1e-10 * top)
-    g = jnp.einsum("lij,lj,lkj->lik", vec, lam, vec)
-    return jnp.moveaxis(g, 0, -1)
+    pos = lam > 0.0
+    root = jnp.where(pos, jnp.sqrt(jnp.where(pos, lam, 1.0)), 0.0)
+    return vec * root[:, None, :]
+
+
+def _correlated_alm(factor: jax.Array, key: jax.Array, lmax: int, dtype) -> jax.Array:
+    """Gaussian `alm` `(S, nalm)` with cross-spectra `F_l F_l^T` from a per-multipole factor `(nl, S, S)`.
+
+    Gathers the coefficients onto an `(S, l, m)` grid, applies the factors as one batched
+    matrix product over `l`, and gathers back: `O(lmax^2 S^2)` operations and
+    `O(lmax^2 S)` memory.
+    """
+    n_shells = factor.shape[-1]
+    nl = lmax + 1
+    n_alm = sht.nalm(lmax)
+    latents = jax.random.normal(key, (n_shells, nl * nl), dtype=dtype)
+    u = jnp.pad(sht.real_to_complex_alm(latents, lmax), ((0, 0), (0, 1)))  # last column: zero padding
+    m = np.arange(nl)[None, :]
+    ell = np.arange(nl)[:, None]
+    grid = np.where(m <= ell, m * (2 * lmax + 1 - m) // 2 + ell, n_alm)  # (l, m) -> alm index
+    u_grid = u[:, grid]  # (S, l, m)
+    out_grid = jnp.einsum("lsj,jlm->slm", factor.astype(dtype), u_grid)
+    ell_alm, m_alm = sht.alm_ell_m(lmax)
+    return out_grid[:, ell_alm, m_alm]
 
 
 def _tatt_split(
@@ -371,8 +394,8 @@ def _tatt_split(
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Split the quadratic TATT terms into a gain on the shell density and residual spectra.
 
-    Returns the per-shell gain `a` `(S, nl)` and the positive semi-definite E- and
-    B-mode residual spectra `(S, S, nl)` drawn by `tatt_intrinsic_shear_alm`.
+    Returns the per-shell gain `a` `(S, nl)` and factors `(nl, S, S)` of the E- and
+    B-mode residual spectra (negative eigenvalues clipped) drawn by `tatt_intrinsic_shear_alm`.
     """
     c1delta = jnp.asarray(c1delta, dtype=jnp.float64)
     c2 = jnp.asarray(c2, dtype=jnp.float64)
@@ -392,9 +415,9 @@ def _tatt_split(
 
     q_e = quad(b["cdelta_cdelta"], b["c2_c2"], b["cdelta_c2"])
     q_b = quad(b["cdelta_cdelta_bb"], b["c2_c2_bb"], b["cdelta_c2_bb"])
-    r_e = _psd_per_ell(q_e - a[:, None, :] * a[None, :, :] * cls)
-    r_b = _psd_per_ell(q_b)
-    return a, r_e, r_b
+    f_e = _psd_factor(q_e - a[:, None, :] * a[None, :, :] * cls)
+    f_b = _psd_factor(q_b)
+    return a, f_e, f_b
 
 
 def tatt_intrinsic_shear_alm(
@@ -407,7 +430,6 @@ def tatt_intrinsic_shear_alm(
     key: jax.Array,
     *,
     weights: jax.Array | None = None,
-    ncorr: int | None = None,
 ) -> jax.Array:
     """TATT intrinsic shear of matter shells, or of source bins, as spin-2 `[E, B]` coefficients.
 
@@ -423,7 +445,7 @@ def tatt_intrinsic_shear_alm(
     Gaussian field with the analogous B-mode spectra. Both pass through the
     spherical Kaiser-Squires factor, so each shell's II and GI auto-spectra are
     those of CCL's TATT model. Where the model violates the Cauchy-Schwarz bound
-    $Q X^{-2} C \\geq 1$ (it can when $C_{1\\delta}$ dominates), the residual
+    $Q_{ss} C_{ss} \\geq X_{ss}^2$ (it can when $C_{1\\delta}$ dominates), the residual
     spectra are clipped to be positive semi-definite and II comes out above
     the model there.
 
@@ -444,22 +466,16 @@ def tatt_intrinsic_shear_alm(
         PRNG key for the Gaussian residual (E and B).
     weights
         Optional `(B, S)` source weights from `shell_nz_weights`.
-    ncorr
-        Shell-correlation band of the residual draw (`lognormal.correlate_latents`);
-        `None` correlates all shells.
 
     Returns
     -------
     `(S, 2, nalm)`, or `(B, 2, nalm)` with `weights`.
     """
-    from . import lognormal
-
     delta_alm = jnp.asarray(delta_alm)
-    n_shells = delta_alm.shape[0]
     lmax = sht.alm_size_to_lmax(delta_alm.shape[-1])
     rdtype = delta_alm.real.dtype
     nl = lmax + 1
-    a, r_e, r_b = _tatt_split(
+    a, f_e, f_b = _tatt_split(
         jnp.asarray(cls)[:, :, :nl],
         {name: jnp.asarray(v)[:, :, :nl] for name, v in basis_cls.items()},
         c1delta,
@@ -467,11 +483,8 @@ def tatt_intrinsic_shear_alm(
     )
 
     key_e, key_b = jax.random.split(key)
-    n_real = nl * nl
-    lat_e = jax.random.normal(key_e, (n_shells, n_real), dtype=rdtype)
-    lat_b = jax.random.normal(key_b, (n_shells, n_real), dtype=rdtype)
-    resid_e = lognormal.correlate_latents(r_e, lat_e, lmax, ncorr=ncorr)
-    resid_b = lognormal.correlate_latents(r_b, lat_b, lmax, ncorr=ncorr)
+    resid_e = _correlated_alm(f_e, key_e, lmax, rdtype)
+    resid_b = _correlated_alm(f_b, key_b, lmax, rdtype)
 
     ell, _ = sht.alm_ell_m(lmax)
     kappa_e = (c1.astype(rdtype)[:, None] + a.astype(rdtype)[:, ell]) * delta_alm + resid_e

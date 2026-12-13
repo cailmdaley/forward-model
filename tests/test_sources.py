@@ -20,25 +20,26 @@ P = P / P.sum(1, keepdims=True)
 
 
 def test_no_effects_is_projected_shear():
-    out = sources.source_shear_maps(KAPPA, GAMMA, P, reduced_shear=False)
+    out = sources.source_shear_maps(KAPPA, GAMMA, P, reduced_shear=False).mean
     np.testing.assert_allclose(out, jnp.einsum("bs,scp->bcp", P, GAMMA), atol=1e-15)
 
 
 def test_each_effect_matches_direct_weighting():
     alpha, bias = 2.5, 1.3
-    out = sources.source_shear_maps(KAPPA, GAMMA, P, delta_shells=DELTA, bias=bias, mag_alpha=alpha)
+    out, number = sources.source_shear_maps(KAPPA, GAMMA, P, delta_shells=DELTA, bias=bias, mag_alpha=alpha)
     g = np.asarray(GAMMA) / (1 - np.asarray(KAPPA))[:, None]
     n = (np.asarray(P)[:, :, None] * np.maximum(1 + bias * np.asarray(DELTA), 0)[None]
          * np.maximum(1 + 2 * (alpha - 1) * np.asarray(KAPPA), 0)[None])
     ref = np.einsum("bsp,scp->bcp", n, g) / n.sum(1)[:, None]
     np.testing.assert_allclose(out, ref, rtol=1e-12)
+    np.testing.assert_allclose(number, n.sum(1), rtol=1e-12)
 
 
 def test_intrinsic_shells_add_to_lensing_and_gradient():
     ia = jnp.asarray(RNG.normal(0, 0.01, (S, 2, NPIX)))
-    out = sources.source_shear_maps(KAPPA, GAMMA, P, reduced_shear=False, intrinsic_shells=ia)
+    out = sources.source_shear_maps(KAPPA, GAMMA, P, reduced_shear=False, intrinsic_shells=ia).mean
     np.testing.assert_allclose(out, jnp.einsum("bs,scp->bcp", P, GAMMA + ia), atol=1e-15)
 
-    f = lambda b: jnp.sum(sources.source_shear_maps(KAPPA, GAMMA, P, delta_shells=0.1 * DELTA, bias=b) ** 2)
+    f = lambda b: jnp.sum(sources.source_shear_maps(KAPPA, GAMMA, P, delta_shells=0.1 * DELTA, bias=b).mean ** 2)
     fd = (f(1.0 + 1e-6) - f(1.0 - 1e-6)) / 2e-6
     np.testing.assert_allclose(jax.grad(f)(1.0), fd, rtol=1e-6)
