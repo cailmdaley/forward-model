@@ -165,3 +165,33 @@ def test_gradient_through_ray_positions_matches_finite_differences():
     fd_m = (loss(1.0, 0.3 + h) - loss(1.0, 0.3 - h)) / (2 * h)
     np.testing.assert_allclose(grad[0], fd_a, rtol=1e-6)
     np.testing.assert_allclose(grad[1], fd_m, rtol=1e-6)
+
+
+def test_source_bins_are_weighted_plane_averages():
+    deltas, z_eff, w_lens, chi, h_over_h0 = _shells(rms=20.0, seed=4)
+    chi_src = np.array([0.3, 0.5, 0.7])
+    nz = np.array([[1.0, 2.0, 1.0], [0.0, 1.0, 3.0]])
+    per_source = raytrace.raytrace(deltas, z_eff, w_lens, chi, h_over_h0, 0.3, chi_src, lmax=LMAX)
+    bins = raytrace.raytrace(deltas, z_eff, w_lens, chi, h_over_h0, 0.3, chi_src, nz_weights=nz, lmax=LMAX)
+    w = nz / nz.sum(axis=1, keepdims=True)
+    for name in ("kappa", "gamma1", "gamma2", "omega"):
+        np.testing.assert_allclose(getattr(bins, name), w @ np.asarray(getattr(per_source, name)), atol=1e-12)
+    assert bins.ra is None and bins.dec is None
+
+
+def test_undeflected_rays_keep_lens_lens_coupling_only():
+    deltas, z_eff, w_lens, chi, h_over_h0 = _shells(rms=20.0, seed=6)
+    chi_src = np.array([0.7])
+    res = raytrace.raytrace(deltas, z_eff, w_lens, chi, h_over_h0, 0.3, chi_src, lmax=LMAX, deflect_rays=False)
+    theta, phi = hp.pix2ang(NSIDE, np.arange(hp.nside2npix(NSIDE)))
+    np.testing.assert_allclose(res.dec[0], 90.0 - np.rad2deg(theta), atol=1e-9)
+    w = lensing.born_weights(chi_src, z_eff, w_lens, chi, h_over_h0, 0.3, quadrature=False)
+    kappa_born = sht.alm2map(lensing.kappa_to_alm(jnp.tensordot(w[0], deltas, axes=1), lmax=LMAX), NSIDE, lmax=LMAX)
+    full = raytrace.raytrace(deltas, z_eff, w_lens, chi, h_over_h0, 0.3, chi_src, lmax=LMAX)
+    lens_lens = np.std(res.kappa[0] - kappa_born)
+    assert float(np.std(res.omega)) > 1e-5
+    assert 0.0 < lens_lens < np.std(full.kappa[0] - kappa_born)
+    single = raytrace.raytrace(deltas[:1], z_eff[:1], w_lens[:1], chi[:1], h_over_h0[:1], 0.3, chi_src,
+                               lmax=LMAX, deflect_rays=False)
+    k1 = sht.alm2map(lensing.kappa_to_alm(w[0, 0] * deltas[0], lmax=LMAX), NSIDE, lmax=LMAX)
+    np.testing.assert_allclose(single.kappa[0], k1, atol=1e-9)
