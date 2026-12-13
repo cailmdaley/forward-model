@@ -43,7 +43,10 @@ def sky(fig, cell, maps, key, title, label, vmin, vmax, mask=None):
         v = np.where(lookup(maps, 1024, ra, dec, mask) > 0.5, v, np.nan)
     im = ax.pcolormesh(LON, LAT, np.where(np.isfinite(v) & (v > 0), v, np.nan), vmin=vmin, vmax=vmax,
                        shading="auto", rasterized=True)
-    ax.set_xticks(np.radians([-120, -60, 0, 60, 120]), ["300°", "240°", "180°", "120°", "60°"])
+    # RA labels in the empty southern sky rather than across the footprint on the equator.
+    ax.set_xticks(np.radians([-120, -60, 0, 60, 120]), [])
+    for lon_deg, text in zip((-120, -60, 0, 60, 120), ("300°", "240°", "180°", "120°", "60°")):
+        ax.text(np.radians(lon_deg), np.radians(-48), text, ha="center", va="center")
     ax.set_yticks(np.radians([-60, -30, 0, 30, 60]), ["−60°", "−30°", "0°", "30°", "60°"])
     ax.set_title(title, pad=14)
     fig.colorbar(im, ax=ax, orientation="horizontal", shrink=0.7, pad=0.07, label=label)
@@ -74,17 +77,18 @@ def main():
     s = np.load(OUT / "site_seeing_exposures_r.npz")["seeing"]
     s = s[np.isfinite(s)]
     bins = np.linspace(0.2, 1.6, 71)
-    ax.hist(s, bins, histtype="stepfilled", alpha=0.6, label=f"site DIMM, scaled ({s.size} exposures)")
+    counts, _, _ = ax.hist(s, bins, histtype="stepfilled", alpha=0.6, label=f"site DIMM, scaled ({s.size} exposures)")
+    top = 1.05 * counts.max()  # percentile lines stop below the legend
     pub = RES["published_r_image_quality"]
     for q, ls in (("p10", ":"), ("median", "-"), ("p90", ":")):
-        ax.axvline(pub[q], color="C1", ls=ls, label="UNIONS r image quality (10, 50, 90%)" if q == "median" else None)
+        ax.vlines(pub[q], 0, top, color="C1", ls=ls, label="UNIONS r image quality (10, 50, 90%)" if q == "median" else None)
     for q, v in zip(("p10", "median", "p90"), np.percentile(s, [10, 50, 90])):
-        ax.axvline(v, color="C0", ls="-" if q == "median" else ":")
-    ax.set_ylim(0, 1.45 * ax.get_ylim()[1])
+        ax.vlines(v, 0, top, color="C0", ls="-" if q == "median" else ":")
+    ax.set_ylim(0, 1.4 * top)
     ax.set_xlabel("FWHM [arcsec]")
     ax.set_ylabel("exposures")
     ax.set_title("CFIS r: seeing per exposure")
-    ax.legend(loc="upper right")
+    ax.legend(loc="upper right", framealpha=1.0)
 
     ax = fig.add_subplot(grid[1, 2])
     d = np.load(OUT / "seeing_vs_stars_r.npz")
