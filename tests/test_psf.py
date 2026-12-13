@@ -267,3 +267,28 @@ def test_physical_psf_helpers_and_field():
     )
     assert stamp.image.shape == (21, 21)
     assert np.isclose(stamp.image.sum(), 1.0, atol=1e-12)
+
+
+def test_gp8_residual_grids_recover_a_smooth_field():
+    from narcissus.psf.star_residuals import GRID_NX, GRID_NY, gp8_residual_grids
+
+    rng = np.random.default_rng(3)
+    centers = np.array([[-3.2, 0.0], [3.2, 0.0]])
+    n = 400
+    ccd = rng.integers(0, 2, n)
+    uv = centers[ccd] + rng.uniform([-3.1, -7.0], [3.1, 7.0], (n, 2))
+
+    def field(p, c):
+        return np.c_[0.003 * np.sin(p[:, 0] / 4.0) + 0.001 * c, 0.002 * np.cos(p[:, 1] / 5.0), 0.01 * p[:, 1] / 7.0]
+
+    snr = rng.uniform(30, 300, n)
+    noise = rng.normal(size=(n, 3)) * np.c_[0.004, 0.004, 0.01] * (50.0 / snr)[:, None]
+    y = field(uv, ccd) + noise
+    gx, gy = np.meshgrid(np.linspace(-3.1, 3.1, GRID_NX), np.linspace(-7.0, 7.0, GRID_NY))
+    nodes = {c: centers[c] + np.c_[gx.ravel(), gy.ravel()] for c in (0, 1)}
+    grids, params = gp8_residual_grids(uv, ccd, y, snr, nodes, ccd_centers=centers, n_hyper=300)
+    for c in (0, 1):
+        truth = field(nodes[c], c).T.reshape(3, GRID_NY, GRID_NX)
+        rms = np.sqrt(((grids[c] - truth) ** 2).mean(axis=(1, 2)))
+        assert rms[0] < 0.0008 and rms[1] < 0.0008 and rms[2] < 0.003
+    assert set(params) == {"e", "t"}
