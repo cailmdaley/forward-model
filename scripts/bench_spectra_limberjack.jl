@@ -1,9 +1,9 @@
 # LimberJack.jl on the N5K problem, called by bench_spectra.py (--code limberjack).
 # Usage: julia bench_spectra_limberjack.jl <N5K dir> <output npz>
-# Writes the 15 x 15 x n_ell spectra, the steady-state time of a data vector and of its
-# ForwardDiff Jacobian over the 10 biases, and the first-call times. (LimberJack's lensing
-# kernels are allocated with the cosmology's number type, so derivatives with respect to
-# redshift shifts need a dual-number cosmology; they are left out.)
+# Writes the 15 x 15 x n_ell spectra and the steady-state and first-call times of a data
+# vector, then attempts the ForwardDiff Jacobian over the 10 biases; LimberJack allocates its
+# integrands with the cosmology's number type, so derivatives with respect to tracer
+# parameters alone fail (t_jac = NaN), and need a dual-number cosmology.
 using LimberJack, NPZ, ForwardDiff, Interpolations
 
 n5k, out = ARGS[1], ARGS[2]
@@ -34,7 +34,12 @@ p0 = vcat(bias, zeros(15))
 t_first = @elapsed cl = spectra(p0)
 t_run = minimum([@elapsed spectra(p0) for _ in 1:3])
 jac(b) = ForwardDiff.jacobian(q -> vec(spectra(vcat(q, zeros(eltype(q), 15)))), b)
-t_jac_first = @elapsed jac(bias)
-t_jac = minimum([@elapsed jac(bias) for _ in 1:2])
+t_jac_first, t_jac = NaN, NaN
+try
+    global t_jac_first = @elapsed jac(bias)
+    global t_jac = minimum([@elapsed jac(bias) for _ in 1:2])
+catch err
+    println("Jacobian failed: ", sprint(showerror, err)[1:min(end, 200)])
+end
 npzwrite(out, Dict("cl" => cl, "t_first" => t_first, "t_run" => t_run, "t_jac_first" => t_jac_first, "t_jac" => t_jac))
 println("LimberJack: first $(t_first) s, run $(t_run) s, jacobian $(t_jac) s")

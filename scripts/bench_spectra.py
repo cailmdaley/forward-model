@@ -281,10 +281,11 @@ def bench_limberjack(inp: dict) -> list[dict]:
     timings = {
         "wall_time_data_vector": (float(d["t_run"]), "s"),
         "wall_time_first_call": (float(d["t_first"]), "s"),
-        "wall_time_jacobian_10_biases": (float(d["t_jac"]), "s"),
     }
+    if np.isfinite(d["t_jac"]):
+        timings["wall_time_jacobian_10_biases"] = (float(d["t_jac"]), "s")
     rows = rows_for("LimberJack.jl (Limber)", "0.1.6", timings, chi2,
-                    "Limber only; Julia 1.10, N5K P(k) table interpolated linearly in (ln k, z); Jacobian by ForwardDiff over the 10 biases only (redshift shifts need a dual-number cosmology)")
+                    "Limber only; Julia 1.10, N5K P(k) table interpolated linearly in (ln k, z); ForwardDiff Jacobian with respect to tracer parameters alone fails (LimberJack allocates its integrands with the cosmology's number type)")
     rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0
     for r in rows:
         if r["metric"] == "peak_rss":
@@ -342,13 +343,13 @@ def _sources_accuracy(cl: np.ndarray) -> float:
 def bench_camb_sources(inp: dict) -> list[dict]:
     import camb
 
-    ells, ref = _camb_sources(3.0)
+    ells, ref = _camb_sources(2.0)
     SOURCES_REF.parent.mkdir(parents=True, exist_ok=True)
     np.savez(SOURCES_REF, ells=ells, cl=ref)
     first, steady, (_, cl) = timed(lambda: _camb_sources(1.0), n=2)
     acc = _sources_accuracy(cl)
     print(f"CAMB sources: {steady:.2f} s, max dev {acc:.2e}", flush=True)
-    timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost3": (acc, "dimensionless")}
+    timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost2": (acc, "dimensionless")}
     note = "CAMB line-of-sight counts sources (density, RSD, lensing magnification), AccuracyBoost 1, includes the Boltzmann solve"
     return rows_for("CAMB sources", camb.__version__, timings, None, note, problem=SOURCES)
 
@@ -371,7 +372,7 @@ def bench_class_sources(inp: dict) -> list[dict]:
         m.set(params)
         m.compute()
         d = m.density_cl(SOURCES_LMAX)
-        out = np.array([[d["dd"][min(i, j) * 2 - (min(i, j) * (min(i, j) - 1)) // 2 + abs(i - j)][2:] for j in range(2)] for i in range(2)])
+        out = np.array([[d["dd"][f"dens[{min(i, j) + 1}]-dens[{max(i, j) + 1}]"][2:] for j in range(2)] for i in range(2)])
         m.struct_cleanup()
         return out
 
@@ -380,7 +381,7 @@ def bench_class_sources(inp: dict) -> list[dict]:
     import classy
 
     print(f"CLASS sources: {steady:.2f} s, max dev {acc:.2e}", flush=True)
-    timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost3": (acc, "dimensionless")}
+    timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost2": (acc, "dimensionless")}
     note = "CLASS number counts (density, RSD, lensing), exact projection at all ells, includes the Boltzmann solve"
     return rows_for("CLASS sources", classy.__version__, timings, None, note, problem=SOURCES)
 
@@ -407,7 +408,7 @@ def bench_narcissus_sources(inp: dict) -> list[dict]:
     first, steady, cl = timed(lambda: f(theory.Cosmology(**c), tracers).block_until_ready())
     acc = _sources_accuracy(np.asarray(cl))
     print(f"narcissus sources: {steady * 1e3:.1f} ms, max dev {acc:.2e}", flush=True)
-    timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost3": (acc, "dimensionless")}
+    timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost2": (acc, "dimensionless")}
     note = "narcissus.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells"
     return rows_for("narcissus", "spectra branch", timings, None, note, problem=SOURCES)
 

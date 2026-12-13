@@ -77,6 +77,14 @@ Above the power spectrum's `z_max` (CMB lensing reaches $z = 1090$) $P$ is extra
 
 *Spectra measured on 48 lognormal skies (points, error of the mean), over the non-Limber theory. The mocks follow the projection of their own 100-Mpc shells (dashed), which broadens the lens bins ($\sigma_z = 0.08$) and lowers their auto-spectra by 1.8% and 3.0% at every $\ell$; cross-spectra and lensing are unaffected. Below $\ell \approx 20$ the mocks follow the exact projection, not Limber (orange).*
 
+![CCL comparison](../figures/spectra_ccl.png)
+
+*Limber spectra of the 6×2pt set-up against CCL from the same power-spectrum table: the largest deviation in each block, in units of its Stage-IV Gaussian error. Without redshift-space distortions (left) every block agrees to $0.023\sigma$; with them (right) clustering differs by up to $0.65\sigma$ near $\ell = 20$, where the two codes' different Limber forms of the $j_\ell''$ term are both replaced by the exact projection in narcissus. Isolated spikes are single multipoles of CCL's adaptive integration.*
+
+![Real space](../figures/spectra_real.png)
+
+*Real-space statistics against direct sums of their series: Legendre for $w$, associated Legendre for $\gamma_t$, and the flat-sky Bessel sum for $\xi_\pm$, whose own error grows as $\theta^2$ (the reference is used below 1°, grey line). Dotted: CCL's Legendre and Bessel methods, which resample $C_\ell$ and land at $10^{-3}$ to $2.5\times10^{-2}$.*
+
 Command: `sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=3:00:00 slurm/run.sh python scripts/validate_spectra.py` with `N5K_DIR` pointing at a clone of the N5K repository and CCL on `PYTHONPATH`; figures from `python scripts/plot_spectra.py`.
 
 ## Speed
@@ -90,8 +98,9 @@ On the N5K problem, steady state after compilation:
 | CCL 3.3.0, FKEM below $\ell = 200$ | 11.2 | 7.5 s | | 381 s (finite differences) |
 | CCL 3.3.0, Limber | 80.1 | 0.79 s | | 41 s (finite differences) |
 | jax-cosmo 0.1.0, Limber | 81.4 | 125 ms | | 1.4 s |
+| LimberJack.jl 0.1.6, Limber | 84.4 | 0.98 s | | fails for tracer parameters alone |
 
-Peak memory is the one loss: 1.1 to 1.7 GB, against 0.2 GB for CCL.
+Peak memory is the one loss: 1.1 to 1.7 GB, against 0.2 GB for CCL and 0.6 GB for LimberJack.jl.
 Reproduce with `scripts/bench_spectra.sh` (command in the [landscape page](../validation/landscape/spectra.md)).
 
 The [landscape page](../validation/landscape/spectra.md) has every code, the memory and the capability comparison.

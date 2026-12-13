@@ -65,19 +65,24 @@ def plot_n5k() -> None:
 def plot_landscape() -> None:
     rows = json.loads((RESULTS / "landscape" / "spectra.json").read_text())
     n5k = [r for r in rows if r["problem"].startswith("N5K")]
-    codes = list(dict.fromkeys(r["code"] for r in n5k))
-    colour = {code: f"C{c % 6}" for c, code in enumerate(codes)}
+    families = ["narcissus", "CCL", "jax-cosmo", "pylevin", "LimberJack"]
+    colour = lambda code: f"C{next(i for i, f in enumerate(families) if code.startswith(f))}"
     marker = lambda hw: "s" if "GPU" in hw else ("o" if hw.endswith(" 1 cores") else "^")
     fig, ax = plt.subplots(figsize=(7.4, 4.2))
     for r in n5k:
         if r["metric"] != "wall_time_data_vector":
             continue
-        chi2 = [q["value"] for q in n5k if q["code"] == r["code"] and q["hardware"] == r["hardware"] and q["metric"] == "n5k_spurious_chi2"]
-        ax.scatter(chi2[0], r["value"], color=colour[r["code"]], marker=marker(r["hardware"]), s=40)
-    for code in codes:
-        ax.scatter([], [], color=colour[code], marker="o", label=code)
+        chi2 = [q["value"] for q in n5k if q["code"] == r["code"] and q["hardware"] == r["hardware"] and q["metric"] == "n5k_spurious_chi2"][0]
+        exact = "non-Limber" in r["code"] or "FKEM" in r["code"]
+        ax.plot(chi2, r["value"], marker(r["hardware"]), ms=6, mec=colour(r["code"]), mfc=colour(r["code"]) if exact else "none")
+        if exact:
+            label = r["code"].split(" (")[1].rstrip(")").replace("non-Limber below ell", "exact below")
+            ax.annotate(label, (chi2, r["value"]), xytext=(5, 3), textcoords="offset points", fontsize=6, color="0.3")
+    for f in families:
+        ax.scatter([], [], color=colour(f), marker="o", label=f)
     for hw, m in [("1 core", "o"), ("8 cores", "^"), ("A100 1g.5gb slice", "s")]:
         ax.scatter([], [], color="0.5", marker=m, label=hw)
+    ax.plot([], [], "o", mec="0.5", mfc="none", label="open: Limber only")
     ax.axvline(1.0, color="0.6", lw=0.8)
     ax.set(xscale="log", yscale="log", xlabel=r"N5K spurious $\Delta\chi^2$ (LSST Y10)", ylabel="wall time per data vector [s]")
     ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1.0))

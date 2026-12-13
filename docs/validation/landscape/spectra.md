@@ -14,19 +14,25 @@ Every code ran in its own process, so the peak memory is that code's (`results/l
 | CCL 3.3.0 | FKEM below $\ell$ = 400 | 14.1 | 8.9 s | | | 455 s (finite differences) | | | 0.2 GB |
 | jax-cosmo 0.1.0 | Limber | 81.4 | 125 ms | 51 ms | | 1.4 s | 0.91 s | | 3.7 GB |
 | pylevin 2.1.1 | exact projection below $\ell = 200$ (Levin), narcissus Limber above | 5.2 | 226 ms (first call 178 s) | 61 ms (first 35 s) | | | | | 4.7 GB |
-LIMBERJACK_ROW
+| LimberJack.jl 0.1.6 | Limber | 84.4 | 0.98 s (first call 3.6 s) | | | fails (tracer parameters alone) | | | 0.6 GB |
 
-**Where narcissus wins.** It is the only code here under the N5K target, and the fastest at every accuracy: 18 times faster than CCL's Limber and 170 times faster than CCL's FKEM on one core while 20 to 150 times more accurate, 3 times faster than jax-cosmo's Limber, and 5 times faster than repeat calls of pylevin (whose first call, which builds the quadrature rules, takes minutes). On a GPU slice the full non-Limber data vector takes 4.3 ms and its 25-parameter Jacobian 54 ms.
+**Where narcissus wins.** It is the only code here under the N5K target, and the fastest at every accuracy: 18 times faster than CCL's Limber and 170 times faster than CCL's FKEM on one core while 20 to 150 times more accurate, 3 times faster than jax-cosmo's Limber, 23 times faster than LimberJack.jl's Limber, and 5 times faster than repeat calls of pylevin (whose first call, which builds the quadrature rules, takes minutes). On a GPU slice the full non-Limber data vector takes 4.3 ms and its 25-parameter Jacobian 54 ms.
 
-**Where it loses.** Memory: 1.1 to 1.7 GB against CCL's 0.2 GB, most of it the JAX runtime and the compiled programs (jax-cosmo, also JAX, takes 3.7 GB). Compilation: the first call takes 2 to 8 s. The one-core Jacobian of the non-Limber data vector (2.1 s) is slower than jax-cosmo's Limber Jacobian (1.4 s): forward mode pushes 25 tangents through the FFTLog arrays, 48 times the cost of one data vector, where the Limber part alone costs 20 times; on eight cores and on the GPU narcissus is faster again.
+**Where it loses.** Memory: 1.1 to 1.7 GB against CCL's 0.2 GB and LimberJack.jl's 0.6 GB, most of it the JAX runtime and the compiled programs (jax-cosmo, also JAX, takes 3.7 GB). Compilation: the first call takes 2 to 8 s. The one-core Jacobian of the non-Limber data vector (2.1 s) is slower than jax-cosmo's Limber Jacobian (1.4 s): forward mode pushes 25 tangents through the FFTLog arrays, 48 times the cost of one data vector, where the Limber part alone costs 20 times; on eight cores and on the GPU narcissus is faster again.
 
 **CCL's FKEM.** CCL's FKEM fails on tracers with more than one term (redshift-space distortions, magnification, alignments), and its Limber continuation inside an FKEM call is biased for crosses with CMB lensing; both are written up in [spectra-upstream.md](spectra-upstream.md). Its accuracy in the table is with N5K's dN/dz turned into CCL tracers; with N5K's precomputed kernels instead, development runs (not kept as scripts) gave 4.4 and 1.1 at `l_limber` 200 and 400, at about 10 s per data vector.
 
 ## Boltzmann codes on a smaller problem
 
-CAMB and CLASS compute number-count spectra by line-of-sight integration of their own Boltzmann solution, including the general-relativistic terms narcissus leaves out. On two Gaussian count bins with redshift-space distortions and magnification ($\ell \le 300$, linear power spectrum), against CAMB with all accuracy settings tripled:
+CAMB and CLASS compute number-count spectra by line-of-sight integration of their own Boltzmann solution, including the general-relativistic terms narcissus leaves out. On two Gaussian count bins with redshift-space distortions and magnification ($\ell \le 300$, linear power spectrum), against CAMB with all accuracy settings doubled:
 
-SOURCES_TABLE
+| Code | Time, 1 core | Largest deviation from CAMB (accuracy doubled), in units of $\sqrt{C^{aa}C^{bb}}$ | Peak memory |
+|---|---|---|---|
+| narcissus (on CAMB's tabulated linear $P(k,z)$; the Boltzmann solve is not timed) | 37 ms | 1.6% (at $\ell = 2$: the general-relativistic terms; 0.2% median) | 0.5 GB |
+| CAMB 2.0.5, default accuracy | 11.9 s | 1.3% | 1.4 GB |
+| CLASS 3.4.5 | 23.2 s | 1.2% | 0.2 GB |
+
+The Boltzmann codes include their Boltzmann solve, so their times are not a projection cost; the comparison says that narcissus's projection matches theirs to within their own accuracy settings, apart from the relativistic terms at the lowest multipoles, and costs nothing next to them.
 
 ## Capabilities
 
@@ -46,6 +52,6 @@ Codes not run: the N5K MATTER entry (a C code superseded in CCL's choice by FKEM
 
 ![landscape](../../figures/spectra_landscape.png)
 
-*Wall time per N5K data vector against its spurious $\Delta\chi^2$; circles one core, triangles eight cores, squares the GPU slice. Only narcissus's non-Limber mode sits left of the target line.*
+*Wall time per N5K data vector against its spurious $\Delta\chi^2$; circles one core, triangles eight cores, squares the GPU slice; open symbols are Limber only. Only narcissus with its exact projection reaches the target (grey line).*
 
 Reproduce: `sbatch --account=<account> --cpus-per-task=1 --mem=16G --time=3:00:00 slurm/run.sh bash scripts/bench_spectra.sh` with `N5K_DIR`, the competitor codes on `PYTHONPATH` (CCL needs `module load gcc/12.3 gsl/2.7 fftw/3.3.10`), then `--cpus-per-task=8` and `--gpus=a100_1g.5gb:1` for the other columns.
