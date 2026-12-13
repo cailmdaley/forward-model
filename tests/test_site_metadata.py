@@ -150,3 +150,36 @@ def test_real_shared_metadata_if_staged():
     assert mk.t_mass.size > 10_000
     dimm, mass = mk.seeing_at(57780.54)
     assert dimm.shape == (1,) and mass.shape == (1,)
+
+
+def test_megacam_focal_plane_and_exposure_table(tmp_path: Path):
+    from astropy.wcs import WCS
+    from astropy.io import fits
+
+    from narcissus.surveys import cadc_exposure_table, megacam_focal_plane
+
+    ra0, dec0 = 150.0, 30.0
+    blocks = [fits.Header({"RA_DEG": ra0, "DEC_DEG": dec0})]
+    for k, (dx, dy) in enumerate(((-0.2, 0.1), (0.15, -0.3))):
+        h = fits.Header()
+        h.update({"CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN", "CRVAL1": ra0, "CRVAL2": dec0,
+                  "CRPIX1": 33 - dx / 5.1e-5, "CRPIX2": 1 - dy / 5.1e-5,
+                  "CD1_1": 5.1e-5, "CD1_2": 0.0, "CD2_1": 0.0, "CD2_2": 5.1e-5,
+                  "DATASEC": "[33:2080,1:4612]"})
+        blocks.append(h)
+    text = "".join(h.tostring(sep="\n") + "\n" for h in blocks)
+    path = tmp_path / "hdr.txt"
+    path.write_text(text)
+    layout = megacam_focal_plane(path)
+    assert layout.n_ccd == 2
+
+    tap = {"exp_id": np.array([7]), "ra_deg": np.array([ra0]), "dec_deg": np.array([dec0]),
+           "exptime": np.array([100.0]), "elevation_deg": np.array([90.0]), "mjd_start": np.array([60000.0])}
+    table, ra, dec = cadc_exposure_table(tap, layout, band="cfis_megacam_r")
+    assert len(table) == 2
+    assert np.asarray(table["airmass"])[0] == pytest.approx(1.0, abs=1e-3)
+    for k, h in enumerate(blocks[1:]):
+        wra, wdec = WCS(h).all_pix2world(np.array([32.5, 2080.5, 2080.5, 32.5]),
+                                         np.array([0.5, 0.5, 4612.5, 4612.5]), 1)
+        np.testing.assert_allclose(ra[k], wra, atol=2e-6)
+        np.testing.assert_allclose(dec[k], wdec, atol=2e-6)

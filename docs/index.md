@@ -32,7 +32,7 @@ Injection into real images, in the order the data flows:
 4. [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
 5. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
-Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats) and [`surveys`](tools/surveys.md) (UNIONS observing conditions).
+Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats), [`surveys`](tools/surveys.md) (UNIONS observing conditions) and [`skymaps`](tools/skymaps.md) (depth, seeing, extinction and footprint maps).
 
 ## Validation
 

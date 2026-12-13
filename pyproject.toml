@@ -36,6 +36,7 @@ pixel = [
     "astropy>=7.2.0",
     "fitsio>=1.4.2",
     "healsparse>=1.16.0",
+    "hpgeom>=1.7.1",
     "h5py>=3.16.0",
 ]
 jax-galsim = [

@@ -45,3 +45,8 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_spectra.py`, `bench_spectra.sh`, `bench_spectra_limberjack.jl` | Data-vector and Jacobian wall time, memory and N5K accuracy against CCL, LimberJack and the other codes | [angular power spectra](../docs/validation/landscape/spectra.md) |
 | `bench_spectra_n5k_entries.py`, `bench_spectra_n5k_entries.sh` | The N5K challenge entries rerun on the same problem | [angular power spectra](../docs/validation/landscape/spectra.md) |
 | `plot_spectra.py` | Figures for the `spectra` pages | [`spectra`](../docs/tools/spectra.md), [angular power spectra](../docs/validation/landscape/spectra.md) |
+| `validate_skymaps.py` | Survey-property maps against `decasu`, foreground maps against `dustmaps`, footprints and randoms against HealSparse | [`skymaps`](../docs/tools/skymaps.md) |
+| `bench_skymaps.py` | Map-making wall time and memory against `decasu` and HealSparse, from Legacy Surveys BASS CCDs | [survey-property maps](../docs/validation/landscape/survey-maps.md) |
+| `plot_skymaps.py` | Figures for the `skymaps` pages | [`skymaps`](../docs/tools/skymaps.md), [survey-property maps](../docs/validation/landscape/survey-maps.md) |
+| `validate_unions_exposures.py` | UNIONS exposure lists, CCD headers and site seeing, SkyProbe and air mass against the CADC archive | [`skymaps`](../docs/tools/skymaps.md), [`surveys`](../docs/tools/surveys.md) |
+| `plot_unions_exposures.py` | UNIONS depth and seeing maps built from the archive exposures | [`skymaps`](../docs/tools/skymaps.md) |

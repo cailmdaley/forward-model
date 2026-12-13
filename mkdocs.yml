@@ -76,6 +76,7 @@ nav:
       - sht: tools/sht.md
       - contracts: tools/contracts.md
       - surveys: tools/surveys.md
+      - skymaps: tools/skymaps.md
   - Validation:
       - Against the field: validation/landscape.md
       - Against GLASS: validation/glass.md
@@ -88,4 +89,5 @@ nav:
       - "Against the field: lightcone engines and transforms": validation/landscape/engine.md
       - "Against the field: particle lightcones": validation/landscape/beyond-lognormal.md
       - "Against the field: angular power spectra": validation/landscape/spectra.md
+      - "Against the field: survey-property maps": validation/landscape/survey-maps.md
   - Development: development.md

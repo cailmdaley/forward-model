@@ -27,6 +27,7 @@ Each tool is a plain function with explicit inputs (including its random numbers
 | [`measure`](docs/tools/measure.md) | SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, matched back to the truth | no | repeat runs on a real UNIONS tile, unit tests |
 | [`blending`](docs/tools/blending.md) | Joint calibration of shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | `sp_validation`, synthetic matched tables |
 | [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions, CADC/Maunakea site metadata, and PSFEx models | no | ShapePipe's PSFEx interpolation, unit tests |
+| [`skymaps`](docs/tools/skymaps.md) | Survey-property maps (depth, seeing, exposure) from CCD polygons, dust and star foregrounds, footprints, randoms and a synthetic survey | property maps, w.r.t. per-CCD quantities | `decasu`, HealSparse, `dustmaps`, UNIONS archive metadata |
 | [`sht`](docs/tools/sht.md) | The spherical harmonic transforms underneath, with exact adjoints | yes | healpy |
 | [`contracts`](docs/tools/contracts.md) | The table formats tools exchange: truth, survey conditions, measurements | n/a | round-trip tests |
 
