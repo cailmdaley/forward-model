@@ -13,7 +13,7 @@ Two models, both differentiable in their amplitudes:
 The quadratic TATT terms cannot be formed as products of shell maps: a shell of thickness $\Delta\chi$ keeps only radial modes longer than $\Delta\chi$, so a product of projected fields misses most of the one-loop power the terms carry (TATT changes II by factors of 2 to 7 at $\ell \approx 1000$ for order-unity amplitudes). `tatt_intrinsic_shear_alm` instead keeps NLA as the deterministic linear part and draws the quadratic part as a Gaussian field, correlated with the shell density and across neighbouring shells, whose shell spectra are the Limber projections of the one-loop TATT spectra from FAST-PT. The II, GI and BB spectra of each shell are then those of CCL's TATT model by construction; with $C_{1\delta} = C_2 = 0$ the draw reduces exactly to NLA.
 
 Against CCL with FAST-PT, the shell construction reproduces the GI and II spectra of three tomographic bins to 0.2%–1.0% for NLA and 1%–2% for TATT over $100 \le \ell \le 1500$, and an ensemble of lognormal mocks reproduces the construction's own expectation to 1%.
-Building NLA intrinsic-shear maps for 40 shells and 4 bins at `nside = 1024` takes 2.1 s, against 13.5 s for GLASS, 24.6 s for BornRaytrace and 19.4 s for UFalcon on the same 8 cores; added to the streaming Born pass, NLA costs 2% more time; a TATT draw takes 7.7 s.
+Building NLA intrinsic-shear maps for 40 shells and 4 bins at `nside = 1024` takes 2.0 s, against 8.7 s for GLASS, 10.7 s for BornRaytrace and 12.6 s for UFalcon on the same 8 cores; added to the streaming Born pass, NLA adds 1.3 s (7.40 s against 6.14 s); a TATT draw takes 8.5 s.
 
 ## Use it
 
@@ -67,13 +67,13 @@ Wall time and memory on 8 cores (`results/bench_alignments.json`; each code in i
 
 | Code | NLA maps, 40 shells, 4 bins, `nside` 1024 | Peak memory |
 |---|---|---|
-| `narcissus` (`intrinsic_convergence` + `lensing.kappa_to_shear`) | 2.1 s | 9.8 GiB |
-| GLASS 2026.5 (`_kappa_ia_nla` + `from_convergence`) | 13.5 s | 7.6 GiB |
-| BornRaytrace (`F_nla` + `kappa2shear`) | 24.6 s | 7.6 GiB |
-| UFalcon 2.0.0 (`Continuous_intrinsic_alignment` + healpy) | 19.4 s (16.4 s of it the 160 shell weights by nested quadrature) | 7.6 GiB |
+| `narcissus` (`intrinsic_convergence` + `lensing.kappa_to_shear`) | 2.0 s | 9.8 GiB |
+| GLASS 2026.5 (`_kappa_ia_nla` + `from_convergence`) | 8.7 s | 7.6 GiB |
+| BornRaytrace (`F_nla` + `kappa2shear`) | 10.7 s | 7.6 GiB |
+| UFalcon 2.0.0 (`Continuous_intrinsic_alignment` + healpy) | 12.6 s (9.7 s of it the 160 shell weights by nested quadrature) | 7.6 GiB |
 
 `narcissus` holds the 4 GiB shell stack once more than the NumPy codes while drawing it in JAX, which accounts for its extra peak memory; the speed difference is, we infer, `ducc0`'s transforms against healpy's, since the rest is a weighted sum in every code.
-A TATT draw for the same 40 shells and 4 bins at `lmax = 2047` takes 7.7 s and 17.8 GiB.
+A TATT draw for the same 40 shells and 4 bins at `lmax = 2047` takes 8.5 s and 20.2 GiB.
 
 ```bash
 sbatch --account=<account> --cpus-per-task=8 --mem=48G --time=01:30:00 slurm/run.sh env OMP_NUM_THREADS=1 DUCC0_NUM_THREADS=8 python scripts/validate_alignments.py

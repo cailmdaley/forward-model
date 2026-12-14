@@ -1,34 +1,34 @@
 {
  "problem": "40 shells, nside 1024, lmax 2047, 4 bins, 8 threads",
  "bench_narcissus": {
-  "wall_s": 2.083337263048937,
-  "peak_rss_gb": 9.82424545288086
+  "wall_s": 1.9782301979139447,
+  "peak_rss_gb": 9.819541931152344
  },
  "bench_glass": {
-  "wall_s": 13.549986063037068,
-  "peak_rss_gb": 7.626518249511719
+  "wall_s": 8.722462249298891,
+  "peak_rss_gb": 7.627220153808594
  },
  "bench_bornraytrace": {
-  "wall_s": 24.564958757255226,
-  "peak_rss_gb": 7.617908477783203
+  "wall_s": 10.714762540689359,
+  "peak_rss_gb": 7.617919921875
  },
  "bench_ufalcon": {
   "wall_s": {
-   "maps_s": 3.0368187790736556,
-   "weight_s_each": 0.10239262215327471,
-   "total_s": 19.427555001806468
+   "maps_s": 2.886934972833842,
+   "weight_s_each": 0.06052171776536852,
+   "total_s": 12.557019737083465
   },
-  "peak_rss_gb": 7.6259765625
+  "peak_rss_gb": 7.625953674316406
  },
  "bench_stream_marginal": {
   "wall_s": {
-   "lensing_only": 8.044712087139487,
-   "lensing_plus_ia": 8.223402955569327
+   "lensing_only": 6.140270539093763,
+   "lensing_plus_ia": 7.404682656051591
   },
-  "peak_rss_gb": 3.907482147216797
+  "peak_rss_gb": 3.907428741455078
  },
  "bench_tatt": {
-  "wall_s": 7.738645403335492,
-  "peak_rss_gb": 17.806503295898438
+  "wall_s": 8.515404901312044,
+  "peak_rss_gb": 20.197280883789062
  }
 }

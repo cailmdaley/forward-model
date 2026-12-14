@@ -135,6 +135,7 @@ ax.bar(x + 0.2, m, 0.4, label="peak memory [GiB]")
 ax.set_xticks(x)
 ax.set_xticklabels(codes)
 ax.set_yscale("log")
+ax.set_ylim(bottom=1.0)
 ax.set_title(f"NLA intrinsic-shear maps: {bench['problem']}", fontsize=7)
 ax.legend(fontsize=7)
 ax = axes[1]

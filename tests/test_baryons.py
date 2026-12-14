@@ -60,6 +60,7 @@ def test_suppress_shells_sets_auto_spectra():
 
 @pytest.mark.skipif(not (BCEMU_DIR / "BCemu2025_meta.json").exists(), reason="BCemu2025 weights not found")
 def test_bcemu_limits_units_and_gradient():
+    pytest.importorskip("msgpack")
     emu = baryons.load_bcemu(BCEMU_DIR)
     z = jnp.array([0.0, 0.7, 3.5])
     k_h = jnp.geomspace(1e-3, 20.0, 50)
