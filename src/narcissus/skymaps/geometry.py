@@ -20,10 +20,16 @@ from __future__ import annotations
 
 import hpgeom as hpg
 import jax
+import jax.numpy as jnp
 import numpy as np
 
-from ..galaxies import _rng_from_key
 from .coverage import Coverage
+
+
+def _rng_from_key(key: jax.Array) -> np.random.Generator:
+    """Derive a deterministic NumPy Generator from an explicit JAX PRNG key."""
+    seed_words = np.asarray(jax.random.bits(key, shape=(4,), dtype=jnp.uint32), dtype=np.uint32)
+    return np.random.default_rng(np.random.SeedSequence(seed_words))
 
 __all__ = [
     "tangent_plane_to_sky",

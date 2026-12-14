@@ -31,8 +31,7 @@ import jax
 import numpy as np
 
 from ..contracts.conditions import ExposureTable
-from ..galaxies import _rng_from_key
-from .geometry import tangent_plane_to_sky
+from .geometry import _rng_from_key, tangent_plane_to_sky
 
 __all__ = [
     "Camera",
