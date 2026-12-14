@@ -12,21 +12,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from narcissus.contracts import (
-    CatalogMetadata,
-    EllipticityType,
-    MeasuredCatalog,
-    Reddening,
-    Spin2Convention,
-)
+if TYPE_CHECKING:
+    from narcissus.contracts import MeasuredCatalog, Reddening, Spin2Convention
 
 __all__ = [
     "TractorConfig",
     "TractorExposure",
+    "fit_tractor_stamp",
     "run_tractor_stamp",
     "tractor_sources_to_measured_catalog",
 ]
@@ -41,8 +37,8 @@ class TractorConfig:
     apodize: int = 10
     nsatur: int = 2
     all_models: bool = False
-    spin2: Spin2Convention = Spin2Convention.IAU
-    reddening: Reddening = Reddening.EXTINCTED
+    spin2: Any = "IAU"
+    reddening: Any = "extincted"
     adapter_version: str = "tractor-legacypipe"
     seed_manifest: Mapping[str, int] | None = None
 
@@ -78,8 +74,8 @@ def tractor_sources_to_measured_catalog(
     *,
     bands: Sequence[str],
     detection_bands: Sequence[str] | None = None,
-    spin2: Spin2Convention = Spin2Convention.IAU,
-    reddening: Reddening = Reddening.EXTINCTED,
+    spin2: Any = "IAU",
+    reddening: Any = "extincted",
     adapter_version: str = "tractor-legacypipe",
     seed_manifest: Mapping[str, int] | None = None,
 ) -> MeasuredCatalog:
@@ -91,6 +87,16 @@ def tractor_sources_to_measured_catalog(
     - optional `e1`, `e2` (reduced shear), `hlr_obs` (or `shape_r` + `ba` circularized),
       `sersic_n`, `model_type` (`"PSF"`, `"REX"`, `"EXP"`, `"DEV"`, `"SER"`), `flags`, `snr`.
     """
+    from narcissus.contracts import (
+        CatalogMetadata,
+        EllipticityType,
+        MeasuredCatalog,
+        Reddening,
+        Spin2Convention,
+    )
+
+    spin2_val = spin2 if isinstance(spin2, Spin2Convention) else Spin2Convention(str(spin2))
+    reddening_val = reddening if isinstance(reddening, Reddening) else Reddening(str(reddening))
     band_tuple = tuple(bands)
     det_bands = band_tuple if detection_bands is None else tuple(detection_bands)
     n = len(sources)
@@ -166,9 +172,9 @@ def tractor_sources_to_measured_catalog(
         **flux_err_cols,
     }
     meta = CatalogMetadata(
-        spin2=spin2,
+        spin2=spin2_val,
         ellipticity_type=EllipticityType.SHEAR,
-        reddening=reddening,
+        reddening=reddening_val,
         bands=band_tuple,
         detection_bands=det_bands,
         adapter_version=adapter_version,
@@ -177,7 +183,7 @@ def tractor_sources_to_measured_catalog(
     return MeasuredCatalog.from_arrays(columns, meta)
 
 
-def run_tractor_stamp(
+def fit_tractor_stamp(
     exposures: Sequence[TractorExposure],
     *,
     ra0_deg: float,
@@ -185,10 +191,11 @@ def run_tractor_stamp(
     stamp_size: int,
     target_cd_matrix: np.ndarray,
     config: TractorConfig = TractorConfig(),
-) -> MeasuredCatalog:
-    """Run `legacypipe` detection and `one_blob` Tractor fitting on multi-band stamps.
+) -> list[dict[str, Any]]:
+    """Run `legacypipe` detection and `one_blob` Tractor fitting, returning raw source dicts.
 
-    Requires `tractor`, `legacypipe`, and `astrometry.net` in the active environment.
+    Requires `tractor`, `legacypipe`, and `astrometry.net` in the active environment; does not
+    require `pyarrow` or `jax`, so it can run directly inside a `legacypipe` container.
     """
     from astrometry.util.multiproc import multiproc
     from astrometry.util.util import Tan
@@ -262,41 +269,107 @@ def run_tractor_stamp(
         tims, target_wcs, bands, mp, apodize=config.apodize, nsatur=config.nsatur
     )
     seds = sed_matched_filters(bands)
-    tnew, _, hot = run_sed_matched_filters(
-        seds, bands, detmaps, detivs, [], target_wcs, nsigma=5.0, saturated_pix=satmaps
+    empty_omit = np.array([], dtype=np.int32)
+    tnew, newcat, hot = run_sed_matched_filters(
+        seds,
+        bands,
+        detmaps,
+        detivs,
+        (empty_omit, empty_omit, empty_omit),
+        target_wcs,
+        nsigma=5.0,
+        saturated_pix=satmaps,
+        veto_map=None,
+        mp=mp,
     )
-    hot = merge_hot_satur(hot, satmaps)
     if tnew is None or len(tnew) == 0:
-        return tractor_sources_to_measured_catalog(
-            [],
-            bands=config.bands,
-            detection_bands=config.detection_bands,
-            spin2=config.spin2,
-            reddening=config.reddening,
-            adapter_version=config.adapter_version,
-            seed_manifest=config.seed_manifest,
-        )
+        return []
+    hot = merge_hot_satur(hot, satmaps)
 
-    cat = Catalog(*tnew)
-    _, _, _, blobs, _, _ = segment_and_group_sources(
-        hot, tnew, name="stamp", targetwcs=target_wcs, max_blobsize=stamp_size * stamp_size
-    )
+    blobmap, blobsrcs, blobslices = segment_and_group_sources(hot, tnew, name="stamp")
+    cat = Catalog(*newcat)
+    cat.freezeAllParams()
+
     fitted_summaries: list[dict[str, Any]] = []
-    for blob_id in np.unique(blobs[blobs >= 0]):
-        blob_mask = blobs == blob_id
-        res = one_blob((int(blob_id), blob_mask, tims, cat, bands, target_wcs))
+    for nblob, (iblob, (isrcs, bslc)) in enumerate(enumerate(zip(blobsrcs, blobslices))):
+        if len(isrcs) == 0:
+            continue
+        sy, sx = bslc
+        by0, bx0 = sy.start, sx.start
+        blobh, blobw = sy.stop - sy.start, sx.stop - sx.start
+        blobmask = blobmap[bslc] == iblob
+        rr, dd = target_wcs.pixelxy2radec(
+            [bx0, bx0, bx0 + blobw, bx0 + blobw],
+            [by0, by0 + blobh, by0 + blobh, by0],
+        )
+        timargs = []
+        for tim in tims:
+            h, w = tim.shape
+            _, x, y = tim.subwcs.radec2pixelxy(rr, dd)
+            sx0 = int(np.clip(int(np.floor(x.min())), 0, w - 1))
+            sx1 = int(np.clip(int(np.ceil(x.max())), 0, w - 1)) + 1
+            sy0 = int(np.clip(int(np.floor(y.min())), 0, h - 1))
+            sy1 = int(np.clip(int(np.ceil(y.max())), 0, h - 1)) + 1
+            slc = (slice(sy0, sy1), slice(sx0, sx1))
+            subwcsobj = tim.subwcs.get_subimage(sx0, sy0, sx1 - sx0, sy1 - sy0)
+            timargs.append(
+                (
+                    tim.getImage()[slc],
+                    tim.getInvError()[slc],
+                    tim.dq[slc],
+                    tim.getWcs().shifted(sx0, sy0),
+                    subwcsobj,
+                    tim.getPhotoCal(),
+                    tim.getSky().shifted(sx0, sy0),
+                    tim.getPsf().getShifted(sx0, sy0),
+                    tim.name,
+                    tim.band,
+                    tim.sig1,
+                    tim.imobj,
+                )
+            )
+        blob_args = (
+            nblob,
+            iblob,
+            isrcs,
+            target_wcs,
+            bx0,
+            by0,
+            blobw,
+            blobh,
+            blobmask,
+            timargs,
+            [cat[i] for i in isrcs],
+            bands,
+            False,
+            None,
+            False,
+            False,
+            False,
+            np.zeros((blobh, blobw), np.uint8),
+            False,
+            False,
+            [],
+        )
+        res = one_blob(blob_args)
         if res is None or not hasattr(res, "sources"):
             continue
-        for src in res.sources:
+        for idx_s, src in enumerate(res.sources):
             if src is None:
                 continue
             pos = src.getPosition()
             bri = src.getBrightness()
+            flux_ivars: dict[str, float] = {}
+            for b in bands:
+                ivar_col = f"flux_ivar_{b}"
+                if hasattr(res, ivar_col):
+                    flux_ivars[b] = float(getattr(res, ivar_col)[idx_s])
             summary: dict[str, Any] = {
                 "ra": float(pos.ra),
                 "dec": float(pos.dec),
                 "model_type": type(src).__name__,
                 "fluxes": {b: float(bri.getFlux(b)) for b in bands},
+                "flux_ivars": flux_ivars,
             }
             if hasattr(src, "shape"):
                 sh = src.shape
@@ -307,6 +380,30 @@ def run_tractor_stamp(
                 summary["sersic_n"] = float(src.sersicindex.getValue())
             fitted_summaries.append(summary)
 
+    return fitted_summaries
+
+
+def run_tractor_stamp(
+    exposures: Sequence[TractorExposure],
+    *,
+    ra0_deg: float,
+    dec0_deg: float,
+    stamp_size: int,
+    target_cd_matrix: np.ndarray,
+    config: TractorConfig = TractorConfig(),
+) -> MeasuredCatalog:
+    """Run `legacypipe` detection and `one_blob` Tractor fitting on multi-band stamps.
+
+    Requires `tractor`, `legacypipe`, and `astrometry.net` in the active environment.
+    """
+    fitted_summaries = fit_tractor_stamp(
+        exposures,
+        ra0_deg=ra0_deg,
+        dec0_deg=dec0_deg,
+        stamp_size=stamp_size,
+        target_cd_matrix=target_cd_matrix,
+        config=config,
+    )
     return tractor_sources_to_measured_catalog(
         fitted_summaries,
         bands=config.bands,

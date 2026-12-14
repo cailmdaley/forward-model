@@ -1,67 +1,54 @@
-"""External survey-pipeline measurement adapters and baseline-aware truth matching."""
+"""External survey-pipeline measurement adapters and baseline-aware truth matching.
 
-from . import genshear, metadetect, sextractor, shapepipe, tractor
-from .genshear import (
-    GenshearConfig,
-    genshear_estimate_to_measured_catalog,
-    psf_matched_detect,
-    run_genshear,
-)
-from .match import match
-from .metadetect import (
-    MetadetectConfig,
-    build_metadetect_config,
-    capped_recon_psf,
-    make_ngmix_mbobs,
-    metadetect_results_to_measured_catalog,
-    patch_piff_header_wcs_loader,
-    run_metadetect_cell,
-)
-from .sextractor import (
-    SExtractorConfig,
-    resolve_container,
-    run_sextractor,
-    sextractor_fits_to_measured_catalog,
-)
-from .shapepipe import (
-    ShapePipeConfig,
-    run_shapepipe,
-    shapepipe_cat_to_measured_catalog,
-)
-from .tractor import (
-    TractorConfig,
-    TractorExposure,
-    run_tractor_stamp,
-    tractor_sources_to_measured_catalog,
-)
+Submodules and symbols are imported lazily so container-isolated adapters such as
+`narcissus.measure.tractor.fit_tractor_stamp` work in environments without `pyarrow` or `jax`.
+"""
 
-__all__ = [
-    "GenshearConfig",
-    "MetadetectConfig",
-    "SExtractorConfig",
-    "ShapePipeConfig",
-    "TractorConfig",
-    "TractorExposure",
-    "build_metadetect_config",
-    "capped_recon_psf",
-    "genshear",
-    "genshear_estimate_to_measured_catalog",
-    "make_ngmix_mbobs",
-    "match",
-    "metadetect",
-    "metadetect_results_to_measured_catalog",
-    "patch_piff_header_wcs_loader",
-    "psf_matched_detect",
-    "resolve_container",
-    "run_genshear",
-    "run_metadetect_cell",
-    "run_sextractor",
-    "run_shapepipe",
-    "run_tractor_stamp",
-    "sextractor",
-    "sextractor_fits_to_measured_catalog",
-    "shapepipe",
-    "shapepipe_cat_to_measured_catalog",
-    "tractor",
-    "tractor_sources_to_measured_catalog",
-]
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
+_SUBMODULES = frozenset({"genshear", "metadetect", "sextractor", "shapepipe", "tractor"})
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "GenshearConfig": ("genshear", "GenshearConfig"),
+    "genshear_estimate_to_measured_catalog": ("genshear", "genshear_estimate_to_measured_catalog"),
+    "psf_matched_detect": ("genshear", "psf_matched_detect"),
+    "run_genshear": ("genshear", "run_genshear"),
+    "match": ("match", "match"),
+    "MetadetectConfig": ("metadetect", "MetadetectConfig"),
+    "build_metadetect_config": ("metadetect", "build_metadetect_config"),
+    "capped_recon_psf": ("metadetect", "capped_recon_psf"),
+    "make_ngmix_mbobs": ("metadetect", "make_ngmix_mbobs"),
+    "metadetect_results_to_measured_catalog": ("metadetect", "metadetect_results_to_measured_catalog"),
+    "patch_piff_header_wcs_loader": ("metadetect", "patch_piff_header_wcs_loader"),
+    "run_metadetect_cell": ("metadetect", "run_metadetect_cell"),
+    "SExtractorConfig": ("sextractor", "SExtractorConfig"),
+    "resolve_container": ("sextractor", "resolve_container"),
+    "run_sextractor": ("sextractor", "run_sextractor"),
+    "sextractor_fits_to_measured_catalog": ("sextractor", "sextractor_fits_to_measured_catalog"),
+    "ShapePipeConfig": ("shapepipe", "ShapePipeConfig"),
+    "run_shapepipe": ("shapepipe", "run_shapepipe"),
+    "shapepipe_cat_to_measured_catalog": ("shapepipe", "shapepipe_cat_to_measured_catalog"),
+    "TractorConfig": ("tractor", "TractorConfig"),
+    "TractorExposure": ("tractor", "TractorExposure"),
+    "fit_tractor_stamp": ("tractor", "fit_tractor_stamp"),
+    "run_tractor_stamp": ("tractor", "run_tractor_stamp"),
+    "tractor_sources_to_measured_catalog": ("tractor", "tractor_sources_to_measured_catalog"),
+}
+
+__all__ = sorted(_SUBMODULES | _EXPORTS.keys())
+
+
+def __getattr__(name: str) -> Any:
+    if name in _EXPORTS:
+        mod_name, attr = _EXPORTS[name]
+        mod = importlib.import_module(f".{mod_name}", __name__)
+        val = getattr(mod, attr)
+        if name == mod_name:
+            globals()[name] = val
+        return val
+    if name in _SUBMODULES:
+        return importlib.import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

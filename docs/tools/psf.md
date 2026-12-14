@@ -57,6 +57,15 @@ Unit tests in `tests/test_psf.py` verify the invariants and synthetic recoveries
 
 `measure_ccd` on exposure 2362093 (40 CCDs, 2,351 isolated point-like UNIONS stars, run-1 PSFEx models) against ShapePipe's own reserve-star HSM residuals for the same exposure (275 matched stars, ShapePipe's PSFEx refit): δe₁ correlation 0.976. `apply_moment_residual` on a real PSFEx stamp asked for (δe₁, δe₂, δT/T) = (0.01, −0.005, 0.03) returns (0.0095, −0.0049, 0.028) in HSM moments, and exactly zero for a null correction.
 
+Real-UNIONS star validation (`scripts/validate_psf_real_unions.py`, output in `results/psf_real_unions_validation.json`):
+
+| What | Real UNIONS reference | Agreement |
+|---|---|---|
+| `FocalPlaneLayout` + `fp6` (`S+c+scale`) on 200 exposures (177,130 stars; 100-exp prior -> 40,869 held-out reserve stars, 1,261 fine cells) | ShapePipe v2 PSFEx (`stars_flat.npz`) | Cuts mean $\delta T/T$ bias 13× ($-0.712\% \to -0.055\%$), focal-plane cell-to-cell size RMS $0.671\% \to 0.563\%$, overall $\delta T/T$ RMS $2.825\% \to 2.690\%$, with zero ellipticity leakage ($\delta e_{1,2}$ RMS $0.00980/0.00971$ vs $0.00975/0.00968$); affine layout median astrometric residual $4.71\arcsec$ across the $1^\circ$ focal plane |
+| `gp8` on 20 real exposures (10,299 held-out stars, 50/50 split) | ShapePipe v2 PSFEx (`stars_flat.npz`) | Direct `gp8` reaches $\delta e_{1,2}$ RMS $0.00963/0.00949$ (vs PSFEx $0.00944/0.00929$) and cuts mean $\delta T/T$ bias $-0.711\% \to -0.312\%$; `gp8` on PSFEx residuals cuts $\delta T/T$ RMS $2.759\% \to 2.675\%$ and mean bias to $-0.269\%$ ($l_{\mathrm{spatial}} \approx 50$–$60\arcmin$) |
+| `fit_piff_ccd` + `PiffPsfField` on real MegaCam exposure `2086786` (8 CCDs, 350 `R1_TRAIN` -> 90 held-out `R1_RESERVE` stars) | ShapePipe `PsfExModel` on the same 90 `R1_RESERVE` stars (`measure_ccd`) | Star-by-star model parity $r(g_1) = 0.9972$, $r(T) = 0.9946$, median $\Delta T/T = -0.45\%$; `PiffPsfField` slightly improves held-out residuals over PSFEx ($\langle\delta T/T\rangle$ $-1.20\%$ vs $-1.65\%$, RMS $3.52\%$ vs $3.71\%$, $\delta e_1$ RMS $0.01100$ vs $0.01117$) |
+| `PhysicalPsfField` driven by real CADC headers + Maunakea DIMM/MASS seeing (5 exposures `2075089`–`2075093`, `airmass` 1.32–1.33, `DIMM` 0.64–0.66″) | Real MegaCam stars in `stars_flat.npz` (273–363 stars/exp) | Atmosphere-only `PhysicalPsfField` (`night_state=0`, no dome seeing) yields median $T = 0.135$–$0.145\ \mathrm{arcsec}^2$ (matching the Tokovinin von Kármán $L_0 = 25\ \mathrm{m}$ expectation) vs real $0.258$–$0.341\ \mathrm{arcsec}^2$ (ratio $0.48$, quantifying the dome/optics/guiding quadrature floor) and $|e| \approx 0.006$–$0.011$ vs real $0.024$–$0.096$ |
+
 ## Limits
 
 - Not differentiable: the physical renderer uses GalSim photon shooting, `fp6` uses NumPy linear algebra, and `gp8` uses SciPy Cholesky / L-BFGS-B.

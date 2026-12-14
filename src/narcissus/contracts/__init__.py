@@ -21,16 +21,20 @@ from .conditions import (
     SurveyConditions,
     exposure_arrow_schema,
 )
-from .fields import GridType, PixelWindow, SkyFields
-from .transfer import (
-    DetectionMode,
-    LocalBlendFeatures,
-    LocalBlendMode,
-    ParametricTransferBaseline,
-    ShearResponseParams,
-    TransferFunction,
-    TransferOutput,
-)
+try:
+    from .fields import GridType, PixelWindow, SkyFields
+    from .transfer import (
+        DetectionMode,
+        LocalBlendFeatures,
+        LocalBlendMode,
+        ParametricTransferBaseline,
+        ShearResponseParams,
+        TransferFunction,
+        TransferOutput,
+    )
+except ModuleNotFoundError as _exc:
+    if _exc.name not in ("jax", "ducc0"):
+        raise
 from .truth import (
     CONVENTIONS_META_KEY,
     MATCHED_BASE_FIELDS,

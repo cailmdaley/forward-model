@@ -49,6 +49,9 @@ The matcher's unit tests are in `tests/test_slice1_measure.py`.
 | Injected objects with a real source within 1.5 arcsec (20 tiles, 179,790 truth objects) | random-position Poisson expectation (7.36%) | 13,220 objects, 7.35% (9.77% among WL-selected detections due to blend selection boost) |
 | Hungarian matching | hand-built cases | minimises the summed $\lvert\Delta m\rvert$; respects the unmatched cost; handles RA = 0/360 |
 | Blend groups, outer join, segmentation-map mode, two-radius flags | hand-built cases | the expected flags and rows, including truth objects that were never injected |
+| `run_metadetect_cell` (standard `fitgauss` + `recon_cap=1.4`) on real MegaCam tile `CFIS.181.308.r` (512×512 cutout, empirical 14-star PSF; `scripts/validate_measure_real_unions.py`) | Real UNIONS SExtractor `CFIS.181.308.r.cat` (66 sources in cutout) | 406 rows across all 5 shear steps, 63 clean `noshear` detections (both modes); 50/63 (79.4%) matched within 0.75″ (median offset 0.057″), log-S/N correlation 0.975, median `psf_T` = 0.428 arcsec² |
+| `psf_matched_detect` + `run_genshear` (`moments` & `gaussfit`, 75×75 cutouts) on `CFIS.181.308.r` | Real SExtractor `CFIS.181.308.r.cat` & `metadetect` on the same cutout | `psf_matched_detect` finds 65 sources, 59/65 (90.8%) matched to SExtractor (median offset 0.096″, log-S/N $r = 0.979$); `run_genshear` returns 25/25 unflagged objects with log-S/N $r = 0.993$ (`moments`) / $0.996$ (`gaussfit`) vs `metadetect`, $r(e_1) = 0.960$ (`moments`), and selected-galaxy Stein response $R_{11}/R_{22} = 0.76/0.90$ (`gaussfit`) |
+| `fit_tractor_stamp` + `tractor_sources_to_measured_catalog` on `CFIS.181.308.r` (128×128 sub-cutout inside `legacypipe_DR10.0.1.sif`) | Real UNIONS SExtractor `CFIS.181.308.r.cat` | 3/3 fitted sources matched (100%), median astrometric offset 0.038″, median $\Delta m = -0.163$ mag, clean `MeasuredCatalog` conversion |
 
 No figure yet.
 

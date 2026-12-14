@@ -161,10 +161,11 @@ def run_genshear(
     flux_errs_nmgy: np.ndarray | None = None,
     hlr_obs: np.ndarray | None = None,
 ) -> MeasuredCatalog:
-    """Invoke `genshear.measure(batch, gs_config)` and convert output to `MeasuredCatalog`."""
-    import genshear
+    """Invoke `genshear.api.measure(batch, gs_config)` and convert output to `MeasuredCatalog`."""
+    from genshear.api import Config as GsConfig
+    from genshear.api import measure as gs_measure
 
-    gs_cfg = genshear.Config(
+    gs_cfg = GsConfig(
         estimator=config.estimator,
         gamma_scale=config.gamma_scale,
         symmetrise=config.symmetrise,
@@ -175,7 +176,7 @@ def run_genshear(
         gain=config.gain,
         mask_radius=config.mask_radius,
     )
-    estimate = genshear.measure(batch, gs_cfg)
+    estimate = gs_measure(batch, gs_cfg)
     return genshear_estimate_to_measured_catalog(
         estimate,
         ra_deg=ra_deg,

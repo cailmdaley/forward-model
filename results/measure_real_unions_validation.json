@@ -1,0 +1,79 @@
+{
+  "prep": {
+    "tile": "CFIS.181.308.r",
+    "origin_xy": [
+      3000,
+      3000
+    ],
+    "size_px": 512,
+    "pixel_scale_arcsec": 0.18576844740892787,
+    "sky_mad": 2.0906436843663454,
+    "wgt_sigma": 2.2769236140663267,
+    "n_psf_stars": 14,
+    "n_ref_sextractor_sources": 66,
+    "elapsed_s": 2.190293073654175
+  },
+  "metadetect": {
+    "n_total_rows_5steps": 406,
+    "n_noshear_clean": 63,
+    "n_noshear_capped_clean": 63,
+    "n_matched_to_sextractor": 50,
+    "match_fraction_of_mdet": 0.7936507936507936,
+    "median_astrom_offset_arcsec": 0.0573101223188892,
+    "median_mag_diff_mdet_minus_sex": 0.5091820571899408,
+    "log_snr_corr_with_sextractor": 0.9745269562600616,
+    "median_psf_T_arcsec2": 0.4283541440963745,
+    "ensemble_R11_snr10": -0.46008918434381485,
+    "ensemble_R22_snr10": 0.09996665176004171,
+    "n_snr10_1p_1m": [
+      28,
+      29
+    ],
+    "elapsed_s": 24.813180923461914
+  },
+  "genshear": {
+    "psf_matched_detect": {
+      "n_detected": 65,
+      "n_matched_to_sextractor": 59,
+      "match_fraction": 0.9076923076923077,
+      "median_astrom_offset_arcsec": 0.09584762245272026,
+      "log_snr_corr_with_sextractor": 0.979488834064788
+    },
+    "genshear_moments": {
+      "n_input_objects": 25,
+      "n_unflagged": 25,
+      "n_matched": 25,
+      "n_selected_w05": 5,
+      "corr_e1_vs_mdet": 0.9603205310491822,
+      "corr_e2_vs_mdet": 0.6866149686366508,
+      "median_r11_selected": 0.33669060468673706,
+      "median_r22_selected": 0.23488306999206543,
+      "corr_log_snr_vs_mdet": 0.9926960646535582
+    },
+    "genshear_gaussfit": {
+      "n_input_objects": 25,
+      "n_unflagged": 25,
+      "n_matched": 25,
+      "n_selected_w05": 4,
+      "corr_e1_vs_mdet": 0.7360759531070953,
+      "corr_e2_vs_mdet": 0.3951819231447867,
+      "median_r11_selected": 0.7604938745498657,
+      "median_r22_selected": 0.8993145227432251,
+      "corr_log_snr_vs_mdet": 0.9962655595765687
+    },
+    "elapsed_s": 22.23848843574524
+  },
+  "tractor": {
+    "stamp_size_px": 128,
+    "fwhm_px": 8.862395524262894,
+    "n_tractor_sources": 3,
+    "model_types": {
+      "PointSource": 3
+    },
+    "n_matched_to_sextractor": 3,
+    "match_fraction": 1.0,
+    "median_astrom_offset_arcsec": 0.03801512565182364,
+    "median_mag_diff_tractor_minus_sex": -0.16336306152343738,
+    "elapsed_s": 1.264089822769165
+  }
+}

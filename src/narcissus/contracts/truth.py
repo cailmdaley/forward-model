@@ -13,13 +13,14 @@ from dataclasses import dataclass
 from enum import IntEnum, IntFlag, StrEnum
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+if TYPE_CHECKING:
+    import jax
 
 CONVENTIONS_META_KEY = b"narcissus.conventions"
 SCHEMA_VERSION = 1
@@ -555,6 +556,8 @@ class _ColumnarCatalog:
 
     def to_jax(self, columns: Sequence[str] | None = None) -> dict[str, jax.Array]:
         """Project selected numeric columns to a dict of JAX arrays for differentiable tools."""
+        import jax.numpy as jnp
+
         cols = self.column_names if columns is None else tuple(columns)
         return {name: jnp.asarray(self[name]) for name in cols}
 

@@ -157,3 +157,60 @@ def test_genshear_conversion_and_psf_matched_detect():
     assert (det["x"][0], det["y"][0]) == (25.0, 20.0)
     assert (det["x"][1], det["y"][1]) == (45.0, 45.0)
     np.testing.assert_allclose(det["flux"], [100.0, 60.0], rtol=1e-3)
+
+
+def test_run_genshear_calls_genshear_api(monkeypatch):
+    """Regression test: `run_genshear` must import `Config` and `measure` from `genshear.api`."""
+    import sys
+    from types import ModuleType
+    from narcissus.measure import run_genshear
+
+    called: dict[str, object] = {}
+
+    class _FakeConfig:
+        def __init__(self, **kwargs):
+            called["config_kwargs"] = kwargs
+
+    def _fake_measure(batch, cfg):
+        called["batch"] = batch
+        return SimpleNamespace(
+            e=np.array([[0.05, -0.02]]),
+            Rw=np.array([[[0.8, 0.0], [0.0, 0.8]]]),
+            w=np.array([1.0]),
+            flags=np.array([0]),
+            extra={"lnsnr": np.log(np.array([30.0]))},
+        )
+
+    fake_pkg = ModuleType("genshear")
+    fake_api = ModuleType("genshear.api")
+    fake_api.Config = _FakeConfig
+    fake_api.measure = _fake_measure
+    monkeypatch.setitem(sys.modules, "genshear", fake_pkg)
+    monkeypatch.setitem(sys.modules, "genshear.api", fake_api)
+
+    cat = run_genshear(
+        batch="dummy_batch",
+        ra_deg=np.array([150.0], dtype=np.float64),
+        dec_deg=np.array([30.0], dtype=np.float64),
+        config=GenshearConfig(estimator="moments", band="cfis_megacam_r"),
+    )
+    assert called["batch"] == "dummy_batch"
+    assert called["config_kwargs"]["estimator"] == "moments"
+    assert len(cat) == 1
+    np.testing.assert_allclose(cat["r11"], [0.8], rtol=1e-5)
+
+
+def test_tractor_config_lazy_exports_and_string_enums():
+    """Regression test: `fit_tractor_stamp` is exported and string enums convert cleanly."""
+    from narcissus.measure import fit_tractor_stamp
+
+    assert callable(fit_tractor_stamp)
+    cat = tractor_sources_to_measured_catalog(
+        [{"ra": 200.0, "dec": 50.0, "fluxes": {"r": 4.0}, "flux_ivars": {"r": 16.0}}],
+        bands=("r",),
+        spin2="IAU",
+        reddening="extincted",
+    )
+    assert cat.metadata.spin2 is Spin2Convention.IAU
+    assert len(cat) == 1
+    np.testing.assert_allclose(cat["flux_err_r"], [0.25], rtol=1e-6)

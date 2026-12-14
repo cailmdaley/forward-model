@@ -12,12 +12,14 @@ from dataclasses import dataclass, field
 from enum import IntFlag, StrEnum
 import json
 from pathlib import Path
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-import jax
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+if TYPE_CHECKING:
+    import jax
 
 from .truth import (
     CONVENTIONS_META_KEY,
