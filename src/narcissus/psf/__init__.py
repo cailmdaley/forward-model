@@ -12,7 +12,7 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   `AtmosphereConfig`, `OpticsConfig`, `SiteConfig`).
 """
 
-from . import atmosphere_gp, focal_plane, physical, wrappers
+from . import atmosphere_gp, focal_plane, physical, static_template, wrappers
 from .atmosphere_gp import (
     Gp8Hyperparams,
     Gp8Model,
@@ -56,6 +56,16 @@ from .physical import (
     sed_beta_from_gi,
     zenith_direction_sky,
 )
+from .static_template import (
+    StaticCcdTemplate,
+    apply_size_only_template,
+    cell_indices_ccd,
+    eval_static_ccd_template,
+    fisher_s8_bias_from_xi,
+    fit_static_ccd_template,
+    lono_static_ccd_template,
+    rowe_to_xi_plus_bias,
+)
 from .wrappers import (
     PiffPsfField,
     PsfExField,
@@ -80,22 +90,29 @@ __all__ = [
     "PsfExField",
     "PsfExModel",
     "SiteConfig",
+    "StaticCcdTemplate",
     "anisotropic_zenith_stretch",
+    "apply_size_only_template",
     "atmosphere_gp",
     "bufton_wind",
     "build_atmosphere_layers",
+    "cell_indices_ccd",
     "cn2_from_seeing",
     "coarse_cell_index",
     "enu_sky_basis",
+    "eval_static_ccd_template",
     "fine_cell_index",
+    "fisher_s8_bias_from_xi",
     "fit_focal_plane_layout",
     "fit_fp6_exposure",
     "fit_gp8_hyperparams",
     "fit_piff_ccd",
+    "fit_static_ccd_template",
     "focal_plane",
     "fp6_design_matrix",
     "gp8_kernel",
     "learn_fp6_prior",
+    "lono_static_ccd_template",
     "matern_5_6",
     "noll_zernikes",
     "physical",
@@ -106,7 +123,9 @@ __all__ = [
     "r0_from_cn2",
     "render_gaussian_psf_stamp",
     "render_physical_psf_grid",
+    "rowe_to_xi_plus_bias",
     "sed_beta_from_gi",
+    "static_template",
     "wrappers",
     "zenith_direction_sky",
 ]
