@@ -1,6 +1,6 @@
 """Survey-specific geometry, observing conditions, and parent-population loaders."""
 
-from . import site_metadata, unions_conditions
+from . import site_metadata, unions_conditions, unions_sky
 from .site_metadata import (
     CADC_PRIMARY_HEADER_KEYS,
     CFIS_PROGRAMMES,
@@ -50,5 +50,6 @@ __all__ = [
     "parse_fits_primary_header",
     "site_metadata",
     "unions_conditions",
+    "unions_sky",
     "ut_nights_from_mjd",
 ]
