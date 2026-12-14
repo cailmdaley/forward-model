@@ -33,22 +33,15 @@ from dataclasses import dataclass, field
 from functools import lru_cache, partial
 import math
 from pathlib import Path
-from typing import Callable, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Callable, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
 from jax.scipy.special import gammaln
 import numpy as np
 
-from .contracts.truth import (
-    CatalogMetadata,
-    EllipticityType,
-    MorphType,
-    ObjectType,
-    Reddening,
-    Spin2Convention,
-    TruthCatalog,
-)
+if TYPE_CHECKING:
+    from .contracts.truth import TruthCatalog
 
 __all__ = [
     "bandpass_names",
@@ -90,6 +83,9 @@ _SERSIC_RANGE = (0.3, 6.0)
 _GALAXY_REFERENCE_BAND = "bessell-B"
 _STAR_REFERENCE_BAND = "bessell-V"
 _QUASAR_REFERENCE_BAND = "sdss2010-g"
+_OBJECT_TYPE_GALAXY = 0
+_OBJECT_TYPE_STAR = 1
+_OBJECT_TYPE_QUASAR = 2
 _LN10 = math.log(10.0)
 
 
@@ -843,6 +839,16 @@ def truth_catalog(
     TruthCatalog
         Fluxes and sizes are pre-magnification, ellipticities shear-type and intrinsic.
     """
+    from .contracts.truth import (
+        CatalogMetadata,
+        EllipticityType,
+        MorphType,
+        ObjectType,
+        Reddening,
+        Spin2Convention,
+        TruthCatalog,
+    )
+
     n = len(population.z)
     zeros = np.zeros(n, dtype=np.float32)
     galaxy = population.object_type == int(ObjectType.GALAXY)
@@ -1074,7 +1080,7 @@ def _sample_galaxies_in_area(params, tables, area, key, mag_limit, band_index):
         out.append(jax.tree.map(lambda a: np.asarray(a)[:m], props))
     props = GalaxyProperties(*(np.concatenate([o[i] for o in out]) for i in range(len(GalaxyProperties._fields))))
     return (
-        np.full(n, int(ObjectType.GALAXY), dtype=np.int8),
+        np.full(n, _OBJECT_TYPE_GALAXY, dtype=np.int8),
         pop.astype(np.int8),
         z,
         props.abs_mag,
@@ -1105,7 +1111,7 @@ def _sample_stars_in_area(params, tables, area, key, mag_limit, band_index):
     n = int(keep.sum())
     zeros = np.zeros(n)
     return (
-        np.full(n, int(ObjectType.STAR), dtype=np.int8),
+        np.full(n, _OBJECT_TYPE_STAR, dtype=np.int8),
         np.full(n, -1, dtype=np.int8),
         zeros,
         v[keep],
@@ -1152,7 +1158,7 @@ def _sample_quasars_in_area(params, tables, area, key, mag_limit, band_index):
     k = int(keep.sum())
     zeros = np.zeros(k)
     return (
-        np.full(k, int(ObjectType.QUASAR), dtype=np.int8),
+        np.full(k, _OBJECT_TYPE_QUASAR, dtype=np.int8),
         np.full(k, -1, dtype=np.int8),
         z[keep],
         np.asarray(m)[keep],
@@ -1166,31 +1172,31 @@ def _sample_quasars_in_area(params, tables, area, key, mag_limit, band_index):
 
 _DEFAULTS = {
     "galaxies": {
-        "m_star": [-20.00, -21.25],
-        "m_star_slope": [-3.14, 0.11],
+        "m_star": [-19.5322, -20.2524],
+        "m_star_slope": [-3.2022, -1.5914],
         "z_const": [4.47, 2.38],
-        "log10_phi_star": [-2.23, -2.40],
-        "phi_star_exp": [-0.073, -0.754],
-        "alpha": [-1.157, -0.555],
+        "log10_phi_star": [-2.4791, -2.3942],
+        "phi_star_exp": [0.4981, -1.0072],
+        "alpha": [-1.2551, -0.4594],
         "sed_logits": [
-            [[-3.248, -1.997, -2.842, -1.377, -0.664], [-3.408, -3.192, -3.36, -0.86, -0.76]],
-            [[-2.04, -6.908, -2.345, -0.351, -2.656], [-3.141, -2.68, -2.845, -0.424, -1.738]],
+            [[-7.4510, -1.1175, -6.1868, -0.5297, -0.1094], [-9.5742, -2.2363, -9.9488, -0.5286, -1.0726]],
+            [[-1.7675, -7.8900, 0.6642, -1.6893, -1.9620], [-0.6315, -3.2967, -10.6866, 1.2924, -1.2383]],
         ],
-        "log_sed_concentration": [[2.4, 2.4], [4.6, 4.6]],
-        "log_r50": [1.165, 0.684],
-        "r50_slope": [-0.150, -0.272],
-        "r50_evolution": [-0.68, -0.94],
-        "r50_scatter": [0.22, 0.71],
+        "log_sed_concentration": [[1.0053, 3.5909], [-0.4014, 0.6077]],
+        "log_r50": [1.5535, 0.2348],
+        "r50_slope": [-0.2589, 0.1079],
+        "r50_evolution": [-0.6733, 1.7659],
+        "r50_scatter": [0.3629, 0.4041],
         "sersic_median": [1.40, 3.13],
         "sersic_scatter": [0.4, 0.4],
         "ellipticity_mode": [0.3, 0.2],
         "ellipticity_concentration": [6.0, 6.0],
     },
     "stars": {
-        "log10_density": [2.0, 1.8],
-        "count_slope": [0.15, 0.25],
-        "type_mean": [2.0, -1.0],
-        "type_scatter": [1.0, 1.0],
+        "log10_density": [2.3753, -0.9347],
+        "count_slope": [0.1227, 1.0000],
+        "type_mean": [0.8247, -1.3568],
+        "type_scatter": [0.9289, 0.8390],
     },
     "quasars": {
         "log10_phi_star": -6.01,
