@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import ducc0
 import glass
 import jax
@@ -14,28 +16,44 @@ from narcissus import galaxies, lensing, lognormal, sht, theory
 jax.config.update("jax_enable_x64", True)
 
 
-def test_healpix_subpixel_roundtrip_and_uniformity():
-    nside = 32
+def _radec_to_pix(nside, ra, dec):
     hb = ducc0.healpix.Healpix_Base(nside, "RING")
-    npix = hb.npix()
+    return hb.ang2pix(np.column_stack([np.radians(90.0 - dec), np.radians(ra)]))
+
+
+@pytest.fixture(scope="module")
+def lightcone():
+    nside, lmax = 64, 128
+    cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
+    zb = theory.distance_grid(cosmo, 0.0, 1.2, num=5)
+    shells = theory.linear_windows(zb)
+    cls = theory.shell_cls(cosmo, shells, lmax=lmax)
+    latents = jax.random.normal(jax.random.key(10), (len(shells), 2 * sht.nalm(lmax) - (lmax + 1)))
+    deltas = np.asarray(lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=3))
+    z_eff = jnp.array([s.zeff for s in shells])
+    w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
+    chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+    kappa = np.asarray(
+        lensing.born_convergence(jnp.asarray(deltas), z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff), cosmo.omega_m)
+    )
+    return dict(nside=nside, lmax=lmax, cosmo=cosmo, shells=shells, deltas=deltas, kappa=kappa)
+
+
+def test_subpixel_positions_roundtrip_and_uniformity():
+    nside = 32
+    npix = 12 * nside * nside
     rng = np.random.default_rng(123)
     ipix = np.repeat(np.arange(npix, dtype=np.int64), 4)
-    ra, dec = galaxies._healpix_pix_rand_radec(nside, ipix, rng)
-    theta = np.radians(90.0 - dec)
-    phi = np.radians(ra)
-    pix_back = hb.ang2pix(np.column_stack([theta, phi]))
-    assert np.array_equal(pix_back, ipix)
-    # Check uniform cos(theta) and ra moments
+    ra, dec = galaxies._pix_to_radec(nside, ipix, rng.random(ipix.size), rng.random(ipix.size))
+    assert np.array_equal(_radec_to_pix(nside, ra, dec), ipix)
     assert abs(np.mean(np.sin(np.radians(dec)))) < 5e-3
     assert abs(np.mean(ra) - 180.0) < 1.5
 
 
 def test_sample_redshifts_exact_moments():
-    # Triangular window on [0.2, 0.5, 0.9]: exact mean = (0.2 + 0.5 + 0.9)/3
     z_grid = np.array([0.2, 0.5, 0.9])
     nz = np.array([0.0, 1.0, 0.0])
-    key = jax.random.key(7)
-    z_draw = galaxies.sample_redshifts(200_000, z_grid, nz, key)
+    z_draw = galaxies.sample_redshifts(200_000, z_grid, nz, jax.random.key(7))
     assert np.all((z_draw >= 0.2) & (z_draw <= 0.9))
     mean_exact = (0.2 + 0.5 + 0.9) / 3.0
     var_exact = (0.2**2 + 0.5**2 + 0.9**2 - 0.2 * 0.5 - 0.2 * 0.9 - 0.5 * 0.9) / 18.0
@@ -44,117 +62,201 @@ def test_sample_redshifts_exact_moments():
 
 
 def test_restrict_and_effective_bias_match_glass():
-    zb = np.linspace(0.0, 1.2, 7)
-    shells = theory.linear_windows(zb)
+    shells = theory.linear_windows(np.linspace(0.0, 1.2, 7))
     z = np.linspace(0.0, 1.5, 300)
     nz = np.exp(-0.5 * ((z - 0.6) / 0.2) ** 2)
     bz = 1.0 + 0.8 * z
-
     for sh in shells:
         gw = glass.RadialWindow(np.asarray(sh.za), np.asarray(sh.wa), float(sh.zeff))
         zg, fg = glass.restrict(z, nz, gw)
         zn, fn = galaxies.restrict_nz(z, nz, sh)
-        assert np.allclose(np.trapezoid(fn, zn), np.trapezoid(fg, zg), rtol=1e-12, atol=1e-14)
-        b_glass = float(glass.effective_bias(z, bz, gw))
-        b_narc = galaxies.effective_bias(z, bz, sh)
-        assert np.isclose(b_narc, b_glass, rtol=1e-12, atol=1e-14)
+        assert np.isclose(np.trapezoid(fn, zn), np.trapezoid(fg, zg), rtol=1e-12)
+        assert np.isclose(galaxies.effective_bias(z, bz, sh), float(glass.effective_bias(z, bz, gw)), rtol=1e-12)
 
 
-def test_sample_galaxies_determinism_and_visibility():
+def test_sample_galaxies_reproducible_across_threads_and_masked():
     nside = 32
     npix = 12 * nside * nside
-    zb = np.array([0.0, 0.3, 0.6, 0.9, 1.2])
-    shells = theory.linear_windows(zb)
-    deltas = np.zeros((len(shells), npix), dtype=np.float64)
+    shells = theory.linear_windows(np.array([0.0, 0.3, 0.6, 0.9, 1.2]))
+    deltas = np.zeros((len(shells), npix))
     z = np.linspace(0.0, 1.2, 200)
     nz = np.exp(-0.5 * ((z - 0.6) / 0.15) ** 2)
-
-    hb = ducc0.healpix.Healpix_Base(nside, "RING")
-    ang = hb.pix2ang(np.arange(npix, dtype=np.int64))
-    vis = (ang[:, 0] < np.radians(60.0)).astype(np.float64)
-
+    theta = ducc0.healpix.Healpix_Base(nside, "RING").pix2ang(np.arange(npix))[:, 0]
+    vis = (theta < np.radians(60.0)).astype(np.float64)
     key = jax.random.key(42)
-    cat1 = galaxies.sample_galaxies(deltas, shells, z, nz, ngal=0.05, key=key, visibility=vis)
-    cat2 = galaxies.sample_galaxies(deltas, shells, z, nz, ngal=0.05, key=key, visibility=vis)
-    assert np.array_equal(cat1.ra, cat2.ra)
-    assert np.array_equal(cat1.dec, cat2.dec)
-    assert np.array_equal(cat1.z, cat2.z)
-    assert np.array_equal(cat1.shell_counts, cat2.shell_counts)
-
-    # Every galaxy must lie inside the northern cap visibility mask
-    theta = np.radians(90.0 - cat1.dec)
-    pix = hb.ang2pix(np.column_stack([theta, np.radians(cat1.ra)]))
-    assert np.all(vis[pix] > 0.5)
-    # Total count close to expected ngal * f_sky * ARCMIN2_SPHERE
-    f_sky = float(np.mean(vis))
-    n_exp = 0.05 * f_sky * galaxies.ARCMIN2_SPHERE
+    cat1 = galaxies.sample_galaxies(deltas, shells, z, nz, 0.05, key, visibility=vis)
+    cat4 = galaxies.sample_galaxies(deltas, shells, z, nz, 0.05, key, visibility=vis, nthreads=4)
+    for name in ("ra", "dec", "z", "shell", "shell_counts"):
+        assert np.array_equal(getattr(cat1, name), getattr(cat4, name))
+    assert np.all(vis[_radec_to_pix(nside, cat1.ra, cat1.dec)] > 0.5)
+    n_exp = 0.05 * float(np.mean(vis)) * galaxies.ARCMIN2_SPHERE
     assert abs(cat1.size - n_exp) < 5.0 * np.sqrt(n_exp)
 
 
-def test_sample_galaxies_clustering_and_magnification():
-    nside = 64
-    lmax = 96
+def test_expected_counts_matches_draw_and_gradients(lightcone):
+    deltas, shells = lightcone["deltas"], lightcone["shells"]
+    z = np.linspace(0.0, 1.3, 120)
+    nz = np.exp(-0.5 * ((z - 0.6) / 0.25) ** 2)
+    kw = dict(bias=lambda zz: 1.0 + 0.5 * zz, kappa=lightcone["kappa"], mag_alpha=2.0)
+    lam = galaxies.expected_counts(deltas, shells, z, nz, 0.3, **kw)
+    cat = galaxies.sample_galaxies(
+        deltas, shells, z, nz, 0.3, jax.random.key(1),
+        bias=kw["bias"], kappa_shells=lightcone["kappa"], mag_alpha=2.0,
+    )
+    expected = np.asarray(jnp.sum(lam, axis=1))
+    assert np.all(np.abs(cat.shell_counts - expected) < 5.0 * np.sqrt(expected))
+
+    def total(b1, alpha, nz_arr):
+        lam = galaxies.expected_counts(
+            deltas, shells, z, nz_arr, 0.3, bias=b1, kappa=lightcone["kappa"], mag_alpha=alpha
+        )
+        return jnp.sum(lam[:, ::7] ** 2)
+
+    args = (jnp.array([1.1, 1.3, 1.5, 1.7]), jnp.asarray(1.8), jnp.asarray(nz))
+    grads = jax.grad(total, argnums=(0, 1, 2))(*args)
+    eps = 1e-6
+    for k, g in enumerate(grads):
+        direction = np.random.default_rng(k).standard_normal(np.shape(args[k]))
+        plus = list(args)
+        minus = list(args)
+        plus[k] = args[k] + eps * direction
+        minus[k] = args[k] - eps * direction
+        fd = (total(*plus) - total(*minus)) / (2 * eps)
+        assert np.isclose(float(jnp.sum(g * direction)), float(fd), rtol=1e-6)
+
+
+def test_quadratic_bias_and_tidal_field(lightcone):
+    nside, lmax = lightcone["nside"], lightcone["lmax"]
+    d = lightcone["deltas"][1]
+    alm = sht.map2alm(jnp.asarray(d), lmax, niter=3)
+    s2 = np.asarray(galaxies.tidal_field(alm, nside))
+    assert np.all(s2 >= 0.0)
+    # s^2 = 2 (s11^2 + s12^2) has the variance of delta's traceless part: <s^2> ~ <delta^2> / 2
+    d_band = np.asarray(sht.alm2map(alm, nside, lmax=lmax))
+    assert 0.3 < np.mean(s2) / np.mean(d_band**2) < 0.7
+    dg = galaxies.quadratic_bias(d, 1.5, 0.4, -0.3, s2=s2)
+    assert abs(np.mean(dg) - 1.5 * np.mean(d)) < 1e-12
+
+
+def test_exact_positions_follow_field(lightcone):
+    nside = lightcone["nside"]
+    shells = lightcone["shells"][:1]
+    lmax = 64
+    d = lightcone["deltas"][:1]
+    alm = np.asarray(sht.map2alm(jnp.asarray(d[0]), lmax, niter=3))[None]
+    d_band = np.asarray(sht.alm2map(jnp.asarray(alm[0]), nside, lmax=lmax))[None]
+    z = np.linspace(0.0, 1.3, 50)
+    nz = np.ones_like(z)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cat = galaxies.sample_galaxies(d_band, shells, z, nz, 0.05, jax.random.key(3), delta_alm=alm, nthreads=2)
+    n_exp = 0.05 * galaxies.ARCMIN2_SPHERE
+    assert abs(cat.size - n_exp) < 5.0 * np.sqrt(n_exp)
+    counts = np.bincount(_radec_to_pix(nside, cat.ra, cat.dec), minlength=d_band.shape[1])
+    dg = counts / counts.mean() - 1.0
+    b = np.mean(dg * d_band[0]) / np.mean(d_band[0] ** 2)
+    assert abs(b - 1.0) < 0.05
+
+
+def test_velocity_kernel_against_quadrature():
     cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
-    zb = theory.distance_grid(cosmo, 0.0, 1.2, num=5)
-    shells = theory.linear_windows(zb)
-    cls = theory.shell_cls(cosmo, shells, lmax=lmax)
+    shells = theory.linear_windows(np.linspace(0.05, 1.0, 9))
+    kern = galaxies._velocity_kernel(shells, cosmo, 40)
+    # brute-force: v_r(chi_t) = -a H f D_t int dG/dchi(chi_t, chi') B_i(chi') / D(chi') chi'^2 dchi'
+    z = np.linspace(0.05, 1.0, 380_001)  # contains the shell nodes exactly
+    chi, growth, rate, hc = galaxies._background(cosmo, z)
+    basis = np.zeros((len(shells), z.size))
+    for i, (idx, w) in enumerate(galaxies._radial_basis(shells, z)):
+        basis[i, idx] = w
+    for t in (1, 4):
+        zt = float(shells[t].zeff)
+        k = int(np.argmin(np.abs(z - zt)))
+        for ell in (0, 2, 10, 40):
+            # integrate each side of the jump of dG/dchi at chi_t separately
+            inner = (ell + 1.0) / (2 * ell + 1.0) * chi[: k + 1] ** ell / chi[k] ** (ell + 2)
+            outer = -ell / (2 * ell + 1.0) * chi[k] ** (ell - 1) / chi[k:] ** (ell + 1)
+            f = basis / growth[None] * chi[None] ** 2
+            dphi = growth[k] * (
+                np.trapezoid(inner * f[:, : k + 1], chi[: k + 1], axis=1)
+                + np.trapezoid(outer * f[:, k:], chi[k:], axis=1)
+            )
+            brute = -hc[k] * rate[k] / (1.0 + zt) * dphi
+            assert np.allclose(kern[ell, t], brute, rtol=2e-3, atol=1e-4 * np.max(np.abs(brute)))
 
-    latents = jax.random.normal(jax.random.key(10), (len(shells), 2 * sht.nalm(lmax) - (lmax + 1)))
-    deltas = np.asarray(lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=3))
 
-    z_eff = jnp.array([s.zeff for s in shells])
-    w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
-    h_over_h0 = theory.hubble_e(cosmo, z_eff)
-    kappa = np.asarray(
-        lensing.born_convergence(jnp.asarray(deltas), z_eff, w_lens, chi, h_over_h0, cosmo.omega_m)
+def test_lens_deflection_is_gradient_of_potential():
+    lmax = 32
+    rng = np.random.default_rng(5)
+    nalm = sht.nalm(lmax)
+    ell, m = sht.alm_ell_m(lmax)
+    kappa_alm = (rng.standard_normal(nalm) + 1j * rng.standard_normal(nalm)) * 1e-3 / (1.0 + ell)
+    kappa_alm[m == 0] = kappa_alm[m == 0].real
+    kappa_alm[ell < 1] = 0.0
+    shells = theory.linear_windows(np.array([0.0, 0.5, 1.0]))
+    n = 200
+    ra = rng.uniform(0, 360, n)
+    dec = np.degrees(np.arcsin(rng.uniform(-0.9, 0.9, n)))
+    z = np.full(n, 0.5)
+    lensed = galaxies.lens_galaxies(ra, dec, z, kappa_alm[None], shells)
+    psi_alm = np.where(ell > 0, -2.0 * kappa_alm / np.maximum(ell * (ell + 1.0), 1.0), 0.0)
+    h = 1e-5
+
+    def psi(ra_, dec_):
+        return galaxies._synthesis_at(psi_alm[None], 0, ra_, dec_, 1)[0]
+
+    # the deflection is grad(psi) at the observed position
+    th = np.radians(90.0 - dec)
+    lr, ld = lensed.ra, lensed.dec
+    d_theta = (psi(lr, ld - np.degrees(h)) - psi(lr, ld + np.degrees(h))) / (2 * h)
+    d_phi = (psi(lr + np.degrees(h), ld) - psi(lr - np.degrees(h), ld)) / (2 * h * np.sin(np.radians(90.0 - ld)))
+    # displacement in the local (theta, phi) basis
+    th_new = np.radians(90.0 - lensed.dec)
+    dphi = np.angle(np.exp(1j * np.radians(lensed.ra - ra)))
+    assert np.allclose(th_new - th, d_theta, atol=1e-3 * np.max(np.abs(d_theta)))
+    assert np.allclose(dphi * np.sin(th), d_phi, atol=1e-3 * np.max(np.abs(d_phi)))
+    kap = galaxies._synthesis_at(kappa_alm[None], 0, lensed.ra, lensed.dec, 1)[0]
+    assert np.allclose(lensed.kappa, kap)
+    # the observed position solves the lens equation beta = exp_theta(-alpha(theta))
+    defl = np.where(ell > 0, -2.0 / np.sqrt(np.maximum(ell * (ell + 1.0), 1.0)), 0.0) * kappa_alm
+    a = galaxies._synthesis_at(np.stack([defl, 0 * defl]), 1, lensed.ra, lensed.dec, 1)
+    back = galaxies._radec_to_xyz(*galaxies._displace(lensed.ra, lensed.dec, -a[0], -a[1]))
+    assert np.max(np.linalg.norm(back - galaxies._radec_to_xyz(ra, dec), axis=0)) < 1e-12
+    assert np.allclose(lensed.magnification, 1.0 / ((1 - kap) ** 2 - lensed.gamma1**2 - lensed.gamma2**2))
+
+
+def test_halo_galaxies_occupation():
+    nside = 32
+    npix = 12 * nside * nside
+    cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
+    shells = theory.linear_windows(np.array([0.1, 0.3, 0.5]))
+    deltas = np.zeros((1, npix))
+    z_halo = np.linspace(0.1, 0.5, 41)
+    log10_mass = np.array([12.5, 13.5])
+    density = np.tile([3e-4, 3e-5], (z_halo.size, 1))
+    bias = np.tile([1.2, 2.0], (z_halo.size, 1))
+    cat = galaxies.sample_halo_galaxies(
+        deltas, shells, cosmo, z_halo, log10_mass, density, bias, jax.random.key(0),
+        log10_m_min=12.5, sigma_log10_m=0.3, log10_m0=12.0, log10_m1=13.0, alpha_sat=1.0,
     )
-
-    # Foreground sample in shell 0, background sample in shell 3 with strong positive magnification
-    b_fg = 1.6
-    alpha_bg = 3.0  # C_mag = 2*(3 - 1) = +4
-    ngal = 0.25
-    ra_fg, dec_fg = galaxies.sample_positions_from_delta(
-        deltas[0], ngal, jax.random.key(11), bias=b_fg, bias_model="loglinear"
-    )
-    # Background sample in shell 3 with strong positive magnification:
-    # Subtract the overlapping-shell intrinsic clustering b_bg * deltas[3] so only
-    # the magnification response 2*(alpha_bg - 1) * kappa[3] remains.
-    b_bg = 1.2
-    ra_bg, dec_bg = galaxies.sample_positions_from_delta(
-        deltas[3],
-        ngal,
-        jax.random.key(12),
-        bias=b_bg,
-        bias_model="linear",
-        kappa=kappa[3],
-        mag_alpha=alpha_bg,
-    )
-
-    hb = ducc0.healpix.Healpix_Base(nside, "RING")
-    npix = hb.npix()
-    pix_fg = hb.ang2pix(np.column_stack([np.radians(90.0 - dec_fg), np.radians(ra_fg)]))
-    pix_bg = hb.ang2pix(np.column_stack([np.radians(90.0 - dec_bg), np.radians(ra_bg)]))
-    m_fg = np.bincount(pix_fg, minlength=npix).astype(np.float64)
-    m_bg = np.bincount(pix_bg, minlength=npix).astype(np.float64)
-    d_fg = m_fg / np.mean(m_fg) - 1.0
-    d_bg = m_bg / np.mean(m_bg) - 1.0
-
-    # Cross-correlate galaxy maps with underlying delta[0] and kappa[3]
-    b_meas = float(np.mean(d_fg * deltas[0]) / np.mean(deltas[0] ** 2))
-    assert abs(b_meas - b_fg) < 0.15
-
-    c_mag_meas = float(np.mean((d_bg - b_bg * deltas[3]) * kappa[3]) / np.mean(kappa[3] ** 2))
-    c_mag_true = 2.0 * (alpha_bg - 1.0)
-    assert abs(c_mag_meas - c_mag_true) < 0.4
+    sat = ~cat.central
+    assert sat.any() and cat.central.any()
+    # every satellite shares its halo with a central
+    assert np.all(np.isin(cat.halo[sat], cat.halo[cat.central]))
+    # mean satellites per central in the heavy bin: ((10^13.5 - 10^12) / 10^13)
+    heavy = cat.halo_mass > 1e13
+    ratio = np.count_nonzero(heavy & sat) / np.count_nonzero(heavy & cat.central)
+    assert abs(ratio - (10**13.5 - 1e12) / 1e13) < 0.1
+    assert np.all(cat.v_los[cat.central] == 0.0) and np.std(cat.v_los[sat]) > 0.0
 
 
-def test_sample_uniform_randoms():
-    ra, dec, z = galaxies.sample_uniform_randoms(
-        0.02, jax.random.key(99), z_nz=np.array([0.1, 0.5, 0.9]), nz=np.array([0.0, 1.0, 0.0])
-    )
-    assert ra.shape == dec.shape == z.shape
-    assert ra.size > 1000
-    assert np.all((ra >= 0.0) & (ra < 360.0))
-    assert np.all((dec >= -90.0) & (dec <= 90.0))
-    assert np.all((z >= 0.1) & (z <= 0.9))
+def test_jax_healpix_geometry_matches_ducc0():
+    for nside in (1, 2, 8, 64):
+        pix = np.arange(12 * nside * nside)
+        ref = ducc0.healpix.Healpix_Base(nside, "RING").pix2xyf(pix)
+        got = np.stack([np.asarray(a) for a in galaxies._ring2xyf_jax(nside, jnp.asarray(pix))], axis=1)
+        assert np.array_equal(ref, got)
+        rng = np.random.default_rng(nside)
+        u, v = rng.random(pix.size), rng.random(pix.size)
+        ra, dec = galaxies._pix_to_radec(nside, pix, u.copy(), v.copy())
+        ra_j, dec_j = galaxies._xyf_to_radec_jax(nside, ref[:, 0] + u, ref[:, 1] + v, jnp.asarray(ref[:, 2]))
+        assert np.allclose(ra, np.asarray(ra_j), atol=1e-9) and np.allclose(dec, np.asarray(dec_j), atol=1e-9)

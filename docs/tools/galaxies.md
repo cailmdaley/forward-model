@@ -1,72 +1,89 @@
-# `galaxies`: clustered galaxy positions and redshifts
+# `galaxies`: clustered galaxy catalogues from matter shells
 
 ## What it does
 
-`galaxies` draws discrete galaxy catalogues tracing the matter shells of a `narcissus` lightcone.
-Given HEALPix matter overdensity shells $\delta_s(\hat n)$, radial shell windows $W_s(z)$, a target redshift distribution $n(z)$, a galaxy bias model $b(z)$ and a surface density $\bar n$, `sample_galaxies` restricts $n(z)$ to each shell ($n_s(z) = W_s(z)\,n(z)$), Poisson-samples galaxy counts per pixel from the biased density, places each galaxy uniformly in solid angle inside its HEALPix pixel using the exact equal-area projection, and draws true redshifts from $n_s(z)$ by exact piecewise-linear CDF inversion.
+`galaxies` turns the matter shells of a `narcissus` lightcone into the galaxy samples of a 3×2pt analysis: the lens sample of galaxy clustering and galaxy-galaxy lensing, and the source sample whose shapes carry the shear.
 
-Optionally, passing Born convergence shells $\kappa_s(\hat n)$ from [`lensing`](lensing.md) and a magnification slope $\alpha(z)$ applies lensing magnification of the number counts, multiplying the expected pixel density by $\max(1 + 2(\alpha - 1)\kappa_s, 0)$ (where $2(\alpha - 1) = 5s - 2$).
-`sample_positions_from_delta` runs the single-shell position draw, and `sample_uniform_randoms` draws unclustered random catalogues on the same visibility mask for clustering estimators.
-Every draw is deterministic given an explicit JAX PRNG key.
+**Expected counts.** Given HEALPix matter overdensity shells $\delta_s(\hat n)$ with radial windows $W_s(z)$, a redshift distribution $n(z)$, a bias model and a surface density $\bar n$, `expected_counts` returns the expected number of galaxies per pixel in each shell,
+
+$$\lambda_s(p) = \bar n_s A_{\rm pix}\,\max[1 + \delta_{g,s}(p), 0]\,\max[1 + 2(\alpha_s - 1)\kappa_s(p), 0]\,v(p),$$
+
+where $\bar n_s = \bar n \int W_s n\,dz / \sum_s \int W_s n\,dz$, $A_{\rm pix}$ is the pixel area, $\delta_{g,s}$ the biased galaxy overdensity, $\alpha$ the slope of the cumulative number counts at the flux limit (lensing magnification scales the counts by $1 + 2(\alpha - 1)\kappa$, with convergence $\kappa$), and $v$ a visibility in $[0, 1]$.
+It is a JAX function, differentiable with respect to the matter shells, $n(z)$, $\bar n$, the bias parameters, $\kappa$, $\alpha$ and the visibility: the field-level counterpart of the discrete draw.
+
+**Discrete catalogues.** `sample_galaxies` draws Poisson counts in exactly $\lambda_s$, places each galaxy, and draws its true redshift from the shell's $n_s(z) = W_s(z)\,n(z)$ by exact inversion of the piecewise-linear cumulative distribution.
+By default positions are uniform within each pixel (as in GLASS and FLASK), which multiplies the galaxy-matter cross-spectrum by the HEALPix pixel window $w_\ell$ and the auto-spectrum by $w_\ell^2$.
+Given the harmonic coefficients of the shells (`delta_alm`), it instead draws positions from the band-limited field itself: candidates at an envelope rate (1.25 times the largest expected count among the pixel and its eight neighbours), each kept with probability $\lambda(\hat n)/\text{envelope}$, where $\lambda(\hat n)$ uses the matter field synthesised at the candidate's exact position (rejection sampling of an inhomogeneous Poisson process).
+The galaxies then carry no pixel window: their clustering is that of the input field up to its band limit.
+The draw runs on CPU threads (`nthreads`), reproducibly for any thread count, or on a GPU (`device=`).
+
+**Bias.** `linear` ($\delta_g = b_1\delta$, clipped at $\delta_g \ge -1$), `loglinear` ($1 + \delta_g = (1+\delta)^{b_1}$), `quadratic` ($\delta_g = b_1\delta + \tfrac{b_2}{2}(\delta^2 - \langle\delta^2\rangle) + \tfrac{b_{s^2}}{2}(s^2 - \langle s^2\rangle)$, with $s^2$ the squared tidal field of the shell from `tidal_field`), or any function of $\delta$.
+Each parameter is a number, a length-$S$ array, or a function of redshift averaged over each shell with weight $n_s(z)$.
+Several tracer populations (lenses, sources, a spectroscopic sample) are separate calls on the same shells with their own $n(z)$, bias and density.
+`sample_halo_galaxies` instead places haloes of each mass on the shells with their linear halo bias and fills them with central and satellite galaxies by a halo-occupation distribution: satellites follow an NFW profile in three dimensions and carry virial velocities.
+
+**Redshift-space distortions.** `shell_velocities` computes the linear-theory radial peculiar velocity at each shell from the shells themselves: the shells define a three-dimensional overdensity (linear interpolation in redshift between shells), the velocity potential solves $\nabla^2\Phi = \delta$ with the exact radial Green's function of each multipole, and $v_r = -aHf\,\partial_\chi\Phi$.
+`observed_redshifts` evaluates the velocity at each galaxy's position and redshift and returns $1 + z_{\rm obs} = (1+z)(1 + v_r/c)$, optionally adding the satellites' virial motions (fingers of god).
+
+**Lensing of the galaxies.** `lens_galaxies` evaluates, at each galaxy's own redshift, the convergence, the shear and the deflection $\vec\alpha = \nabla\psi$ of the Born convergence of the shells, moves the galaxy to its observed position $\vec\theta = \vec\beta + \vec\alpha(\vec\beta)$ along a great circle, and returns the magnification $\mu = 1/[(1-\kappa)^2 - |\gamma|^2]$ that scales its flux (and $\sqrt\mu$ its size).
+For a flux-limited sample, drawing galaxies deeper than the limit, magnifying their fluxes and applying the cut reproduces magnification bias from first principles; source galaxies drawn from the same shells trace the matter that lenses the sources behind them (source clustering).
 
 ## Use it
 
 ```python
 import jax
-from narcissus import galaxies, lensing, lognormal, sht, theory
+from narcissus import galaxies, lensing, sht
 
-# deltas: (S, npix) matter shells from lognormal; kappa: (S, npix) from lensing.born_convergence
+# deltas: (S, npix) matter shells; shells: theory.linear_windows(zb); cosmo: theory.Cosmology
+lam = galaxies.expected_counts(deltas, shells, z, nz, ngal=0.3, bias=lambda z: 1.0 + 0.8 * z)  # (S, npix), differentiable
+
+delta_alm = np.stack([sht.map2alm(d, lmax) for d in deltas])           # or keep the engine's band-limited alm
 cat = galaxies.sample_galaxies(
-    deltas, shells, z_grid, nz,
-    ngal=0.05,                                      # total expected density in arcmin^-2
-    key=jax.random.key(0),
-    bias=lambda z: 1.0 + 0.8 * z,                   # scalar, callable b(z), or length-S array
-    bias_model="loglinear",                         # "linear" or "loglinear"
-    kappa_shells=kappa,                             # optional (S, npix) convergence maps
-    mag_alpha=2.0,                                  # optional alpha(z); C_mag = 2*(alpha - 1)
-    visibility=mask,                                # optional (npix,) or (S, npix) in [0, 1]
-)
-# cat: GalaxyCatalog with ra, dec (degrees), z, shell, shell_counts
+    deltas, shells, z, nz, ngal=0.3, key=jax.random.key(0),
+    bias=lambda z: 1.0 + 0.8 * z,             # or (b1, b2, bs2) with bias_model="quadratic", tidal=...
+    visibility=mask,                          # (npix,) or (S, npix)
+    delta_alm=delta_alm,                      # exact positions; omit for uniform-in-pixel
+    nthreads=32,                              # or device=jax.devices("gpu")[0]
+)                                             # GalaxyCatalog: ra, dec (deg), z, shell, shell_counts
 
-ra_r, dec_r, z_r = galaxies.sample_uniform_randoms(
-    ngal=0.5, key=jax.random.key(1), visibility=mask, z_nz=z_grid, nz=nz
-)
+v_alm = galaxies.shell_velocities(delta_alm, shells, cosmo, lmax=256)  # v_r / c at each shell
+z_obs = galaxies.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=32)
+
+kappa_alm = np.stack([lensing.kappa_to_alm(k, lmax=lmax) for k in kappa_shells])
+lensed = galaxies.lens_galaxies(cat.ra, cat.dec, cat.z, kappa_alm, shells, nthreads=32)
+observed = flux * lensed.magnification > flux_limit                    # magnification bias, from fluxes
+
+ra_r, dec_r, z_r = galaxies.sample_uniform_randoms(1.5, jax.random.key(1), visibility=mask, z_nz=z, nz=nz)
 ```
-
-**Bias models.** `bias_model="linear"` sets $\delta_g = b\,\delta$ (matching `glass.linear_bias`, clipped at $\delta_g \ge -1$); `bias_model="loglinear"` sets $1 + \delta_g = (1 + \delta)^b$ (matching `glass.loglinear_bias`, strictly positive wherever $\delta > -1$).
-When `bias` is callable, its effective value in shell $s$ is the $n_s(z)$-weighted average over that shell (`effective_bias`).
-
-**Magnification.** The expected pixel count is $\bar n_{s,\rm pix}\,\max(1 + \delta_{g,s}, 0)\,\max(1 + 2(\alpha_s - 1)\kappa_s, 0)\,\text{vis}_p$, so magnification scales the local galaxy density rather than adding galaxies into empty voids. Set $\alpha = 1$ (or omit `kappa_shells`) for no magnification.
-
-**3×2pt lens and source catalogues.** Pass the sampled `(cat.ra, cat.dec)` directly into [`catalog.paint_sources`](catalog.md) to attach off-grid lensing shear to clustered source positions, or into [`redshift_clustering`](redshift_clustering.md) to measure galaxy clustering and clustering redshifts.
 
 ## Checked against
 
-Validated head-to-head against GLASS (`glass.positions_from_delta`, `glass.restrict`, `glass.redshifts_from_nz`) and input theory over 20 correlated lognormal skies (`nside = 256`, `lmax = 512`, 6 triangular shells to $z = 1.5$, evolving linear bias $b(z) = 1 + 0.8 z$, $\bar n = 0.015\ \text{arcmin}^{-2}$ per shell, $\approx 2.23\times 10^6$ galaxies per shell per sky; `results/galaxies_validation.json`):
+Every validation below is produced by `scripts/validate_galaxies.py --section <name>` on Narval (with `narcissus.mplstyle` figures under `docs/figures/`). Head-to-head wall time and memory against GLASS, FLASK and CoLoRe are in [the galaxy-sampling landscape](../validation/landscape/galaxies.md).
 
-| What | Reference | Agreement | Source |
-|---|---|---|---|
-| Shell auto-spectra $C_\ell^{gg}$ (shot-noise subtracted, $\ell \in [20, 400]$, 6 shells) | Input theory $b_s^2 C_\ell^{\delta_s\delta_s}$ | 0.9987 to 1.0041 ($\pm 0.0019$–$0.0029$) | `results/galaxies_validation.json` |
-| Same 6 shell auto-spectra | `glass.positions_from_delta` (same skies) | 1.0017 to 1.0095 ($\pm 0.0019$–$0.0038$) | same |
-| Adjacent-shell cross-spectra $C_\ell^{g_s g_{s+1}}$ ($\ell \in [20, 400]$, 5 pairs) | Input theory $b_s b_{s+1} C_\ell^{\delta_s\delta_{s+1}}$ | 0.9913 to 1.0073 ($\pm 0.0084$–$0.0108$) | same |
-| Same 5 adjacent cross-spectra | `glass.positions_from_delta` | 0.9844 to 1.0167 ($\pm 0.0066$–$0.0137$) | same |
-| Sub-pixel power at `nside = 512` (shell 2, $\ell \in [20, 400]$) | `glass.positions_from_delta` | 1.0039 ± 0.0042 | same |
-| Magnification cross-spectrum (shell 0 $\times$ shell 4, $\alpha_{\rm bg} = 2.8$, $\ell \in [20, 300]$) | Born convergence theory $b_{\rm fg}(b_{\rm bg} C_\ell^{\delta\delta} + 2(\alpha_{\rm bg}-1)C_\ell^{\delta\kappa})$ | 1.010 ± 0.024 | same |
-| Sampled $n(z)$ ($5.94\times 10^6$ galaxies across 6 shells) | Exact target $n(z)$; `glass.redshifts_from_nz` | mean 0.64661 vs 0.64663; $p_{\rm KS} = 0.86$ (exact), 0.88 (GLASS) | same |
-| Sub-pixel HEALPix projection (`nside = 32`) | `ducc0` `ang2pix` round-trip | 0 mismatches across 49,152 points | `tests/test_galaxies.py` |
-| `restrict_nz` and `effective_bias` | `glass.restrict`, `glass.effective_bias` | $< 10^{-12}$ relative | `tests/test_galaxies.py` |
+| Check | Reference | Measured result | Command |
+| :--- | :--- | :--- | :--- |
+| Angular spectra (`nside=256`, $\ell \le 512$, 10 skies) | Input field & GLASS (`2026.5`) | Exact positions: $C_\ell^{g\delta}/(b C_\ell^{\delta\delta}) = 1.000 \pm 0.002$ and $(C_\ell^{gg} - 1/\bar n)/(b^2 C_\ell^{\delta\delta}) = 1.001$ at $\ell = 400$–$512$ (zero overflow warnings). Uniform-in-pixel matches GLASS and $w_\ell$ ($0.859 \pm 0.002$ vs $w_\ell = 0.860$; auto $0.739$ vs $w_\ell^2 = 0.740$). Two tracers cross-spectrum $0.998$ ($\ell = 20$–$400$). Redshifts (5.94M galaxies): $\bar z = 0.64683$ vs exact $0.64663$ (KS $p = 0.043$). | `python scripts/validate_galaxies.py --section clustering` |
+| Real-space $w(\theta)$ (`nside=256`, pixel $13.74\ \text{arcmin}$, 4 skies) | Input-field Legendre transform (TreeCorr Landy–Szalay) | Exact positions: $w/w_{\rm th} = 1.009$ below the pixel scale and $0.987$ at $20$–$100\ \text{arcmin}$ (within $\sim 1\%$ from $2.5$ to $30\ \text{arcmin}$). Uniform-in-pixel drops to $0.936$ below the pixel scale ($\sim 10\%$ low at $6$–$10\ \text{arcmin}$) and overshoots $+9.4\%$ at $35.7\ \text{arcmin}$. | `python scripts/validate_galaxies.py --section wtheta` |
+| Non-linear & tidal bias (`nside=512`, $b_1=1.4$, $b_2=1$, $b_{s^2}=-1.5$; log-linear $b=1.8$) | Exact correlation-function predictions | Field level ($\ell = 300$–$600$, where non-linear terms give $32$–$51\%$ of power): $0.9995 \pm 0.0006$ ($b_2$), $0.9998 \pm 0.0006$ ($b_{s^2}$), $1.0001 \pm 0.0006$ (both). Sampled galaxies ($\ell = 100$–$300$): $0.9995 \pm 0.0021$ ($b_2 + b_{s^2}$) and $0.9974 \pm 0.0020$ (log-linear; $1.026 \pm 0.020$ at $\ell = 300$–$600$, where exact theory is $43.8\times$ linear $b^2 C_\ell$). | `python scripts/validate_galaxies.py --section bias` |
+| Halo-occupation draw ($0.3 < z < 0.5$, 4 skies) | Analytic angular halo model (Tinker08/Tinker10) | Number density $1.6730 \times 10^6\ \text{sr}^{-1}$ vs $1.6726 \times 10^6\ \text{sr}^{-1}$ ($+0.03\%$; $f_{\rm sat} = 17.3\%$). One-halo spectrum ratio: $1.003$ ($\ell = 100$–$300$), $1.003$ ($\ell = 300$–$1000$), $0.998$ ($\ell = 1000$–$3000$). | `python scripts/validate_galaxies.py --section hod` |
+| Redshift-space distortions (`nside=128`, 40 & 20 Mpc shells, 4 skies) | Discrete-shell linear Kaiser & continuum CAMB | At $20\ \text{Mpc}$ spacing ($\ell = 20$–$100$), $C_\ell(z_{\rm obs})/C_\ell(z_{\rm true})$ matches the discrete-shell linear prediction within $0.4$–$1.5\%$ across all three bins ($1.155 \pm 0.003$ vs $1.147$ for $0.50 < z < 0.60$; $1.448 \pm 0.003$ vs $1.426$ for $0.50 < z < 0.53$; $1.0407 \pm 0.0003$ vs $1.0370$ for $0.40 < z < 0.80$) and converges toward CAMB ($1.229$, $1.685$, $1.061$) as shells thin from $40$ to $20\ \text{Mpc}$. | `python scripts/validate_galaxies.py --section rsd` |
+| Per-galaxy lensing & magnification ($\alpha=2.5$, $z_s=0.921$, $2.23 \times 10^7$ galaxies, $\ell = 20$–$300$) | Analytic linear magnification response | Cross-spectrum response $C_\ell^{g\kappa}/C_\ell^{\kappa\kappa}$: deflection + flux cut $3.002 \pm 0.008$ (expected $3.0$), flux cut only $5.005 \pm 0.007$ ($5.0$), deflection only $-2.0005 \pm 0.0007$ ($-2.0$), counts-level `mag_alpha` $2.956 \pm 0.082$ ($3.0$). | `python scripts/validate_galaxies.py --section magnification` |
 
-Sampling all 6 shells ($\approx 1.34\times 10^7$ galaxies per sky) takes 2.19 s/sky in `narcissus.galaxies` against 1.95 s/sky in GLASS on 8 CPUs.
+![Angular correlation function with exact vs uniform-in-pixel positions](../figures/galaxies_wtheta.png)
+*Angular correlation function $w(\theta)$ measured with TreeCorr from 4 realisations (`nside = 256`, pixel size $13.74\ \text{arcmin}$, dashed vertical line). Exact sub-pixel sampling (`delta_alm`) tracks the input band-limited field to $\sim 1\%$ across the pixel scale, whereas uniform-in-pixel placement loses $\sim 10\%$ below the pixel scale and rings $+9\%$ near $36\ \text{arcmin}$.*
 
-![Shell auto-spectra, magnification cross-spectrum, and redshift distribution against theory and GLASS](../figures/galaxies_validation.png)
+![Redshift-space distortions against linear shell theory and CAMB](../figures/galaxies_rsd.png)
+*Redshift-space enhancement $C_\ell(z_{\rm obs})/C_\ell(z_{\rm true})$ for three redshift bins at $40\ \text{Mpc}$ (left) and $20\ \text{Mpc}$ (right) shell thickness. Mock spectra match the linear-theory prediction computed from the discrete shells (dashed) and move toward CAMB's continuum linear Kaiser prediction (solid) as the shells thin.*
 
-*Left: shot-noise-subtracted auto-spectra of three shells over input theory $b_s^2 C_\ell^{\delta_s\delta_s}$, tracking GLASS to sampling error. Centre: cross-spectrum between a foreground shell ($z = 0.15$) and a magnified background shell ($z = 0.92$, $\alpha_{\rm bg} = 2.8$) against Born convergence theory. Right: sampled redshift histogram of $5.94\times 10^6$ galaxies against GLASS and the exact target distribution.*
-
-Reproduce with `python scripts/validate_galaxies.py`.
+![Quadratic, tidal and log-linear bias against exact predictions](../figures/galaxies_bias.png)
+*Second-order local ($b_2$), tidal ($b_{s^2}$), combined ($b_2 + b_{s^2}$) and log-linear ($b = 1.8$) bias spectra against their exact correlation-function predictions. Both biased fields and sampled catalogues agree to better than $1\%$ across $\ell = 10$–$600$ (the final galaxy bin at $\ell > 450$ is shot-noise dominated as the Gaussian input spectrum cuts off).*
 
 ## Limits
 
-- **Not differentiable.** Discrete Poisson counts and galaxy positions have dynamic shapes and zero pathwise gradients.
-- **Pixel-scale resolution.** Positions are drawn uniformly inside each HEALPix pixel of the input matter map, which smooths the continuous point field by the HEALPix pixel window $w_{\rm pix}(\ell)$ on scales below the pixel size (matching GLASS). Choose `nside` fine enough to resolve the smallest angular scale of interest.
-- **Linear magnification response.** Counts scale by $\max(1 + 2(\alpha - 1)\kappa, 0)$ without lensing position deflection $\delta\vec\theta = \nabla\psi$ or shear-induced ellipticity selection.
-- **No redshift-space distortions or halo-occupation physics.** Bias is local in the shell matter overdensity (`linear` or `loglinear`); nonlinear scale-dependent bias and small-scale Finger-of-God effects are not modelled. Note that `loglinear` bias on high-variance lognormal shells with $b \gtrsim 2$ raises the mean density by $\exp(\tfrac{1}{2}b(b-1)\sigma_g^2)$ and produces extreme high-count spikes in rare peaks; prefer `linear` bias (or `remove_monopole=True`) when matching linear theory $b^2 C_\ell^{\delta\delta}$ at high bias.
+- **Discrete draws are not differentiable.** Counts and positions have random sizes and zero pathwise gradients; `expected_counts` is the differentiable path.
+- **Exact positions use the matter field only.** With `delta_alm`, $\delta$ is evaluated at the exact position but $\kappa$, the visibility and the tidal field at the pixel. The envelope is not a proven bound: a candidate whose rate exceeds it is accepted with probability one and the draw warns (1 in $10^6$ to $10^7$ candidates at band limit $2\,n_{\rm side}$). Exact positions run on the CPU only.
+- **Radial structure within a shell.** True redshifts within a shell are drawn from $n_s(z)$ independently of position, so clustering along the line of sight is resolved only at the shell spacing; tomographic or spectroscopic bins narrower than a few shells need thinner shells.
+- **Redshift-space distortions.** Velocities are linear theory computed from the shells (lognormal shells included), resolved radially at the shell spacing and blind to matter outside the shells' redshift range. Fingers of god come only from halo satellites or a user-supplied `v_los`.
+- **Bias.** The tidal term uses the angular tidal field of each shell, not the three-dimensional tidal tensor. Haloes are biased Poisson points without exclusion, with masses at their bin centres.
+- **Lensing of positions.** Single-plane Born deflection, first order in $\vec\alpha$, with fields interpolated between shells; for multi-plane ray tracing see [`raytrace`](raytrace.md) where available.
+- **GPU draw.** Uniform-in-pixel positions only, with JAX random numbers (a different realisation from the CPU draw for the same key).
