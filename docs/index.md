@@ -23,7 +23,7 @@ From cosmology to catalogue, in the order the data flows:
 9. [`sources`](tools/sources.md): higher-order source-sample shear effects (reduced shear, magnification bias, source clustering).
 10. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 11. [`condition`](tools/condition.md): realisations constrained by data.
-12. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells.
+12. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells (exact sub-pixel positions, quadratic/tidal bias, HOD, RSD, per-galaxy lensing, CPU/GPU draw).
 13. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
 14. [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes and shear response trained on synthetic-source injections.
 15. [`catalog`](tools/catalog.md): shear at galaxy positions.

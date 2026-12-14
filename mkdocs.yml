@@ -107,4 +107,5 @@ nav:
       - "Against the field: ray tracing": validation/landscape/raytrace.md
       - "Against the field: transfer-function emulator": validation/landscape/transfer.md
       - "Against the field: intrinsic alignments, baryons and source effects": validation/landscape/ia-baryons.md
+      - "Against the field: galaxy sampling": validation/landscape/galaxies.md
   - Development: development.md
