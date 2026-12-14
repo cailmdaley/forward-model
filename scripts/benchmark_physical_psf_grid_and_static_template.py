@@ -560,26 +560,11 @@ def benchmark_static_template_and_mock_s8(gridded_bench: dict) -> dict:
     xi_mock, dxi_dS8, cov_xi = build_mock_unions_cosmic_shear_forecast(th)
     sig_xi = np.sqrt(np.diag(cov_xi))
 
-    # Also build GriddedPsfField 5x9 interpolation-floor Rowe constant upper bound
-    g59 = gridded_bench["grids"]["5x9"]
-    # Conservative upper bound: assume 100% coherent across scale = zero_lag_rho * exp(-theta / 10')
-    coh = np.exp(-th / 10.0)
-    rowe_all["gridded_5x9_interp_floor"] = {
-        "theta_arcmin": th.tolist(),
-        "rho1": (g59["zero_lag_rho1"] * coh).tolist(),
-        "rho2": (g59["zero_lag_rho2"] * coh).tolist(),
-        "rho3": (g59["zero_lag_rho3"] * coh).tolist(),
-        "rho4": (g59["zero_lag_rho4"] * coh).tolist(),
-        "rho5": (g59["zero_lag_rho5"] * coh).tolist(),
-    }
-
     mock_s8 = {}
     for vname, rdict in rowe_all.items():
         mock_s8[vname] = {}
         for alpha in (0.01, 0.02, 0.05):
-            # In standard Jarvis/Paulin-Henriksson convention, beta ~ -1, eta ~ -1 (or +1 for magnitude):
-            # We use beta=1.0, eta=1.0 and report signed delta_S8 plus |delta_S8|
-            dxi_dict = rowe_to_xi_plus_bias(
+            terms = rowe_to_xi_plus_bias(
                 np.asarray(rdict["rho1"]),
                 np.asarray(rdict["rho2"]),
                 np.asarray(rdict["rho3"]),
@@ -589,9 +574,19 @@ def benchmark_static_template_and_mock_s8(gridded_bench: dict) -> dict:
                 beta=1.0,
                 eta=1.0,
             )
-            fish = fisher_s8_bias_from_xi(dxi_dict["total"], dxi_dS8, cov_xi)
-            fish["dxi_plus"] = dxi_dict["total"].tolist()
-            fish["dxi_over_sigma"] = (dxi_dict["total"] / sig_xi).tolist()
+            fish = fisher_s8_bias_from_xi(terms["total"], dxi_dS8, cov_xi)
+            dxi_size = terms["rho3_term"] + terms["rho4_term"] + terms["rho5_term"]
+            fish_sz = fisher_s8_bias_from_xi(dxi_size, dxi_dS8, cov_xi)
+            fish["dxi_plus"] = terms["total"].tolist()
+            fish["dxi_over_sigma"] = (terms["total"] / sig_xi).tolist()
+            fish["dxi_size_over_sigma"] = (dxi_size / sig_xi).tolist()
+            fish["delta_S8_size"] = fish_sz["delta_S8"]
+            fish["delta_S8_size_sigma"] = fish_sz["delta_S8_sigma"]
+            fish["per_term_delta_S8_sigma"] = {
+                tk: fisher_s8_bias_from_xi(tv, dxi_dS8, cov_xi)["delta_S8_sigma"]
+                for tk, tv in terms.items()
+                if tk != "total"
+            }
             mock_s8[vname][f"alpha_{alpha:.2f}"] = fish
 
     # Compute exact suppression ratios on 1'-60' cosmological scales
@@ -612,11 +607,12 @@ def benchmark_static_template_and_mock_s8(gridded_bench: dict) -> dict:
         f"rho_3={suppression['rho3_median_reduction_1_60_arcmin']:.1f}x, "
         f"rho_5={suppression['rho5_median_reduction_1_60_arcmin']:.1f}x"
     )
-    for vname in ("raw_psfex", "size_only_static", "full_e_and_T_static", "gridded_5x9_interp_floor"):
+    for vname in ("raw_psfex", "size_only_static", "full_e_and_T_static"):
         f02 = mock_s8[vname]["alpha_0.02"]
         log(
-            f"  Mock S8 (alpha=0.02) {vname:24s}: dS8={f02['delta_S8']:+.5f} "
-            f"({f02['delta_S8_sigma']:+.3f} sigma), max|dxi/sig|={f02['max_abs_dxi_over_sigma']:.3f}"
+            f"  Mock S8 (alpha=0.02) {vname:20s}: dS8_tot={f02['delta_S8']:+.5f} ({f02['delta_S8_sigma']:+.3f} sigma), "
+            f"dS8_size={f02['delta_S8_size']:+.5f} ({f02['delta_S8_size_sigma']:+.3f} sigma), "
+            f"max|dxi/sig|={f02['max_abs_dxi_over_sigma']:.3f}"
         )
 
     return {
