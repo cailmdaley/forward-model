@@ -25,6 +25,7 @@ _SUBMODULES = frozenset(
         "lognormal",
         "nbody",
         "population",
+        "population_mirror",
         "psf",
         "raytrace",
         "redshift",
@@ -36,6 +37,7 @@ _SUBMODULES = frozenset(
         "spectra",
         "theory",
         "transfer",
+        "wsys",
     }
 )
 
@@ -55,6 +57,7 @@ __all__ = [
     "nbody",
     "observe_cmb",
     "population",
+    "population_mirror",
     "psf",
     "raytrace",
     "redshift",
@@ -68,6 +71,7 @@ __all__ = [
     "stream_born_lensing_from_key",
     "theory",
     "transfer",
+    "wsys",
 ]
 
 
