@@ -356,7 +356,12 @@ def test_strict_noise_order_per_amp_gain_and_saturation() -> None:
         morph_type=np.array([MorphType.SERSIC, MorphType.SERSIC, MorphType.POINT]),
         hlr=np.array([0.8, 0.8, np.nan]),
     )
-    imset = inject(truth, cond, bg="real", background_images=bg_imgs)
+    # Default keeps the survey variance/weight plane untouched.
+    imset_default = inject(truth, cond, bg="real", background_images=bg_imgs)
+    ccd_default = imset_default.get_ccd(9000001, 0, BAND_R)
+    assert float(ccd_default.variance[63, 63]) == 100.0
+
+    imset = inject(truth, cond, bg="real", background_images=bg_imgs, update_variance_plane=True)
     ccd = imset.get_ccd(9000001, 0, BAND_R)
 
     # Untouched sky corner has exact real_sci=300.0 and untouched variance=100.0.
