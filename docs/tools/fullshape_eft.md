@@ -42,7 +42,7 @@ For fast likelihood sampling at fixed cosmology, precompute `loop_table = eft_lo
 
 ## What it was checked against
 
-Validated by `python scripts/validate_fullshape_eft.py` and `pytest -v tests/test_fullshape_eft.py` (Slurm job `30282350`, 10/10 tests passing):
+Validated by `python scripts/validate_fullshape_eft.py` and `pytest -v tests/test_fullshape_eft.py` (10/10 tests passing):
 
 - **`FOLPS-nu` parity** ($z = 0.5$, Planck 2018 cosmology, $k \in [0.01, 0.25]\,h\,\mathrm{Mpc}^{-1}$, full bias + counterterm + stochastic vector):
   - No AP: max error vs peak is **0.0073%** ($P_0$), **0.0067%** ($P_2$), **0.0219%** ($P_4$).

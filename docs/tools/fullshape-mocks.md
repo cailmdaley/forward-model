@@ -37,7 +37,7 @@ k_eff, pk_ells, _ = mocks.measure_pk_multipoles(
 
 ## What it was checked against
 
-Validated on Nibi Slurm (`slurm/run_fullshape_mocks.sh`, job `30283901`, 8 CPUs):
+Validated on 8 CPU cores (`slurm/run_fullshape_mocks.sh`):
 
 - **Unit & autodiff suite (`pytest tests/test_fullshape_mocks.py`):** 18/18 passed in 80.7 s, verifying exact linear-regime Kaiser $P_0, P_2, P_4$ recovery for ZA/2LPT/PM, exact finite-difference parity of reverse-mode `jax.grad` through periodic-box ZA/2LPT/PM $\to P_\ell(k), \xi_\ell(s)$ and through the 2LPT lightcone + HEALPix mask + $n(z)$ + photo-$z$ + fiber-collision pipeline, and HOD gradients across all 5 parameters.
 - **3-axis LOS-averaged $f\sigma_8$ closure (`scripts/validate_fullshape_mocks.py`, 12 realizations $\times$ 3 axes, linear Kaiser fit on $k \in [0.015, 0.065]\,\text{Mpc}^{-1}$):**

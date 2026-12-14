@@ -53,7 +53,7 @@ cov_pk = multipole_covariance(
 
 ## What it was checked against
 
-Benchmarked on Nibi (`slurm/run_fullshape_estimators_bench.sh`, Slurm job `30282301`, 8 CPUs, `nmesh=128`, 80,000 weighted particles in a $500\,h^{-1}\mathrm{Mpc}$ box, float64) with `scripts/benchmark_fullshape_estimators.py`:
+Benchmarked on 8 CPU cores (`nmesh=128`, 80,000 weighted particles in a $500\,h^{-1}\mathrm{Mpc}$ box, float64) with `scripts/benchmark_fullshape_estimators.py`:
 
 | Check | Reference | Agreement | Wall time (`narcissus` vs ref) |
 | --- | --- | --- | --- |

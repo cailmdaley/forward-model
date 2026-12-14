@@ -89,7 +89,7 @@ Poisson deviance across all 12 joint histograms fell from 44,780 to 4,889 (galax
 **Zero-refit cross-survey check on DES Y3/Y6 deep fields (`results/population_validation.json`).**
 Evaluating the UNIONS-tuned parameters without refitting in DECam `griz` (`decam2014-{g,r,i,z}`) against 536,774 $\mathrm{S/N} > 5$ detections in 5.88 deg² of DES deep fields ($19 < i < 24.5$) reduces total variation distance relative to the GalSBI-based starting parameters on every colour plane: $(i, g-r)$ drops from 0.222 to **0.122**, $(g-r, r-i)$ from 0.344 to **0.204**, and $(r-i, i-z)$ from 0.311 to **0.180**, with total $19 < i < 24.5$ counts at 0.863× observed (78.8k vs 91.3k deg$^{-2}$).
 
-**Landscape benchmark (`docs/validation/landscape/population.md`).**
+**Landscape benchmark ([population landscape](../validation/landscape/population.md)).**
 On an A100 GPU, `sample_population` generates 10 deg² ($r < 24.5$, 521k galaxies) in **1.84 s** (282k gal/s, 58× faster than `diffsky+dsps` on GPU and 6× faster than `skypy` on 4 CPUs); `observe` runs at **3.09M obj/s on 4 CPUs** (3× faster than `photerr`) and **579M obj/s on GPU**. Tuned `narcissus` achieves the lowest total variation distance to UNIONS DR6 of all six codes benchmarked.
 
 Reproduce with `python scripts/validate_population.py --part all` and `python scripts/bench_population.py --area 1 --out <dir>`.

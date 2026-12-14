@@ -1,5 +1,5 @@
 site_name: narcissus
-site_description: A differentiable forward model of the sky conditioned on the image
+site_description: Differentiable JAX forward-modeling toolbox for galaxy surveys
 site_url: https://cailmdaley.github.io/narcissus/
 repo_url: https://github.com/cailmdaley/narcissus
 repo_name: cailmdaley/narcissus
@@ -8,7 +8,7 @@ docs_dir: docs
 theme:
   name: material
   font:
-    text: Palatino
+    text: Source Serif 4
     code: JetBrains Mono
   palette:
     - media: "(prefers-color-scheme: light)"
@@ -51,7 +51,11 @@ markdown_extensions:
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.inlinehilite
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
 
 nav:
   - Home: index.md
@@ -90,24 +94,27 @@ nav:
       - surveys: tools/surveys.md
       - skymaps: tools/skymaps.md
   - Validation:
-      - Against the field: validation/landscape.md
-      - Against GLASS: validation/glass.md
-      - Speed: validation/speed.md
-      - Scaling: validation/scaling.md
-      - Gradients: validation/gradients.md
-      - Massive neutrinos: validation/neutrinos.md
-      - Born against ray tracing: validation/raytrace.md
-      - DES Y6 source redshifts: validation/des-y6.md
-      - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
-      - Selection on the DESI Legacy Imaging footprint: validation/selection.md
-      - "Against the field: lightcone engines and transforms": validation/landscape/engine.md
-      - "Against the field: particle lightcones": validation/landscape/beyond-lognormal.md
-      - "Against the field: angular power spectra": validation/landscape/spectra.md
-      - "Against the field: survey-property maps": validation/landscape/survey-maps.md
-      - "Against the field: clustering-systematics selection": validation/landscape/selection.md
-      - "Against the field: ray tracing": validation/landscape/raytrace.md
-      - "Against the field: transfer-function emulator": validation/landscape/transfer.md
-      - "Against the field: intrinsic alignments, baryons and source effects": validation/landscape/ia-baryons.md
-      - "Against the field: galaxy sampling": validation/landscape/galaxies.md
-      - "Against the field: galaxy populations": validation/landscape/population.md
+      - Against the field:
+          - Overview: validation/landscape.md
+          - Lightcone engines and transforms: validation/landscape/engine.md
+          - Particle lightcones: validation/landscape/beyond-lognormal.md
+          - Angular power spectra: validation/landscape/spectra.md
+          - Survey-property maps: validation/landscape/survey-maps.md
+          - Clustering-systematics selection: validation/landscape/selection.md
+          - Ray tracing: validation/landscape/raytrace.md
+          - Transfer-function emulator: validation/landscape/transfer.md
+          - Intrinsic alignments, baryons and source effects: validation/landscape/ia-baryons.md
+          - Galaxy sampling: validation/landscape/galaxies.md
+          - Galaxy populations: validation/landscape/population.md
+      - Core checks:
+          - Against GLASS: validation/glass.md
+          - Speed: validation/speed.md
+          - Scaling: validation/scaling.md
+          - Gradients: validation/gradients.md
+          - Massive neutrinos: validation/neutrinos.md
+          - Born against ray tracing: validation/raytrace.md
+      - Survey data:
+          - DES Y6 source redshifts: validation/des-y6.md
+          - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
+          - Selection on the DESI Legacy Imaging footprint: validation/selection.md
   - Development: development.md

@@ -1,12 +1,21 @@
 <p align="center"><img src="assets/header.svg" alt="narcissus: a flower leaning over water, its reflection made of noisy pixels" width="100%"></p>
 
-# narcissus documentation
+# narcissus
 
-Start with the design, then read the page of the tool you need. Every tool page has the same four parts: what it does, how to call it, what it was checked against, and its limits.
+`narcissus` is a differentiable JAX toolbox for forward-modelling galaxy surveys, from cosmological parameters and matter shells on the lightcone to lensed galaxies, observing systematics, synthetic-source injection, and measured catalogues.
+Built for UNIONS 3×2pt and Euclid × CMB lensing analyses, every module is a composable function validated against an established code, an analytic limit, or survey data.
+
+- **GLASS parity:** float64 map-for-map agreement ($10^{-14}$ to $10^{-11}$ relative RMS) with exact reverse-mode gradients through 1.3 million latent modes ([against GLASS](validation/glass.md)).
+- **Speed and memory:** 6.6× to 8.0× faster than GLASS from seed to full-sky HEALPix shear maps at `nside` 1024 to 4096 on 32 cores, and 11.6× to 14.3× faster in `float32` harmonic mode using 26% to 46% of GLASS's peak memory when streamed ([speed](validation/speed.md)).
+- **Non-Limber spectra:** $\Delta\chi^2 = 0.54$ on the LSST DESC N5K benchmark in 43 ms on one core and 4.3 ms on an NVIDIA A100 slice ([angular spectra](validation/landscape/spectra.md)).
+- **Field benchmarks:** ten head-to-head stage comparisons covering accuracy, speed, and memory against GLASS, FLASK, CCL, NaMaster, Dorian, `pmwd`, `jax-fli`, `decasu`, GalSBI (`edelweiss`), SkyPy, and `diffsky` ([against the field](validation/landscape.md)).
+
+Start with the design, then open the page of the tool you need.
+Every tool page follows the same four parts: what it does, how to call it, what it was checked against, and its limits.
 
 ## Design
 
-- [Design](design.md): the toolbox, the data that flows between tools, and what differentiability is for.
+- [Design](design.md): the toolbox architecture, the data contracts between tools, and the role of differentiability.
 
 ## Tools
 
@@ -24,13 +33,13 @@ From cosmology to catalogue, in the order the data flows:
 10. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 11. [`condition`](tools/condition.md): realisations constrained by data.
 12. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells (exact sub-pixel positions, quadratic/tidal bias, HOD, RSD, per-galaxy lensing, CPU/GPU draw).
-13. [`population`](tools/population.md): differentiable multi-band galaxy, star and quasar population model with photometric noise and spectroscopic selection.
-14. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
-15. [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes and shear response trained on synthetic-source injections.
+13. [`population`](tools/population.md): differentiable multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection.
+14. [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
+15. [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
 16. [`catalog`](tools/catalog.md): shear at galaxy positions.
 17. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
 18. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
-19. [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering — 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window / wide-angle / photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators & covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and joint 3D×2D lensing (`joint`).
+19. [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering, covering 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window / wide-angle / photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators and covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and joint 3D×2D lensing (`joint`).
 
 Injection into real images, in the order the data flows:
 
@@ -40,20 +49,20 @@ Injection into real images, in the order the data flows:
 4. [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
 5. [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
-Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats), [`surveys`](tools/surveys.md) (UNIONS observing conditions) and [`skymaps`](tools/skymaps.md) (depth, seeing, extinction and footprint maps).
+Underneath them: [`sht`](tools/sht.md) (harmonic transforms), [`contracts`](tools/contracts.md) (table formats), [`surveys`](tools/surveys.md) (UNIONS observing conditions), and [`skymaps`](tools/skymaps.md) (depth, seeing, extinction, and footprint maps).
 
 ## Validation
 
-- [Against the field](validation/landscape.md): each stage measured against the established codes for accuracy, wall time, memory and capability.
+- [Against the field](validation/landscape.md): each stage measured against the established codes for accuracy, wall time, memory, and capability.
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
 - [Speed](validation/speed.md) and [scaling](validation/scaling.md): from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; wall time and memory up to `nside = 8192`.
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.
 - [Born against ray tracing](validation/raytrace.md): where the Born approximation holds (two-point statistics) and where it does not (skewness and PDF at $z = 2$, and painting positions).
-- [Massive neutrinos](validation/neutrinos.md): why lensing shells need total matter, and what it costs to get it wrong.
+- [Massive neutrinos](validation/neutrinos.md): total-matter lensing shells and the cost of approximating them with cold dark matter and baryons alone.
 - [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.
 - [Selection on the DESI Legacy Imaging footprint](validation/selection.md): expected spectra against contaminated mocks, the physical selection against DESI ELG density trends, randoms, and closure with the field's mitigation codes.
 - [UNIONS photometry and HATS spec-z](validation/unions-photometry.md): real-sky SOM direct calibration, zero-point gradients, WL-modes, and SDSS/DESI clustering redshifts on 199 deg² of UNIONS DR6.
 
-## Working here
+## Development
 
-- [Development](development.md): environment, running tests and validation on a cluster, adding a tool.
+- [Development](development.md): environment setup, running tests and validation on a cluster, and adding a tool.

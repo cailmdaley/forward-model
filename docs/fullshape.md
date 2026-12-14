@@ -11,7 +11,7 @@
 | `narcissus.fullshape.estimators` | Differentiable NGP/CIC/TSC/PCS painting, periodic and cut-sky Yamamoto FKP $P_\ell(k)$ (15-FFT factorization), and Landy–Szalay $\xi_\ell(s)$ / $w_p(r_p)$ | [`tools/fullshape-estimators.md`](tools/fullshape-estimators.md) |
 | `narcissus.fullshape.covariance` | Differentiable analytic Gaussian + SSC + window-coupled multipole covariances $C_{\ell\ell'}(k_i, k_j)$ and $C_{\ell\ell'}(s_i, s_j)$ | [`tools/fullshape-estimators.md`](tools/fullshape-estimators.md) |
 | `narcissus.fullshape.mocks` | Differentiable 3D RSD box & lightcone forward mocks (ZA, 2LPT, FastPM, lognormal+ZA), Lagrangian/Eulerian bias, smooth Zheng07 HOD, masks, $n(z)$, photo-$z$ scatter/outliers, and fiber collisions | [`tools/fullshape-mocks.md`](tools/fullshape-mocks.md) |
-| `narcissus.fullshape.joint` | Joint 3D full-shape clustering × 2D weak lensing ($\Delta\Sigma$, $\gamma_t$, 3×2pt) bridge with shared cosmology, 1-loop bias, NLA IA, photo-$z$ smearing, analytic 3D×2D cross-covariance, and Fisher/likelihood tools | `src/narcissus/fullshape/joint.py` |
+| `narcissus.fullshape.joint` | Joint 3D full-shape clustering × 2D weak lensing ($\Delta\Sigma$, $\gamma_t$, 3×2pt) bridge with shared cosmology, 1-loop bias, NLA IA, photo-$z$ smearing, analytic 3D×2D cross-covariance, and Fisher/likelihood tools | [`src/narcissus/fullshape/joint.py`](https://github.com/cailmdaley/narcissus/blob/main/src/narcissus/fullshape/joint.py) |
 
 Submodules are loaded lazily on attribute access (`from narcissus import fullshape; fullshape.eft`, etc.), and the core EFT symbols are also re-exported directly on `narcissus.fullshape`.
 
@@ -43,7 +43,7 @@ cov = covariance.multipole_covariance(pk_smeared, k_edges, space="pk", volume=1e
 
 ## Validation summary
 
-All five lanes were benchmarked on Nibi Slurm against external reference codes, analytic limits, finite-difference gradients, and real-sky data:
+Each module was benchmarked against external reference codes, analytic limits, finite-difference gradients, and real-sky data:
 
 | Component | Reference / check | Headline result |
 | --- | --- | --- |
