@@ -1,0 +1,39 @@
+{
+  "config": {
+    "nside": 256,
+    "lmax": 512,
+    "n_real": 3,
+    "alpha": 2.5,
+    "z_source": 0.9213358270123847,
+    "n_deep": 0.15,
+    "flux_cut": 2.0,
+    "ell": [
+      20,
+      300
+    ]
+  },
+  "seconds_lens_galaxies": 46.734035019762814,
+  "n_galaxies_lensed": 22275647,
+  "response": {
+    "deflection_and_flux": {
+      "measured": 3.001707879820689,
+      "se": 0.00798382095499701,
+      "expected": 3.0
+    },
+    "flux_only": {
+      "measured": 5.0053430804656065,
+      "se": 0.006841688483464024,
+      "expected": 5.0
+    },
+    "deflection_only": {
+      "measured": -2.0005358473819252,
+      "se": 0.0007361786005585218,
+      "expected": -2.0
+    },
+    "counts_level": {
+      "measured": 2.9557324095372146,
+      "se": 0.08209069272751299,
+      "expected": 3.0
+    }
+  }
+}

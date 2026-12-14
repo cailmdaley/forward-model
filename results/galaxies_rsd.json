@@ -1,0 +1,133 @@
+{
+  "config": {
+    "nside": 128,
+    "lmax": 256,
+    "lmax_velocity": 192,
+    "n_real": 4,
+    "bias": 1.0,
+    "bins": [
+      [
+        0.5,
+        0.6
+      ],
+      [
+        0.5,
+        0.53
+      ],
+      [
+        0.4,
+        0.8
+      ]
+    ]
+  },
+  "shells": {
+    "dchi_40_mpc": {
+      "n_shells": 72,
+      "seconds_velocity_and_redshifts": 22.082106292946264,
+      "bins": [
+        {
+          "z": [
+            0.5,
+            0.6
+          ],
+          "true_over_shell_projection_ell_20_100": 1.0131370673897553,
+          "true_over_camb_density_ell_20_100": 0.9416923981225388,
+          "shell_projection_over_camb_density_ell_20_100": 0.9294629268691631,
+          "rsd_ratio_mock_ell_2_20": 1.9940480855762395,
+          "rsd_ratio_camb_ell_2_20": 2.4504072548366893,
+          "rsd_ratio_mock_ell_20_100": 1.1298730235317862,
+          "rsd_ratio_camb_ell_20_100": 1.2293702966448266,
+          "rsd_ratio_mock_ell_20_100_se": 0.0021275244332075002,
+          "rsd_ratio_shell_prediction_ell_2_20": 1.9394428675706894,
+          "rsd_ratio_shell_prediction_ell_20_100": 1.12557446410565
+        },
+        {
+          "z": [
+            0.5,
+            0.53
+          ],
+          "true_over_shell_projection_ell_20_100": 1.0230508875331275,
+          "true_over_camb_density_ell_20_100": 0.8466555738741881,
+          "shell_projection_over_camb_density_ell_20_100": 0.8274245115193689,
+          "rsd_ratio_mock_ell_2_20": 2.3506555897571135,
+          "rsd_ratio_camb_ell_2_20": 3.380255272413171,
+          "rsd_ratio_mock_ell_20_100": 1.3685067818197771,
+          "rsd_ratio_camb_ell_20_100": 1.6848177948825518,
+          "rsd_ratio_mock_ell_20_100_se": 0.00555302662326511,
+          "rsd_ratio_shell_prediction_ell_2_20": 2.3031649225909443,
+          "rsd_ratio_shell_prediction_ell_20_100": 1.339123288178232
+        },
+        {
+          "z": [
+            0.4,
+            0.8
+          ],
+          "true_over_shell_projection_ell_20_100": 1.003249505207045,
+          "true_over_camb_density_ell_20_100": 0.9587295231566468,
+          "shell_projection_over_camb_density_ell_20_100": 0.9556537871822128,
+          "rsd_ratio_mock_ell_2_20": 1.3732481986749112,
+          "rsd_ratio_camb_ell_2_20": 1.5438160393716929,
+          "rsd_ratio_mock_ell_20_100": 1.0341428616045618,
+          "rsd_ratio_camb_ell_20_100": 1.0607040739532771,
+          "rsd_ratio_mock_ell_20_100_se": 0.0003800216139498153,
+          "rsd_ratio_shell_prediction_ell_2_20": 1.371545528248348,
+          "rsd_ratio_shell_prediction_ell_20_100": 1.030965786709202
+        }
+      ]
+    },
+    "dchi_20_mpc": {
+      "n_shells": 144,
+      "seconds_velocity_and_redshifts": 44.68638995382935,
+      "bins": [
+        {
+          "z": [
+            0.5,
+            0.6
+          ],
+          "true_over_shell_projection_ell_20_100": 1.0005110326435056,
+          "true_over_camb_density_ell_20_100": 0.9582313417373193,
+          "shell_projection_over_camb_density_ell_20_100": 0.9577874084475231,
+          "rsd_ratio_mock_ell_2_20": 2.0250862324428085,
+          "rsd_ratio_camb_ell_2_20": 2.4504072548366893,
+          "rsd_ratio_mock_ell_20_100": 1.1553876548981519,
+          "rsd_ratio_camb_ell_20_100": 1.2293702966448266,
+          "rsd_ratio_mock_ell_20_100_se": 0.0027005566579455216,
+          "rsd_ratio_shell_prediction_ell_2_20": 1.9751652409969558,
+          "rsd_ratio_shell_prediction_ell_20_100": 1.1473414367032737
+        },
+        {
+          "z": [
+            0.5,
+            0.53
+          ],
+          "true_over_shell_projection_ell_20_100": 1.005064947412645,
+          "true_over_camb_density_ell_20_100": 0.940315474886085,
+          "shell_projection_over_camb_density_ell_20_100": 0.9355854567334188,
+          "rsd_ratio_mock_ell_2_20": 2.4252624362513653,
+          "rsd_ratio_camb_ell_2_20": 3.380255272413171,
+          "rsd_ratio_mock_ell_20_100": 1.4475065150790964,
+          "rsd_ratio_camb_ell_20_100": 1.6848177948825518,
+          "rsd_ratio_mock_ell_20_100_se": 0.0026013397944354573,
+          "rsd_ratio_shell_prediction_ell_2_20": 2.41940798469946,
+          "rsd_ratio_shell_prediction_ell_20_100": 1.4260785635231912
+        },
+        {
+          "z": [
+            0.4,
+            0.8
+          ],
+          "true_over_shell_projection_ell_20_100": 1.0082395331193432,
+          "true_over_camb_density_ell_20_100": 0.9707164725452075,
+          "shell_projection_over_camb_density_ell_20_100": 0.9628203136076889,
+          "rsd_ratio_mock_ell_2_20": 1.4192696053012366,
+          "rsd_ratio_camb_ell_2_20": 1.5438160393716929,
+          "rsd_ratio_mock_ell_20_100": 1.0406711935485462,
+          "rsd_ratio_camb_ell_20_100": 1.0607040739532771,
+          "rsd_ratio_mock_ell_20_100_se": 0.0002505773979042035,
+          "rsd_ratio_shell_prediction_ell_2_20": 1.3872854715267273,
+          "rsd_ratio_shell_prediction_ell_20_100": 1.0370368048615437
+        }
+      ]
+    }
+  }
+}

@@ -967,7 +967,7 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
     model = _resolve_bias_model(bias_model)
     c_mag = None if mag_alpha is None else 2.0 * (shell_average(mag_alpha, shells, z_nz, nz) - 1.0)
     put = partial(jax.device_put, device=device)
-    vis = None if visibility is None else put(np.asarray(visibility))
+    vis = None if visibility is None else np.asarray(visibility)
     tables = [_pdf_tables(*restrict_nz(z_nz, np.asarray(nz, dtype=np.float64), sh)) for sh in shells]
     width = max(t[0].size for t in tables)
     out = {"ra": [], "dec": [], "z": []}
@@ -985,20 +985,28 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
     for s in range(n_shells):
         if float(nbar[s]) <= 0.0:
             continue
-        d = put(np.asarray(deltas[s]))
-        s2 = None if tidal is None else put(np.asarray(tidal[s]))
+        d_s = np.asarray(deltas[s])
+        s2_s = None if tidal is None else np.asarray(tidal[s])
+        k_s = None if kappa_shells is None else np.asarray(kappa_shells[s])
+        v_s = None if vis is None else (vis[s] if vis.ndim == 2 else vis)
         if model is quadratic_bias:
-            means = (jnp.mean(d * d), None if s2 is None else jnp.mean(s2))
+            m_d2 = sum(
+                float(np.sum(np.asarray(d_s[i : i + _DEVICE_BLOCK], dtype=np.float64) ** 2))
+                for i in range(0, npix, _DEVICE_BLOCK)
+            ) / npix
+            m_s2 = None if s2_s is None else sum(
+                float(np.sum(np.asarray(s2_s[i : i + _DEVICE_BLOCK], dtype=np.float64)))
+                for i in range(0, npix, _DEVICE_BLOCK)
+            ) / npix
+            means = (m_d2, m_s2)
         elif remove_monopole:
-            means = (jnp.mean(model(d, *params[s])),)
+            m_dg = sum(
+                float(jnp.sum(model(put(d_s[i : i + _DEVICE_BLOCK]), *params[s])))
+                for i in range(0, npix, _DEVICE_BLOCK)
+            ) / npix
+            means = (m_dg,)
         else:
             means = None
-        lam = (nbar[s] * _count_factor(
-            jnp, d, params[s], model, s2=s2, means=means,
-            kappa=None if kappa_shells is None else put(np.asarray(kappa_shells[s])),
-            c_mag=None if c_mag is None else c_mag[s],
-            vis=None if vis is None else (vis[s] if vis.ndim == 2 else vis),
-        )).astype(jnp.float32)  # single precision halves the device memory of the rate
         pad = width - tables[s][0].size
         table = tuple(
             put(np.concatenate([t, np.full(pad, fill)]))
@@ -1008,11 +1016,24 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
         # pixel blocks bound the device memory; each block's results are copied to the
         # host while the next one is drawn
         for blk, start in enumerate(range(0, npix, _DEVICE_BLOCK)):
-            lam_b = lam[start : start + _DEVICE_BLOCK]
+            end = min(start + _DEVICE_BLOCK, npix)
+            d_b = put(d_s[start:end])
+            s2_b = None if s2_s is None else put(s2_s[start:end])
+            k_b = None if k_s is None else put(k_s[start:end])
+            v_b = None if v_s is None else put(v_s[start:end])
+            lam_b = (nbar[s] * _count_factor(
+                jnp, d_b, params[s], model, s2=s2_b, means=means,
+                kappa=k_b, c_mag=None if c_mag is None else c_mag[s], vis=v_b,
+            )).astype(jnp.float32)  # single precision halves the device memory of the rate
+            del d_b, s2_b, k_b, v_b
             total = float(jnp.sum(lam_b))
+            if total <= 0.0:
+                del lam_b
+                continue
             capacity = _bucket(total + 8.0 * math.sqrt(total) + 64.0)
             key_b = jax.random.fold_in(jax.random.fold_in(key, s), blk)
             drawn = _draw_block_jax(key_b, lam_b, nside, capacity, table, start)
+            del lam_b
             if pending is not None:
                 collect(*pending)
             pending = (s, capacity, drawn)

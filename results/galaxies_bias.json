@@ -1,0 +1,106 @@
+{
+  "config": {
+    "nside": 512,
+    "lmax_field": 768,
+    "n_field": 24,
+    "n_galaxies": 6,
+    "b1": 1.4,
+    "configs": {
+      "b2": [
+        1.0,
+        0.0
+      ],
+      "bs2": [
+        0.0,
+        -1.5
+      ],
+      "b2+bs2": [
+        1.0,
+        -1.5
+      ]
+    },
+    "b_loglinear": 1.8,
+    "sigma_gaussian": 0.3,
+    "ngal_arcmin2": 1.0
+  },
+  "field_b2": {
+    "ell_10_100": {
+      "measured_over_theory": 0.9920353475955723,
+      "se": 0.0032975055922262303,
+      "nonlinear_fraction": 0.013849561504756084
+    },
+    "ell_100_300": {
+      "measured_over_theory": 0.9991199585774538,
+      "se": 0.0010494389915928445,
+      "nonlinear_fraction": 0.054978031062175414
+    },
+    "ell_300_600": {
+      "measured_over_theory": 0.9995171937479173,
+      "se": 0.0005579667017559283,
+      "nonlinear_fraction": 0.514300740366213
+    }
+  },
+  "field_bs2": {
+    "ell_10_100": {
+      "measured_over_theory": 0.9929620256007344,
+      "se": 0.003288415176078818,
+      "nonlinear_fraction": 0.003920413707327158
+    },
+    "ell_100_300": {
+      "measured_over_theory": 0.999262079232112,
+      "se": 0.0010538209820655983,
+      "nonlinear_fraction": 0.01629694250535083
+    },
+    "ell_300_600": {
+      "measured_over_theory": 0.999767331674008,
+      "se": 0.0005558973360005763,
+      "nonlinear_fraction": 0.3156778598153352
+    }
+  },
+  "field_b2+bs2": {
+    "ell_10_100": {
+      "measured_over_theory": 0.9920820540215639,
+      "se": 0.0032992199187879124,
+      "nonlinear_fraction": 0.014982437385660888
+    },
+    "ell_100_300": {
+      "measured_over_theory": 0.9991681978070162,
+      "se": 0.001051378528761582,
+      "nonlinear_fraction": 0.06962145770435256
+    },
+    "ell_300_600": {
+      "measured_over_theory": 1.0000542597527924,
+      "se": 0.0005572982521301707,
+      "nonlinear_fraction": 0.42829008298002946
+    }
+  },
+  "galaxies_b2+bs2": {
+    "ell_10_100": {
+      "measured_over_theory": 0.9953789644707294,
+      "se": 0.00610507685786468
+    },
+    "ell_100_300": {
+      "measured_over_theory": 0.9995214837742582,
+      "se": 0.002101562000948102
+    },
+    "ell_300_600": {
+      "measured_over_theory": -0.8426000492446581,
+      "se": 0.8941652109898905
+    }
+  },
+  "galaxies_loglinear": {
+    "ell_10_100": {
+      "measured_over_theory": 0.9906882132964009,
+      "se": 0.006177170606262407
+    },
+    "ell_100_300": {
+      "measured_over_theory": 0.9973745713071868,
+      "se": 0.0020432790922081468
+    },
+    "ell_300_600": {
+      "measured_over_theory": 1.0257072767497655,
+      "se": 0.020288599226929414
+    }
+  },
+  "loglinear_theory_over_b2C_ell_300_600": 43.829437032057044
+}
