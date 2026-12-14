@@ -272,19 +272,21 @@ _TATT_BASIS = (
 
 def tatt_basis_pk(
     k: np.ndarray,
-    pk_lin: np.ndarray,
+    pk_lin: jax.Array | np.ndarray,
     *,
     low_extrap: float = -5.0,
     high_extrap: float = 3.0,
     c_window: float = 0.75,
-) -> dict[str, np.ndarray]:
-    """One-loop TATT basis power spectra at $z = 0$ from FAST-PT.
+) -> dict[str, jax.Array]:
+    """One-loop TATT basis power spectra at $z = 0$.
 
-    Computes the FAST-PT templates `IA_ta`, `IA_mix` and `IA_tt` with the
-    settings of CCL's `EulerianPTCalculator` and groups them by the pair of
-    TATT coefficients they multiply. At redshift $z$ each is multiplied by
-    $D(z)^4$. Not differentiable (FAST-PT is NumPy); `fastpt` is an optional
-    dependency imported here.
+    With the default CCL `EulerianPTCalculator` settings
+    (`low_extrap=-5.0`, `high_extrap=3.0`, `c_window=0.75`), delegates to the
+    pure-JAX FAST-PT implementation in `narcissus.spectra.one_loop_pk`, so the
+    basis is differentiable with respect to `pk_lin` with no optional `fastpt`
+    dependency. Non-default extrapolation or window settings fall back to the
+    optional `fastpt` package. At redshift $z$ each spectrum is multiplied by
+    $D(z)^4$.
 
     Parameters
     ----------
@@ -302,6 +304,11 @@ def tatt_basis_pk(
     `cdelta_cdelta` ($A_{0E0E}$), `c2_c2` ($A_{E2E2}$), `cdelta_c2` ($D_{0E|E2}$),
     and the B-mode counterparts `cdelta_cdelta_bb`, `c2_c2_bb`, `cdelta_c2_bb`.
     """
+    if (low_extrap, high_extrap, c_window) == (-5.0, 3.0, 0.75):
+        from . import spectra
+
+        return spectra.one_loop_pk(np.asarray(k, dtype=np.float64), jnp.asarray(pk_lin), names=_TATT_BASIS)
+
     import fastpt
 
     k = np.asarray(k, dtype=np.float64)
@@ -313,7 +320,7 @@ def tatt_basis_pk(
     ae2e2, ab2b2 = pt.IA_tt(**kw)
     a0e2, b0e2, d0ee2, d0bb2 = pt.IA_mix(**kw)
     terms = (a00e + c00e, a0e2 + b0e2, a0e0e, ae2e2, d0ee2, a0b0b, ab2b2, d0bb2)
-    return {name: np.asarray(t, dtype=np.float64) for name, t in zip(_TATT_BASIS, terms)}
+    return {name: jnp.asarray(t, dtype=jnp.float64) for name, t in zip(_TATT_BASIS, terms)}
 
 
 def tatt_shell_spectra(

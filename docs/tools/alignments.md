@@ -44,7 +44,7 @@ painted = catalog.paint_sources(ra, dec, e_mod, kappa_alm=kappa_alm, tomo_bin=to
 
 **At survey scale.** The rows `p * f` are just more shell weights: stacked under the Born source weights and passed to `lensing.stream_born_convergence`, they give every bin's lensing and intrinsic convergence in the same streaming pass.
 
-**Conventions.** `tatt_amplitudes` follows `pyccl.nl_pt.translate_IA_norm` in the DES convention: $C_{1\delta} = -A_{1\delta}\bar C_1\rho_{\rm crit}\Omega_m/D$, $C_2 = 5A_2\bar C_1\rho_{\rm crit}\Omega_m/D^2$. `tatt_basis_pk` calls FAST-PT with CCL's `EulerianPTCalculator` settings; `fastpt` is needed only there.
+**Conventions.** `tatt_amplitudes` follows `pyccl.nl_pt.translate_IA_norm` in the DES convention: $C_{1\delta} = -A_{1\delta}\bar C_1\rho_{\rm crit}\Omega_m/D$, $C_2 = 5A_2\bar C_1\rho_{\rm crit}\Omega_m/D^2$. With default CCL settings, `tatt_basis_pk` evaluates the FAST-PT templates in pure JAX through [`spectra.one_loop_pk`](spectra.md), requiring no `fastpt` dependency.
 
 ## Checked against
 
@@ -89,7 +89,7 @@ sbatch --account=<account> --cpus-per-task=8 --mem=48G --time=01:00:00 slurm/run
 ## Limits
 
 - **TATT is Gaussian beyond NLA.** The quadratic terms have the right two-point functions (per shell, with each other, and with the shell density) but Gaussian statistics; their correlation with the density uses the shell's own spectrum ($a_s = X_{ss}/C_{ss}$), so cross-shell GI from the quadratic part is approximated by the shell-diagonal ratio. Where one-loop TATT violates $P_{II}P_{\delta\delta} \geq P_{\delta I}^2$ (it does for $b_{\rm TA}$-only models at $k \sim 0.1$–$1\,{\rm Mpc}^{-1}$), the residual spectra are clipped and II comes out above the model.
-- **TATT is not differentiable in cosmology** through the basis: FAST-PT is NumPy, so the basis is fixed at the cosmology it was computed for; amplitudes and $\eta$ are differentiable.
+- **TATT basis is pure JAX at default settings.** With CCL's default extrapolation and window settings, `tatt_basis_pk` delegates to `spectra.one_loop_pk` and is differentiable with respect to `pk_lin` (and therefore cosmology) as well as the amplitudes and $\eta$; non-default settings fall back to NumPy `fastpt`.
 - **Amplitudes at the shell's effective redshift.** $C_1(z)$ is evaluated at $z_{\rm eff}$ of each shell rather than integrated across it.
 - **No halo-model (one-halo) alignment** of satellites on small scales; the Euclid Flagship and MICE catalogues paint alignments per galaxy from halo shapes, which needs haloes this lightcone does not have.
 - **Linear addition.** The intrinsic shear is added to the shape noise ($e_{\rm int} = \epsilon + \gamma^I$) before the lensing composition, the standard weak-alignment limit.

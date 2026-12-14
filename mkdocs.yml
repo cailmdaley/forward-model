@@ -63,6 +63,9 @@ nav:
       - nbody: tools/nbody.md
       - lensing: tools/lensing.md
       - raytrace: tools/raytrace.md
+      - alignments: tools/alignments.md
+      - baryons: tools/baryons.md
+      - sources: tools/sources.md
       - cmb: tools/cmb.md
       - condition: tools/condition.md
       - galaxies: tools/galaxies.md
@@ -103,4 +106,5 @@ nav:
       - "Against the field: clustering-systematics selection": validation/landscape/selection.md
       - "Against the field: ray tracing": validation/landscape/raytrace.md
       - "Against the field: transfer-function emulator": validation/landscape/transfer.md
+      - "Against the field: intrinsic alignments, baryons and source effects": validation/landscape/ia-baryons.md
   - Development: development.md

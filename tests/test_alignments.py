@@ -171,3 +171,16 @@ def test_paint_sources_adds_intrinsic_shear_before_lensing():
     chunked = catalog.paint_sources(ra, dec, e_mod, intrinsic_shear=ia, block_size=64, **kw)
     np.testing.assert_allclose(chunked.e1, with_ia.e1, atol=1e-12)
     np.testing.assert_allclose(chunked.e2, with_ia.e2, atol=1e-12)
+
+
+def test_tatt_basis_pk_pure_jax_and_grad():
+    k = np.geomspace(1e-4, 1e2, 256)
+    pk0 = theory.linear_matter_power(COSMO, jnp.asarray(k), jnp.array([0.0]))[0]
+    basis = alignments.tatt_basis_pk(k, pk0)
+    assert set(basis) == set(alignments._TATT_BASIS)
+    for arr in basis.values():
+        assert arr.shape == k.shape
+        assert bool(jnp.all(jnp.isfinite(arr)))
+    # Scaling pk_lin by alpha scales one-loop templates by alpha^2
+    f = lambda a: jnp.sum(alignments.tatt_basis_pk(k, a * pk0)["c2_c2"])
+    np.testing.assert_allclose(jax.grad(f)(1.0), 2.0 * f(1.0), rtol=1e-5)

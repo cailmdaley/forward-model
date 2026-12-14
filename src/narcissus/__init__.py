@@ -12,6 +12,8 @@ import importlib
 
 _SUBMODULES = frozenset(
     {
+        "alignments",
+        "baryons",
         "blending",
         "catalog",
         "cmb",
@@ -28,12 +30,17 @@ _SUBMODULES = frozenset(
         "redshift_clustering",
         "selection",
         "sht",
+        "skymaps",
+        "sources",
+        "spectra",
         "theory",
         "transfer",
     }
 )
 
 __all__ = [
+    "alignments",
+    "baryons",
     "blending",
     "born_lensing",
     "catalog",
@@ -52,6 +59,9 @@ __all__ = [
     "redshift_clustering",
     "selection",
     "sht",
+    "skymaps",
+    "sources",
+    "spectra",
     "stream_born_lensing",
     "stream_born_lensing_from_key",
     "theory",
