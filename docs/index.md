@@ -24,12 +24,13 @@ From cosmology to catalogue, in the order the data flows:
 10. [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 11. [`condition`](tools/condition.md): realisations constrained by data.
 12. [`galaxies`](tools/galaxies.md): clustered galaxy positions and redshifts from matter shells (exact sub-pixel positions, quadratic/tidal bias, HOD, RSD, per-galaxy lensing, CPU/GPU draw).
-13. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
-14. [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes and shear response trained on synthetic-source injections.
-15. [`catalog`](tools/catalog.md): shear at galaxy positions.
-16. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-17. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
-18. [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering — 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window / wide-angle / photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators & covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and joint 3D×2D lensing (`joint`).
+13. [`population`](tools/population.md): differentiable multi-band galaxy, star and quasar population model with photometric noise and spectroscopic selection.
+14. [`selection`](tools/selection.md): how observing conditions imprint on a galaxy sample: template contamination, physically derived selection, expected spectra and randoms.
+15. [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes and shear response trained on synthetic-source injections.
+16. [`catalog`](tools/catalog.md): shear at galaxy positions.
+17. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
+18. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
+19. [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering — 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window / wide-angle / photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators & covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and joint 3D×2D lensing (`joint`).
 
 Injection into real images, in the order the data flows:
 

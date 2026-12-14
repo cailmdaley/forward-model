@@ -69,6 +69,7 @@ nav:
       - cmb: tools/cmb.md
       - condition: tools/condition.md
       - galaxies: tools/galaxies.md
+      - population: tools/population.md
       - selection: tools/selection.md
       - transfer: tools/transfer.md
       - catalog: tools/catalog.md
@@ -108,4 +109,5 @@ nav:
       - "Against the field: transfer-function emulator": validation/landscape/transfer.md
       - "Against the field: intrinsic alignments, baryons and source effects": validation/landscape/ia-baryons.md
       - "Against the field: galaxy sampling": validation/landscape/galaxies.md
+      - "Against the field: galaxy populations": validation/landscape/population.md
   - Development: development.md
