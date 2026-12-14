@@ -26,6 +26,11 @@ From cosmology to catalogue, in the order the data flows:
 12. [`redshift`](tools/redshift.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
 13. [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
 14. [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering — 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window / wide-angle / photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators & covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and joint 3D×2D lensing (`joint`).
+15. [`beyond2pt`](tools/beyond2pt.md): differentiable 2pt + tomographic beyond-2pt statistics (peaks, 1-pt PDF, wavelets) and Balrog crowding forward model.
+16. [`eft`](tools/eft.md): pure-JAX 1-loop EFT galaxy bias and 3×2pt spectra.
+17. [`transfer`](tools/transfer.md): Balrog joint detection/property/shear transfer emulator.
+18. [`unions_mocks`](tools/unions_mocks.md): UNIONS v2.0.0 survey mirror, Wiener PSF filtering, and HEALPix pixel geometry.
+19. [`wsys`](tools/wsys.md): multiband imaging systematic weights and cross-validation.
 
 Injection into real images, in the order the data flows:
 

@@ -57,7 +57,15 @@ DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
 NANOMAGGY_ZP = 22.5
 
-_FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
+_FFT_SIZE_WARNING = getattr(galsim, "GalSimFFTSizeWarning", None)
+_FFT_SIZE_EXCEPTIONS = tuple(
+    cls
+    for cls in (
+        getattr(galsim, "GalSimFFTSizeError", None),
+        _FFT_SIZE_WARNING,
+    )
+    if cls is not None
+)
 
 
 def default_gsparams(
@@ -424,6 +432,7 @@ def _evaluate_ccd_psfs(
     y_1based: np.ndarray,
     locals_: list[galsim.LocalWCS],
     gsparams: galsim.GSParams,
+    z_true: np.ndarray | None = None,
 ) -> tuple[list[galsim.GSObject], str]:
     """Evaluate sky-frame GalSim PSF objects for all candidate objects on one CCD."""
     n = len(locals_)
@@ -449,13 +458,17 @@ def _evaluate_ccd_psfs(
 
     out = []
     draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
-    for r, d, lw in zip(ra, dec, locals_):
+    for idx, (r, d, lw) in enumerate(zip(ra, dec, locals_)):
+        color_kw = None
+        if z_true is not None and np.isfinite(z_true[idx]):
+            color_kw = {"z_true": float(z_true[idx])}
         val = psf_field.eval(
             float(r),
             float(d),
             exp_id=exp_id,
             ccd_id=ccd_id,
             band=band,
+            color=color_kw,
             render_mode=RenderMode.POSITION,
         )
         obj, dm = _psf_to_gsobject(val, lw, pixel_frame=False, gsparams=gsparams)
@@ -601,6 +614,7 @@ def inject_arms(
             "bulge_hlr": truth["bulge_hlr"],
             "e1_int": truth["e1_int"],
             "e2_int": truth["e2_int"],
+            "z_true": truth["z_true"] if "z_true" in truth.column_names else None,
             "gamma1": truth["gamma1"],
             "gamma2": truth["gamma2"],
             "kappa": truth["kappa"],
@@ -726,6 +740,7 @@ def inject_arms(
                 eval_dec: list[float] = []
                 eval_x: list[float] = []
                 eval_y: list[float] = []
+                eval_z: list[float] = []
                 eval_locals: list[galsim.LocalWCS] = []
                 eval_bad_wcs: set[int] = set()
                 arm_obj_eval: dict[tuple[int, str], int] = {}
@@ -754,6 +769,8 @@ def inject_arms(
                             eval_dec.append(float(cols["dec"][obj_idx]))
                             eval_x.append(xi)
                             eval_y.append(yi)
+                            z_col = cols.get("z_true")
+                            eval_z.append(float(z_col[obj_idx]) if z_col is not None else float("nan"))
                             try:
                                 lw = gwcs.local(galsim.PositionD(xi, yi))
                                 min_scale = float(lw.minLinearScale())
@@ -781,9 +798,10 @@ def inject_arms(
                         v_dec = np.array([eval_dec[i] for i in valid_eval_indices], dtype=np.float64)
                         v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
                         v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
+                        v_z = np.array([eval_z[i] for i in valid_eval_indices], dtype=np.float64)
                         v_lw = [eval_locals[i] for i in valid_eval_indices]
                         psfs, draw_method = _evaluate_ccd_psfs(
-                            psf_field, exp_id, ccd_id, band, v_ra, v_dec, v_x, v_y, v_lw, gs_params
+                            psf_field, exp_id, ccd_id, band, v_ra, v_dec, v_x, v_y, v_lw, gs_params, z_true=v_z
                         )
                         for eidx, psf_obj in zip(valid_eval_indices, psfs):
                             psf_obj_by_eval[eidx] = psf_obj
@@ -831,7 +849,8 @@ def inject_arms(
 
                     try:
                         with warnings.catch_warnings():
-                            warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
+                            if _FFT_SIZE_WARNING is not None:
+                                warnings.simplefilter("error", _FFT_SIZE_WARNING)
                             base_prof = _build_base_profile(
                                 object_type=int(rc["object_type"][oi]),
                                 morph_type=int(rc["morph_type"][oi]),
@@ -889,7 +908,8 @@ def inject_arms(
 
                         try:
                             with warnings.catch_warnings():
-                                warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
+                                if _FFT_SIZE_WARNING is not None:
+                                    warnings.simplefilter("error", _FFT_SIZE_WARNING)
                                 if flux_adu == ref_flux_adu:
                                     prof = base_prof
                                 else:
