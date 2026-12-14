@@ -258,6 +258,19 @@ def _eval_bins(
     return kappa_out, g1, g2
 
 
+def _add_intrinsic_shear(
+    e1: jax.Array,
+    e2: jax.Array,
+    intrinsic_shear: tuple[jax.Array, jax.Array] | None,
+    sign: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Add an intrinsic shear given in the HEALPix convention to rotated shape noise."""
+    if intrinsic_shear is None:
+        return e1, e2
+    g1_i, g2_i = intrinsic_shear
+    return e1 + jnp.asarray(g1_i, dtype=e1.dtype), e2 + sign * jnp.asarray(g2_i, dtype=e2.dtype)
+
+
 def _paint_block(
     ra: jax.Array,
     dec: jax.Array,
@@ -276,6 +289,7 @@ def _paint_block(
     sign: float,
     epsilon: float | None,
     nthreads: int,
+    intrinsic_shear: tuple[jax.Array, jax.Array] | None,
 ) -> PaintedCatalog:
     rdtype = sht._real_dtype(sh_3d.dtype)
     e_mod_j = jnp.asarray(e_mod, dtype=rdtype)
@@ -292,9 +306,8 @@ def _paint_block(
         g2 = g2 * inv_one_minus_k
 
     e1_noise, e2_noise = rotate_ellipticity(e_mod_j, key=key, rotation_angle=rotation_angle)
-    e1_obs, e2_obs = compose_ellipticity(
-        e1_noise, e2_noise, g1, g2, composition=composition
-    )
+    e1_int, e2_int = _add_intrinsic_shear(e1_noise, e2_noise, intrinsic_shear, sign)
+    e1_obs, e2_obs = compose_ellipticity(e1_int, e2_int, g1, g2, composition=composition)
     tomo_out = None if tomo_bin is None else jnp.asarray(tomo_bin)
     return PaintedCatalog(
         ra=ra,
@@ -322,6 +335,7 @@ def _compose_chunk(
     e_mod: jax.Array,
     key: jax.Array | None,
     rotation_angle: jax.Array | None,
+    intrinsic_shear: tuple[jax.Array, jax.Array] | None,
     *,
     reduced_shear: bool,
     composition: Composition,
@@ -335,7 +349,8 @@ def _compose_chunk(
         g1 = g1 * inv_one_minus_k
         g2 = g2 * inv_one_minus_k
     e1_n, e2_n = rotate_ellipticity(e_mod, key=key, rotation_angle=rotation_angle)
-    e1_o, e2_o = compose_ellipticity(e1_n, e2_n, g1, g2, composition=composition)
+    e1_i, e2_i = _add_intrinsic_shear(e1_n, e2_n, intrinsic_shear, sign)
+    e1_o, e2_o = compose_ellipticity(e1_i, e2_i, g1, g2, composition=composition)
     return e1_o, e2_o, e1_n, e2_n, g1, g2
 
 
@@ -357,6 +372,7 @@ def paint_sources(
     epsilon: float | None = None,
     nthreads: int = 1,
     block_size: int | None = None,
+    intrinsic_shear: tuple[jax.Array, jax.Array] | None = None,
 ) -> PaintedCatalog:
     """Paint off-grid lensing shear onto real galaxy positions and ellipticity moduli.
 
@@ -412,6 +428,10 @@ def paint_sources(
         via `sht.prepare_synthesis_points` and only the local NUFFT
         interpolation streams across row blocks into pre-allocated NumPy
         arrays, folding `key` with the block index via `jax.random.fold_in`.
+    intrinsic_shear
+        Optional per-galaxy intrinsic-alignment shear `(gamma1_I, gamma2_I)` in
+        the HEALPix convention (`alignments.intrinsic_shear_at`), added to the
+        rotated shape noise before the lensing shear is composed with it.
     """
     sign = _spin2_sign(spin2)
     _check_composition(composition)
@@ -460,6 +480,7 @@ def paint_sources(
             sign,
             epsilon,
             nthreads,
+            intrinsic_shear,
         )
 
     # Chunked streaming path: build the oversampled sphere plane(s) once per
@@ -563,6 +584,12 @@ def paint_sources(
                 jnp.asarray(e_mod[sel], dtype=rdtype),
                 key_blk,
                 ang_blk,
+                None
+                if intrinsic_shear is None
+                else (
+                    jnp.asarray(np.asarray(intrinsic_shear[0])[sel], dtype=rdtype),
+                    jnp.asarray(np.asarray(intrinsic_shear[1])[sel], dtype=rdtype),
+                ),
                 reduced_shear=reduced_shear,
                 composition=composition,
                 sign=sign,

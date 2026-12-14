@@ -60,6 +60,6 @@ At UNIONS scale (`lmax = 8192`, $1.4 \times 10^8$ galaxies in 4 bins, 16 threads
 ## Limits
 
 - **Positions are fixed.** Gradients flow through the fields, shapes and systematics, not through `(ra, dec)`, and galaxies do not move with lensing (no magnification or position deflection).
-- **No intrinsic alignments, no source clustering.** Orientations are uniform and independent; positions are whatever catalogue you supply.
+- **Intrinsic alignments are an input.** Orientations are uniform and independent unless you pass `intrinsic_shear=(g1, g2)` per galaxy ([`alignments`](alignments.md)), which is added to the shape noise before the lensing shear; positions, and so any source clustering, are whatever catalogue you supply ([`sources`](sources.md) gives the expected signature).
 - **Systematics are linear templates.** Multiplicative bias and anything a template cannot express need [the pixel path](pixel.md).
 - **Accuracy is set by `epsilon`**: $10^{-10}$ in `float64`, $10^{-5}$ in `float32` by default.
