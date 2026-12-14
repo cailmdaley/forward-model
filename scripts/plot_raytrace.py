@@ -146,6 +146,8 @@ LANDSCAPE = {  # code: (label, family)
     "jaxfli_born_gl": ("jax-fli Born, 16-node cells", "Born, cells integrated"),
     "ufalcon": ("UFalcon Born, exact cell integral", "Born, cells integrated"),
 }
+# One colour per code from the style's six-colour cycle; markers tell a code's variants apart.
+CODE_COLOUR = {"narcissus": "C0", "dorian": "C1", "jaxfli": "C2", "bornraytrace": "C3", "glass": "C4", "ufalcon": "C5"}
 MARKERS = "osD^v<>ph*"
 
 
@@ -156,7 +158,7 @@ def plot_landscape() -> None:
     value = lambda c, m: next((r["value"] for r in rows if r["code"] == c and r["metric"] == m), np.nan)
     bands = ("100_1000", "1000_2000", "2000_3000")
     centres = np.array([np.sqrt(100 * 1000), np.sqrt(1000 * 2000), np.sqrt(2000 * 3000)])
-    colour = {c: plt.cm.tab10(i) for i, c in enumerate(LANDSCAPE)}
+    colour = {c: CODE_COLOUR[c.split("_")[0]] for c in LANDSCAPE}
     fig = plt.figure(figsize=(13, 5.6))
     grid = fig.add_gridspec(2, 2, width_ratios=[1, 1.15], height_ratios=[1, 1.4])
     bars = fig.add_subplot(grid[:, 0])
