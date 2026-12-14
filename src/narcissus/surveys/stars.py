@@ -184,20 +184,38 @@ def sky_stars(
     faint_mag: np.ndarray | None = None,
     points_mag_range: tuple[float, float] = (20.5, 22.5),
     match_arcsec: float = 1.0,
+    min_star_prob: float | None = None,
+    use_survey_mag: bool = False,
+    survey_mag_min: float = 17.5,
 ):
     """The sky's stars as (ra, dec, r, parent_id): every Gaia DR3 source (``gaia``, a table from
     :func:`fetch_gaia_dr3`) at epoch ``mjd`` with r from :func:`gaia_r_mag`; the survey's point-like
     detections within ``points_mag_range`` that no Gaia source matches; and, optionally, a model
-    population (``faint_*``) fainter than the top of that range."""
+    population (``faint_*``) fainter than the top of that range.
+
+    When ``min_star_prob`` is set and ``gaia`` carries ``classprob_dsc_combmod_star``, Gaia sources
+    below that probability are dropped unless they belong to a resolved pair within 2″. When
+    ``use_survey_mag`` is true, matched Gaia sources fainter than ``survey_mag_min`` take the
+    survey's own ``points_mag``, avoiding Gaia DR3's faint-end BP − RP magnitude bias."""
     g = gaia.to_pandas() if hasattr(gaia, "to_pandas") else gaia
     ra_g, dec_g = propagate(g["ra"], g["dec"], g["pmra"], g["pmdec"], mjd)
     r_g = gaia_r_mag(g["phot_g_mean_mag"].to_numpy(), g["bp_rp"].to_numpy(), r_offset)
+    sid = g["source_id"].to_numpy(np.int64)
+    if min_star_prob is not None and "classprob_dsc_combmod_star" in g:
+        prob = np.asarray(g["classprob_dsc_combmod_star"], float)
+        in_pair = pairs(ra_g, dec_g, 2.0) >= 0
+        good_g = np.isnan(prob) | (prob >= float(min_star_prob)) | in_pair
+        ra_g, dec_g, r_g, sid = ra_g[good_g], dec_g[good_g], r_g[good_g], sid[good_g]
+    if use_survey_mag and len(points_ra) > 0 and len(ra_g) > 0:
+        g2p, _ = match(ra_g, dec_g, points_ra, points_dec, match_arcsec)
+        ok_m = (g2p >= 0) & (points_mag[np.maximum(g2p, 0)] >= float(survey_mag_min))
+        r_g = np.where(ok_m, points_mag[np.maximum(g2p, 0)], r_g)
     idx, _ = match(points_ra, points_dec, ra_g, dec_g, match_arcsec)
     keep = (idx < 0) & (points_mag >= points_mag_range[0]) & (points_mag < points_mag_range[1])
     ra = [ra_g, points_ra[keep]]
     dec = [dec_g, points_dec[keep]]
     mag = [r_g, points_mag[keep]]
-    pid = [g["source_id"].to_numpy(np.int64), np.full(keep.sum(), -1, np.int64)]
+    pid = [sid, np.full(keep.sum(), -1, np.int64)]
     if faint_ra is not None:
         f = faint_mag >= points_mag_range[1]
         ra.append(faint_ra[f])

@@ -38,6 +38,7 @@ from .focal_plane import (
 from .physical import (
     AtmosphereConfig,
     AtmosphereLayer,
+    GriddedPsfField,
     OpticsConfig,
     PhysicalPsfConfig,
     PhysicalPsfField,
@@ -51,6 +52,7 @@ from .physical import (
     powerlaw_lam_eff,
     project_enu_to_sky,
     r0_from_cn2,
+    render_physical_psf_grid,
     sed_beta_from_gi,
     zenith_direction_sky,
 )
@@ -69,6 +71,7 @@ __all__ = [
     "Fp6Prior",
     "Gp8Hyperparams",
     "Gp8Model",
+    "GriddedPsfField",
     "MomentPsfField",
     "OpticsConfig",
     "PhysicalPsfConfig",
@@ -102,6 +105,7 @@ __all__ = [
     "project_enu_to_sky",
     "r0_from_cn2",
     "render_gaussian_psf_stamp",
+    "render_physical_psf_grid",
     "sed_beta_from_gi",
     "wrappers",
     "zenith_direction_sky",

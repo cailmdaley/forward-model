@@ -431,7 +431,7 @@ def _evaluate_ccd_psfs(
         draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
         return [], draw_method
 
-    if isinstance(psf_field, PsfExField):
+    if hasattr(psf_field, "eval_at_pixels"):
         out: list[galsim.GSObject] = []
         interp = _make_galsim_interpolant(psf_field.interpolant)
         for k in range(0, n, PSF_EVAL_CHUNK):

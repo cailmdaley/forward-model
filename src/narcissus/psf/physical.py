@@ -31,6 +31,7 @@ from narcissus.contracts import PsfStamp, RenderMode, StampOrigin
 __all__ = [
     "AtmosphereConfig",
     "AtmosphereLayer",
+    "GriddedPsfField",
     "OpticsConfig",
     "PhysicalPsfConfig",
     "PhysicalPsfField",
@@ -44,6 +45,7 @@ __all__ = [
     "powerlaw_lam_eff",
     "project_enu_to_sky",
     "r0_from_cn2",
+    "render_physical_psf_grid",
     "sed_beta_from_gi",
     "zenith_direction_sky",
 ]
@@ -625,3 +627,152 @@ def _make_dcr_photon_op(
             photon_array.y += shift_px * self.zdir[1]
 
     return _DcrPhotonOp()
+
+
+class GriddedPsfField:
+    """Pixel-frame `PsfField` backed by pre-rendered unit-sum stamp grids on each `(exp_id, ccd_id)`.
+
+    ``grids[(exp_id, ccd_id)]`` has shape ``(ny_grid, nx_grid, stamp, stamp)`` over regular 1-based
+    pixel nodes spanning ``[1, ccd_nx] × [1, ccd_ny]``. :meth:`eval_at_pixels` interpolates
+    bilinearly between grid nodes and renormalises each stamp to unit sum, so :func:`pixel.inject`
+    streams a physical PSF at PSFEx speed without re-shooting photons per object.
+    """
+
+    includes_pixel: bool = True
+    stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
+    interpolant: str = "lanczos15"
+    color_bounds: Mapping[str, tuple[float, float]] | None = None
+    apodize_params: tuple[float, float] | None = None
+    calib_flux_radius: float | None = None
+
+    def __init__(
+        self,
+        grids: Mapping[tuple[int, int], np.ndarray],
+        *,
+        ccd_nx: int = 2048,
+        ccd_ny: int = 4612,
+        pixel_scale: float = 0.1857,
+        interpolant: str = "lanczos15",
+    ) -> None:
+        self.grids = {(int(e), int(c)): np.asarray(g, dtype=np.float64) for (e, c), g in grids.items()}
+        self.ccd_nx = int(ccd_nx)
+        self.ccd_ny = int(ccd_ny)
+        self.pixel_scale = float(pixel_scale)
+        self.interpolant = str(interpolant)
+
+    def eval_at_pixels(
+        self,
+        x_1based: np.ndarray,
+        y_1based: np.ndarray,
+        *,
+        exp_id: int,
+        ccd_id: int,
+    ) -> np.ndarray:
+        """Return `(N, stamp, stamp)` unit-sum pixel-frame PSF stamps at 1-based pixel coordinates."""
+        g = self.grids[(int(exp_id), int(ccd_id))]
+        ny_g, nx_g, _, _ = g.shape
+        x = np.asarray(x_1based, dtype=np.float64)
+        y = np.asarray(y_1based, dtype=np.float64)
+        gx = np.clip((x - 1.0) / max(self.ccd_nx - 1, 1) * (nx_g - 1), 0.0, nx_g - 1.0)
+        gy = np.clip((y - 1.0) / max(self.ccd_ny - 1, 1) * (ny_g - 1), 0.0, ny_g - 1.0)
+        ix0 = np.floor(gx).astype(np.int64)
+        iy0 = np.floor(gy).astype(np.int64)
+        ix1 = np.minimum(ix0 + 1, nx_g - 1)
+        iy1 = np.minimum(iy0 + 1, ny_g - 1)
+        fx = (gx - ix0)[:, None, None]
+        fy = (gy - iy0)[:, None, None]
+        out = (
+            (1.0 - fy) * (1.0 - fx) * g[iy0, ix0]
+            + (1.0 - fy) * fx * g[iy0, ix1]
+            + fy * (1.0 - fx) * g[iy1, ix0]
+            + fy * fx * g[iy1, ix1]
+        )
+        sums = out.sum(axis=(1, 2), keepdims=True)
+        return out / np.where(sums > 0.0, sums, 1.0)
+
+    def eval(
+        self,
+        ra: float,
+        dec: float,
+        *,
+        exp_id: int,
+        ccd_id: int,
+        band: str,
+        sed_id: int | None = None,
+        flux: float | None = None,
+        color: float | Mapping[str, float] | None = None,
+        render_mode: RenderMode = RenderMode.POSITION,
+    ) -> PsfStamp:
+        """Return the CCD-centre stamp when called without pixel coordinates."""
+        del ra, dec, band, sed_id, flux, color, render_mode
+        st = self.eval_at_pixels(
+            np.array([0.5 * (self.ccd_nx + 1.0)]),
+            np.array([0.5 * (self.ccd_ny + 1.0)]),
+            exp_id=exp_id,
+            ccd_id=ccd_id,
+        )[0]
+        return PsfStamp(
+            image=st,
+            pixel_scale=self.pixel_scale,
+            includes_pixel=True,
+            stamp_origin=StampOrigin.TRUE_CENTER,
+            interpolant=self.interpolant,
+        )
+
+
+def render_physical_psf_grid(
+    psf_field: PhysicalPsfField,
+    ccd_headers: Mapping[int, Any],
+    *,
+    exp_id: int,
+    band: str = "cfis_megacam_r",
+    nx_grid: int = 5,
+    ny_grid: int = 9,
+    ccd_nx: int = 2048,
+    ccd_ny: int = 4612,
+    color: float | None = None,
+) -> dict[int, np.ndarray]:
+    """Pre-render a `PhysicalPsfField` onto `(ny_grid, nx_grid, stamp, stamp)` pixel-frame grids.
+
+    Each sky-frame stamp from `psf_field.eval` (drawn on `(+west, +north)` axes) is flipped to
+    GalSim's `(+east, +north)` tangent plane and mapped into the CCD's pixel frame via its local
+    WCS (`lw.toImage`), so :class:`GriddedPsfField` preserves exact sky-frame orientation across
+    rotated or flipped CCDs.
+    """
+    import galsim
+
+    s = int(psf_field.config.stamp_size)
+    scale = float(psf_field.config.site.pixel_scale_arcsec)
+    xg = np.linspace(1.0, float(ccd_nx), int(nx_grid))
+    yg = np.linspace(1.0, float(ccd_ny), int(ny_grid))
+    interp = galsim.Lanczos(15)
+    out: dict[int, np.ndarray] = {}
+    for ccd_id, hdr in ccd_headers.items():
+        gs_wcs = galsim.AstropyWCS(header=hdr)
+        grid = np.empty((int(ny_grid), int(nx_grid), s, s), dtype=np.float32)
+        for iy, y1 in enumerate(yg):
+            for ix, x1 in enumerate(xg):
+                pos = galsim.PositionD(float(x1), float(y1))
+                sky = gs_wcs.toWorld(pos)
+                st = psf_field.eval(
+                    sky.ra / galsim.degrees,
+                    sky.dec / galsim.degrees,
+                    exp_id=int(exp_id),
+                    ccd_id=int(ccd_id),
+                    band=band,
+                    color=color,
+                    render_mode=RenderMode.CENTRED,
+                )
+                # PhysicalPsfField draws (+west, +north); flip x to GalSim's (+east, +north) before toImage.
+                arr_en = np.ascontiguousarray(st.image[:, ::-1], dtype=np.float64)
+                sky_obj = galsim.InterpolatedImage(
+                    galsim.Image(arr_en, scale=scale),
+                    normalization="flux",
+                    x_interpolant=interp,
+                )
+                pix_obj = gs_wcs.local(pos).toImage(sky_obj)
+                pix_im = pix_obj.drawImage(nx=s, ny=s, scale=1.0, method="no_pixel").array
+                tot = float(pix_im.sum())
+                grid[iy, ix] = (pix_im / tot if tot > 0.0 else pix_im).astype(np.float32)
+        out[int(ccd_id)] = grid
+    return out
