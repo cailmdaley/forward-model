@@ -41,11 +41,14 @@ flowchart TD
     meas --> match["measure.match"]
     truth --> match
     match --> matched[("MatchedTable")]
-    matched -. "fit (not built)" .-> transfer["transfer-function emulator (not built)"]
-    transfer -. "fast catalogue path" .-> meas
+    matched -- "fit" --> transfer["transfer: emulator"]
+    truth --> transfer
+    skymaps -- "conditions at each object" --> transfer
+    transfer -- "fast catalogue path" --> meas
+    transfer -- "observation model" --> selection["selection: S(n), n(z|n), expected C_l"]
 ```
 
-Boxes are tools; cylinders are the [contracts](tools/contracts.md), the formats tools exchange; dashed edges are designed but not built.
+Boxes are tools; cylinders are the [contracts](tools/contracts.md), the formats tools exchange.
 
 ## The contracts
 
@@ -65,11 +68,10 @@ Downstream, **`MeasuredCatalog`** is what a measurement code returned and **`Mat
 
 ## What exists
 
-Built and checked: [`theory`](tools/theory.md), [`spectra`](tools/spectra.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`lensing`](tools/lensing.md), [`raytrace`](tools/raytrace.md) (multi-plane ray tracing), [`cmb`](tools/cmb.md), [`condition`](tools/condition.md), [`catalog`](tools/catalog.md) (painting sources and systematics), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane and atmospheric models, Piff/PSFEx wrappers, physical phase-screen simulation), [`surveys`](tools/surveys.md) (UNIONS tiles, exposures and CADC/Maunakea site metadata), [`skymaps`](tools/skymaps.md) (sky-level conditions: depth, seeing, exposure and extinction maps, footprints and randoms) and [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor and genshear adapters, matching).
+Built and checked: [`theory`](tools/theory.md), [`spectra`](tools/spectra.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`lensing`](tools/lensing.md), [`raytrace`](tools/raytrace.md) (multi-plane ray tracing), [`cmb`](tools/cmb.md), [`condition`](tools/condition.md), [`catalog`](tools/catalog.md) (painting sources and systematics), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane and atmospheric models, Piff/PSFEx wrappers, physical phase-screen simulation), [`surveys`](tools/surveys.md) (UNIONS tiles, exposures and CADC/Maunakea site metadata), [`skymaps`](tools/skymaps.md) (sky-level conditions: depth, seeing, exposure and extinction maps, footprints and randoms), [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor and genshear adapters, matching) and [`transfer`](tools/transfer.md) (the emulator from truth and conditions to a measured catalogue, fitted on DES Y6 Balrog: detection, photometry, shapes, shear response, and selection into a lens sample).
 
 Designed but not built:
 
-- **The transfer-function emulator**, which maps a truth catalogue to a measured one without pixels. Its design is a non-Gaussian joint emulator: a calibrated detection probability that depends on local blending (neighbour brightness and distance), a conditional normalising flow for the measured fluxes and sizes, and an explicit spin-2 shear-response layer ($m$, $c$, PSF leakage) fitted from the paired injection arms. Only its interface (`TransferFunction`) and a parametric placeholder (`ParametricTransferBaseline`) exist, in `contracts.transfer`. Fitting it, and applying it to a catalogue, are not built.
 - **Sampling galaxies from a lightcone** into a `TruthCatalog` (rather than painting shear onto existing positions).
 - **An AnaCal measurement adapter.**
 - A Euclid conditions loader.

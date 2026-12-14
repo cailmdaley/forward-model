@@ -29,6 +29,7 @@ _SUBMODULES = frozenset(
         "selection",
         "sht",
         "theory",
+        "transfer",
     }
 )
 
@@ -54,6 +55,7 @@ __all__ = [
     "stream_born_lensing",
     "stream_born_lensing_from_key",
     "theory",
+    "transfer",
 ]
 
 

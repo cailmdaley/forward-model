@@ -1,0 +1,14 @@
+{
+ "command": "python scripts/bench_transfer.py apply-memory --model <model> --chunk-size <c> (16 CPUs; peak resident memory added by one apply call on 1M held-out injections, compilation included)",
+ "full_model_16_components_256_wide": {
+  "16384": 0.479,
+  "65536": 0.769,
+  "262144": 1.911,
+  "1000000": 5.931
+ },
+ "bench_model_8_components_128_wide": {
+  "65536": 0.597,
+  "1000000": 3.351
+ },
+ "units": "GB"
+}

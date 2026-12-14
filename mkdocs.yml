@@ -67,6 +67,7 @@ nav:
       - condition: tools/condition.md
       - galaxies: tools/galaxies.md
       - selection: tools/selection.md
+      - transfer: tools/transfer.md
       - catalog: tools/catalog.md
       - redshift: tools/redshift.md
       - redshift_clustering: tools/redshift_clustering.md
@@ -101,4 +102,5 @@ nav:
       - "Against the field: survey-property maps": validation/landscape/survey-maps.md
       - "Against the field: clustering-systematics selection": validation/landscape/selection.md
       - "Against the field: ray tracing": validation/landscape/raytrace.md
+      - "Against the field: transfer-function emulator": validation/landscape/transfer.md
   - Development: development.md
