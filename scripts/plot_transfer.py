@@ -103,10 +103,51 @@ def sp_trends(t):
     fig.savefig(FIG / "transfer_sp_trends.png", dpi=150)
 
 
+def selection(res, maps):
+    import healpy as hp
+
+    nside = res["nside"]
+    b = "maglim_bin2"
+    fig = plt.figure(figsize=(13, 8.8))
+    for k, (key, title) in enumerate([(f"emulator_{b}", "emulator: selected fraction / mean"),
+                                      (f"des_weight_model_{b}", "DES weights: contamination model 1/w")]):
+        m = np.full(hp.nside2npix(nside), hp.UNSEEN)
+        m[maps["pixels"]] = maps[key]
+        hp.cartview(m, fig=fig.number, sub=(2, 2, k + 1), lonra=[-60, 100], latra=[-68, 8], rot=(20, 0),
+                    min=0.93, max=1.07, title=f"MagLim++ bin 3, {title}", unit=r"$n/\langle n \rangle$",
+                    cmap="RdBu_r", margins=(0.04, 0.08, 0.04, 0.05))
+    ax = fig.add_subplot(2, 2, 3)
+    for j in range(6):
+        r = res["bins"][f"maglim_bin{j}"]
+        ax.plot(r["z"], r["nz_des"], color=f"C{j}", lw=1, ls="--")
+        ax.plot(r["z"], r["nz_emulator"], color=f"C{j}", label=f"bin {j + 1}")
+    ax.set(xlabel="redshift $z$", ylabel="$n(z)$", xlim=(0, 1.4),
+           title="Emulated (solid) and DES published (dashed) lens $n(z)$")
+    ax.legend(ncol=2)
+    ax = fig.add_subplot(2, 2, 4)
+    for j in (0, 2, 5):
+        r = res["bins"][f"maglim_bin{j}"]
+        e = np.array(r["ell_edges"])
+        ell = np.sqrt(e[1:] * e[:-1])
+        pred = np.array(r["cl_contaminated"]) - np.array(r["cl_clean"])
+        data = np.array(r["cl_data_unweighted"]) - np.array(r["cl_data_weighted"])
+        ax.plot(ell, pred / np.array(r["cl_clean"]), color=f"C{j}", label=f"bin {j + 1}: emulator, expected_cls")
+        ax.plot(ell, data / np.array(r["cl_clean"]), "o", color=f"C{j}", ms=3,
+                label=f"bin {j + 1}: data, unweighted $-$ weighted")
+    ax.axhline(0, color="0.6", lw=1)
+    ax.set(xscale="log", xlabel=r"multipole $\ell$", ylabel=r"$\Delta C_\ell / C_\ell^{\rm clean}$",
+           title="Clustering contamination from observing conditions")
+    ax.legend()
+    fig.subplots_adjust(left=0.06, right=0.98, bottom=0.07, top=0.94, wspace=0.22, hspace=0.45)
+    fig.savefig(FIG / "transfer_selection.png", dpi=150)
+
+
 if __name__ == "__main__":
     if (RES / "transfer_validation.json").exists():
         v = json.loads((RES / "transfer_validation.json").read_text())
         detection(v)
         measurement(v)
+    if (RES / "transfer_selection.json").exists():
+        selection(json.loads((RES / "transfer_selection.json").read_text()), np.load(RES / "transfer_selection_maps.npz"))
     if (RES / "transfer_sp_trends.json").exists():
         sp_trends(json.loads((RES / "transfer_sp_trends.json").read_text()))

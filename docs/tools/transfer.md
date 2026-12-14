@@ -57,7 +57,7 @@ The fitting sample is 20 million injections (9.85 million detected by metadetect
 The detection label is "in the metadetect `noshear` catalogue" (detected, $S/N > 10$, $T/T_{\rm PSF} > 0.5$, no flags, masked fraction below 0.1); the measured quantities are metadetect's `pgauss` fluxes and errors in $griz$, `gauss_s2n` and `gauss_T_ratio`; shapes are `gauss_g_1, gauss_g_2`.
 Inputs are 28 columns: true $griz$ asinh magnitudes, size, bulge fraction and $|e|$ of the deep-field object; $griz$ 10σ depth, seeing and sky noise, $i$-band airmass and Gaia stellar density from the Y6 survey-property maps at `nside = 1024`; the four depth margins (depth minus extincted magnitude); and the three blending features from Y6 Gold neighbours within $5''$.
 Fitting all layers plus six MagLim++ selection layers took 405 s on one A100: detection 20 s (40,000 Adam steps of 8,192 objects, three 128-wide layers), the measured-quantity mixture 290 s (16 components, three 256-wide layers, 160,000 steps), shapes 11 s, response 6 s and each selection layer 13 s. The default, smaller mixture (8 components, 128-wide, 80,000 steps; 72 s) gives the same bright-end agreement but faint-end medians up to 2.5 times further off (`results/transfer_mdn_capacity.json`).
-Numbers are in `results/transfer_validation.json`, `results/transfer_magnification.json` and `results/transfer_sp_trends.json`.
+Numbers are in `results/transfer_validation.json`, `results/transfer_magnification.json`, `results/transfer_sp_trends.json` and `results/transfer_selection.json`.
 
 | What | Reference | Agreement |
 |---|---|---|
@@ -71,6 +71,7 @@ Numbers are in `results/transfer_validation.json`, `results/transfer_magnificati
 | Magnification response $C = \mathrm{d}\ln N / \mathrm{d}\kappa$ of the metadetect sample, 4.9 M held-out injections | Balrog's paired run with flux and area $\times 1.02$ | autodiff 0.830, finite difference 0.819, Balrog $0.821 \pm 0.009$ |
 | $C$ of the six MagLim++ lens bins | same | bins 3–6 within $1.3\sigma$ ($3.43$ vs $3.34 \pm 0.17$, $3.31$ vs $3.43 \pm 0.15$, $2.70$ vs $2.96 \pm 0.20$, $2.24$ vs $2.15 \pm 0.29$); bins 1 and 2 low: $1.78$ vs $2.13 \pm 0.11$ and $2.36$ vs $2.85 \pm 0.20$ |
 | Density of the MagLim++ lens sample (all six bins) against eleven survey properties: the emulator applied to a uniform deep-field population over the 4,171 deg² Y6 footprint, positions from the joint mask, neighbours from Y6 Gold | Unweighted real MagLim++ catalogue, $n/\langle n\rangle$ in deciles of each property at `nside = 512`, delete-one-region jackknife errors over 95 `nside = 8` regions | ten properties without stellar density: $\chi^2 = 164$ for 100 bins (no trend: 253; Balrog's own unweighted-tier injections: 119). Stellar density alone: 128 for 10 bins (no trend: 119; Balrog: 73). All eleven: 292 for 110 (372; 192). The emulator and Balrog agree to $\chi^2 = 66$ for 110 bins |
+| Joint [`selection`](selection.md) pipeline (`selection_function` with `transfer.observer`, `nside = 128`, 23,010 Y6 pixels, passed to `selection.expected_cls`) | DES Y6 MagLim++ systematics weight model ($1/w$), published lens $n(z)$, and unweighted minus weighted $C_\ell$ | pixel-level correlation with $1/w$: $0.34, 0.04, 0.61, 0.42, 0.65, 0.70$ across bins 1–6 (selected fraction RMS 2.6%–7.1%); mean $z$ within 0.003–0.035 of DES published $n(z)$; per-pixel $\bar z$ RMS 0.0019–0.0032 (correlation with $i$-band depth rising from 0.07 in bin 1 to 0.56 in bin 6) |
 
 ![Detection calibration and completeness](../figures/transfer_detection.png)
 
@@ -83,6 +84,10 @@ Numbers are in `results/transfer_validation.json`, `results/transfer_magnificati
 ![Predicted lens-sample density against survey properties](../figures/transfer_sp_trends.png)
 
 *Relative density $n/\langle n\rangle$ of the MagLim++ lens sample (all six tomographic bins) in deciles of $i$-band depth, seeing, sky noise and airmass, $E(B-V)$ and Gaia stellar density. Black: the real, unweighted catalogue with jackknife errors; orange: the trend DES's own systematics weights remove ($1/w$); squares: Balrog's unweighted injections; dashed: the emulator applied to a uniform population with no clustering. Without being fitted to the lens data, the emulator predicts the observed trends, including the 2% rise with sky noise and the 3% fall with extinction; it and Balrog over-predict the loss at high stellar density, which real data offset with stars entering the sample (Balrog injects a fixed star fraction; inferred, not tested).*
+
+![Joint transfer-and-selection check on DES Y6 MagLim++](../figures/transfer_selection.png)
+
+*Plugged into [`selection.selection_function`](selection.md) through `transfer.observer`, the emulator produces per-pixel selection maps (top left, bin 3) that track DES's $1/w$ contamination model across the footprint (top right, $r = 0.61$), recovers the six tomographic $n(z)$ distributions and their pixel-to-pixel mean-redshift shifts (bottom left), and feeds `selection.expected_cls` to predict the large-scale clustering contamination $\Delta C_\ell / C_\ell^{\rm clean}$ alongside the unweighted-minus-weighted data difference (bottom right; the larger amplitude at $\ell < 10$ reflects the uncancelled stellar-density loss).*
 
 **Stellar density is the one property the emulator gets wrong, and Balrog shares the failure.** In the densest tenth of the sky the emulator predicts 6.9% fewer lens galaxies than average and Balrog 8.0%, where the data show 3.6% fewer; the excess loss appears in all six bins and grows with stellar density (`results/transfer_sp_trends.json`). What is known:
 
@@ -101,7 +106,7 @@ What to do: when stellar density matters, put stars into the truth catalogue at 
 
 Training only on injections inside the joint mask also matters: injections that land in masked holes around bright stars are never in any sample, and a model trained on them predicts a stellar-density trend the masked data cannot show.
 
-Reproduce with `scratch/desy6/stage_transfer.py` (staging, login node) and `python scripts/validate_transfer.py prepare | fit | check | magnification | sp`, then `python scripts/plot_transfer.py`; `prepare`, `magnification` and `sp` ran on 16 CPUs with 110–160 GB in 13, 8 and 55 minutes, `fit` and `check` on one A100.
+Reproduce with `scratch/desy6/stage_transfer.py` (staging, login node) and `python scripts/validate_transfer.py prepare | fit | check | magnification | sp | selection`, then `python scripts/plot_transfer.py`; `prepare`, `magnification` and `sp` ran on 16 CPUs with 110–160 GB in 13, 8 and 55 minutes, `fit` and `check` on one A100.
 
 Against other codes on the same held-out injections, see the [landscape comparison](../validation/landscape/transfer.md).
 

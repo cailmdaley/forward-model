@@ -11,7 +11,7 @@ The observed density is therefore the true density modulated by a *selection fun
 
 **Physically derived selection.** `selection_function` takes a galaxy population (true magnitudes, sizes, redshifts) and the conditions in each pixel. It averages a user-defined cut over realisations of the observation and returns the selected fraction $S(\hat n)$ and the selected $n(z\,|\,\hat n)$. The selection is then a consequence of the conditions, with no fitted coefficient, as in the Euclid visibility mask.
 - The default observation, `observe_photometry`, models sky-limited Gaussian photometry: bands dimmed by extinction, noise from the depth grown with the galaxy's size relative to the seeing, and an optional dereddening with a possibly wrong dust map.
-- Any other observation model with the signature `observe(key, truth, conditions) -> measured`, such as a transfer function learned from image injections (`transfer`), replaces it without changing anything downstream.
+- Any other observation model with the signature `observe(key, truth, conditions) -> measured`, such as the transfer function learned from image injections by [`transfer`](transfer.md) (`transfer.observer`), replaces it without changing anything downstream.
 
 **Spectra, mocks and randoms.**
 - `shell_visibility` turns $n(z\,|\,\hat n)$ into per-shell visibilities for [`galaxies.sample_galaxies`](galaxies.md).
@@ -45,14 +45,22 @@ frac, nz_pix = selection.selection_function(
     cut, {"mag": mag, "size": hlr}, z_pop, jax.random.key(0), z_edges=z_edges, conditions=conditions,
 )                                                # (P,), (P, Z); observe=selection.observe_photometry by default
 
-# A learned observation model instead (a fitted `transfer` emulator; input names are the model's).
-def observe_learned(key, truth, cond):
-    n = next(iter(truth.values())).shape[0]
-    inputs = {**truth, **{k: jnp.broadcast_to(v, (n,)) for k, v in cond.items()}}
-    return transfer.apply(model, inputs, key=key, selection="expected")   # p_det, weight, measured outputs
+# A learned observation model instead: a fitted `transfer` emulator. `features` builds the model's named
+# (N,) input columns from the population and one pixel's conditions (per-band conditions split by name,
+# depth margins, blending features from per-pixel neighbour summaries); the DES Y6 version, with
+# `condition_names`, `r_b` and `blending`, is `_features` in scripts/validate_transfer.py.
+def features(truth, cond):
+    n = truth["mag_i"].shape[0]
+    cols = {k: truth[k] for k in ("mag_g", "mag_r", "mag_i", "mag_z", "size", "fracdev", "e_abs")}
+    cols.update({k: jnp.broadcast_to(cond[k], (n,)) for k in condition_names})
+    cols.update({f"margin_{b}": cond[f"depth_{b}"] - truth[f"mag_{b}"] - r_b[b] * cond["ebv"] for b in "griz"})
+    cols.update(blending(truth, cond))
+    return cols
 
+model = transfer.load("des_y6_maglim_bin2.npz")             # selection into MagLim++ bin 3
 frac, nz_pix = selection.selection_function(lambda m: m["weight"], truth, z_pop, key, z_edges=z_edges,
-                                            conditions=conditions, observe=observe_learned)
+                                            conditions=conditions, observe=transfer.observer(model, features),
+                                            n_draws=1)       # p_det is deterministic: one draw suffices
 
 # Variable depth in a mock, and the expected spectra of the selected samples.
 vis = selection.shell_visibility(nz_pix, nz_parent, z_edges, shells)          # (S, npix)

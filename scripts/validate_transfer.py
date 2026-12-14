@@ -912,6 +912,274 @@ def magnification() -> None:
     print(f"done ({time.time()-t0:.0f} s)", flush=True)
 
 
+# ---------------------------------------------------------------------------
+# selection: the emulator as the observation model of narcissus.selection
+# ---------------------------------------------------------------------------
+
+NSIDE_SEL = 128
+N_NEIGHBOUR_SAMPLES = 256  # random positions per pixel whose neighbour summaries the population cycles through
+Z_EDGES_SEL = np.arange(0.0, 2.01, 0.05)
+SEL_PATH = WORK / "selection_inputs.npz"
+LENS_BIAS = (1.5, 1.7, 1.7, 1.9, 2.0, 2.1)   # assumed linear bias of the six MagLim++ bins
+N_LENS_POPULATION = 32_768                  # population subsamples: cost is population x pixels x draws
+N_SOURCE_POPULATION = 16_384
+
+
+def selection_prepare(n_random: int) -> None:
+    """Per-pixel conditions on the DES footprint and a deep-field population with redshifts."""
+    import healpy as hp
+
+    t0 = time.time()
+    rng = np.random.default_rng(11)
+    ra, dec, _ = _uniform_randoms(n_random, rng)
+    maps = load_sp_maps()
+    cond = conditions(ra, dec, maps)
+    ok = np.all([np.isfinite(v) for v in cond.values()], axis=0)
+    ra, dec, cond = ra[ok], dec[ok], {k: v[ok] for k, v in cond.items()}
+    pix = hp.ang2pix(NSIDE_SEL, ra, dec, lonlat=True)
+    npix = hp.nside2npix(NSIDE_SEL)
+    n_r = np.bincount(pix, minlength=npix).astype(float)
+    frac = n_r / np.median(n_r[n_r > 0])
+    keep = np.nonzero(frac > 0.5)[0]
+    cols = {k: (np.bincount(pix, v, minlength=npix) / np.maximum(n_r, 1))[keep] for k, v in cond.items()}
+    print(f"{len(keep):,} pixels at nside {NSIDE_SEL} with more than half their area unmasked ({time.time()-t0:.0f} s)",
+          flush=True)
+
+    # Neighbour summaries at N_NEIGHBOUR_SAMPLES random positions inside each kept pixel.
+    order = np.argsort(pix, kind="stable")
+    start = np.searchsorted(pix[order], keep)
+    pick = order[start[:, None] + rng.integers(0, n_r[keep][:, None].astype(int), (len(keep), N_NEIGHBOUR_SAMPLES))]
+    ref = _blend(ra[pick.ravel()], dec[pick.ravel()], np.full(pick.size, BLEND_REF_MAG), _gold_index())
+    for k, v in ref.items():
+        cols[f"{k}_ref"] = v.reshape(len(keep), N_NEIGHBOUR_SAMPLES)
+    print(f"neighbour summaries ({time.time()-t0:.0f} s)", flush=True)
+
+    # Population: COSMOS deep-field objects with COSMOS2020 redshifts, truth from their Balrog injections.
+    deep = np.load(Path("/scratch/cdaley/desy6/staged/deep_y3.npz"))
+    cz = np.load(Path("/scratch/cdaley/desy6/staged/cosmos2020_matched.npz"))
+    ids = deep["id"][cz["deep_idx"]]
+    inj = _mm("fiducial_injections")
+    inj_id = np.asarray(inj["id"]).astype(np.int64)
+    uid, first = np.unique(inj_id, return_index=True)
+    pos = np.clip(np.searchsorted(uid, ids), 0, len(uid) - 1)
+    has = uid[pos] == ids
+    rows = np.sort(first[pos[has]])
+    z_of = dict(zip(ids[has].tolist(), cz["z_best"][has].tolist()))
+    z = np.array([z_of[int(i)] for i in inj_id[rows]])
+    truth = truth_columns(np.asarray(inj["flux"][rows], np.float64), np.asarray(inj["ext"][rows]),
+                          np.asarray(inj["T"][rows], np.float64), np.asarray(inj["fracdev"][rows]),
+                          np.asarray(inj["g"][rows]))
+    good = np.isfinite(z) & (z > 0)
+    tr = np.load(WORK / "train.npz")
+    r_b = _reddening_coefficients({k: tr[k] for k in [f"ext_{b}" for b in BANDS] + ["ebv"]})
+    np.savez(SEL_PATH, pixels=keep, fracdet=frac[keep], z=z[good],
+             r_b=np.array([r_b[b] for b in BANDS]),
+             **{f"truth_{k}": np.asarray(truth[k], np.float32)[good] for k in TRUTH_INPUTS},
+             **{f"cond_{k}": np.asarray(v, np.float32) for k, v in cols.items()})
+    print(f"population of {good.sum():,} COSMOS deep-field objects with redshifts ({time.time()-t0:.0f} s)", flush=True)
+
+
+def _features(r_b):
+    """`features(truth, conditions)` for `transfer.observer`, in JAX, for one pixel's conditions."""
+    import jax.numpy as jnp
+
+    def features(truth, cond):
+        n = truth["mag_i"].shape[0]
+        out = {k: truth[k] for k in TRUTH_INPUTS}
+        for k in COND_INPUTS:
+            out[k] = jnp.broadcast_to(cond[k], (n,))
+        for j, b in enumerate(BANDS):
+            out[f"margin_{b}"] = cond[f"depth_{b}"] - (truth[f"mag_{b}"] + r_b[j] * cond["ebv"])
+        idx = jnp.arange(n) % N_NEIGHBOUR_SAMPLES
+        bf, dm, dist = cond["blend_flux_ref"][idx], cond["blend_dmag_ref"][idx], cond["blend_dist_ref"][idx]
+        mag = truth["mag_i"]
+        out["blend_flux"] = jnp.log10(1 + (10 ** bf - 1) * 10 ** (0.4 * (mag - BLEND_REF_MAG)))
+        out["blend_dmag"] = jnp.where(dm >= 10, 10.0, dm + BLEND_REF_MAG - mag)
+        out["blend_dist"] = dist
+        return out
+
+    return features
+
+
+def _source_cut(measured):
+    """DES Y6 source magnitude and colour cuts on emulated measured magnitudes (smooth only through P_det)."""
+    import jax.numpy as jnp
+
+    def meas_mag(b):
+        lup = ZP - 2.5 * jnp.log10(SOFT_MEAS) - 2.5 / jnp.log(10.0) * jnp.arcsinh(
+            2 * SOFT_TRUE * jnp.sinh((ZP - 2.5 * jnp.log10(SOFT_TRUE) - measured[f"mag_{b}"]) * jnp.log(10.0) / 2.5)
+            / (2 * SOFT_MEAS))
+        return lup + measured[f"dmag_{b}"]
+
+    g, r, i, z = (meas_mag(b) for b in BANDS)
+    ok = (g > 15.2) & (r > 15.2) & (z > 15.2) & (i > 18.2) & (i < 24.7)
+    for c in (g - r, r - i, i - z):
+        ok &= (c > -1.5) & (c < 4)
+    return measured["weight"] * ok
+
+
+def selection_run() -> None:
+    """Per-pixel selected fraction and n(z) of the six MagLim++ bins and the metadetect source sample."""
+    jax = _jax()
+    import jax.numpy as jnp
+    from narcissus import selection, transfer
+
+    d = np.load(SEL_PATH)
+    truth = {k: jnp.asarray(d[f"truth_{k}"]) for k in TRUTH_INPUTS}
+    cond = {k[5:]: jnp.asarray(d[k]) for k in d.files if k.startswith("cond_")}
+    z = jnp.asarray(d["z"])
+    features = _features(jnp.asarray(d["r_b"]))
+    out, timing = {}, {}
+    samples = {f"maglim_bin{b}": (transfer.load(str(MAGLIM_PATH).format(b)), lambda m: m["weight"], 1, 32)
+               for b in range(N_MAGLIM_BINS)}
+    samples["sources"] = (transfer.load(model_path(True)), _source_cut, 2, 8)
+    # The same bins with the stellar-density input held at its footprint mean (blending still sees real stars).
+    for b in (2, 5):
+        samples[f"maglim_bin{b}_mean_stars"] = samples[f"maglim_bin{b}"]
+    mean_stars = {**cond, "stars": jnp.full_like(cond["stars"], jnp.mean(cond["stars"]))}
+    perm = np.random.default_rng(2).permutation(len(z))
+    for name, (model, cut, n_draws, batch) in samples.items():
+        t = time.time()
+        rows = perm[:N_SOURCE_POPULATION] if name == "sources" else perm[:N_LENS_POPULATION]
+        frac, nz = selection.selection_function(cut, {k: v[rows] for k, v in truth.items()}, z[rows], jax.random.key(5),
+                                                z_edges=jnp.asarray(Z_EDGES_SEL),
+                                                conditions=mean_stars if name.endswith("mean_stars") else cond,
+                                                observe=transfer.observer(model, features),
+                                                n_draws=n_draws, batch_size=batch)
+        out[f"fraction_{name}"], out[f"nz_{name}"] = np.asarray(frac), np.asarray(nz)
+        timing[name] = time.time() - t
+        print(f"{name}: mean fraction {float(frac.mean()):.4f}, rms {float(frac.std() / frac.mean()):.4f} "
+              f"({timing[name]:.0f} s)", flush=True)
+    np.savez(WORK / "selection_outputs.npz", **out)
+    (WORK / "selection_timing.json").write_text(json.dumps({"seconds": timing, "n_population": N_LENS_POPULATION,
+                                                            "n_population_sources": N_SOURCE_POPULATION,
+                                                            "n_pixels": int(len(d["pixels"])),
+                                                            "devices": str(jax.devices())}, indent=1))
+
+
+def selection_compare() -> None:
+    """Selected fraction, n(z|pixel) and expected clustering contamination against the real MagLim++ sample."""
+    import camb
+    import h5py
+    import healpy as hp
+    import healsparse as hsp
+    import jax.numpy as jnp
+
+    _jax()
+    from narcissus import lensing, selection
+
+    d = np.load(SEL_PATH)
+    o = np.load(WORK / "selection_outputs.npz")
+    pixels, fracdet = d["pixels"], d["fracdet"]
+    npix = hp.nside2npix(NSIDE_SEL)
+    zc = 0.5 * (Z_EDGES_SEL[1:] + Z_EDGES_SEL[:-1])
+    mask = np.zeros(npix)
+    mask[pixels] = fracdet
+    lmax = 2 * NSIDE_SEL
+
+    data = np.load(STAGED / "maglim_data" / "maglim.npz")
+    hmask = hsp.HealSparseMap.read(str(STAGED / "maglim_data" / MASK_FILE))
+    inside = hmask.get_values_pos(data["ra"], data["dec"], lonlat=True) > 0
+    dpix = hp.ang2pix(NSIDE_SEL, data["ra"][inside], data["dec"][inside], lonlat=True)
+    dbin, dw = data["tomo_bin"][inside], data["weight"][inside].astype(float)
+    with h5py.File(STAGED / "maglim_data" / "desy6_lens_redshift.h5", "r") as h:
+        des_z = h["Z_MID"][:]
+        des_nz = [h[f"NZ_BIN{b + 1}"][:].mean(axis=0) for b in range(N_MAGLIM_BINS)]
+
+    pars = camb.CAMBparams()
+    pars.set_cosmology(H0=67.66, ombh2=0.02242, omch2=0.11933, mnu=0.06)
+    pars.InitPower.set_params(As=2.105e-9, ns=0.9665)
+    pars.NonLinear = camb.model.NonLinear_both
+
+    res = {"nside": NSIDE_SEL, "n_pixels": int(len(pixels)), "lens_bias": LENS_BIAS, "bins": {}}
+    maps = {"pixels": pixels.astype(np.int32), "fracdet": fracdet.astype(np.float32)}
+    for b in range(N_MAGLIM_BINS):
+        name = f"maglim_bin{b}"
+        frac, nz = o[f"fraction_{name}"], o[f"nz_{name}"]
+        nz_mean = nz.mean(axis=0) / np.sum(nz.mean(axis=0) * np.diff(Z_EDGES_SEL))
+        zmean_pix = (nz * zc).sum(1) / nz.sum(1)
+        des = np.interp(zc, des_z, des_nz[b])
+        des /= np.sum(des * np.diff(Z_EDGES_SEL))
+
+        s_map = np.zeros(npix)
+        s_map[pixels] = frac / np.average(frac, weights=fracdet)
+        counts = np.bincount(dpix[dbin == b], minlength=npix).astype(float)
+        wsum = np.bincount(dpix[dbin == b], dw[dbin == b], minlength=npix)
+        nbar = counts[pixels].sum() / fracdet.sum()
+        delta_data = np.zeros(npix)
+        delta_data[pixels] = counts[pixels] / (nbar * fracdet) - 1
+        model_w = np.zeros(npix)
+        model_w[pixels] = (counts[pixels] / np.maximum(wsum[pixels], 1e-9)) / (counts[pixels].sum() / wsum[pixels].sum())
+        good = counts[pixels] > 0
+        corr = lambda a, c: float(np.corrcoef(a[pixels][good], c[pixels][good])[0, 1])
+
+        zz = np.linspace(0.0, 2.0, 81)
+        window = (zz, np.interp(zz, zc, nz_mean))
+        cl = np.asarray(lensing.camb_matter_shell_cls(pars, lmax, [window], target="delta_tot"))
+        w_sel, c_sel = selection.overdensity_weights(jnp.asarray(s_map[None]), jnp.asarray(mask),
+                                                     bias=jnp.asarray([LENS_BIAS[b]]))
+        w_flat, _ = selection.overdensity_weights(jnp.asarray(mask[None] > 0, dtype=float), jnp.asarray(mask),
+                                                  bias=jnp.asarray([LENS_BIAS[b]]))
+        cl_sel = np.asarray(selection.expected_cls(jnp.asarray(cl), w_sel, lmax=lmax, offset_a=c_sel))
+        cl_clean = np.asarray(selection.expected_cls(jnp.asarray(cl), w_flat, lmax=lmax))
+        cl_offset = np.asarray(hp.anafast(np.asarray(c_sel), lmax=lmax))
+
+        wmap = np.zeros(npix)
+        wmap[pixels] = (wsum[pixels] / np.maximum(counts[pixels], 1)) * (counts[pixels].sum() / wsum[pixels].sum())
+        delta_w = np.zeros(npix)
+        delta_w[pixels] = wsum[pixels] / (nbar * fracdet * wsum[pixels].sum() / counts[pixels].sum()) - 1
+        cl_data = hp.anafast(mask * delta_data, lmax=lmax)
+        cl_data_w = hp.anafast(mask * delta_w, lmax=lmax)
+        des_c = np.where(mask > 0, mask * (model_w - 1), 0.0)
+        cl_des = hp.anafast(des_c, lmax=lmax)
+        cl_cross_data = hp.anafast(np.asarray(c_sel), mask * delta_data, lmax=lmax)
+        cl_cross_des = hp.anafast(np.asarray(c_sel), des_c, lmax=lmax)
+        extra = {}
+        if f"fraction_{name}_mean_stars" in o.files:
+            f2 = o[f"fraction_{name}_mean_stars"]
+            s2 = np.zeros(npix)
+            s2[pixels] = f2 / np.average(f2, weights=fracdet)
+            _, c2 = selection.overdensity_weights(jnp.asarray(s2[None]), jnp.asarray(mask), bias=jnp.asarray([LENS_BIAS[b]]))
+            extra["cl_offset_mean_stars"] = hp.anafast(np.asarray(c2), lmax=lmax)
+        edges = np.unique(np.geomspace(2, lmax, 12).astype(int))
+        binned = lambda x: [float(np.mean(x[lo:hi])) for lo, hi in zip(edges[:-1], edges[1:])]
+        res["bins"][name] = {
+            "mean_fraction": float(np.average(frac, weights=fracdet)),
+            "rms_fraction": float(np.sqrt(np.average((frac / np.average(frac, weights=fracdet) - 1) ** 2,
+                                                       weights=fracdet))),
+            "corr_emulator_data": corr(s_map, delta_data),
+            "corr_emulator_des_weight_model": corr(s_map, model_w),
+            "corr_des_weight_model_data": corr(model_w, delta_data),
+            "zmean_emulator": float(np.sum(zc * nz_mean * np.diff(Z_EDGES_SEL))),
+            "zmean_des": float(np.sum(zc * des * np.diff(Z_EDGES_SEL))),
+            "zmean_pixel_rms": float(np.sqrt(np.average((zmean_pix - np.average(zmean_pix, weights=fracdet)) ** 2,
+                                                        weights=fracdet))),
+            "zmean_pixel_corr_depth_i": float(np.corrcoef(zmean_pix, d["cond_depth_i"])[0, 1]),
+            "nz_emulator": nz_mean.tolist(), "nz_des": des.tolist(), "z": zc.tolist(),
+            "ell_edges": edges.tolist(),
+            "cl_clean": binned(cl_clean), "cl_contaminated": binned(cl_sel), "cl_offset": binned(cl_offset),
+            "cl_data_unweighted": binned(cl_data), "cl_data_weighted": binned(cl_data_w),
+            "cl_des_weight_model": binned(cl_des), "cl_cross_emulator_data": binned(cl_cross_data),
+            "cl_cross_emulator_des_model": binned(cl_cross_des),
+            **{k: binned(v) for k, v in extra.items()},
+        }
+        maps[f"emulator_{name}"] = s_map[pixels].astype(np.float32)
+        maps[f"des_weight_model_{name}"] = model_w[pixels].astype(np.float32)
+        maps[f"data_{name}"] = (1 + delta_data[pixels]).astype(np.float32)
+        maps[f"zmean_{name}"] = zmean_pix.astype(np.float32)
+        r = res["bins"][name]
+        print(f"{name}: <S> {r['mean_fraction']:.4f} rms {r['rms_fraction']:.4f}; corr(emu, data) {r['corr_emulator_data']:.3f}, "
+              f"corr(emu, DES 1/w) {r['corr_emulator_des_weight_model']:.3f}, corr(DES 1/w, data) "
+              f"{r['corr_des_weight_model_data']:.3f}; <z> {r['zmean_emulator']:.3f} vs DES {r['zmean_des']:.3f}; "
+              f"<z>(pixel) rms {r['zmean_pixel_rms']:.4f}", flush=True)
+    src = o["fraction_sources"]
+    res["sources"] = {"mean_fraction": float(np.average(src, weights=fracdet)),
+                      "rms_fraction": float(np.sqrt(np.average((src / np.average(src, weights=fracdet) - 1) ** 2,
+                                                                 weights=fracdet)))}
+    (RESULTS / "transfer_selection.json").write_text(json.dumps(res, indent=1))
+    np.savez_compressed(RESULTS / "transfer_selection_maps.npz", **maps)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -926,8 +1194,18 @@ if __name__ == "__main__":
     sub.add_parser("magnification")
     s = sub.add_parser("sp")
     s.add_argument("--n-random", type=int, default=20_000_000)
+    s = sub.add_parser("selection-prepare")
+    s.add_argument("--n-random", type=int, default=10_000_000)
+    sub.add_parser("selection")
+    sub.add_parser("selection-compare")
     a = p.parse_args()
-    if a.cmd == "prepare":
+    if a.cmd == "selection-prepare":
+        selection_prepare(a.n_random)
+    elif a.cmd == "selection":
+        selection_run()
+    elif a.cmd == "selection-compare":
+        selection_compare()
+    elif a.cmd == "prepare":
         prepare(a.n_train, a.n_test)
     elif a.cmd == "fit":
         fit(a.steps, a.blend)
