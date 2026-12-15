@@ -301,3 +301,63 @@ def test_pre_unblinding_ood_guard_detects_unmodeled_systematic() -> None:
     assert roc_ppc["auroc"] > 0.90
     assert roc_comb["auroc"] > 0.90
     assert roc_comb["tpr_at_target_fpr"] > 0.70
+
+    # Dedicated probe_tension alarm channel & evaluate_alarms API
+    alarms_te = guard.evaluate_alarms(x_te, d_te, samps_te, seed=55)
+    alarms_ood = guard.evaluate_alarms(x_ood, d_ood, samps_ood, seed=55)
+    assert "probe_tension_z" in alarms_te["scores"]
+    assert "dual_gate_z" in alarms_te["scores"]
+    assert alarms_te["alarm_probe_tension"].shape == (n_te,)
+    assert alarms_te["alarm_combined_max"].shape == (n_te,)
+    assert alarms_te["alarm_dual_5pct"].shape == (n_te,)
+    assert float(np.mean(alarms_te["alarm_probe_tension"])) < 0.20
+    assert float(np.mean(alarms_ood["alarm_combined_max"])) > 0.60
+
+
+def test_logit_prior_spline_flow_bounds_and_euclid_dr1_blend_prior() -> None:
+    """Verify logit-prior RQ-NSF respects prior bounds exactly and EuclidDR1BlendPrior scales shear."""
+    rng = np.random.default_rng(4040)
+    bounds = ((0.70, 0.88), (0.24, 0.40))
+    n_tr, n_va, n_te = 400, 80, 60
+
+    def _sim(n):
+        s8 = rng.uniform(*bounds[0], size=n)
+        om = rng.uniform(*bounds[1], size=n)
+        th = np.stack([s8, om], axis=-1)
+        x = np.stack([
+            15.0 * (s8 - 0.79) + rng.normal(0.0, 0.25, size=n),
+            12.0 * (om - 0.315) + rng.normal(0.0, 0.30, size=n),
+            6.0 * (s8 - 0.79) - 5.0 * (om - 0.315) + rng.normal(0.0, 0.25, size=n),
+        ], axis=-1)
+        return th, x
+
+    th_tr, x_tr = _sim(n_tr)
+    th_va, x_va = _sim(n_va)
+    th_te, x_te = _sim(n_te)
+
+    flow_logit = sm.ConditionalSplineFlowEnsemble.train(
+        x_tr, th_tr, x_va, th_va, bounds,
+        n_ensemble=2, n_layers=4, n_bins=6, hidden_dims=(32, 32),
+        n_epochs=120, batch_size=64, lr=2e-3, patience=25,
+        use_logit_prior=True, seed=17,
+    )
+    samps = flow_logit.sample(x_te, n_samples=300, seed=18)
+    assert samps.shape == (n_te, 300, 2)
+    assert float(np.min(samps[:, :, 0])) >= bounds[0][0]
+    assert float(np.max(samps[:, :, 0])) <= bounds[0][1]
+    assert float(np.min(samps[:, :, 1])) >= bounds[1][0]
+    assert float(np.max(samps[:, :, 1])) <= bounds[1][1]
+    lp = flow_logit.log_prob(x_te, th_te)
+    assert lp.shape == (n_te,) and np.all(np.isfinite(lp))
+
+    # Euclid DR1 blend prior helper
+    bp = sm.EuclidDR1BlendPrior()
+    alphas = bp.sample_alpha(rng, 200)
+    assert float(np.min(alphas)) >= bp.alpha_min and float(np.max(alphas)) <= bp.alpha_max
+    dm1 = bp.dm_per_bin(1.0)
+    assert dm1.shape == (3,) and np.all(dm1 < 0.0)
+    g1 = np.ones((3, 10), dtype=np.float64)
+    g2 = -2.0 * np.ones((3, 10), dtype=np.float64)
+    g1_b, g2_b = bp.apply_to_shear(g1, g2, 1.0)
+    np.testing.assert_allclose(g1_b[:, 0], 1.0 + dm1)
+    np.testing.assert_allclose(g2_b[:, 0], -2.0 * (1.0 + dm1))

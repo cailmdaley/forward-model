@@ -1295,6 +1295,10 @@ class ConditionalSplineFlowEnsemble:
 
     Models arbitrary non-Gaussian, skewed, curved, and bounded posteriors `q(theta | x)` with
     exact analytical forward log-density and exact 1-pass inverse sampling.
+
+    When `use_logit_prior=True`, parameters are mapped through a smooth bounded logit
+    bijection `u = logit((theta - lo) / (hi - lo))` with exact Jacobian correction so all
+    drawn samples lie strictly inside `prior_bounds` with zero rejection or boundary leakage.
     """
 
     members: list[list[list[tuple[np.ndarray, np.ndarray]]]]
@@ -1308,6 +1312,46 @@ class ConditionalSplineFlowEnsemble:
     d_theta: int
     prior_bounds: tuple[tuple[float, float], ...]
     val_losses: list[float]
+    use_logit_prior: bool = False
+    logit_eps: float = 1e-4
+
+    @staticmethod
+    def _to_unconstrained(
+        theta: np.ndarray,
+        prior_bounds: Sequence[tuple[float, float]],
+        *,
+        use_logit: bool,
+        eps: float = 1e-4,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Map physical `theta` to unconstrained space and return `(u_raw, log|du/dtheta|)`."""
+        th = np.asarray(theta, dtype=np.float64)
+        if not use_logit:
+            return th, np.zeros(th.shape[0], dtype=np.float64)
+        lo = np.array([b[0] for b in prior_bounds], dtype=np.float64)
+        hi = np.array([b[1] for b in prior_bounds], dtype=np.float64)
+        span = np.maximum(hi - lo, 1e-12)
+        p = np.clip((th - lo[None, :]) / span[None, :], float(eps), 1.0 - float(eps))
+        u = np.log(p) - np.log1p(-p)
+        log_jac = -np.sum(np.log(span[None, :]) + np.log(p) + np.log1p(-p), axis=-1)
+        return u, log_jac
+
+    @staticmethod
+    def _from_unconstrained(
+        u_raw: np.ndarray,
+        prior_bounds: Sequence[tuple[float, float]],
+        *,
+        use_logit: bool,
+    ) -> np.ndarray:
+        """Inverse map from unconstrained space back to physical `theta`."""
+        u = np.asarray(u_raw, dtype=np.float64)
+        if not use_logit:
+            return u
+        lo = np.array([b[0] for b in prior_bounds], dtype=np.float64)
+        hi = np.array([b[1] for b in prior_bounds], dtype=np.float64)
+        span = np.maximum(hi - lo, 1e-12)
+        u_clip = np.clip(u, -30.0, 30.0)
+        p = 1.0 / (1.0 + np.exp(-u_clip))
+        return lo[None, :] + p * span[None, :]
 
     @classmethod
     def train(
@@ -1328,18 +1372,26 @@ class ConditionalSplineFlowEnsemble:
         lr: float = 1.5e-3,
         weight_decay: float = 1e-3,
         patience: int = 70,
+        use_logit_prior: bool = False,
+        logit_eps: float = 1e-4,
         seed: int = 42,
     ) -> ConditionalSplineFlowEnsemble:
         """Train an ensemble of conditional RQ-NSF normalizing flows with early stopping."""
         xt = np.asarray(x_train, dtype=np.float32)
-        tt = np.asarray(theta_train, dtype=np.float32)
         xv = np.asarray(x_val, dtype=np.float32)
-        tv = np.asarray(theta_val, dtype=np.float32)
+        pb = tuple((float(a), float(b)) for a, b in prior_bounds)
+
+        u_tr_raw, _ = cls._to_unconstrained(theta_train, pb, use_logit=bool(use_logit_prior), eps=float(logit_eps))
+        u_va_raw, log_jac_va = cls._to_unconstrained(theta_val, pb, use_logit=bool(use_logit_prior), eps=float(logit_eps))
+        tt = u_tr_raw.astype(np.float32)
+        tv = u_va_raw.astype(np.float32)
 
         x_mean = np.mean(xt, axis=0)
         x_std = np.maximum(np.std(xt, axis=0), 1e-6)
         th_mean = np.mean(tt, axis=0)
         th_std = np.maximum(np.std(tt, axis=0), 1e-6)
+        log_jac_std = float(np.sum(np.log(th_std.astype(np.float64))))
+        mean_val_jac_phys = float(np.mean(log_jac_va)) - log_jac_std
 
         xt_s = jnp.asarray((xt - x_mean[None, :]) / x_std[None, :], dtype=jnp.float32)
         tt_s = jnp.asarray((tt - th_mean[None, :]) / th_std[None, :], dtype=jnp.float32)
@@ -1400,7 +1452,8 @@ class ConditionalSplineFlowEnsemble:
                         break
 
             members.append([[(np.asarray(w), np.asarray(b)) for w, b in mlp] for mlp in best_p])
-            val_losses.append(best_val)
+            # Store validation NLL in consistent physical parameter units when logit transform is used
+            val_losses.append(best_val - mean_val_jac_phys if use_logit_prior else best_val)
 
         return cls(
             members=members,
@@ -1412,16 +1465,21 @@ class ConditionalSplineFlowEnsemble:
             n_bins=int(n_bins),
             bound=float(bound),
             d_theta=d_th,
-            prior_bounds=tuple((float(a), float(b)) for a, b in prior_bounds),
+            prior_bounds=pb,
             val_losses=val_losses,
+            use_logit_prior=bool(use_logit_prior),
+            logit_eps=float(logit_eps),
         )
 
     def log_prob(self, x_obs: np.ndarray, theta: np.ndarray) -> np.ndarray:
         """Evaluate exact ensemble mixture log posterior `log q(theta | x_obs)` in physical units."""
         x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
         th_arr = np.atleast_2d(np.asarray(theta, dtype=np.float64))
+        u_raw, log_jac_u = self._to_unconstrained(
+            th_arr, self.prior_bounds, use_logit=self.use_logit_prior, eps=self.logit_eps
+        )
         x_s = jnp.asarray((x_arr - self.x_mean[None, :]) / self.x_std[None, :], dtype=jnp.float32)
-        th_s = jnp.asarray((th_arr - self.th_mean[None, :]) / self.th_std[None, :], dtype=jnp.float32)
+        th_s = jnp.asarray((u_raw - self.th_mean[None, :]) / self.th_std[None, :], dtype=jnp.float32)
         rots = _fixed_orthogonal_rotations(self.d_theta, self.n_layers)
         log_jac_std = float(np.sum(np.log(self.th_std)))
 
@@ -1429,7 +1487,7 @@ class ConditionalSplineFlowEnsemble:
         for m in self.members:
             p_j = [[(jnp.asarray(w), jnp.asarray(b)) for w, b in mlp] for mlp in m]
             lp = _spline_flow_log_prob(p_j, th_s, x_s, self.n_bins, self.bound, rots)
-            lps.append(np.asarray(lp, dtype=np.float64) - log_jac_std)
+            lps.append(np.asarray(lp, dtype=np.float64) - log_jac_std + log_jac_u)
         lp_stack = np.stack(lps, axis=0)  # (K, N)
         m_max = np.max(lp_stack, axis=0)
         return m_max + np.log(np.mean(np.exp(lp_stack - m_max[None, :]), axis=0))
@@ -1465,13 +1523,15 @@ class ConditionalSplineFlowEnsemble:
         out = np.zeros((n_obs, int(n_samples), self.d_theta), dtype=np.float64)
 
         # Draw a generous oversampled batch across all observations in parallel per ensemble member
-        per_mem = int(math.ceil(1.6 * int(n_samples) / k_ens)) + 32
+        oversample = 1.05 if self.use_logit_prior else 1.6
+        per_mem = int(math.ceil(oversample * int(n_samples) / k_ens)) + 32
         draws_all = []
         for m_idx in range(k_ens):
             z_np = rng.normal(0.0, 1.0, size=(n_obs * per_mem, self.d_theta)).astype(np.float32)
             x_rep = jnp.repeat(x_s, per_mem, axis=0)
             u_m = np.asarray(_inv_member(members_j[m_idx], jnp.asarray(z_np), x_rep), dtype=np.float64)
-            th_m = u_m * self.th_std[None, :] + self.th_mean[None, :]
+            u_phys = u_m * self.th_std[None, :] + self.th_mean[None, :]
+            th_m = self._from_unconstrained(u_phys, self.prior_bounds, use_logit=self.use_logit_prior)
             draws_all.append(th_m.reshape(n_obs, per_mem, self.d_theta))
         pool = np.concatenate(draws_all, axis=1)  # (N_obs, k_ens * per_mem, D)
 
@@ -1479,7 +1539,7 @@ class ConditionalSplineFlowEnsemble:
             cand = pool[i]
             perm = rng.permutation(cand.shape[0])
             cand = cand[perm]
-            if enforce_prior:
+            if enforce_prior and not self.use_logit_prior:
                 in_box = np.all((cand >= lo[None, :]) & (cand <= hi[None, :]), axis=1)
                 cand = cand[in_box]
             if cand.shape[0] >= int(n_samples):
@@ -1496,8 +1556,9 @@ class ConditionalSplineFlowEnsemble:
                     z_try = jnp.asarray(rng.normal(0.0, 1.0, size=(n_try, self.d_theta)), dtype=jnp.float32)
                     x_try = jnp.repeat(x_s[i : i + 1], n_try, axis=0)
                     u_try = np.asarray(_inv_member(members_j[m_pick], z_try, x_try), dtype=np.float64)
-                    th_try = u_try * self.th_std[None, :] + self.th_mean[None, :]
-                    if enforce_prior:
+                    u_try_phys = u_try * self.th_std[None, :] + self.th_mean[None, :]
+                    th_try = self._from_unconstrained(u_try_phys, self.prior_bounds, use_logit=self.use_logit_prior)
+                    if enforce_prior and not self.use_logit_prior:
                         in_box = np.all((th_try >= lo[None, :]) & (th_try <= hi[None, :]), axis=1)
                         th_try = th_try[in_box]
                     if th_try.shape[0] > 0:
@@ -1825,6 +1886,7 @@ class PreUnblindingOODGuard:
     probe_models: list[tuple[str, slice, np.ndarray, np.ndarray, np.ndarray]] | None = None
     tension_mean: np.ndarray | None = None
     tension_prec: np.ndarray | None = None
+    cal_q95_scales: dict[str, float] | None = None
 
     @classmethod
     def fit(
@@ -1936,14 +1998,17 @@ class PreUnblindingOODGuard:
 
         # Calibrate standardization and 5% FPR thresholds strictly on held-out validation mocks
         raw_val = guard._raw_component_scores(x_va, d_va, post_samples_val, seed=int(seed) + 17)
-        cal_med, cal_mad = {}, {}
+        cal_med, cal_mad, cal_q95 = {}, {}, {}
         for k, vals in raw_val.items():
             med = float(np.median(vals))
             mad = float(np.median(np.abs(vals - med))) * 1.4826
+            q95 = float(np.quantile(vals, 0.95))
             cal_med[k] = med
             cal_mad[k] = max(mad, 1e-6)
+            cal_q95[k] = max(q95 - med, max(mad, 1e-6))
         guard.cal_medians = cal_med
         guard.cal_mads = cal_mad
+        guard.cal_q95_scales = cal_q95
 
         scored_val = guard.score(x_va, d_va, post_samples_val, seed=int(seed) + 17)
         guard.val_thresholds_5pct = {
@@ -2026,19 +2091,126 @@ class PreUnblindingOODGuard:
         *,
         seed: int = 0,
     ) -> dict[str, np.ndarray]:
-        """Compute individual and combined zero-shot OOD anomaly scores."""
+        """Compute individual, dedicated `probe_tension`, and combined zero-shot OOD anomaly scores."""
         raw = self._raw_component_scores(x_obs, data_obs, post_samples, seed=seed)
         z_scores = {
             k: (v - self.cal_medians[k]) / self.cal_mads[k]
             for k, v in raw.items()
         }
         ppc_z = 0.5 * (z_scores["ppc_chi2"] + z_scores["ppc_energy"])
-        pillars = [z_scores["mahalanobis"], z_scores["flow_nll"], ppc_z]
+        iso_pillars = [z_scores["mahalanobis"], z_scores["flow_nll"], ppc_z]
+        pillars = list(iso_pillars)
         if "probe_tension" in z_scores:
             pillars.append(z_scores["probe_tension"])
         combined = sum(pillars) / float(len(pillars))
         combined_max = np.maximum.reduce(pillars)
         out = dict(raw)
+        if "probe_tension" in z_scores:
+            out["probe_tension_z"] = z_scores["probe_tension"]
+            # Tail-calibrated dual-gate score: normalizes each channel by its validation
+            # (q95 - median) scale so every channel sits at 1.0 at 5% FPR and no heavy-tailed
+            # isotropic channel can drown out flow_nll or probe_tension.
+            q_scales = self.cal_q95_scales if self.cal_q95_scales is not None else self.cal_mads
+            tail_norm = {
+                k: (raw[k] - self.cal_medians[k]) / q_scales[k]
+                for k in ("mahalanobis", "flow_nll", "ppc_chi2", "probe_tension")
+            }
+            out["dual_gate_z"] = np.maximum.reduce(list(tail_norm.values()))
         out["combined_mean_z"] = combined
         out["combined_max_z"] = combined_max
         return out
+
+    def evaluate_alarms(
+        self,
+        x_obs: np.ndarray,
+        data_obs: np.ndarray,
+        post_samples: np.ndarray,
+        *,
+        seed: int = 0,
+    ) -> dict[str, object]:
+        """Evaluate first-class pre-unblinding OOD alarm channels at validation-calibrated 5% FPR.
+
+        Exposes `probe_tension` as a dedicated first-class alarm channel alongside
+        `combined_max_z` and `dual_gate_z` so cross-probe tension anomalies (such as
+        unmodeled baryons or blend mismatches) are never diluted by isotropic channels.
+        """
+        scores = self.score(x_obs, data_obs, post_samples, seed=seed)
+        n_obs = scores["combined_max_z"].shape[0]
+        alarm_comb = scores["combined_max_z"] > self.val_thresholds_5pct["combined_max_z"]
+        has_tension = "probe_tension" in scores and "probe_tension" in self.val_thresholds_5pct
+        if has_tension:
+            alarm_tens = scores["probe_tension"] > self.val_thresholds_5pct["probe_tension"]
+            alarm_dual = scores["dual_gate_z"] > self.val_thresholds_5pct["dual_gate_z"]
+        else:
+            alarm_tens = np.zeros(n_obs, dtype=bool)
+            alarm_dual = alarm_comb.copy()
+        per_channel = {
+            k: (v > self.val_thresholds_5pct[k])
+            for k, v in scores.items()
+            if k in self.val_thresholds_5pct
+        }
+        return {
+            "scores": scores,
+            "alarm_combined_max": alarm_comb,
+            "alarm_probe_tension": alarm_tens,
+            "alarm_dual_5pct": alarm_dual,
+            "alarm_any_primary": alarm_comb | alarm_tens,
+            "per_channel_alarms": per_channel,
+            "val_thresholds_5pct": dict(self.val_thresholds_5pct),
+        }
+
+
+# ---------------------------------------------------------------------------
+# 8. Euclid-DR1-Calibrated Unrecognized-Blend Multiplicative Bias Prior
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EuclidDR1BlendPrior:
+    """Euclid-DR1-calibrated unrecognized-blend multiplicative shear bias prior.
+
+    Anchored strictly to the Euclid DR1 Wide North (183.9 deg^2, 3.28M UNIONS matches)
+    photo-z split forecast from Delta Burst 8 (`S1..S4`: `-1.79%, -1.50%, -2.66%, -4.47%`),
+    mapped onto `n_src_bins` tomographic source bins with a physical calibration-uncertainty
+    amplitude `alpha_blend ~ N(1.0, rel_sigma)` clipped to `[alpha_min, alpha_max]`.
+    """
+
+    dm_fid_bins: tuple[float, ...] = (-0.0165, -0.0245, -0.0410)
+    alpha_mean: float = 1.0
+    alpha_std: float = 0.25
+    alpha_min: float = 0.25
+    alpha_max: float = 1.75
+    dr1_s1_s4_ref: tuple[float, float, float, float] = (-0.0179, -0.0150, -0.0266, -0.0447)
+
+    def sample_alpha(self, rng: np.random.Generator, size: int) -> np.ndarray:
+        """Draw `size` blend-calibration amplitude realizations clipped to physical bounds."""
+        return np.clip(
+            rng.normal(self.alpha_mean, self.alpha_std, size=int(size)),
+            self.alpha_min,
+            self.alpha_max,
+        )
+
+    def dm_per_bin(self, alpha_blend: float) -> np.ndarray:
+        """Return `(n_src_bins,)` multiplicative shear bias vector `alpha_blend * dm_fid_bins`."""
+        return float(alpha_blend) * np.asarray(self.dm_fid_bins, dtype=np.float64)
+
+    def apply_to_shear(
+        self,
+        g1: np.ndarray,
+        g2: np.ndarray,
+        alpha_blend: float,
+        *,
+        dm_override: Sequence[float] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Apply per-bin unrecognized-blend multiplicative response `(1 + dm_b)` to `(n_bins, ...)` shear."""
+        dm = (
+            np.asarray(dm_override, dtype=np.float64)
+            if dm_override is not None
+            else self.dm_per_bin(alpha_blend)
+        )
+        g1_a = np.asarray(g1, dtype=np.float64)
+        g2_a = np.asarray(g2, dtype=np.float64)
+        if dm.shape[0] != g1_a.shape[0]:
+            raise ValueError(f"Expected {g1_a.shape[0]} source bins in dm, got {dm.shape[0]}")
+        scale = (1.0 + dm).reshape((dm.shape[0],) + (1,) * (g1_a.ndim - 1))
+        return g1_a * scale, g2_a * scale
