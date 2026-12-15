@@ -220,6 +220,257 @@ def gaussian_posterior_grid_2d(
 
 
 # ---------------------------------------------------------------------------
+# 2b. Smooth SPD Cosmology-Dependent Covariance Emulator & C(theta) Likelihood
+# ---------------------------------------------------------------------------
+
+
+def _sym_logm_spd(mat: np.ndarray, *, min_eig: float = 1e-8) -> np.ndarray:
+    """Symmetric matrix logarithm for an SPD matrix via eigendecomposition."""
+    m = 0.5 * (np.asarray(mat, dtype=np.float64) + np.asarray(mat, dtype=np.float64).T)
+    w, v = np.linalg.eigh(m)
+    w_clamped = np.maximum(w, float(min_eig))
+    return (v * np.log(w_clamped)[None, :]) @ v.T
+
+
+def _sym_expm(mat: np.ndarray) -> np.ndarray:
+    """Symmetric matrix exponential via eigendecomposition (guaranteed strictly SPD)."""
+    m = 0.5 * (np.asarray(mat, dtype=np.float64) + np.asarray(mat, dtype=np.float64).T)
+    w, v = np.linalg.eigh(m)
+    w_clip = np.clip(w, -40.0, 40.0)
+    out = (v * np.exp(w_clip)[None, :]) @ v.T
+    return 0.5 * (out + out.T)
+
+
+@dataclass(frozen=True)
+class CosmologyCovarianceEmulator:
+    """Smooth, strictly SPD cosmology-dependent covariance emulator `C(theta)`.
+
+    Factorizes each anchor covariance `C_k = diag(sigma_k) R_k diag(sigma_k)` and fits
+    regularized degree-`degree` polynomials in standardized `theta` to:
+      1. `log(sigma_k)` (elementwise log standard deviations), and
+      2. `logm(R_k)` (Log-Euclidean matrix logarithm of the correlation matrix;
+         Arsigny et al. 2006).
+
+    Reconstructing `R(theta) = norm_corr(expm(L(theta)))` and
+    `C(theta) = diag(exp(log_sigma(theta))) R(theta) diag(exp(log_sigma(theta)))`
+    guarantees strict positive-definiteness everywhere in parameter space.
+    """
+
+    theta_mean: np.ndarray
+    theta_std: np.ndarray
+    w_log_std: np.ndarray  # (n_basis, n_d)
+    w_logm_triu: np.ndarray  # (n_basis, n_triu)
+    n_d: int
+    degree: int = 2
+    min_eig_floor: float = 1e-6
+
+    @classmethod
+    def fit(
+        cls,
+        theta_anchors: np.ndarray,
+        cov_anchors: np.ndarray,
+        *,
+        degree: int = 2,
+        ridge: float = 1e-4,
+        min_eig_floor: float = 1e-6,
+    ) -> CosmologyCovarianceEmulator:
+        th = np.asarray(theta_anchors, dtype=np.float64)
+        covs = np.asarray(cov_anchors, dtype=np.float64)
+        if th.ndim != 2 or covs.ndim != 3 or covs.shape[0] != th.shape[0]:
+            raise ValueError(f"Expected theta (K, P) and covs (K, D, D), got {th.shape} and {covs.shape}")
+        n_k, n_d, _ = covs.shape
+
+        mu = np.mean(th, axis=0)
+        sd = np.maximum(np.std(th, axis=0), 1e-12)
+        z = (th - mu[None, :]) / sd[None, :]
+        phi = PolynomialMeanEmulator._design_matrix(z, int(degree))
+        reg = float(ridge) * np.eye(phi.shape[1], dtype=np.float64)
+        reg[0, 0] = 0.0
+        pinv_phi = np.linalg.solve(phi.T @ phi + reg, phi.T)  # (n_basis, K)
+
+        triu_i, triu_j = np.triu_indices(n_d)
+        log_stds = np.zeros((n_k, n_d), dtype=np.float64)
+        logm_triu = np.zeros((n_k, triu_i.size), dtype=np.float64)
+
+        for k in range(n_k):
+            ck = 0.5 * (covs[k] + covs[k].T)
+            std_k = np.sqrt(np.maximum(np.diag(ck), 1e-30))
+            r_k = (ck / std_k[:, None]) / std_k[None, :]
+            r_k = 0.5 * (r_k + r_k.T)
+            np.fill_diagonal(r_k, 1.0)
+            log_stds[k] = np.log(std_k)
+            lk = _sym_logm_spd(r_k, min_eig=min_eig_floor)
+            logm_triu[k] = lk[triu_i, triu_j]
+
+        w_log_std = pinv_phi @ log_stds
+        w_logm_triu = pinv_phi @ logm_triu
+        return cls(
+            theta_mean=mu,
+            theta_std=sd,
+            w_log_std=w_log_std,
+            w_logm_triu=w_logm_triu,
+            n_d=n_d,
+            degree=int(degree),
+            min_eig_floor=float(min_eig_floor),
+        )
+
+    def predict_cov(self, theta: np.ndarray) -> np.ndarray:
+        """Predict strictly SPD covariance matrix `C(theta)` for `(P,)` or `(N, P)` input."""
+        th_in = np.asarray(theta, dtype=np.float64)
+        single = th_in.ndim == 1
+        th = np.atleast_2d(th_in)
+        z = (th - self.theta_mean[None, :]) / self.theta_std[None, :]
+        phi = PolynomialMeanEmulator._design_matrix(z, self.degree)
+
+        log_s = phi @ self.w_log_std  # (N, D)
+        triu_vals = phi @ self.w_logm_triu  # (N, n_triu)
+        triu_i, triu_j = np.triu_indices(self.n_d)
+
+        n_pts = th.shape[0]
+        covs = np.zeros((n_pts, self.n_d, self.n_d), dtype=np.float64)
+        for i in range(n_pts):
+            l_mat = np.zeros((self.n_d, self.n_d), dtype=np.float64)
+            l_mat[triu_i, triu_j] = triu_vals[i]
+            l_mat[triu_j, triu_i] = triu_vals[i]
+            r_raw = _sym_expm(l_mat)
+            d_inv = 1.0 / np.sqrt(np.maximum(np.diag(r_raw), 1e-30))
+            r_corr = (r_raw * d_inv[:, None]) * d_inv[None, :]
+            r_corr = 0.5 * (r_corr + r_corr.T)
+            np.fill_diagonal(r_corr, 1.0)
+            s_i = np.exp(np.clip(log_s[i], -35.0, 35.0))
+            c_i = (r_corr * s_i[:, None]) * s_i[None, :]
+            covs[i] = 0.5 * (c_i + c_i.T)
+        return covs[0] if single else covs
+
+    def anchor_fit_diagnostics(self, theta_anchors: np.ndarray, cov_anchors: np.ndarray) -> dict:
+        """Return relative Frobenius error, log-det error, and conditioning across anchors."""
+        pred = self.predict_cov(theta_anchors)
+        rel_frob = []
+        logdet_err = []
+        min_eigs = []
+        for k in range(theta_anchors.shape[0]):
+            ck = 0.5 * (cov_anchors[k] + cov_anchors[k].T)
+            pk = pred[k]
+            rel_frob.append(float(np.linalg.norm(pk - ck, ord="fro") / max(np.linalg.norm(ck, ord="fro"), 1e-30)))
+            _, ld_true = np.linalg.slogdet(ck)
+            _, ld_pred = np.linalg.slogdet(pk)
+            logdet_err.append(float(abs(ld_pred - ld_true)))
+            std_p = np.sqrt(np.maximum(np.diag(pk), 1e-30))
+            rp = (pk / std_p[:, None]) / std_p[None, :]
+            min_eigs.append(float(np.min(np.linalg.eigvalsh(0.5 * (rp + rp.T)))))
+        return {
+            "median_rel_frobenius_err": float(np.median(rel_frob)),
+            "max_rel_frobenius_err": float(np.max(rel_frob)),
+            "median_abs_logdet_err": float(np.median(logdet_err)),
+            "min_corr_eig_across_anchors": float(np.min(min_eigs)),
+        }
+
+
+def gaussian_posterior_grid_2d_cosmo_cov(
+    data_obs: np.ndarray,
+    mean_emulator: PolynomialMeanEmulator,
+    cov_emulator: CosmologyCovarianceEmulator,
+    prior_bounds: tuple[tuple[float, float], tuple[float, float]],
+    *,
+    n_grid: int = 80,
+    n_samples: int = 2000,
+    batch_grid: int = 128,
+    include_logdet: bool = True,
+    seed: int = 0,
+) -> dict:
+    """Evaluate exact 2D Gaussian-likelihood posterior with cosmology-dependent `C(theta)`.
+
+    Computes `log p(theta | d) = -0.5 * [log|C(theta)| + (d - mu(theta))^T C(theta)^{-1} (d - mu(theta))]`
+    on a dense `n_grid x n_grid` grid over `prior_bounds`, batched over grid points for low
+    memory usage while evaluating all `data_obs` simultaneously.
+    """
+    (x0, x1), (y0, y1) = prior_bounds
+    gx = np.linspace(x0, x1, int(n_grid))
+    gy = np.linspace(y0, y1, int(n_grid))
+    dx = gx[1] - gx[0]
+    dy = gy[1] - gy[0]
+    xx, yy = np.meshgrid(gx, gy, indexing="ij")
+    pts = np.stack([xx.ravel(), yy.ravel()], axis=-1)  # (G^2, 2)
+    n_pts = pts.shape[0]
+
+    mu_grid = mean_emulator.predict(pts)  # (G^2, D)
+    d_obs = np.asarray(data_obs, dtype=np.float64)
+    single = d_obs.ndim == 1
+    if single:
+        d_obs = d_obs[None, :]
+    n_obs = d_obs.shape[0]
+
+    logp_mat = np.zeros((n_obs, n_pts), dtype=np.float64)
+    min_eig_seen = float("inf")
+
+    for start in range(0, n_pts, int(batch_grid)):
+        end = min(start + int(batch_grid), n_pts)
+        cov_b = cov_emulator.predict_cov(pts[start:end])  # (B, D, D)
+        mu_b = mu_grid[start:end]  # (B, D)
+        for loc_i in range(end - start):
+            g_i = start + loc_i
+            c_g = cov_b[loc_i]
+            # Cholesky solve for exact logdet and quadratic form across all n_obs mocks
+            try:
+                chol = np.linalg.cholesky(c_g)
+            except np.linalg.LinAlgError:
+                w, v = np.linalg.eigh(0.5 * (c_g + c_g.T))
+                w = np.maximum(w, 1e-12)
+                c_g = (v * w[None, :]) @ v.T
+                chol = np.linalg.cholesky(0.5 * (c_g + c_g.T))
+            diag_c = np.diag(chol)
+            min_eig_seen = min(min_eig_seen, float(np.min(diag_c) ** 2))
+            logdet_g = 2.0 * float(np.sum(np.log(np.maximum(diag_c, 1e-30))))
+            diff = d_obs - mu_b[loc_i][None, :]  # (N_obs, D)
+            y = np.linalg.solve(chol, diff.T)  # (D, N_obs)
+            quad = np.sum(y * y, axis=0)  # (N_obs,)
+            logp_mat[:, g_i] = -0.5 * (quad + (logdet_g if include_logdet else 0.0))
+
+    rng = np.random.default_rng(int(seed))
+    samples_all = np.zeros((n_obs, int(n_samples), 2), dtype=np.float64)
+    means_all = np.zeros((n_obs, 2), dtype=np.float64)
+    covs_all = np.zeros((n_obs, 2, 2), dtype=np.float64)
+    logp_last = None
+
+    for i in range(n_obs):
+        lp = logp_mat[i] - np.max(logp_mat[i])
+        w = np.exp(lp)
+        w /= np.sum(w)
+        logp_last = lp.reshape(int(n_grid), int(n_grid))
+
+        mean_i = w @ pts
+        diff = pts - mean_i[None, :]
+        cov_i = (diff.T * w[None, :]) @ diff
+        means_all[i] = mean_i
+        covs_all[i] = cov_i
+
+        idx = rng.choice(n_pts, size=int(n_samples), replace=True, p=w)
+        s = pts[idx].copy()
+        s[:, 0] = np.clip(s[:, 0] + rng.uniform(-0.5 * dx, 0.5 * dx, size=int(n_samples)), x0, x1)
+        s[:, 1] = np.clip(s[:, 1] + rng.uniform(-0.5 * dy, 0.5 * dy, size=int(n_samples)), y0, y1)
+        samples_all[i] = s
+
+    if single:
+        return {
+            "samples": samples_all[0],
+            "mean": means_all[0],
+            "cov": covs_all[0],
+            "grid_x": gx,
+            "grid_y": gy,
+            "logp_grid": logp_last,
+            "min_grid_eig": min_eig_seen,
+        }
+    return {
+        "samples": samples_all,
+        "means": means_all,
+        "covs": covs_all,
+        "grid_x": gx,
+        "grid_y": gy,
+        "min_grid_eig": min_eig_seen,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 3. Pure-JAX Conditional Mixture Density Network (MDN) NPE Ensemble
 # ---------------------------------------------------------------------------
 
@@ -669,4 +920,128 @@ def compare_sbi_vs_gaussian(
         "median_fom_sbi": float(np.median(fom_sbi)),
         "median_fom_gaussian": float(np.median(fom_gau)),
         "fom_ratio_sbi_over_gaussian": float(np.median(fom_sbi) / max(float(np.median(fom_gau)), 1e-30)),
+    }
+
+
+def posterior_summary_metrics(
+    samples: np.ndarray,
+    theta_true: np.ndarray,
+    param_names: Sequence[str] = ("S_8", "Omega_m"),
+) -> dict:
+    """Compute empirical RMSE, median posterior width, epistemic ratio, correlation, and 2D FoM."""
+    samps = np.asarray(samples, dtype=np.float64)
+    truth = np.asarray(theta_true, dtype=np.float64)
+    n_m, _, d_th = samps.shape
+    names = list(param_names)
+
+    means = np.mean(samps, axis=1)
+    stds = np.std(samps, axis=1, ddof=1)
+    err = means - truth
+
+    emp_rmse = {}
+    med_std = {}
+    epistemic_ratio = {}
+    for j, nm in enumerate(names):
+        rmse_j = float(np.sqrt(np.mean(err[:, j] ** 2)))
+        mstd_j = float(np.median(stds[:, j]))
+        emp_rmse[nm] = rmse_j
+        med_std[nm] = mstd_j
+        epistemic_ratio[nm] = float(mstd_j / max(rmse_j, 1e-30))
+
+    corrs = np.zeros(n_m, dtype=np.float64)
+    foms = np.zeros(n_m, dtype=np.float64)
+    for i in range(n_m):
+        c = np.cov(samps[i, :, :2], rowvar=False)
+        corrs[i] = c[0, 1] / max(math.sqrt(max(c[0, 0] * c[1, 1], 1e-30)), 1e-30)
+        foms[i] = 1.0 / math.sqrt(max(float(np.linalg.det(c)), 1e-30))
+
+    return {
+        "empirical_rmse": emp_rmse,
+        "median_post_std": med_std,
+        "epistemic_width_ratio": epistemic_ratio,
+        "mean_corr": float(np.mean(corrs)),
+        "median_fom_2d": float(np.median(foms)),
+        "iqr_fom_2d": [float(np.quantile(foms, 0.25)), float(np.quantile(foms, 0.75))],
+    }
+
+
+def fit_multiparam_moped_compressor(
+    theta_full_train: np.ndarray,
+    data_train: np.ndarray,
+    *,
+    theta_fid: np.ndarray | None = None,
+    n_cosmo: int = 2,
+    degree: int = 1,
+    ridge: float = 1e-2,
+    lw_shrink: float = 0.05,
+) -> dict:
+    """Fit a multi-parameter (cosmology + nuisance) MOPED compressor strictly on training mocks.
+
+    Fits a regularized polynomial mean emulator `mu(theta_full)` on `(theta_full_train, data_train)`,
+    estimates the residual covariance `C_res` (with light correlation shrinkage toward identity
+    for strict PSD conditioning), evaluates the analytical finite-difference Jacobian `J` at
+    `theta_fid`, and computes both:
+      1. `b_moped`: full `(P, D)` Gram-Schmidt MOPED compression matrix, and
+      2. `b_marg_cosmo`: `(n_cosmo, D)` nuisance-marginalized cosmology MOPED matrix using
+         `C_tot = C_res + J_nuis Sigma_nuis J_nuis^T` (Alsing & Wandelt 2019), which projects
+         out linear nuisance degeneracies directly into high-SNR cosmology summaries.
+    """
+    th = np.asarray(theta_full_train, dtype=np.float64)
+    y = np.asarray(data_train, dtype=np.float64)
+    n_tr, n_p = th.shape
+    emu = PolynomialMeanEmulator.fit(th, y, degree=int(degree), ridge=float(ridge))
+    resid = y - emu.predict(th)
+    d_mean = np.mean(y, axis=0)
+    std_res = np.maximum(np.std(resid, axis=0, ddof=1), 1e-30)
+    z_res = resid / std_res[None, :]
+    r_emp = (z_res.T @ z_res) / max(n_tr - 1, 1)
+    r_emp = 0.5 * (r_emp + r_emp.T)
+    rho = float(np.clip(lw_shrink, 0.0, 1.0))
+    r_shr = (1.0 - rho) * r_emp + rho * np.eye(y.shape[1], dtype=np.float64)
+    r_shr = 0.5 * (r_shr + r_shr.T)
+    cov_res = (r_shr * std_res[:, None]) * std_res[None, :]
+    cov_res = 0.5 * (cov_res + cov_res.T)
+    r_inv = np.linalg.pinv(r_shr, rcond=1e-10)
+    prec_res = (r_inv / std_res[:, None]) / std_res[None, :]
+    prec_res = 0.5 * (prec_res + prec_res.T)
+
+    th0 = np.mean(th, axis=0) if theta_fid is None else np.asarray(theta_fid, dtype=np.float64)
+    jac = np.zeros((y.shape[1], n_p), dtype=np.float64)
+    for j in range(n_p):
+        step = max(0.05 * float(np.std(th[:, j])), 1e-4)
+        tp = th0.copy(); tp[j] += step
+        tm = th0.copy(); tm[j] -= step
+        jac[:, j] = (emu.predict(tp[None, :])[0] - emu.predict(tm[None, :])[0]) / (2.0 * step)
+
+    b_mat, fisher_frac = moped_compression_matrix(jac, prec_res, cov=cov_res)
+
+    # Nuisance-marginalized cosmology MOPED: C_tot = C_res + J_nuis Cov(theta_nuis) J_nuis^T
+    nc = min(int(n_cosmo), n_p)
+    if n_p > nc:
+        j_cosmo = jac[:, :nc]
+        j_nuis = jac[:, nc:]
+        cov_nuis = np.cov(th[:, nc:], rowvar=False)
+        if cov_nuis.ndim == 0:
+            cov_nuis = np.array([[float(cov_nuis)]], dtype=np.float64)
+        cov_tot = cov_res + j_nuis @ cov_nuis @ j_nuis.T
+        cov_tot = 0.5 * (cov_tot + cov_tot.T)
+        std_tot = np.sqrt(np.maximum(np.diag(cov_tot), 1e-30))
+        r_tot = (cov_tot / std_tot[:, None]) / std_tot[None, :]
+        r_tot_inv = np.linalg.pinv(0.5 * (r_tot + r_tot.T), rcond=1e-10)
+        prec_tot = (r_tot_inv / std_tot[:, None]) / std_tot[None, :]
+        prec_tot = 0.5 * (prec_tot + prec_tot.T)
+        b_marg_cosmo, marg_frac = moped_compression_matrix(j_cosmo, prec_tot, cov=cov_tot)
+    else:
+        b_marg_cosmo, marg_frac = b_mat[:nc], fisher_frac[:nc]
+
+    return {
+        "b_moped": b_mat,
+        "b_marg_cosmo": b_marg_cosmo,
+        "fisher_preserved_frac": fisher_frac,
+        "marg_cosmo_fisher_frac": marg_frac,
+        "d_mean": d_mean,
+        "std_res": std_res,
+        "cov_res": cov_res,
+        "prec_res": prec_res,
+        "emulator": emu,
     }

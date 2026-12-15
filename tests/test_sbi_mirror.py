@@ -92,3 +92,87 @@ def test_mdn_npe_vs_gaussian_on_synthetic_heteroscedastic_2d() -> None:
     assert 0.50 < comp["sbi_tarp"]["ecp_68"] < 0.85
     assert 0.50 < comp["gaussian_tarp"]["ecp_68"] < 0.85
     assert 0.5 < comp["width_ratio_sbi_over_gaussian"]["S_8"] < 1.8
+
+
+def test_cosmo_cov_emulator_spd_and_heteroscedastic_recovery() -> None:
+    """Verify CosmologyCovarianceEmulator is strictly SPD and C(theta) cures heteroscedastic under-coverage."""
+    rng = np.random.default_rng(77)
+    bounds = ((0.70, 0.88), (0.24, 0.40))
+    d_dim = 6
+
+    def _true_cov(s8: float, om: float) -> np.ndarray:
+        ds = (s8 - 0.79) / 0.09
+        do = (om - 0.315) / 0.08
+        # Strongly cosmology-dependent variance and off-diagonal correlation
+        scale = np.exp(0.55 * ds + 0.25 * do + 0.12 * ds**2)
+        stds = 0.03 * scale * np.linspace(0.8, 1.3, d_dim)
+        rho = float(np.clip(0.35 + 0.20 * ds - 0.10 * do, -0.8, 0.85))
+        idx = np.arange(d_dim)
+        r_mat = rho ** np.abs(idx[:, None] - idx[None, :])
+        c = (r_mat * stds[:, None]) * stds[None, :]
+        return 0.5 * (c + c.T)
+
+    # 3x3 anchor grid
+    s8_a = np.array([0.72, 0.79, 0.86])
+    om_a = np.array([0.255, 0.315, 0.375])
+    aa, bb = np.meshgrid(s8_a, om_a, indexing="ij")
+    th_anc = np.stack([aa.ravel(), bb.ravel()], axis=-1)
+    cov_anc = np.stack([_true_cov(float(t[0]), float(t[1])) for t in th_anc], axis=0)
+
+    cov_emu = sm.CosmologyCovarianceEmulator.fit(th_anc, cov_anc, degree=2, ridge=1e-6)
+    diag = cov_emu.anchor_fit_diagnostics(th_anc, cov_anc)
+    assert diag["max_rel_frobenius_err"] < 0.02
+    assert diag["min_corr_eig_across_anchors"] > 0.05
+
+    # Check strict SPD even at box corners (extrapolation beyond anchors)
+    corners = np.array([[0.70, 0.24], [0.70, 0.40], [0.88, 0.24], [0.88, 0.40]])
+    c_corners = cov_emu.predict_cov(corners)
+    for k in range(4):
+        eigs = np.linalg.eigvalsh(c_corners[k])
+        assert float(np.min(eigs)) > 0.0
+
+    # Generate heteroscedastic Gaussian test mocks and compare fixed-C vs C(theta)
+    w_mean = rng.normal(0.0, 1.0, size=(2, d_dim)) * 2.5
+
+    def _mu(th: np.ndarray) -> np.ndarray:
+        return (th - np.array([0.79, 0.315])) @ w_mean
+
+    n_tr, n_te = 300, 150
+    th_tr = np.column_stack([rng.uniform(*bounds[0], n_tr), rng.uniform(*bounds[1], n_tr)])
+    d_tr = _mu(th_tr) + np.stack([rng.multivariate_normal(np.zeros(d_dim), _true_cov(*t)) for t in th_tr])
+    th_te = np.column_stack([rng.uniform(*bounds[0], n_te), rng.uniform(*bounds[1], n_te)])
+    d_te = _mu(th_te) + np.stack([rng.multivariate_normal(np.zeros(d_dim), _true_cov(*t)) for t in th_te])
+
+    mean_emu = sm.PolynomialMeanEmulator.fit(th_tr, d_tr, degree=1, ridge=1e-5)
+    prec_fid = np.linalg.inv(_true_cov(0.79, 0.315))
+    gau_fix = sm.gaussian_posterior_grid_2d(d_te, mean_emu, prec_fid, bounds, n_grid=50, n_samples=400, seed=5)
+    gau_cth = sm.gaussian_posterior_grid_2d_cosmo_cov(
+        d_te, mean_emu, cov_emu, bounds, n_grid=50, n_samples=400, batch_grid=64, seed=5
+    )
+
+    tarp_fix = sm.tarp_coverage_test(gau_fix["samples"], th_te, seed=11)
+    tarp_cth = sm.tarp_coverage_test(gau_cth["samples"], th_te, seed=11)
+    assert tarp_cth["integrated_abs_error"] < tarp_fix["integrated_abs_error"] + 0.03
+    assert abs(tarp_cth["ecp_68"] - 0.6827) < 0.12
+    assert gau_cth["min_grid_eig"] > 0.0
+
+
+def test_multiparam_moped_and_posterior_summary_metrics() -> None:
+    """Verify multi-parameter MOPED compressor preserves Fisher info and metrics compute cleanly."""
+    rng = np.random.default_rng(99)
+    n_tr, n_d, n_p = 500, 20, 5
+    th = rng.normal(0.0, 1.0, size=(n_tr, n_p))
+    w_lin = rng.normal(0.0, 1.5, size=(n_p, n_d))
+    y = th @ w_lin + rng.normal(0.0, 0.25, size=(n_tr, n_d))
+
+    comp = sm.fit_multiparam_moped_compressor(th, y, degree=1, ridge=1e-4, lw_shrink=0.05)
+    assert comp["b_moped"].shape == (n_p, n_d)
+    np.testing.assert_allclose(comp["fisher_preserved_frac"], np.ones(n_p), rtol=1e-6)
+
+    # Check posterior_summary_metrics on calibrated draws (posterior centered on noisy observation)
+    truth = rng.uniform(0.0, 1.0, size=(80, 2))
+    obs_mean = truth + rng.normal(0.0, 0.05, size=(80, 2))
+    samps = obs_mean[:, None, :] + rng.normal(0.0, 0.05, size=(80, 300, 2))
+    met = sm.posterior_summary_metrics(samps, truth, ("S_8", "Omega_m"))
+    assert 0.6 < met["epistemic_width_ratio"]["S_8"] < 1.6
+    assert met["median_fom_2d"] > 0.0
