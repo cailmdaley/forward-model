@@ -192,7 +192,7 @@ def make_fig2_coadd_psf_and_genshear() -> None:
     ax.set_xticks(xc)
     ax.set_xticklabels(crn_labels, fontsize=8.5)
     ax.set_ylabel("CRN Multiplicative Shift")
-    ax.set_title("C. CRN Differential Sensitivity (22.5× DB4 Reduction)")
+    ax.set_title("C. CRN Differential Sensitivity (25.1× DB4 Reduction)")
     ax.set_ylim(-0.014, 0.014)
     ax.legend(frameon=False)
 
