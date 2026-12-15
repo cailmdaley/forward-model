@@ -5,12 +5,19 @@
 ## The Six-Equation Forward Model
 
 1. **Corrected template SEDs** on a rest-frame log-wavelength linear hat basis $H(\lambda)$ (`template_spectra`):
+
    $$T_k(\lambda) = T_{0,k}(\lambda)\,\exp\!\bigl(H(\lambda)\,(a_0 + a_k)\bigr)$$
+
 2. **Redshifted band-averaged fluxes** with Madau (1995) Lyman-series IGM transmission and per-band log zero-points $g_b$ (`template_fluxes`):
+
    $$\Phi_{z,k,b} = \exp(g_b)\sum_\lambda R_{z,b,\lambda}\,T_{k,\lambda}$$
+
 3. **Effective per-band flux variances** with error scaling $\alpha_b = \exp(\ln\alpha_b)$ and fractional flux floor $s_b = \exp(\ln s_b)$ (`prepare_photometry`):
+
    $$V_{i,b} = (\alpha_b e_{i,b})^2 + \bigl(s_b \max(f_{i,b}, 0)\bigr)^2$$
+
 4. **Amplitude-marginalized template log-likelihood** integrating over $\mathrm{d}\ln A$ (`log_likelihood_zk`):
+
    $$\hat{A} = \max\!\left(\frac{\text{num}}{\text{den}},\,\sigma_A\right), \quad \sigma_A = \text{den}^{-1/2}, \quad \ln p(f_i \mid z, k) = -\frac{1}{2}\chi^2(\hat{A}) + \ln\operatorname{clip}\!\left(\frac{\sigma_A}{\hat{A}},\,10^{-5},\,1\right)$$
 5. **Redshift and template prior** $\ln\pi(z, k \mid m)$ (`log_prior_zk`):
    - `prior="flat"`: template weights $\operatorname{log\_softmax}(\ln w_k)$, flat in $z$.
@@ -57,11 +64,11 @@ Benchmarked on Nibi Slurm (job `30300801`, 4 CPU cores, `JAX 0.11.1`) against st
 
 | Check | `narcissus.frostz` (JAX) | Standalone `frostz` (PyTorch) | Agreement / Note |
 |---|---:|---:|---|
-| Median $\|z_{50,\text{JAX}} - z_{50,\text{Torch}}\|$ | — | — | **$7.75 \times 10^{-7}$** (p99 $1.81 \times 10^{-5}$) |
-| Median $\|z_{\text{mean,JAX}} - z_{\text{mean,Torch}}\|$ | — | — | **$5.51 \times 10^{-7}$** (p99 $2.15 \times 10^{-5}$) |
+| Median $\lvert z_{50,\text{JAX}} - z_{50,\text{Torch}} \rvert$ | — | — | **$7.75 \times 10^{-7}$** (p99 $1.81 \times 10^{-5}$) |
+| Median $\lvert z_{\text{mean,JAX}} - z_{\text{mean,Torch}} \rvert$ | — | — | **$5.51 \times 10^{-7}$** (p99 $2.15 \times 10^{-5}$) |
 | `k_best` template match | — | — | **99.98%** (49,990 / 50,000) |
 | $\sigma_{\text{NMAD}}$ | `0.040431` | `0.040431` | $\Delta = 1.3 \times 10^{-7}$ |
-| Outlier fraction ($|\Delta z|/(1+z) > 0.15$) | `14.284%` | `14.284%` | Identical |
+| Outlier fraction ($\lvert \Delta z \rvert / (1+z) > 0.15$) | `14.284%` | `14.284%` | Identical |
 | Throughput (50k galaxies, $K=1000$) | `0.886 ms/obj` (1,129 obj/s, 4 CPU) | `0.103 ms/obj` (CUDA) | Pure-JAX XLA (GPU-ready with CUDA `jaxlib`) |
 | `jax.jacrev` $\partial\langle z\rangle_b / \partial g_{\text{band}}$ (512 real UNIONS galaxies, 4 tomo bins, `f64`) | `6.92 s` | N/A | Max abs err vs central FD **$1.26 \times 10^{-8}$** (rel $1.83 \times 10^{-8}$); row sums $\approx 0$ (global scale invariance) |
 | Geometric volume prior (`z_cap=0.10, gamma=2.0`, 20k flat-prior galaxies) | `0.000%` low-$z$ shelf | `0.025%` (flat) | **-100%** shelf reduction |

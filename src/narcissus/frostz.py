@@ -355,22 +355,22 @@ class FrostzParams:
     @classmethod
     def from_npz(cls, path: str | Path, *, dtype=None) -> FrostzParams:
         """Load trained parameters from a standalone ``frostz`` ``params.npz`` file."""
-        z = np.load(path, allow_pickle=False)
         cast = (lambda x: jnp.asarray(x, dtype=dtype)) if dtype is not None else jnp.asarray
-        return cls(
-            a=cast(z["a"]),
-            a0=cast(z["a0"]),
-            g=cast(z["g"]),
-            ln_alpha=cast(z["lnalpha"]),
-            ln_sig=cast(z["lnsig"]),
-            ln_w=cast(z["lnw"]),
-            pc=cast(z["pc"]),
-            pd=cast(z["pd"]),
-            p_al=cast(z["pal"]),
-            p_z0=cast(z["pz0"]),
-            p_zk=cast(z["pzk"]),
-            p_db=cast(z["pdb"]),
-        )
+        with np.load(path, allow_pickle=False) as z:
+            return cls(
+                a=cast(z["a"]),
+                a0=cast(z["a0"]),
+                g=cast(z["g"]),
+                ln_alpha=cast(z["lnalpha"]),
+                ln_sig=cast(z["lnsig"]),
+                ln_w=cast(z["lnw"]),
+                pc=cast(z["pc"]),
+                pd=cast(z["pd"]),
+                p_al=cast(z["pal"]),
+                p_z0=cast(z["pz0"]),
+                p_zk=cast(z["pzk"]),
+                p_db=cast(z["pdb"]),
+            )
 
     def to_npz(self, path: str | Path) -> None:
         """Save parameters in standalone ``frostz`` ``params.npz`` format."""
