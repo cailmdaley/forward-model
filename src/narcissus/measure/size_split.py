@@ -21,11 +21,16 @@ from dataclasses import dataclass
 import numpy as np
 
 __all__ = [
+    "GenshearSizeSplitResult",
     "MetacalHalfResponse",
     "PairedSizeSplitResult",
+    "SmoothSizeSplitSpec",
+    "calibrate_genshear_paired_size_split",
     "calibrate_paired_size_split",
     "compute_metacal_response",
     "decompose_size_split_selection_response",
+    "evaluate_smooth_size_split_weights",
+    "smooth_window_weight",
 ]
 
 
@@ -264,4 +269,238 @@ def calibrate_paired_size_split(
         delta_m_err=err_dm,
         R_small=float(r_sm),
         R_large=float(r_lg),
+    )
+
+
+@dataclass(frozen=True)
+class SmoothSizeSplitSpec:
+    """Drop-in smooth Stein size-split window specification for `genshear` and `sp_validation`.
+
+    Mirrors ``genshear.selection.Selection``:
+    ``w(snr, T/T_psf) = W(ln snr; ln snr_min, ln snr_max, delta_snr)
+                      * W(ln T/T_psf; ln size_lo, ln size_hi, delta_size)``
+    with ``W(x; a, b, d) = sigmoid((x - a) / d) * sigmoid((b - x) / d)``.
+    Because ``w`` is C-infinity, Stein's lemma automatically calibrates the interior
+    size-split boundary selection response without opposite-sign hard-cut boundary bias.
+    """
+
+    t_min: float = 0.707
+    t_split: float = 1.74
+    t_max: float = 9.0
+    snr_min: float = 10.0
+    snr_max: float = 500.0
+    delta_size: float = 0.075
+    delta_snr: float = 0.075
+    estimator: str = "moments"
+    band: str = "cfis_megacam_r"
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "t_min": float(self.t_min),
+            "t_split": float(self.t_split),
+            "t_max": float(self.t_max),
+            "snr_min": float(self.snr_min),
+            "snr_max": float(self.snr_max),
+            "delta_size": float(self.delta_size),
+            "delta_snr": float(self.delta_snr),
+            "estimator": str(self.estimator),
+            "band": str(self.band),
+            "window_formula": (
+                "w = sigmoid((ln(snr)-ln(snr_min))/delta_snr) * sigmoid((ln(snr_max)-ln(snr))/delta_snr) "
+                "* sigmoid((ln(T/T_psf)-ln(size_lo))/delta_size) * sigmoid((ln(size_hi)-ln(T/T_psf))/delta_size)"
+            ),
+            "halves": {
+                "all": {"snr": [float(self.snr_min), float(self.snr_max)], "size": [float(self.t_min), float(self.t_max)], "delta": float(self.delta_size)},
+                "small": {"snr": [float(self.snr_min), float(self.snr_max)], "size": [float(self.t_min), float(self.t_split)], "delta": float(self.delta_size)},
+                "large": {"snr": [float(self.snr_min), float(self.snr_max)], "size": [float(self.t_split), float(self.t_max)], "delta": float(self.delta_size)},
+            },
+            "notes": str(self.notes),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> SmoothSizeSplitSpec:
+        return cls(
+            t_min=float(data["t_min"]),
+            t_split=float(data["t_split"]),
+            t_max=float(data["t_max"]),
+            snr_min=float(data["snr_min"]),
+            snr_max=float(data["snr_max"]),
+            delta_size=float(data["delta_size"]),
+            delta_snr=float(data["delta_snr"]),
+            estimator=str(data.get("estimator", "moments")),
+            band=str(data.get("band", "cfis_megacam_r")),
+            notes=str(data.get("notes", "")),
+        )
+
+
+@dataclass(frozen=True)
+class GenshearSizeSplitResult:
+    """Paired-shear multiplicative (`m`) and additive (`c1`, `c2`) calibration for `genshear` size-split."""
+
+    m_all: float
+    m_all_err: float
+    m_small: float
+    m_small_err: float
+    m_large: float
+    m_large_err: float
+    delta_m: float
+    delta_m_err: float
+    c1_small: float
+    c1_small_err: float
+    c1_large: float
+    c1_large_err: float
+    delta_c1: float
+    delta_c1_err: float
+    c2_small: float
+    c2_small_err: float
+    c2_large: float
+    c2_large_err: float
+    R_eff_small: float
+    R_eff_large: float
+    w_sum_small: float
+    w_sum_large: float
+
+
+def _sigmoid(z: np.ndarray) -> np.ndarray:
+    zc = np.clip(np.asarray(z, dtype=np.float64), -60.0, 60.0)
+    return 1.0 / (1.0 + np.exp(-zc))
+
+
+def smooth_window_weight(
+    x: np.ndarray,
+    lo: float,
+    hi: float,
+    delta: float = 0.075,
+) -> np.ndarray:
+    """Smooth log-space top-hat window ``sigmoid((ln x - ln lo)/delta) * sigmoid((ln hi - ln x)/delta)``."""
+    if lo <= 0.0 or hi <= lo or delta <= 0.0:
+        raise ValueError(f"Require 0 < lo < hi and delta > 0; got lo={lo}, hi={hi}, delta={delta}")
+    xa = np.asarray(x, dtype=np.float64)
+    out = np.zeros_like(xa, dtype=np.float64)
+    pos = np.isfinite(xa) & (xa > 0.0)
+    lx = np.log(xa[pos])
+    out[pos] = _sigmoid((lx - np.log(lo)) / float(delta)) * _sigmoid((np.log(hi) - lx) / float(delta))
+    return out
+
+
+def evaluate_smooth_size_split_weights(
+    snr: np.ndarray,
+    size_ratio: np.ndarray,
+    spec: SmoothSizeSplitSpec,
+) -> dict[str, np.ndarray]:
+    """Evaluate smooth Stein selection weights for ``all``, ``small``, and ``large`` size halves."""
+    w_snr = smooth_window_weight(snr, spec.snr_min, spec.snr_max, spec.delta_snr)
+    return {
+        "all": w_snr * smooth_window_weight(size_ratio, spec.t_min, spec.t_max, spec.delta_size),
+        "small": w_snr * smooth_window_weight(size_ratio, spec.t_min, spec.t_split, spec.delta_size),
+        "large": w_snr * smooth_window_weight(size_ratio, spec.t_split, spec.t_max, spec.delta_size),
+    }
+
+
+def calibrate_genshear_paired_size_split(
+    gs_pos: dict[str, dict[str, np.ndarray]],
+    gs_neg: dict[str, dict[str, np.ndarray]],
+    pair_id: np.ndarray,
+    *,
+    g_true: float = 0.02,
+    n_jackknife: int = 20,
+) -> GenshearSizeSplitResult:
+    """Calibrate `genshear` smooth size-split `m`, `Delta m`, and additive `c1`/`c2` with pair jackknife.
+
+    ``gs_pos`` and ``gs_neg`` map ``{"all", "small", "large"}`` to dicts containing
+    ``e1, w, Rw11, flags`` (and optionally ``e2, Rw22`` for additive ``c2``).
+    For paired ``(+g_true, -g_true)`` shear along component 1:
+    - ``m = (g1_pos - g1_neg) / (2 * g_true) - 1``
+    - ``c1 = 0.5 * (g1_pos + g1_neg)``
+    - ``c2 = 0.5 * (g2_pos + g2_neg)``
+    """
+    pid = np.asarray(pair_id, dtype=np.int64)
+    n_obj = len(pid)
+    all_mask = np.ones(n_obj, dtype=bool)
+
+    def _eval_half(gp: dict[str, np.ndarray], gn: dict[str, np.ndarray], mask: np.ndarray) -> tuple[float, float, float, float, float]:
+        ok_p = (np.asarray(gp["flags"]) == 0) & np.isfinite(gp["e1"]) & np.isfinite(gp["Rw11"]) & np.isfinite(gp["w"]) & mask
+        ok_n = (np.asarray(gn["flags"]) == 0) & np.isfinite(gn["e1"]) & np.isfinite(gn["Rw11"]) & np.isfinite(gn["w"]) & mask
+        wp = np.asarray(gp["w"], dtype=np.float64)[ok_p]
+        wn = np.asarray(gn["w"], dtype=np.float64)[ok_n]
+        den_p = float(np.sum(np.asarray(gp["Rw11"], dtype=np.float64)[ok_p]))
+        den_n = float(np.sum(np.asarray(gn["Rw11"], dtype=np.float64)[ok_n]))
+        if den_p == 0.0 or den_n == 0.0:
+            return (float("nan"),) * 5
+        g1_p = float(np.sum(wp * np.asarray(gp["e1"], dtype=np.float64)[ok_p])) / den_p
+        g1_n = float(np.sum(wn * np.asarray(gn["e1"], dtype=np.float64)[ok_n])) / den_n
+        m_val = (g1_p - g1_n) / (2.0 * float(g_true)) - 1.0
+        c1_val = 0.5 * (g1_p + g1_n)
+        if "e2" in gp and "Rw22" in gp and "e2" in gn and "Rw22" in gn:
+            ok2_p = ok_p & np.isfinite(gp["e2"]) & np.isfinite(gp["Rw22"])
+            ok2_n = ok_n & np.isfinite(gn["e2"]) & np.isfinite(gn["Rw22"])
+            den2_p = float(np.sum(np.asarray(gp["Rw22"], dtype=np.float64)[ok2_p]))
+            den2_n = float(np.sum(np.asarray(gn["Rw22"], dtype=np.float64)[ok2_n]))
+            if den2_p != 0.0 and den2_n != 0.0:
+                g2_p = float(np.sum(np.asarray(gp["w"], dtype=np.float64)[ok2_p] * np.asarray(gp["e2"], dtype=np.float64)[ok2_p])) / den2_p
+                g2_n = float(np.sum(np.asarray(gn["w"], dtype=np.float64)[ok2_n] * np.asarray(gn["e2"], dtype=np.float64)[ok2_n])) / den2_n
+                c2_val = 0.5 * (g2_p + g2_n)
+            else:
+                c2_val = float("nan")
+        else:
+            c2_val = float("nan")
+        w_tot = 0.5 * (float(np.sum(wp)) + float(np.sum(wn)))
+        r_eff = 0.5 * (den_p / max(float(np.sum(wp)), 1e-12) + den_n / max(float(np.sum(wn)), 1e-12))
+        return m_val, c1_val, c2_val, r_eff, w_tot
+
+    m_all, _, _, _, _ = _eval_half(gs_pos["all"], gs_neg["all"], all_mask)
+    m_sm, c1_sm, c2_sm, r_sm, w_sm = _eval_half(gs_pos["small"], gs_neg["small"], all_mask)
+    m_lg, c1_lg, c2_lg, r_lg, w_lg = _eval_half(gs_pos["large"], gs_neg["large"], all_mask)
+
+    uniq_pairs = np.unique(pid)
+    n_jk = min(int(n_jackknife), len(uniq_pairs))
+    if n_jk >= 3:
+        jk_bins = np.array_split(uniq_pairs, n_jk)
+        cols: dict[str, list[float]] = {k: [] for k in ("m_all", "m_sm", "m_lg", "dm", "c1_sm", "c1_lg", "dc1", "c2_sm", "c2_lg")}
+        for grp in jk_bins:
+            keep = ~np.isin(pid, grp)
+            ma, _, _, _, _ = _eval_half(gs_pos["all"], gs_neg["all"], keep)
+            ms, c1s, c2s, _, _ = _eval_half(gs_pos["small"], gs_neg["small"], keep)
+            ml, c1l, c2l, _, _ = _eval_half(gs_pos["large"], gs_neg["large"], keep)
+            cols["m_all"].append(ma)
+            cols["m_sm"].append(ms)
+            cols["m_lg"].append(ml)
+            cols["dm"].append(ml - ms)
+            cols["c1_sm"].append(c1s)
+            cols["c1_lg"].append(c1l)
+            cols["dc1"].append(c1l - c1s)
+            cols["c2_sm"].append(c2s)
+            cols["c2_lg"].append(c2l)
+        fac = (n_jk - 1.0) / n_jk
+        errs = {
+            k: float(np.sqrt(fac * np.sum((np.asarray(v) - np.mean(v)) ** 2)))
+            for k, v in cols.items()
+        }
+    else:
+        errs = {k: float("nan") for k in ("m_all", "m_sm", "m_lg", "dm", "c1_sm", "c1_lg", "dc1", "c2_sm", "c2_lg")}
+
+    return GenshearSizeSplitResult(
+        m_all=float(m_all),
+        m_all_err=errs["m_all"],
+        m_small=float(m_sm),
+        m_small_err=errs["m_sm"],
+        m_large=float(m_lg),
+        m_large_err=errs["m_lg"],
+        delta_m=float(m_lg - m_sm),
+        delta_m_err=errs["dm"],
+        c1_small=float(c1_sm),
+        c1_small_err=errs["c1_sm"],
+        c1_large=float(c1_lg),
+        c1_large_err=errs["c1_lg"],
+        delta_c1=float(c1_lg - c1_sm),
+        delta_c1_err=errs["dc1"],
+        c2_small=float(c2_sm),
+        c2_small_err=errs["c2_sm"],
+        c2_large=float(c2_lg),
+        c2_large_err=errs["c2_lg"],
+        R_eff_small=float(r_sm),
+        R_eff_large=float(r_lg),
+        w_sum_small=float(w_sm),
+        w_sum_large=float(w_lg),
     )

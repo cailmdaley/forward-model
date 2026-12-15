@@ -12,7 +12,14 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   `AtmosphereConfig`, `OpticsConfig`, `SiteConfig`).
 """
 
-from . import atmosphere_gp, focal_plane, physical, static_template, wrappers
+from . import atmosphere_gp, dome_seeing, focal_plane, physical, static_template, wrappers
+from .dome_seeing import (
+    DomeSeeingModel,
+    build_conditioned_physical_psf_config,
+    fit_dome_seeing_model,
+    predict_dome_seeing_fwhm,
+    predict_exposure_T_arcsec2,
+)
 from .atmosphere_gp import (
     Gp8Hyperparams,
     Gp8Model,
@@ -76,6 +83,7 @@ from .wrappers import (
 __all__ = [
     "AtmosphereConfig",
     "AtmosphereLayer",
+    "DomeSeeingModel",
     "FocalPlaneLayout",
     "Fp6Fit",
     "Fp6Prior",
@@ -96,13 +104,16 @@ __all__ = [
     "atmosphere_gp",
     "bufton_wind",
     "build_atmosphere_layers",
+    "build_conditioned_physical_psf_config",
     "cell_indices_ccd",
     "cn2_from_seeing",
     "coarse_cell_index",
+    "dome_seeing",
     "enu_sky_basis",
     "eval_static_ccd_template",
     "fine_cell_index",
     "fisher_s8_bias_from_xi",
+    "fit_dome_seeing_model",
     "fit_focal_plane_layout",
     "fit_fp6_exposure",
     "fit_gp8_hyperparams",
@@ -117,6 +128,8 @@ __all__ = [
     "noll_zernikes",
     "physical",
     "powerlaw_lam_eff",
+    "predict_dome_seeing_fwhm",
+    "predict_exposure_T_arcsec2",
     "predict_fp6_moments",
     "predict_gp8",
     "project_enu_to_sky",
