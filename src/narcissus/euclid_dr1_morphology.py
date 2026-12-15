@@ -521,7 +521,7 @@ def sersic_n_to_bulge_fraction(sersic_n: np.ndarray) -> np.ndarray:
 
     Anchored at standard morphological benchmarks:
     - n <= 1.0 -> B/T = 0.0 (pure exponential disk)
-    - n = 2.0  -> B/T ~ 0.35 (Sb/Sa composite)
+    - n = 2.0  -> B/T = 0.50 (Sb/Sa composite)
     - n >= 4.0 -> B/T = 1.0 (DeVaucouleurs bulge)
     """
     n = np.asarray(sersic_n, dtype=np.float64)
