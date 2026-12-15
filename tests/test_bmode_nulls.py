@@ -174,3 +174,81 @@ def test_tile_geometry_wrap_and_boundary_shear():
     )
     assert "gamma_t" in res and "gamma_x" in res
     assert res["theta_arcmin"].shape == (6,)
+
+
+def test_bmode_bandpowers_pure_e_null_and_blinding():
+    """Pure E-mode gives near-zero C_ell^BB while pure B-mode is cleanly recovered."""
+    edges = np.geomspace(0.1, 250.0, 801)
+    theta_arcmin = np.sqrt(edges[:-1] * edges[1:])
+    dln = float(np.log(250.0 / 0.1) / 800)
+
+    ell = np.geomspace(10.0, 25000.0, 500)
+    dln_ell = np.gradient(np.log(ell))
+    p_ell = 1e-8 * (ell / 500.0) ** (-1.1) * np.exp(-ell / 8000.0)
+    th_rad = np.deg2rad(theta_arcmin / 60.0)
+    x = np.outer(th_rad, ell)
+    w_ell = (ell ** 2) * dln_ell / (2.0 * np.pi)
+
+    xip_e = (j0(x) * w_ell[None, :]) @ p_ell
+    xim_e = (jv(4, x) * w_ell[None, :]) @ p_ell
+    var_dummy = np.full_like(xip_e, 1e-12)
+
+    ell_edges = np.geomspace(500.0, 10000.0, 7)
+    bp_e = bn.bmode_bandpowers_from_corr(
+        theta_arcmin, xip_e, xim_e, var_dummy, var_dummy, ell_edges, dln_theta=dln
+    )
+    bp_b = bn.bmode_bandpowers_from_corr(
+        theta_arcmin, xip_e, -xim_e, var_dummy, var_dummy, ell_edges, dln_theta=dln
+    )
+
+    assert FORBIDDEN_BMODE_KEYS.isdisjoint(bp_e.keys())
+    assert bp_e["C_BB"].shape == (6,)
+    # Pure E-mode leakage into C_BB should be < 2% of pure B-mode amplitude across [500, 10000]
+    rel_leak = np.max(np.abs(bp_e["C_BB"])) / np.max(np.abs(bp_b["C_BB"]))
+    assert rel_leak < 2e-2, f"Bandpower E->B leakage too high: {rel_leak:.3e}"
+    assert np.all(bp_b["C_BB"] > 0.0)
+
+
+def test_multiscale_nearest_neighbor_and_stack():
+    """Verify multiscale blind extractor, exact 3D nearest-neighbor arcsec, and stacking."""
+    rng = np.random.default_rng(4242)
+    # Test nearest-neighbor accuracy across RA=0/360 wrap with known 10" pairs
+    dec0 = 40.0
+    cosd = np.cos(np.deg2rad(dec0))
+    dra = (10.0 / 3600.0) / cosd
+    ra_nn = np.array([359.999, (359.999 + dra) % 360.0, 120.0, 120.0 + dra])
+    dec_nn = np.array([dec0, dec0, dec0, dec0])
+    dnn = bn.compute_nearest_neighbor_arcsec(ra_nn, dec_nn, workers=1)
+    assert np.allclose(dnn, 10.0, rtol=2e-2)
+
+    # Test measure_blind_bmode_multiscale + stack_bmode_vectors
+    n_gal = 6000
+    ra = rng.uniform(150.0, 155.0, n_gal)
+    dec = rng.uniform(30.0, 35.0, n_gal)
+    g1 = rng.normal(0.0, 0.25, n_gal)
+    g2 = rng.normal(0.0, 0.25, n_gal)
+    cat = treecorr.Catalog(ra=ra, dec=dec, g1=g1, g2=g2, ra_units="deg", dec_units="deg")
+
+    flt1 = bn.compute_log_cosebi_filters(0.5, 100.0, n_modes=6, prec=80)
+    flt2 = bn.compute_log_cosebi_filters(2.0, 100.0, n_modes=6, prec=80)
+    ms = bn.measure_blind_bmode_multiscale(
+        cat,
+        theta_min_corr=0.2,
+        theta_max_corr=100.0,
+        nbins=150,
+        bin_slop=0.1,
+        cosebi_windows={"w05": flt1, "w20": flt2},
+        mx2_radii_arcmin=np.array([1.0, 2.0, 4.0, 8.0]),
+        bandpower_ell_edges=np.geomspace(500.0, 8000.0, 5),
+    )
+    assert FORBIDDEN_BMODE_KEYS.isdisjoint(ms.keys())
+    assert set(ms["cosebis"].keys()) == {"w05", "w20"}
+    assert ms["mx2"].shape == (4,)
+    assert ms["bandpowers"]["C_BB"].shape == (4,)
+
+    st = bn.stack_bmode_vectors(
+        [ms["cosebis"]["w05"]["B_n"], ms["cosebis"]["w20"]["B_n"]],
+        [ms["cosebis"]["w05"]["cov_B_sn"], ms["cosebis"]["w20"]["cov_B_sn"]],
+    )
+    assert st["B_n"].shape == (6,)
+    assert np.all(np.isfinite(st["B_n_err_sn"]))

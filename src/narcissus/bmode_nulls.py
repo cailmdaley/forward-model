@@ -425,6 +425,236 @@ def measure_blind_bmode_cosebis(
     return res
 
 
+def bmode_bandpowers_from_corr(
+    theta_arcmin: np.ndarray,
+    xip: np.ndarray,
+    xim: np.ndarray,
+    varxip: np.ndarray,
+    varxim: np.ndarray,
+    ell_edges: np.ndarray,
+    *,
+    dln_theta: float | np.ndarray | None = None,
+    apod_width_log: float = 0.25,
+) -> dict[str, Any]:
+    """Compute strictly blind pure B-mode bandpowers C_ell^BB from fine-binned xi_+/xi_-.
+
+    BLINDING INVARIANT: Never computes or returns C_ell^EE, xi_+, or xi_-.
+
+    Uses a Hann-apodized Hankel transform on [theta_min, theta_max]:
+      C_B(ell) = pi * int dtheta * theta * A(theta) * [J_0(ell*theta)*xi_+ - J_4(ell*theta)*xi_-]
+    averaged over each log-spaced multipole band [ell_lo, ell_hi].
+    """
+    th_arcmin = np.asarray(theta_arcmin, dtype=np.float64)
+    th_rad = np.deg2rad(th_arcmin / 60.0)
+    if dln_theta is None:
+        dln = np.gradient(np.log(th_rad))
+    else:
+        dln = np.asarray(dln_theta, dtype=np.float64)
+
+    # Smooth cosine-taper (Hann) apodization at both ends in ln(theta) to suppress ringing
+    ln_th = np.log(th_arcmin)
+    ln_min, ln_max = float(ln_th[0]), float(ln_th[-1])
+    apod = np.ones_like(th_rad)
+    if apod_width_log > 0.0 and (ln_max - ln_min) > 2.0 * apod_width_log:
+        lo_mask = ln_th < (ln_min + apod_width_log)
+        hi_mask = ln_th > (ln_max - apod_width_log)
+        apod[lo_mask] = 0.5 * (1.0 - np.cos(np.pi * (ln_th[lo_mask] - ln_min) / apod_width_log))
+        apod[hi_mask] = 0.5 * (1.0 - np.cos(np.pi * (ln_max - ln_th[hi_mask]) / apod_width_log))
+
+    ell_edges = np.asarray(ell_edges, dtype=np.float64)
+    n_bands = len(ell_edges) - 1
+    ell_eff = np.sqrt(ell_edges[:-1] * ell_edges[1:])
+
+    # Evaluate band-averaged kernels W_+b(theta), W_-b(theta) using 8-point Gauss/log sub-grid per band
+    w_plus = np.empty((n_bands, len(th_rad)), dtype=np.float64)
+    w_minus = np.empty((n_bands, len(th_rad)), dtype=np.float64)
+    w_base = np.pi * (th_rad ** 2) * dln * apod
+
+    for b in range(n_bands):
+        sub_ell = np.geomspace(ell_edges[b], ell_edges[b + 1], 9)
+        sub_ell = np.sqrt(sub_ell[:-1] * sub_ell[1:])  # 8 geometric midpoints
+        # Weight by ell^2 d(ln ell) inside band (standard bandpower average)
+        sub_w = (sub_ell ** 2) / np.sum(sub_ell ** 2)
+        x = np.outer(sub_ell, th_rad)
+        j0_avg = sub_w @ j0(x)
+        j4_avg = sub_w @ jv(4, x)
+        # Nyquist-safe smooth upper taper so ell * dtheta <= 0.7 (prevents high-ell Bessel aliasing)
+        dln_max = float(np.max(dln))
+        x_nyq = 0.7 / max(dln_max, 1e-6)
+        x_eff = ell_eff[b] * th_rad
+        x_start = 0.65 * x_nyq
+        taper_hi = np.ones_like(th_rad)
+        in_taper = (x_eff > x_start) & (x_eff < x_nyq)
+        taper_hi[in_taper] = 0.5 * (1.0 + np.cos(np.pi * (x_eff[in_taper] - x_start) / (x_nyq - x_start)))
+        taper_hi[x_eff >= x_nyq] = 0.0
+        w_plus[b] = w_base * taper_hi * j0_avg
+        w_minus[b] = w_base * taper_hi * j4_avg
+
+    # Pure B-mode ONLY (never compute C_ell^EE!)
+    c_bb = w_plus @ xip - w_minus @ xim
+    cov_bb = (w_plus * varxip[None, :]) @ w_plus.T + (w_minus * varxim[None, :]) @ w_minus.T
+    err_bb = np.sqrt(np.maximum(np.diag(cov_bb), 0.0))
+
+    return {
+        "ell_edges": ell_edges,
+        "ell_eff": ell_eff,
+        "C_BB": c_bb,
+        "C_BB_err_sn": err_bb,
+        "cov_C_BB_sn": cov_bb,
+        "stats_all": chi2_pte(c_bb, cov_bb),
+    }
+
+
+def measure_blind_bmode_multiscale(
+    cat1: Any,
+    cat2: Any | None = None,
+    *,
+    theta_min_corr: float = 0.1,
+    theta_max_corr: float = 250.0,
+    nbins: int = 600,
+    bin_slop: float = 4.0,
+    num_threads: int = 1,
+    cosebi_windows: dict[str, LogCosebiFilters] | None = None,
+    mx2_radii_arcmin: np.ndarray | None = None,
+    bandpower_ell_edges: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Single-pass strictly blind multi-scale B-mode forensic extractor.
+
+    Runs ONE TreeCorr GGCorrelation on [theta_min_corr, theta_max_corr] and immediately
+    projects onto pure B-mode COSEBIs across multiple (theta_min, theta_max) windows,
+    fine-scale <M_x^2(R)>, and high-ell C_ell^BB bandpowers, then destroys `gg` in memory.
+
+    HARD BLINDING WALL:
+    - NEVER returns, saves, logs, or exposes xi_+, xi_-, E_n, Map^2, or C_ell^EE.
+    """
+    import treecorr
+
+    gg = treecorr.GGCorrelation(
+        min_sep=theta_min_corr,
+        max_sep=theta_max_corr,
+        nbins=nbins,
+        sep_units="arcmin",
+        bin_slop=bin_slop,
+        num_threads=num_threads,
+    )
+    if cat2 is None:
+        gg.process(cat1)
+    else:
+        gg.process(cat1, cat2)
+
+    r_nom = np.asarray(gg.rnom, dtype=np.float64)
+    meanr = np.asarray(gg.meanr, dtype=np.float64)
+    use_r = np.where(meanr > 0, meanr, r_nom)
+    dln_theta = float(np.log(theta_max_corr / theta_min_corr) / nbins)
+    xip = np.asarray(gg.xip, dtype=np.float64)
+    xim = np.asarray(gg.xim, dtype=np.float64)
+    varxip = np.asarray(gg.varxip, dtype=np.float64)
+    varxim = np.asarray(gg.varxim, dtype=np.float64)
+
+    out: dict[str, Any] = {
+        "theta_min_corr": float(theta_min_corr),
+        "theta_max_corr": float(theta_max_corr),
+        "cosebis": {},
+    }
+
+    if cosebi_windows is not None:
+        for wname, flt in cosebi_windows.items():
+            sel = (use_r >= flt.theta_min) & (use_r <= flt.theta_max)
+            out["cosebis"][wname] = bmode_cosebis_from_corr(
+                theta_arcmin=use_r[sel],
+                xip=xip[sel],
+                xim=xim[sel],
+                varxip=varxip[sel],
+                varxim=varxim[sel],
+                filters=flt,
+                dln_theta=dln_theta,
+            )
+
+    if mx2_radii_arcmin is not None:
+        r_ap = np.asarray(mx2_radii_arcmin, dtype=np.float64)
+        _mapsq, _mapsq_im, mxsq, _mxsq_im, varmapsq = gg.calculateMapSq(R=r_ap)
+        del _mapsq, _mapsq_im, _mxsq_im
+        mxsq = np.asarray(mxsq, dtype=np.float64)
+        mxsq_err = np.sqrt(np.maximum(np.asarray(varmapsq, dtype=np.float64), 0.0))
+        out["mx2_theta_arcmin"] = r_ap
+        out["mx2"] = mxsq
+        out["mx2_err"] = mxsq_err
+
+    if bandpower_ell_edges is not None:
+        out["bandpowers"] = bmode_bandpowers_from_corr(
+            theta_arcmin=use_r,
+            xip=xip,
+            xim=xim,
+            varxip=varxip,
+            varxim=varxim,
+            ell_edges=bandpower_ell_edges,
+            dln_theta=dln_theta,
+        )
+
+    # Explicitly destroy all raw E+B arrays before returning
+    del gg, xip, xim, varxip, varxim
+    return out
+
+
+def compute_nearest_neighbor_arcsec(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    *,
+    workers: int = 1,
+    leafsize: int = 32,
+) -> np.ndarray:
+    """Compute exact 3D unit-sphere nearest-neighbor angular separation in arcsec.
+
+    Uses a 3D Euclidean cKDTree on the unit sphere so RA=0/360 wrapping and high-Dec
+    projection are exact with zero tile-boundary edge artefacts.
+    """
+    from scipy.spatial import cKDTree
+
+    ra_rad = np.deg2rad(np.asarray(ra, dtype=np.float64))
+    dec_rad = np.deg2rad(np.asarray(dec, dtype=np.float64))
+    cos_d = np.cos(dec_rad)
+    xyz = np.empty((len(ra_rad), 3), dtype=np.float32)
+    xyz[:, 0] = (cos_d * np.cos(ra_rad)).astype(np.float32)
+    xyz[:, 1] = (cos_d * np.sin(ra_rad)).astype(np.float32)
+    xyz[:, 2] = np.sin(dec_rad).astype(np.float32)
+    del ra_rad, dec_rad, cos_d
+
+    tree = cKDTree(xyz, leafsize=leafsize, compact_nodes=False, balanced_tree=False)
+    dists, _ = tree.query(xyz, k=2, workers=workers)
+    chord = np.clip(dists[:, 1].astype(np.float64), 0.0, 2.0)
+    ang_rad = 2.0 * np.arcsin(0.5 * chord)
+    return (np.rad2deg(ang_rad) * 3600.0).astype(np.float32)
+
+
+def stack_bmode_vectors(
+    b_vecs: list[np.ndarray],
+    covs: list[np.ndarray],
+    *,
+    n_modes_chi2: int = 6,
+) -> dict[str, Any]:
+    """Inverse-variance stack independent B-mode vectors (e.g., auto-bins vs cross-bins)."""
+    if len(b_vecs) != len(covs) or len(b_vecs) == 0:
+        raise ValueError("b_vecs and covs must be non-empty lists of matching length.")
+    prec_sum = np.zeros_like(covs[0], dtype=np.float64)
+    rhs = np.zeros_like(b_vecs[0], dtype=np.float64)
+    for b, c in zip(b_vecs, covs):
+        c64 = np.asarray(c, dtype=np.float64)
+        b64 = np.asarray(b, dtype=np.float64)
+        inv_c = np.linalg.inv(c64)
+        prec_sum += inv_c
+        rhs += inv_c @ b64
+    cov_stack = np.linalg.inv(prec_sum)
+    b_stack = cov_stack @ rhs
+    n6 = min(n_modes_chi2, len(b_stack))
+    return {
+        "B_n": b_stack,
+        "cov_B_sn": cov_stack,
+        "B_n_err_sn": np.sqrt(np.maximum(np.diag(cov_stack), 0.0)),
+        "stats_n6": chi2_pte(b_stack[:n6], cov_stack[:n6, :n6]),
+        "stats_all": chi2_pte(b_stack, cov_stack),
+    }
+
+
 def random_rotate_shear(
     g1: np.ndarray, g2: np.ndarray, rng: np.random.Generator
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -688,13 +918,17 @@ def measure_tile_boundary_shear(
 
 __all__ = [
     "LogCosebiFilters",
+    "bmode_bandpowers_from_corr",
     "bmode_cosebis_from_corr",
     "chi2_pte",
     "compute_log_cosebi_filters",
+    "compute_nearest_neighbor_arcsec",
     "cosebi_eb_leakage_check",
     "extract_tile_geometry",
     "measure_blind_bmode_cosebis",
+    "measure_blind_bmode_multiscale",
     "measure_blind_cross_shear",
     "measure_tile_boundary_shear",
     "random_rotate_shear",
+    "stack_bmode_vectors",
 ]
