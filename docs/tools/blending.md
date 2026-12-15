@@ -71,6 +71,13 @@ Anchoring `tiles_required` to the jackknife uncertainties from the 25-tile UNION
 
 Reproduce with `python scripts/validate_blending.py` (28 s on 2 CPU cores).
 
+## Euclid DR1 unrecognized-blend & co-sheared morphology forensics (`euclid_blends`, `euclid_dr1_morphology`)
+
+Two companion modules provide strictly blind (single-object, star-galaxy, and mock image-simulation only) space-truth blending and morphology diagnostics using **Euclid DR1 MER/VIS** exclusively:
+
+- `narcissus.euclid_blends`: exact spherical cross-matching (`find_unrecognized_blends`), Poisson sky baseline (`poisson_blend_expectation`), single-object PSF leakage regression (`estimate_single_object_psf_leakage`, `paired_psf_leakage_difference`), and 90°-cancelled CRN GalSim blend shear-bias simulations (`simulate_blend_shear_bias`).
+- `narcissus.euclid_dr1_morphology`: Euclid DR1 Wide North (`184 deg²` `north_h225` + `45 deg²` depth-complete `VIS < 25.0`) space-resolved morphology & bulge/disk census (`summarize_dr1_morphology_vs_prior`), same-$z$ physical pair vs chance-projection decomposition (`classify_blend_pairs_by_photoz`), and co-sheared physical-pair vs differentially-sheared chance-projection CRN shear-response calibration (`simulate_coshear_vs_projection_dm`, `simulate_dr1_morphology_dm`). Checked in `tests/test_euclid_blends.py` and `tests/test_euclid_dr1_morphology.py`: co-sheared physical pairs cancel naive chance-projection bias by `36–59%` through separation-vector shear (tightening DR1-weighted UNIONS `Δm_blend` to `-1.1%` to `-2.8%` across `S1–S4`), while recalibrating the galaxy prior to Euclid DR1's disky, rounder population shifts shear response by `-2.2%` to `-4.4%`.
+
 ## Limits
 
 - **Finite-tile covariance inversion.** Inverting a $p\times p$ jackknife covariance estimated from $N_{\rm tiles}$ tiles underestimates fitted parameter errors when $N_{\rm tiles}$ is not much larger than $p$ (Hartlap 2007; Dodelson & Schneider 2013). With $p = 6$ observables ($\bar{R}$ plus 5 slices) and $N_{\rm tiles} = 16$, individual $N_\gamma^\alpha$ pulls have std $1.03$, whereas GLS-fitted $(m, \Delta\bar{z})$ pulls broaden to std $1.62\text{–}2.01$; even at $N_{\rm tiles} = 25$ the Hartlap factor alone is $1/\sqrt{17/24} = 1.19$. Aim for $N_{\rm tiles} \gtrsim 50\text{--}100$ before trusting inverse-covariance-weighted fits.

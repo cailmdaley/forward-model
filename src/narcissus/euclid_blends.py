@@ -1,9 +1,9 @@
-"""Euclid Q1 (0.16") x UNIONS (0.7") unrecognized-blend forensics & shear-bias forecast.
+"""Euclid DR1 MER/VIS (0.16") x UNIONS (0.7") unrecognized-blend forensics & shear-bias forecast.
 
 Strictly blind single-object, star-galaxy, and mock image-simulation utilities:
 - Never computes galaxy-galaxy 2-point shear correlations (xi_pm, E_n, C_ell^EE) or cosmology.
 - Provides exact spherical cross-matching and unrecognized-blend classification against
-  high-resolution space-based truth (e.g. Euclid Q1 VIS in EDF-N).
+  high-resolution space-based truth (Euclid DR1 MER/VIS).
 - Provides strictly blind single-object PSF leakage regression (alpha_blend vs alpha_iso)
   with tile/patch delete-one jackknife uncertainties.
 - Provides Poisson sky baseline and small-scale angular clustering excess (1 + w(theta)).
@@ -65,7 +65,7 @@ def classify_euclid_sources(
     extended_flag: np.ndarray,
     spurious_flag: np.ndarray,
 ) -> np.ndarray:
-    """Classify Euclid Q1 VIS sources into truth morphology classes.
+    """Classify Euclid DR1 MER/VIS sources into truth morphology classes.
 
     Returns int8 array:
       -1 : spurious (spurious_flag != 0)
