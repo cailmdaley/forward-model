@@ -3,8 +3,8 @@
 Reproduction & Static-Template-Residual Mitigation (< 5' B-mode & Coadd Size-Split).
 
 Part A: Propagates sparse-star (Q1: 12 stars/CCD; also 18 stars/CCD) vs dense-star
-(Q4: 80 stars/CCD) single-exposure PSF interpolation errors through 60 independent
-5-exposure dithered 40-CCD MegaCam tiles (~54 deg^2 total, 720,000 mock galaxies) using
+(Q4: 80 stars/CCD) single-exposure PSF interpolation errors through 48 independent
+5-exposure dithered 40-CCD MegaCam tiles (33.3 deg^2 overlap area, 576,000 mock galaxies) using
 the real measured UNIONS 40-CCD static optical template + per-exposure tracking + smooth
 atmospheric turbulence. Measures pure B-mode <M_x^2(R)>, COSEBI B_n (0.5'-5' and 0.5'-30'),
 and bandpowers C_ell^{BB} to test whether standard per-CCD PSFEx interpolation noise in
@@ -13,7 +13,7 @@ interpolation crushes it.
 
 Part B: Propagates the resulting sparse-star vs dense-star coadd PSF residuals (de, dT/T)
 through 5-exposure dithered narcissus.population + genshear smooth Stein size-split mocks
-(2,000 90-deg pairs = 4,000 galaxies/arm with common random numbers) to measure coadd
+(1,500 90-deg pairs = 3,000 galaxies/arm with common random numbers) to measure coadd
 size-split residual delta(Delta m) suppression.
 
 HARD BLINDING WALL: Strictly mock simulations + real star-only optical template.

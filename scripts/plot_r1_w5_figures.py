@@ -154,7 +154,7 @@ def plot_fig2_coadd_bmodes(real: dict, mock: dict) -> Path:
     ax.set_ylim(1e-8, 8e-4)
     ax.set_xlabel("Aperture radius $R$ [arcmin]")
     ax.set_ylabel("Coadd PSF-leakage $\\langle M_\\times^2(R) \\rangle$")
-    ax.set_title("A. 5-Exp Coadd Mock B-Mode (48 Tiles, 54 deg$^2$)")
+    ax.set_title("A. 5-Exp Coadd Mock B-Mode (48 Tiles, 33.3 deg$^2$)")
     ax.grid(alpha=0.25, which="both")
     ax.legend(loc="lower left", frameon=True, framealpha=0.9, fontsize=7.8)
 
