@@ -12,7 +12,18 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   `AtmosphereConfig`, `OpticsConfig`, `SiteConfig`).
 """
 
-from . import atmosphere_gp, coadd, dome_seeing, ellipticity_model, focal_plane, physical, sparse_interp, static_template, wrappers
+from . import (
+    atmosphere_gp,
+    coadd,
+    dome_seeing,
+    ellipticity_model,
+    epoch_template,
+    focal_plane,
+    physical,
+    sparse_interp,
+    static_template,
+    wrappers,
+)
 from .coadd import (
     CoaddPsfSummary,
     MegaCamDitherPattern,
@@ -35,6 +46,15 @@ from .ellipticity_model import (
     fit_psf_ellipticity_model,
     predict_psf_ellipticity,
     sample_tracking_ellipticity,
+)
+from .epoch_template import (
+    EpochTemplateBank,
+    TemplateDriftMetrics,
+    compute_coadd_bmode_budget,
+    compute_template_drift_metrics,
+    fit_epoch_template_bank,
+    fit_rolling_window_template,
+    stack_real_sky_coadd_residuals,
 )
 from .atmosphere_gp import (
     Gp8Hyperparams,
@@ -116,6 +136,7 @@ __all__ = [
     "CcdPolyPsfFit",
     "CoaddPsfSummary",
     "DomeSeeingModel",
+    "EpochTemplateBank",
     "FocalPlaneLayout",
     "Fp6Fit",
     "Fp6Prior",
@@ -135,6 +156,7 @@ __all__ = [
     "StaticCcdTemplate",
     "StaticOpticalTemplate",
     "StaticResidualPsfFit",
+    "TemplateDriftMetrics",
     "anisotropic_zenith_stretch",
     "apply_ellipticity_shear_to_stamp",
     "apply_size_only_template",
@@ -149,22 +171,27 @@ __all__ = [
     "coadd",
     "coadd_coverage_mask",
     "coarse_cell_index",
+    "compute_coadd_bmode_budget",
     "compute_rowe_stats_and_bmodes",
+    "compute_template_drift_metrics",
     "decompose_megacam_psf_ellipticity",
     "dome_seeing",
     "ellipticity_model",
     "enu_sky_basis",
+    "epoch_template",
     "eval_static_ccd_template",
     "eval_static_optical_template",
     "fine_cell_index",
     "fisher_s8_bias_from_xi",
     "fit_ccd_poly_psf",
     "fit_dome_seeing_model",
+    "fit_epoch_template_bank",
     "fit_focal_plane_layout",
     "fit_fp6_exposure",
     "fit_gp8_hyperparams",
     "fit_piff_ccd",
     "fit_psf_ellipticity_model",
+    "fit_rolling_window_template",
     "fit_static_ccd_template",
     "fit_static_optical_template",
     "fit_static_template_residual_psf",
@@ -195,6 +222,7 @@ __all__ = [
     "sparse_interp",
     "stack_coadd_galaxy_stamps",
     "stack_coadd_psf_stamps",
+    "stack_real_sky_coadd_residuals",
     "static_template",
     "wrappers",
     "zenith_direction_sky",
