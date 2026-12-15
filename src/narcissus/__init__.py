@@ -14,6 +14,7 @@ _SUBMODULES = frozenset(
     {
         "alignments",
         "baryons",
+        "beyond2pt",
         "blending",
         "catalog",
         "cmb",
@@ -26,10 +27,12 @@ _SUBMODULES = frozenset(
         "lognormal",
         "nbody",
         "population",
+        "population_mirror",
         "psf",
         "raytrace",
         "redshift",
         "redshift_clustering",
+        "sbi_mirror",
         "selection",
         "sht",
         "skymaps",
@@ -37,12 +40,15 @@ _SUBMODULES = frozenset(
         "spectra",
         "theory",
         "transfer",
+        "unified_mirror",
+        "wsys",
     }
 )
 
 __all__ = [
     "alignments",
     "baryons",
+    "beyond2pt",
     "blending",
     "born_lensing",
     "catalog",
@@ -57,10 +63,12 @@ __all__ = [
     "nbody",
     "observe_cmb",
     "population",
+    "population_mirror",
     "psf",
     "raytrace",
     "redshift",
     "redshift_clustering",
+    "sbi_mirror",
     "selection",
     "sht",
     "skymaps",
@@ -70,6 +78,8 @@ __all__ = [
     "stream_born_lensing_from_key",
     "theory",
     "transfer",
+    "unified_mirror",
+    "wsys",
 ]
 
 
