@@ -176,3 +176,128 @@ def test_multiparam_moped_and_posterior_summary_metrics() -> None:
     met = sm.posterior_summary_metrics(samps, truth, ("S_8", "Omega_m"))
     assert 0.6 < met["epistemic_width_ratio"]["S_8"] < 1.6
     assert met["median_fom_2d"] > 0.0
+
+
+def test_rqs_invertibility_and_jacobian_exactness() -> None:
+    """Verify Rational-Quadratic Spline forward/inverse round-trip and finite-difference log|det J|."""
+    import jax
+    import jax.numpy as jnp
+
+    key = jax.random.key(11)
+    k1, k2 = jax.random.split(key)
+    x = jax.random.uniform(k1, (64,), minval=-4.5, maxval=4.5, dtype=jnp.float32)
+    n_bins = 8
+    raw = jax.random.normal(k2, (64, 3 * n_bins - 1), dtype=jnp.float32) * 0.8
+
+    y, ld_fwd = sm._rqs_transform_1d(x, raw, n_bins, bound=5.0, inverse=False)
+    x_rec, ld_inv = sm._rqs_transform_1d(y, raw, n_bins, bound=5.0, inverse=True)
+
+    np.testing.assert_allclose(np.asarray(x_rec), np.asarray(x), atol=1e-4, rtol=1e-4)
+    np.testing.assert_allclose(np.asarray(ld_fwd + ld_inv), 0.0, atol=1e-4)
+
+    # Check analytical derivative against central finite difference
+    eps = 1e-3
+    yp, _ = sm._rqs_transform_1d(x + eps, raw, n_bins, bound=5.0, inverse=False)
+    ym, _ = sm._rqs_transform_1d(x - eps, raw, n_bins, bound=5.0, inverse=False)
+    fd_log_det = np.log(np.maximum(np.asarray((yp - ym) / (2.0 * eps)), 1e-12))
+    np.testing.assert_allclose(np.asarray(ld_fwd), fd_log_det, atol=5e-3, rtol=5e-3)
+
+
+def test_conditional_spline_flow_npe_and_neural_compressor_on_curved_2d() -> None:
+    """Verify ConditionalSplineFlowEnsemble + NeuralSummaryCompressor recover a curved 2D posterior."""
+    rng = np.random.default_rng(2027)
+    bounds = ((0.70, 0.88), (0.24, 0.40))
+    n_tr, n_val, n_te = 700, 120, 120
+
+    def _sim(n):
+        s8 = rng.uniform(*bounds[0], size=n)
+        om = rng.uniform(*bounds[1], size=n)
+        th = np.stack([s8, om], axis=-1)
+        ds = (s8 - 0.79) / 0.05
+        do = (om - 0.315) / 0.04
+        # Curved nonlinear observables with heteroscedastic noise
+        mu = np.stack([
+            1.8 * ds + 0.5 * do + 0.35 * ds**2,
+            -0.6 * ds + 1.6 * do + 0.3 * ds * do,
+            0.9 * ds - 0.7 * do + 0.25 * do**2,
+            0.4 * ds**2 - 0.3 * do**2,
+            0.5 * ds + 0.2 * do,
+            -0.3 * ds + 0.8 * do,
+        ], axis=-1)
+        sig = 0.22 * (1.0 + 0.25 * ds)[:, None]
+        d = mu + rng.normal(0.0, 1.0, size=(n, 6)) * sig
+        return th, d
+
+    th_tr, d_tr = _sim(n_tr)
+    th_val, d_val = _sim(n_val)
+    th_te, d_te = _sim(n_te)
+
+    comp = sm.NeuralSummaryCompressor.train(
+        d_tr, th_tr, d_val, th_val, d_summary=4, hidden_dims=(32, 32), n_epochs=150, patience=25, seed=7
+    )
+    z_tr = comp.compress(d_tr)
+    z_val = comp.compress(d_val)
+    z_te = comp.compress(d_te)
+    assert z_te.shape == (n_te, 4)
+
+    flow = sm.ConditionalSplineFlowEnsemble.train(
+        z_tr, th_tr, z_val, th_val, bounds,
+        n_ensemble=2, n_layers=4, n_bins=6, hidden_dims=(32, 32),
+        n_epochs=180, batch_size=64, lr=2e-3, patience=30, seed=9,
+    )
+    samps = flow.sample(z_te, n_samples=500, seed=10)
+    assert samps.shape == (n_te, 500, 2)
+    lp = flow.log_prob(z_te, th_te)
+    assert lp.shape == (n_te,) and np.all(np.isfinite(lp))
+
+    sbc = sm.sbc_rank_test(samps, th_te, ("S_8", "Omega_m"))
+    tarp = sm.tarp_coverage_test(samps, th_te, seed=11)
+    assert abs(sbc["per_param"]["S_8"]["mean_bias_sigma"]) < 0.35
+    assert 0.50 < tarp["ecp_68"] < 0.85
+    assert tarp["integrated_abs_error"] < 0.10
+
+
+def test_pre_unblinding_ood_guard_detects_unmodeled_systematic() -> None:
+    """Verify PreUnblindingOODGuard achieves high AUROC/TPR on unmodeled off-manifold systematics."""
+    rng = np.random.default_rng(3030)
+    n_tr, n_val, n_te, n_ood = 600, 120, 120, 80
+    d_data, d_x = 12, 4
+    w_lin = rng.normal(0.0, 1.0, size=(2, d_data))
+    w_proj = rng.normal(0.0, 0.5, size=(d_data, d_x))
+
+    def _draw_in(n):
+        th = rng.uniform(-1.0, 1.0, size=(n, 2))
+        d = th @ w_lin + rng.normal(0.0, 0.25, size=(n, d_data))
+        x = d @ w_proj
+        return th, d, x
+
+    th_tr, d_tr, x_tr = _draw_in(n_tr)
+    th_va, d_va, x_va = _draw_in(n_val)
+    th_te, d_te, x_te = _draw_in(n_te)
+    th_ood, d_ood_clean, _ = _draw_in(n_ood)
+
+    # Inject an orthogonal unmodeled systematic (not spanned by w_lin)
+    q_orth, _ = np.linalg.qr(w_lin.T, mode="complete")
+    orth_dir = q_orth[:, 2]
+    d_ood = d_ood_clean + 1.8 * orth_dir[None, :]
+    x_ood = d_ood @ w_proj
+
+    # Synthetic posterior samples centered near truth
+    samps_va = th_va[:, None, :] + rng.normal(0.0, 0.15, size=(n_val, 80, 2))
+    samps_te = th_te[:, None, :] + rng.normal(0.0, 0.15, size=(n_te, 80, 2))
+    samps_ood = th_ood[:, None, :] + rng.normal(0.0, 0.15, size=(n_ood, 80, 2))
+
+    guard = sm.PreUnblindingOODGuard.fit(
+        x_tr, d_tr, th_tr, x_va, d_va, samps_va,
+        probe_slices={"p0": slice(0, 6), "p1": slice(6, 12)},
+        n_ppc_draws=24, flow_layers=2, flow_epochs=100, seed=42,
+    )
+    sc_te = guard.score(x_te, d_te, samps_te, seed=55)
+    sc_ood = guard.score(x_ood, d_ood, samps_ood, seed=55)
+    assert "probe_tension" in sc_te and np.all(np.isfinite(sc_ood["probe_tension"]))
+
+    roc_ppc = sm.compute_roc_metrics(sc_te["ppc_chi2"], sc_ood["ppc_chi2"], target_fpr=0.05)
+    roc_comb = sm.compute_roc_metrics(sc_te["combined_mean_z"], sc_ood["combined_mean_z"], target_fpr=0.05)
+    assert roc_ppc["auroc"] > 0.90
+    assert roc_comb["auroc"] > 0.90
+    assert roc_comb["tpr_at_target_fpr"] > 0.70

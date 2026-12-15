@@ -726,10 +726,26 @@ class ConditionalMDNEnsemble:
                     needed -= take
                 attempts += 1
             if needed > 0:
-                # Fallback clip if rare extreme observation sits near prior corner
-                fallback = np.clip(
-                    np.tile(self.th_mean[None, :], (needed, 1)), lo[None, :], hi[None, :]
-                )
+                # Fallback: clip actual draws to prior box with tiny jitter so extreme OOD
+                # observations never collapse to zero variance (std = 0).
+                if collected:
+                    base = np.concatenate(collected, axis=0)
+                    idx_f = rng.integers(0, base.shape[0], size=needed)
+                    fallback = base[idx_f].copy()
+                else:
+                    # Redraw once without prior rejection and clip to prior box
+                    m_pick = int(rng.integers(0, k_ens))
+                    probs = pis_all[m_pick][i]
+                    probs = probs / np.sum(probs)
+                    c_idx = rng.choice(self.n_comp, size=needed, p=probs)
+                    eps = rng.normal(0.0, 1.0, size=(needed, self.d_theta))
+                    z_d = means_all[m_pick][i][c_idx] + np.einsum("nij,nj->ni", ls_all[m_pick][i][c_idx], eps)
+                    fallback = z_d * self.th_std[None, :] + self.th_mean[None, :]
+                span = hi - lo
+                margin = 2e-3 * span
+                fallback = np.clip(fallback, (lo + margin)[None, :], (hi - margin)[None, :])
+                jitter = rng.uniform(-1.5e-3, 1.5e-3, size=(needed, self.d_theta)) * span[None, :]
+                fallback = np.clip(fallback + jitter, lo[None, :], hi[None, :])
                 collected.append(fallback)
             out[i] = np.concatenate(collected, axis=0)
 
@@ -1045,3 +1061,984 @@ def fit_multiparam_moped_compressor(
         "prec_res": prec_res,
         "emulator": emu,
     }
+
+
+# ---------------------------------------------------------------------------
+# 5. Pure-JAX Rational-Quadratic Neural Spline Flow (RQ-NSF / MAF) NPE
+# ---------------------------------------------------------------------------
+
+
+def _rqs_params_from_raw(
+    raw: jax.Array,
+    n_bins: int,
+    bound: float = 5.0,
+    min_bin_width: float = 1e-3,
+    min_bin_height: float = 1e-3,
+    min_deriv: float = 1e-3,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Convert unconstrained raw parameters `(..., 3*K - 1)` to valid RQS knots & derivatives."""
+    w_raw = raw[..., :n_bins]
+    h_raw = raw[..., n_bins : 2 * n_bins]
+    d_raw = raw[..., 2 * n_bins : 3 * n_bins - 1]
+
+    widths = min_bin_width + (1.0 - min_bin_width * n_bins) * jax.nn.softmax(w_raw, axis=-1)
+    widths = widths * (2.0 * bound)
+    heights = min_bin_height + (1.0 - min_bin_height * n_bins) * jax.nn.softmax(h_raw, axis=-1)
+    heights = heights * (2.0 * bound)
+
+    zeros = jnp.zeros(widths.shape[:-1] + (1,), dtype=raw.dtype)
+    cumwidths = jnp.concatenate([zeros, jnp.cumsum(widths, axis=-1)], axis=-1) - bound
+    cumwidths = cumwidths.at[..., 0].set(-bound)
+    cumwidths = cumwidths.at[..., -1].set(bound)
+
+    cumheights = jnp.concatenate([zeros, jnp.cumsum(heights, axis=-1)], axis=-1) - bound
+    cumheights = cumheights.at[..., 0].set(-bound)
+    cumheights = cumheights.at[..., -1].set(bound)
+
+    # Bias d_raw so zero-initialized network yields exact identity derivative = 1.0
+    inv_sp_1 = math.log(math.expm1(1.0 - min_deriv))
+    inner_derivs = min_deriv + jax.nn.softplus(d_raw + inv_sp_1)
+    ones = jnp.ones(widths.shape[:-1] + (1,), dtype=raw.dtype)
+    derivs = jnp.concatenate([ones, inner_derivs, ones], axis=-1)
+    return cumwidths, widths, cumheights, heights, derivs
+
+
+def _rqs_transform_1d(
+    inputs: jax.Array,
+    raw_params: jax.Array,
+    n_bins: int,
+    *,
+    bound: float = 5.0,
+    inverse: bool = False,
+) -> tuple[jax.Array, jax.Array]:
+    """Exact elementwise monotonic Rational-Quadratic Spline (Durkan et al. 2019).
+
+    Parameters
+    ----------
+    inputs : `(...,)` scalar inputs.
+    raw_params : `(..., 3*K - 1)` unconstrained spline parameters.
+    inverse : if False computes forward `y = f(x)` and `log |dy/dx|`;
+        if True computes exact analytical inverse `x = f^{-1}(y)` and `log |dx/dy|`.
+    """
+    cumw, widths, cumh, heights, derivs = _rqs_params_from_raw(raw_params, n_bins, bound=bound)
+    inside = (inputs >= -bound) & (inputs <= bound)
+    safe_in = jnp.where(inside, inputs, 0.0)
+
+    if not inverse:
+        # Locate bin k such that cumw[k] <= x < cumw[k+1]
+        bin_idx = jnp.sum(safe_in[..., None] >= cumw[..., :-1], axis=-1) - 1
+        bin_idx = jnp.clip(bin_idx, 0, n_bins - 1)
+    else:
+        bin_idx = jnp.sum(safe_in[..., None] >= cumh[..., :-1], axis=-1) - 1
+        bin_idx = jnp.clip(bin_idx, 0, n_bins - 1)
+
+    idx = bin_idx[..., None]
+    xk = jnp.take_along_axis(cumw, idx, axis=-1)[..., 0]
+    wk = jnp.take_along_axis(widths, idx, axis=-1)[..., 0]
+    yk = jnp.take_along_axis(cumh, idx, axis=-1)[..., 0]
+    hk = jnp.take_along_axis(heights, idx, axis=-1)[..., 0]
+    dk = jnp.take_along_axis(derivs, idx, axis=-1)[..., 0]
+    dk1 = jnp.take_along_axis(derivs, idx + 1, axis=-1)[..., 0]
+    sk = hk / wk
+
+    if not inverse:
+        xi = jnp.clip((safe_in - xk) / wk, 0.0, 1.0)
+        xi_1m = xi * (1.0 - xi)
+        num = hk * (sk * xi * xi + dk * xi_1m)
+        den = sk + (dk1 + dk - 2.0 * sk) * xi_1m
+        out_in = yk + num / den
+        d_num = sk * sk * (dk1 * xi * xi + 2.0 * sk * xi_1m + dk * (1.0 - xi) ** 2)
+        log_det_in = jnp.log(jnp.maximum(d_num, 1e-12)) - 2.0 * jnp.log(jnp.maximum(den, 1e-12))
+    else:
+        dy = safe_in - yk
+        a = hk * (sk - dk) + dy * (dk1 + dk - 2.0 * sk)
+        b = hk * dk - dy * (dk1 + dk - 2.0 * sk)
+        c = -sk * dy
+        disc = jnp.sqrt(jnp.maximum(b * b - 4.0 * a * c, 0.0))
+        xi = jnp.clip(2.0 * c / jnp.minimum(-b - disc, -1e-12), 0.0, 1.0)
+        out_in = xk + xi * wk
+        xi_1m = xi * (1.0 - xi)
+        den = sk + (dk1 + dk - 2.0 * sk) * xi_1m
+        d_num = sk * sk * (dk1 * xi * xi + 2.0 * sk * xi_1m + dk * (1.0 - xi) ** 2)
+        log_det_in = -(jnp.log(jnp.maximum(d_num, 1e-12)) - 2.0 * jnp.log(jnp.maximum(den, 1e-12)))
+
+    out = jnp.where(inside, out_in, inputs)
+    log_det = jnp.where(inside, log_det_in, 0.0)
+    return out, log_det
+
+
+def _init_spline_flow(
+    key: jax.Array,
+    d_target: int,
+    d_context: int,
+    n_layers: int,
+    n_bins: int,
+    hidden_dims: Sequence[int],
+) -> list[list[tuple[jax.Array, jax.Array]]]:
+    """Initialize alternating coupling RQ-NSF layers as near-identity transforms."""
+    n_params_per_dim = 3 * int(n_bins) - 1
+    layer_params = []
+    keys = jax.random.split(key, int(n_layers))
+    for l_idx, k_l in enumerate(keys):
+        # Mask selects dimensions held fixed as conditioner (alternating each layer)
+        n_cond = int(np.sum((np.arange(d_target) % 2) == (l_idx % 2)))
+        n_trans = d_target - n_cond
+        d_in = n_cond + d_context
+        d_out = n_trans * n_params_per_dim
+        dims = [max(d_in, 1), *[int(h) for h in hidden_dims], d_out]
+        mlp = _init_mlp(k_l, dims)
+        # Zero-initialize last layer so the flow starts at the exact identity transform
+        w_last, b_last = mlp[-1]
+        mlp[-1] = (jnp.zeros_like(w_last), jnp.zeros_like(b_last))
+        layer_params.append(mlp)
+    return layer_params
+
+
+def _fixed_orthogonal_rotations(d_target: int, n_layers: int) -> list[np.ndarray]:
+    """Deterministic volume-preserving orthogonal rotations interleaved between spline pairs."""
+    rots = []
+    for l_idx in range(n_layers):
+        if l_idx % 2 == 1 and d_target >= 2:
+            # 45-degree Givens rotation across adjacent pairs so splines warp diagonal degeneracies
+            ang = math.pi / 4.0 if (l_idx // 2) % 2 == 0 else -math.pi / 4.0
+            c, s = math.cos(ang), math.sin(ang)
+            r = np.eye(d_target, dtype=np.float32)
+            offset = (l_idx // 2) % max(d_target - 1, 1)
+            for i in range(offset, d_target - 1, 2):
+                r[i, i] = c
+                r[i, i + 1] = -s
+                r[i + 1, i] = s
+                r[i + 1, i + 1] = c
+            rots.append(r)
+        else:
+            rots.append(np.eye(d_target, dtype=np.float32))
+    return rots
+
+
+def _spline_flow_forward(
+    layer_params: list[list[tuple[jax.Array, jax.Array]]],
+    u: jax.Array,
+    context: jax.Array | None,
+    n_bins: int,
+    bound: float,
+    rots: list[np.ndarray],
+) -> tuple[jax.Array, jax.Array]:
+    """Map target `u` -> base `z ~ N(0, I)` and return `(z, log |det dz/du|)`."""
+    batch, d_target = u.shape
+    z = u
+    log_det_tot = jnp.zeros((batch,), dtype=u.dtype)
+    n_p = 3 * int(n_bins) - 1
+
+    for l_idx, mlp in enumerate(layer_params):
+        cond_idx = np.flatnonzero((np.arange(d_target) % 2) == (l_idx % 2))
+        trans_idx = np.flatnonzero((np.arange(d_target) % 2) != (l_idx % 2))
+        z_cond = z[:, cond_idx]
+        z_trans = z[:, trans_idx]
+        inp = z_cond if context is None else jnp.concatenate([z_cond, context], axis=-1)
+        raw = _mlp_forward(mlp, inp).reshape(batch, trans_idx.size, n_p)
+        z_trans_new, ld = _rqs_transform_1d(z_trans, raw, n_bins, bound=bound, inverse=False)
+        z = z.at[:, trans_idx].set(z_trans_new)
+        log_det_tot = log_det_tot + jnp.sum(ld, axis=-1)
+        r_mat = jnp.asarray(rots[l_idx], dtype=u.dtype)
+        z = z @ r_mat.T
+    return z, log_det_tot
+
+
+def _spline_flow_inverse(
+    layer_params: list[list[tuple[jax.Array, jax.Array]]],
+    z: jax.Array,
+    context: jax.Array | None,
+    n_bins: int,
+    bound: float,
+    rots: list[np.ndarray],
+) -> tuple[jax.Array, jax.Array]:
+    """Exact analytical inverse mapping base `z ~ N(0, I)` -> target `u` and `log |det du/dz|`."""
+    batch, d_target = z.shape
+    u = z
+    log_det_tot = jnp.zeros((batch,), dtype=z.dtype)
+    n_p = 3 * int(n_bins) - 1
+
+    for l_idx in range(len(layer_params) - 1, -1, -1):
+        r_mat = jnp.asarray(rots[l_idx], dtype=z.dtype)
+        u = u @ r_mat  # inverse of u @ R^T is u @ R
+        mlp = layer_params[l_idx]
+        cond_idx = np.flatnonzero((np.arange(d_target) % 2) == (l_idx % 2))
+        trans_idx = np.flatnonzero((np.arange(d_target) % 2) != (l_idx % 2))
+        u_cond = u[:, cond_idx]
+        u_trans = u[:, trans_idx]
+        inp = u_cond if context is None else jnp.concatenate([u_cond, context], axis=-1)
+        raw = _mlp_forward(mlp, inp).reshape(batch, trans_idx.size, n_p)
+        u_trans_new, ld = _rqs_transform_1d(u_trans, raw, n_bins, bound=bound, inverse=True)
+        u = u.at[:, trans_idx].set(u_trans_new)
+        log_det_tot = log_det_tot + jnp.sum(ld, axis=-1)
+    return u, log_det_tot
+
+
+def _spline_flow_log_prob(
+    layer_params: list[list[tuple[jax.Array, jax.Array]]],
+    u: jax.Array,
+    context: jax.Array | None,
+    n_bins: int,
+    bound: float,
+    rots: list[np.ndarray],
+) -> jax.Array:
+    """Exact log density `log q(u | context)` under standard normal base."""
+    d_target = u.shape[-1]
+    z, log_det = _spline_flow_forward(layer_params, u, context, n_bins, bound, rots)
+    log_base = -0.5 * (d_target * math.log(2.0 * math.pi) + jnp.sum(z * z, axis=-1))
+    return log_base + log_det
+
+
+@dataclass
+class ConditionalSplineFlowEnsemble:
+    """Pure-JAX ensemble of conditional Rational-Quadratic Neural Spline Flows (RQ-NSF) for NPE.
+
+    Models arbitrary non-Gaussian, skewed, curved, and bounded posteriors `q(theta | x)` with
+    exact analytical forward log-density and exact 1-pass inverse sampling.
+    """
+
+    members: list[list[list[tuple[np.ndarray, np.ndarray]]]]
+    x_mean: np.ndarray
+    x_std: np.ndarray
+    th_mean: np.ndarray
+    th_std: np.ndarray
+    n_layers: int
+    n_bins: int
+    bound: float
+    d_theta: int
+    prior_bounds: tuple[tuple[float, float], ...]
+    val_losses: list[float]
+
+    @classmethod
+    def train(
+        cls,
+        x_train: np.ndarray,
+        theta_train: np.ndarray,
+        x_val: np.ndarray,
+        theta_val: np.ndarray,
+        prior_bounds: Sequence[tuple[float, float]],
+        *,
+        n_ensemble: int = 8,
+        n_layers: int = 6,
+        n_bins: int = 8,
+        bound: float = 5.0,
+        hidden_dims: Sequence[int] = (64, 64),
+        n_epochs: int = 600,
+        batch_size: int = 128,
+        lr: float = 1.5e-3,
+        weight_decay: float = 1e-3,
+        patience: int = 70,
+        seed: int = 42,
+    ) -> ConditionalSplineFlowEnsemble:
+        """Train an ensemble of conditional RQ-NSF normalizing flows with early stopping."""
+        xt = np.asarray(x_train, dtype=np.float32)
+        tt = np.asarray(theta_train, dtype=np.float32)
+        xv = np.asarray(x_val, dtype=np.float32)
+        tv = np.asarray(theta_val, dtype=np.float32)
+
+        x_mean = np.mean(xt, axis=0)
+        x_std = np.maximum(np.std(xt, axis=0), 1e-6)
+        th_mean = np.mean(tt, axis=0)
+        th_std = np.maximum(np.std(tt, axis=0), 1e-6)
+
+        xt_s = jnp.asarray((xt - x_mean[None, :]) / x_std[None, :], dtype=jnp.float32)
+        tt_s = jnp.asarray((tt - th_mean[None, :]) / th_std[None, :], dtype=jnp.float32)
+        xv_s = jnp.asarray((xv - x_mean[None, :]) / x_std[None, :], dtype=jnp.float32)
+        tv_s = jnp.asarray((tv - th_mean[None, :]) / th_std[None, :], dtype=jnp.float32)
+
+        n_tr, d_x = xt.shape
+        d_th = tt.shape[1]
+        rots = _fixed_orthogonal_rotations(d_th, int(n_layers))
+
+        steps_per_epoch = max(n_tr // int(batch_size), 1)
+        total_steps = int(n_epochs) * steps_per_epoch
+        schedule = optax.cosine_decay_schedule(init_value=float(lr), decay_steps=max(total_steps, 1), alpha=0.05)
+        optimizer = optax.chain(
+            optax.clip_by_global_norm(5.0),
+            optax.adamw(learning_rate=schedule, weight_decay=float(weight_decay)),
+        )
+
+        @jax.jit
+        def _loss_fn(p, bx, bth):
+            return -jnp.mean(_spline_flow_log_prob(p, bth, bx, int(n_bins), float(bound), rots))
+
+        @jax.jit
+        def _step(p, opt_state, bx, bth):
+            loss, grads = jax.value_and_grad(_loss_fn)(p, bx, bth)
+            updates, opt_state = optimizer.update(grads, opt_state, p)
+            p = optax.apply_updates(p, updates)
+            return p, opt_state, loss
+
+        members: list[list[list[tuple[np.ndarray, np.ndarray]]]] = []
+        val_losses: list[float] = []
+        rng_np = np.random.default_rng(int(seed))
+
+        for m_idx in range(int(n_ensemble)):
+            key = jax.random.key(int(seed) + 1009 * m_idx)
+            p = _init_spline_flow(key, d_th, d_x, int(n_layers), int(n_bins), hidden_dims)
+            opt_state = optimizer.init(p)
+            best_val = float("inf")
+            best_p = p
+            no_imp = 0
+
+            for _epoch in range(int(n_epochs)):
+                perm = rng_np.permutation(n_tr)
+                for start in range(0, n_tr, int(batch_size)):
+                    idx = perm[start : start + int(batch_size)]
+                    if idx.size < 8:
+                        continue
+                    p, opt_state, _ = _step(p, opt_state, xt_s[idx], tt_s[idx])
+
+                vloss = float(_loss_fn(p, xv_s, tv_s))
+                if vloss < best_val - 1e-5:
+                    best_val = vloss
+                    best_p = jax.tree_util.tree_map(lambda a: a.copy(), p)
+                    no_imp = 0
+                else:
+                    no_imp += 1
+                    if no_imp >= int(patience):
+                        break
+
+            members.append([[(np.asarray(w), np.asarray(b)) for w, b in mlp] for mlp in best_p])
+            val_losses.append(best_val)
+
+        return cls(
+            members=members,
+            x_mean=x_mean.astype(np.float64),
+            x_std=x_std.astype(np.float64),
+            th_mean=th_mean.astype(np.float64),
+            th_std=th_std.astype(np.float64),
+            n_layers=int(n_layers),
+            n_bins=int(n_bins),
+            bound=float(bound),
+            d_theta=d_th,
+            prior_bounds=tuple((float(a), float(b)) for a, b in prior_bounds),
+            val_losses=val_losses,
+        )
+
+    def log_prob(self, x_obs: np.ndarray, theta: np.ndarray) -> np.ndarray:
+        """Evaluate exact ensemble mixture log posterior `log q(theta | x_obs)` in physical units."""
+        x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
+        th_arr = np.atleast_2d(np.asarray(theta, dtype=np.float64))
+        x_s = jnp.asarray((x_arr - self.x_mean[None, :]) / self.x_std[None, :], dtype=jnp.float32)
+        th_s = jnp.asarray((th_arr - self.th_mean[None, :]) / self.th_std[None, :], dtype=jnp.float32)
+        rots = _fixed_orthogonal_rotations(self.d_theta, self.n_layers)
+        log_jac_std = float(np.sum(np.log(self.th_std)))
+
+        lps = []
+        for m in self.members:
+            p_j = [[(jnp.asarray(w), jnp.asarray(b)) for w, b in mlp] for mlp in m]
+            lp = _spline_flow_log_prob(p_j, th_s, x_s, self.n_bins, self.bound, rots)
+            lps.append(np.asarray(lp, dtype=np.float64) - log_jac_std)
+        lp_stack = np.stack(lps, axis=0)  # (K, N)
+        m_max = np.max(lp_stack, axis=0)
+        return m_max + np.log(np.mean(np.exp(lp_stack - m_max[None, :]), axis=0))
+
+    def sample(
+        self,
+        x_obs: np.ndarray,
+        *,
+        n_samples: int = 2000,
+        seed: int = 0,
+        enforce_prior: bool = True,
+    ) -> np.ndarray:
+        """Draw `n_samples` i.i.d. posterior samples per observation in `x_obs` via exact inverse flow."""
+        x_arr = np.asarray(x_obs, dtype=np.float64)
+        single = x_arr.ndim == 1
+        if single:
+            x_arr = x_arr[None, :]
+        x_s = jnp.asarray((x_arr - self.x_mean[None, :]) / self.x_std[None, :], dtype=jnp.float32)
+
+        n_obs = x_arr.shape[0]
+        k_ens = len(self.members)
+        rots = _fixed_orthogonal_rotations(self.d_theta, self.n_layers)
+        members_j = [[[(jnp.asarray(w), jnp.asarray(b)) for w, b in mlp] for mlp in m] for m in self.members]
+
+        @jax.jit
+        def _inv_member(p_j, z_b, x_b):
+            u_b, _ = _spline_flow_inverse(p_j, z_b, x_b, self.n_bins, self.bound, rots)
+            return u_b
+
+        rng = np.random.default_rng(int(seed))
+        lo = np.array([b[0] for b in self.prior_bounds], dtype=np.float64)
+        hi = np.array([b[1] for b in self.prior_bounds], dtype=np.float64)
+        out = np.zeros((n_obs, int(n_samples), self.d_theta), dtype=np.float64)
+
+        # Draw a generous oversampled batch across all observations in parallel per ensemble member
+        per_mem = int(math.ceil(1.6 * int(n_samples) / k_ens)) + 32
+        draws_all = []
+        for m_idx in range(k_ens):
+            z_np = rng.normal(0.0, 1.0, size=(n_obs * per_mem, self.d_theta)).astype(np.float32)
+            x_rep = jnp.repeat(x_s, per_mem, axis=0)
+            u_m = np.asarray(_inv_member(members_j[m_idx], jnp.asarray(z_np), x_rep), dtype=np.float64)
+            th_m = u_m * self.th_std[None, :] + self.th_mean[None, :]
+            draws_all.append(th_m.reshape(n_obs, per_mem, self.d_theta))
+        pool = np.concatenate(draws_all, axis=1)  # (N_obs, k_ens * per_mem, D)
+
+        for i in range(n_obs):
+            cand = pool[i]
+            perm = rng.permutation(cand.shape[0])
+            cand = cand[perm]
+            if enforce_prior:
+                in_box = np.all((cand >= lo[None, :]) & (cand <= hi[None, :]), axis=1)
+                cand = cand[in_box]
+            if cand.shape[0] >= int(n_samples):
+                out[i] = cand[: int(n_samples)]
+            else:
+                # Extra rejection rounds if observation sits right against a prior boundary
+                collected = [cand] if cand.shape[0] > 0 else []
+                needed = int(n_samples) - cand.shape[0]
+                for _ in range(12):
+                    if needed <= 0:
+                        break
+                    n_try = max(int(needed * 2.5), 256)
+                    m_pick = int(rng.integers(0, k_ens))
+                    z_try = jnp.asarray(rng.normal(0.0, 1.0, size=(n_try, self.d_theta)), dtype=jnp.float32)
+                    x_try = jnp.repeat(x_s[i : i + 1], n_try, axis=0)
+                    u_try = np.asarray(_inv_member(members_j[m_pick], z_try, x_try), dtype=np.float64)
+                    th_try = u_try * self.th_std[None, :] + self.th_mean[None, :]
+                    if enforce_prior:
+                        in_box = np.all((th_try >= lo[None, :]) & (th_try <= hi[None, :]), axis=1)
+                        th_try = th_try[in_box]
+                    if th_try.shape[0] > 0:
+                        take = min(th_try.shape[0], needed)
+                        collected.append(th_try[:take])
+                        needed -= take
+                if needed > 0:
+                    # Clip actual unrejected flow draws to prior box with tiny jitter so extreme
+                    # OOD observations never collapse to zero variance (std = 0).
+                    raw_pool = pool[i]
+                    idx_f = rng.integers(0, raw_pool.shape[0], size=needed)
+                    span = hi - lo
+                    margin = 2e-3 * span
+                    clipped = np.clip(raw_pool[idx_f], (lo + margin)[None, :], (hi - margin)[None, :])
+                    jitter = rng.uniform(-1.5e-3, 1.5e-3, size=(needed, self.d_theta)) * span[None, :]
+                    fallback = np.clip(clipped + jitter, lo[None, :], hi[None, :])
+                    collected.append(fallback)
+                out[i] = np.concatenate(collected, axis=0)
+
+        return out[0] if single else out
+
+
+@dataclass
+class MarginalSplineFlow:
+    """Unconditional pure-JAX Rational-Quadratic Neural Spline Flow `p(x)` for OOD density scoring."""
+
+    layer_params: list[list[tuple[np.ndarray, np.ndarray]]]
+    x_mean: np.ndarray
+    x_std: np.ndarray
+    n_layers: int
+    n_bins: int
+    bound: float
+    d_x: int
+    val_loss: float
+
+    @classmethod
+    def train(
+        cls,
+        x_train: np.ndarray,
+        x_val: np.ndarray,
+        *,
+        n_layers: int = 4,
+        n_bins: int = 8,
+        bound: float = 6.0,
+        hidden_dims: Sequence[int] = (64, 64),
+        n_epochs: int = 400,
+        batch_size: int = 128,
+        lr: float = 2e-3,
+        weight_decay: float = 1e-3,
+        patience: int = 50,
+        seed: int = 101,
+    ) -> MarginalSplineFlow:
+        """Train an unconditional RQ-NSF density estimator `p(x)` strictly on in-distribution mocks."""
+        xt = np.asarray(x_train, dtype=np.float32)
+        xv = np.asarray(x_val, dtype=np.float32)
+        if xt.shape[1] < 2:
+            raise ValueError(f"MarginalSplineFlow requires d_x >= 2, got {xt.shape[1]}")
+
+        x_mean = np.mean(xt, axis=0)
+        x_std = np.maximum(np.std(xt, axis=0), 1e-6)
+        xt_s = jnp.asarray((xt - x_mean[None, :]) / x_std[None, :], dtype=jnp.float32)
+        xv_s = jnp.asarray((xv - x_mean[None, :]) / x_std[None, :], dtype=jnp.float32)
+
+        n_tr, d_x = xt.shape
+        rots = _fixed_orthogonal_rotations(d_x, int(n_layers))
+
+        steps_per_epoch = max(n_tr // int(batch_size), 1)
+        total_steps = int(n_epochs) * steps_per_epoch
+        schedule = optax.cosine_decay_schedule(init_value=float(lr), decay_steps=max(total_steps, 1), alpha=0.05)
+        optimizer = optax.chain(
+            optax.clip_by_global_norm(5.0),
+            optax.adamw(learning_rate=schedule, weight_decay=float(weight_decay)),
+        )
+
+        @jax.jit
+        def _loss_fn(p, bx):
+            return -jnp.mean(_spline_flow_log_prob(p, bx, None, int(n_bins), float(bound), rots))
+
+        @jax.jit
+        def _step(p, opt_state, bx):
+            loss, grads = jax.value_and_grad(_loss_fn)(p, bx)
+            updates, opt_state = optimizer.update(grads, opt_state, p)
+            p = optax.apply_updates(p, updates)
+            return p, opt_state, loss
+
+        key = jax.random.key(int(seed))
+        p = _init_spline_flow(key, d_x, 0, int(n_layers), int(n_bins), hidden_dims)
+        opt_state = optimizer.init(p)
+        best_val = float("inf")
+        best_p = p
+        no_imp = 0
+        rng_np = np.random.default_rng(int(seed))
+
+        for _epoch in range(int(n_epochs)):
+            perm = rng_np.permutation(n_tr)
+            for start in range(0, n_tr, int(batch_size)):
+                idx = perm[start : start + int(batch_size)]
+                if idx.size < 8:
+                    continue
+                p, opt_state, _ = _step(p, opt_state, xt_s[idx])
+
+            vloss = float(_loss_fn(p, xv_s))
+            if vloss < best_val - 1e-5:
+                best_val = vloss
+                best_p = jax.tree_util.tree_map(lambda a: a.copy(), p)
+                no_imp = 0
+            else:
+                no_imp += 1
+                if no_imp >= int(patience):
+                    break
+
+        return cls(
+            layer_params=[[(np.asarray(w), np.asarray(b)) for w, b in mlp] for mlp in best_p],
+            x_mean=x_mean.astype(np.float64),
+            x_std=x_std.astype(np.float64),
+            n_layers=int(n_layers),
+            n_bins=int(n_bins),
+            bound=float(bound),
+            d_x=d_x,
+            val_loss=best_val,
+        )
+
+    def log_prob(self, x_obs: np.ndarray) -> np.ndarray:
+        """Evaluate exact marginal log-density `log p(x)` (higher = more in-distribution)."""
+        x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
+        x_s = jnp.asarray((x_arr - self.x_mean[None, :]) / self.x_std[None, :], dtype=jnp.float32)
+        rots = _fixed_orthogonal_rotations(self.d_x, self.n_layers)
+        p_j = [[(jnp.asarray(w), jnp.asarray(b)) for w, b in mlp] for mlp in self.layer_params]
+        lp = _spline_flow_log_prob(p_j, x_s, None, self.n_bins, self.bound, rots)
+        log_jac_std = float(np.sum(np.log(self.x_std)))
+        return np.asarray(lp, dtype=np.float64) - log_jac_std
+
+
+# ---------------------------------------------------------------------------
+# 6. Lightweight Nonlinear Neural Summary Compressor (Strict Train/Val Split)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class NeuralSummaryCompressor:
+    """Pure-JAX nonlinear MLP summary compressor trained strictly on training mocks.
+
+    Learns a low-dimensional nonlinear bottleneck `z = f_phi(d)` optimized via heteroscedastic
+    Gaussian NLL on target parameters `theta` with strong weight decay and validation early
+    stopping, extracting nonlinear and beyond-2pt information missed by linear MOPED.
+    """
+
+    encoder_params: list[tuple[np.ndarray, np.ndarray]]
+    head_params: tuple[np.ndarray, np.ndarray]
+    d_mean: np.ndarray
+    d_std: np.ndarray
+    th_mean: np.ndarray
+    th_std: np.ndarray
+    d_summary: int
+    val_loss: float
+
+    @classmethod
+    def train(
+        cls,
+        data_train: np.ndarray,
+        theta_train: np.ndarray,
+        data_val: np.ndarray,
+        theta_val: np.ndarray,
+        *,
+        d_summary: int = 4,
+        hidden_dims: Sequence[int] = (128, 64),
+        n_epochs: int = 400,
+        batch_size: int = 128,
+        lr: float = 1.5e-3,
+        weight_decay: float = 1e-2,
+        patience: int = 50,
+        seed: int = 77,
+    ) -> NeuralSummaryCompressor:
+        """Train nonlinear summary compressor with AdamW + cosine decay + early stopping."""
+        dt = np.asarray(data_train, dtype=np.float32)
+        tt = np.asarray(theta_train, dtype=np.float32)
+        dv = np.asarray(data_val, dtype=np.float32)
+        tv = np.asarray(theta_val, dtype=np.float32)
+
+        d_mean = np.mean(dt, axis=0)
+        d_std = np.maximum(np.std(dt, axis=0), 1e-6)
+        th_mean = np.mean(tt, axis=0)
+        th_std = np.maximum(np.std(tt, axis=0), 1e-6)
+
+        dt_s = jnp.asarray((dt - d_mean[None, :]) / d_std[None, :], dtype=jnp.float32)
+        tt_s = jnp.asarray((tt - th_mean[None, :]) / th_std[None, :], dtype=jnp.float32)
+        dv_s = jnp.asarray((dv - d_mean[None, :]) / d_std[None, :], dtype=jnp.float32)
+        tv_s = jnp.asarray((tv - th_mean[None, :]) / th_std[None, :], dtype=jnp.float32)
+
+        n_tr, d_in = dt.shape
+        d_th = tt.shape[1]
+        key = jax.random.key(int(seed))
+        k1, k2 = jax.random.split(key)
+        enc_dims = [d_in, *[int(h) for h in hidden_dims], int(d_summary)]
+        enc = _init_mlp(k1, enc_dims)
+        head = _init_mlp(k2, [int(d_summary), 2 * d_th])[0]
+        params = (enc, head)
+
+        steps_per_epoch = max(n_tr // int(batch_size), 1)
+        total_steps = int(n_epochs) * steps_per_epoch
+        schedule = optax.cosine_decay_schedule(init_value=float(lr), decay_steps=max(total_steps, 1), alpha=0.05)
+        optimizer = optax.chain(
+            optax.clip_by_global_norm(5.0),
+            optax.adamw(learning_rate=schedule, weight_decay=float(weight_decay)),
+        )
+        opt_state = optimizer.init(params)
+
+        @jax.jit
+        def _loss_fn(p, bd, bth):
+            enc_p, (wh, bh) = p
+            z = _mlp_forward(enc_p, bd)
+            out = z @ wh + bh
+            mu = out[:, :d_th]
+            log_sig = jnp.clip(out[:, d_th:], -4.0, 2.0)
+            inv_var = jnp.exp(-2.0 * log_sig)
+            nll = 0.5 * jnp.mean((bth - mu) ** 2 * inv_var + 2.0 * log_sig)
+            return nll
+
+        @jax.jit
+        def _step(p, os, bd, bth):
+            loss, grads = jax.value_and_grad(_loss_fn)(p, bd, bth)
+            updates, os = optimizer.update(grads, os, p)
+            p = optax.apply_updates(p, updates)
+            return p, os, loss
+
+        best_val = float("inf")
+        best_p = params
+        no_imp = 0
+        rng_np = np.random.default_rng(int(seed))
+
+        for _epoch in range(int(n_epochs)):
+            perm = rng_np.permutation(n_tr)
+            for start in range(0, n_tr, int(batch_size)):
+                idx = perm[start : start + int(batch_size)]
+                if idx.size < 8:
+                    continue
+                params, opt_state, _ = _step(params, opt_state, dt_s[idx], tt_s[idx])
+
+            vloss = float(_loss_fn(params, dv_s, tv_s))
+            if vloss < best_val - 1e-5:
+                best_val = vloss
+                best_p = jax.tree_util.tree_map(lambda a: a.copy(), params)
+                no_imp = 0
+            else:
+                no_imp += 1
+                if no_imp >= int(patience):
+                    break
+
+        enc_best, (wh_b, bh_b) = best_p
+        return cls(
+            encoder_params=[(np.asarray(w), np.asarray(b)) for w, b in enc_best],
+            head_params=(np.asarray(wh_b), np.asarray(bh_b)),
+            d_mean=d_mean.astype(np.float64),
+            d_std=d_std.astype(np.float64),
+            th_mean=th_mean.astype(np.float64),
+            th_std=th_std.astype(np.float64),
+            d_summary=int(d_summary),
+            val_loss=best_val,
+        )
+
+    def compress(self, data: np.ndarray) -> np.ndarray:
+        """Return `(N, d_summary)` nonlinear summary embeddings for `data`."""
+        d_arr = np.atleast_2d(np.asarray(data, dtype=np.float64))
+        d_s = jnp.asarray((d_arr - self.d_mean[None, :]) / self.d_std[None, :], dtype=jnp.float32)
+        enc_j = [(jnp.asarray(w), jnp.asarray(b)) for w, b in self.encoder_params]
+        return np.asarray(_mlp_forward(enc_j, d_s), dtype=np.float64)
+
+
+# ---------------------------------------------------------------------------
+# 7. Automated Pre-Unblinding OOD / Model-Misspecification Guard
+# ---------------------------------------------------------------------------
+
+
+def compute_roc_metrics(in_scores: np.ndarray, ood_scores: np.ndarray, *, target_fpr: float = 0.05) -> dict:
+    """Compute exact AUROC and TPR at `target_fpr` (higher score = more anomalous/OOD)."""
+    s_in = np.asarray(in_scores, dtype=np.float64)
+    s_ood = np.asarray(ood_scores, dtype=np.float64)
+    n_in = s_in.size
+    n_ood = s_ood.size
+    if n_in == 0 or n_ood == 0:
+        raise ValueError("Both in_scores and ood_scores must be non-empty.")
+
+    # Exact Mann-Whitney U AUROC (handles ties cleanly)
+    diff = s_ood[:, None] - s_in[None, :]
+    auroc = float(np.mean((diff > 0.0) + 0.5 * (diff == 0.0)))
+
+    # Empirical threshold at (1 - target_fpr) quantile of in-distribution scores
+    thresh = float(np.quantile(s_in, 1.0 - float(target_fpr)))
+    fpr_emp = float(np.mean(s_in > thresh))
+    tpr_at_fpr = float(np.mean(s_ood > thresh))
+    return {
+        "auroc": auroc,
+        "tpr_at_target_fpr": tpr_at_fpr,
+        "empirical_fpr": fpr_emp,
+        "threshold": thresh,
+        "in_median": float(np.median(s_in)),
+        "ood_median": float(np.median(s_ood)),
+    }
+
+
+@dataclass
+class PreUnblindingOODGuard:
+    """Automated zero-shot pre-unblinding OOD / model-misspecification guard.
+
+    Combines three complementary in-distribution-only anomaly statistics:
+      1. Compressed-space Mahalanobis distance `d_maha(x)` (captures out-of-prior summary excursions),
+      2. Marginal normalizing-flow negative log-density `-log p(x)` (captures off-manifold density drops),
+      3. Posterior-predictive whitened `chi2` + energy-distance check `E(d_obs, p(d | theta_post))`
+         (captures internal cross-probe inconsistencies induced by unmodeled systematics).
+
+    All parameters and `5%` FPR decision thresholds are calibrated strictly on in-distribution
+    training + validation mocks (zero exposure to any misspecified data).
+    """
+
+    x_mean: np.ndarray
+    x_prec: np.ndarray
+    marginal_flow: MarginalSplineFlow
+    ppc_mean_emu: PolynomialMeanEmulator
+    ppc_cov_chol: np.ndarray
+    ppc_prec: np.ndarray
+    cal_medians: dict[str, float]
+    cal_mads: dict[str, float]
+    val_thresholds_5pct: dict[str, float]
+    n_ppc_draws: int = 48
+    probe_models: list[tuple[str, slice, np.ndarray, np.ndarray, np.ndarray]] | None = None
+    tension_mean: np.ndarray | None = None
+    tension_prec: np.ndarray | None = None
+
+    @classmethod
+    def fit(
+        cls,
+        x_train: np.ndarray,
+        data_train: np.ndarray,
+        theta_train: np.ndarray,
+        x_val: np.ndarray,
+        data_val: np.ndarray,
+        post_samples_val: np.ndarray,
+        *,
+        probe_slices: dict[str, slice] | None = None,
+        lw_shrink_x: float = 0.02,
+        lw_shrink_data: float = 0.05,
+        n_ppc_draws: int = 48,
+        flow_layers: int = 4,
+        flow_epochs: int = 350,
+        seed: int = 303,
+    ) -> PreUnblindingOODGuard:
+        """Fit and calibrate the OOD guard strictly on in-distribution train + val mocks."""
+        x_tr = np.asarray(x_train, dtype=np.float64)
+        d_tr = np.asarray(data_train, dtype=np.float64)
+        th_tr = np.asarray(theta_train, dtype=np.float64)
+        x_va = np.asarray(x_val, dtype=np.float64)
+        d_va = np.asarray(data_val, dtype=np.float64)
+
+        # 1. Compressed-space Mahalanobis precision matrix (light correlation shrinkage)
+        x_mean = np.mean(x_tr, axis=0)
+        x_std = np.maximum(np.std(x_tr, axis=0, ddof=1), 1e-12)
+        xz = (x_tr - x_mean[None, :]) / x_std[None, :]
+        rx = (xz.T @ xz) / max(x_tr.shape[0] - 1, 1)
+        rx = 0.5 * (rx + rx.T)
+        rx_s = (1.0 - float(lw_shrink_x)) * rx + float(lw_shrink_x) * np.eye(x_tr.shape[1])
+        x_prec = (np.linalg.pinv(rx_s, rcond=1e-10) / x_std[:, None]) / x_std[None, :]
+        x_prec = 0.5 * (x_prec + x_prec.T)
+
+        # 2. Marginal normalizing flow p(x)
+        mflow = MarginalSplineFlow.train(
+            x_tr, x_va, n_layers=int(flow_layers), n_bins=8, bound=6.0,
+            hidden_dims=(64, 64), n_epochs=int(flow_epochs), batch_size=128,
+            lr=2e-3, weight_decay=1e-3, patience=50, seed=int(seed),
+        )
+
+        # 3. Posterior-predictive mean emulator mu(theta_cosmo) and marginal residual covariance C_tot
+        ppc_emu = PolynomialMeanEmulator.fit(th_tr, d_tr, degree=2, ridge=1e-3)
+        resid = d_tr - ppc_emu.predict(th_tr)
+        r_std = np.maximum(np.std(resid, axis=0, ddof=1), 1e-12)
+        rz = resid / r_std[None, :]
+        rr = (rz.T @ rz) / max(d_tr.shape[0] - 1, 1)
+        rr = 0.5 * (rr + rr.T)
+        rr_s = (1.0 - float(lw_shrink_data)) * rr + float(lw_shrink_data) * np.eye(d_tr.shape[1])
+        cov_tot = (rr_s * r_std[:, None]) * r_std[None, :]
+        cov_tot = 0.5 * (cov_tot + cov_tot.T)
+        # Ensure strictly SPD Cholesky
+        w_e, v_e = np.linalg.eigh(cov_tot)
+        w_e = np.maximum(w_e, 1e-12 * float(np.max(w_e)))
+        cov_tot_spd = (v_e * w_e[None, :]) @ v_e.T
+        cov_tot_spd = 0.5 * (cov_tot_spd + cov_tot_spd.T)
+        ppc_chol = np.linalg.cholesky(cov_tot_spd)
+        ppc_prec = (np.linalg.pinv(rr_s, rcond=1e-10) / r_std[:, None]) / r_std[None, :]
+        ppc_prec = 0.5 * (ppc_prec + ppc_prec.T)
+
+        # 4. Optional zero-shot cross-probe internal consistency (e.g. 2D shear vs 3D vs b2pt)
+        probe_models = None
+        tension_mean = None
+        tension_prec = None
+        if probe_slices is not None and len(probe_slices) >= 2:
+            p_models = []
+            preds_tr = []
+            for pname, sl in probe_slices.items():
+                xb = d_tr[:, sl]
+                mu_b = np.mean(xb, axis=0)
+                sd_b = np.maximum(np.std(xb, axis=0, ddof=1), 1e-12)
+                xs = np.column_stack([np.ones(xb.shape[0]), (xb - mu_b[None, :]) / sd_b[None, :]])
+                reg = 10.0 * np.eye(xs.shape[1], dtype=np.float64)
+                reg[0, 0] = 0.0
+                wb = np.linalg.solve(xs.T @ xs + reg, xs.T @ th_tr)
+                p_models.append((pname, sl, mu_b, sd_b, wb))
+                preds_tr.append(xs @ wb)
+            # Pairwise differences relative to first probe + adjacent pairs (spans all tensions)
+            diffs_tr = [preds_tr[j] - preds_tr[0] for j in range(1, len(preds_tr))]
+            if len(preds_tr) >= 3:
+                diffs_tr.append(preds_tr[-1] - preds_tr[-2])
+            t_mat = np.concatenate(diffs_tr, axis=1)
+            t_mu = np.mean(t_mat, axis=0)
+            t_cov = np.cov(t_mat, rowvar=False)
+            if t_cov.ndim == 0:
+                t_cov = np.array([[float(t_cov)]], dtype=np.float64)
+            t_cov = 0.5 * (t_cov + t_cov.T) + 1e-8 * np.eye(t_mat.shape[1])
+            probe_models = p_models
+            tension_mean = t_mu
+            tension_prec = np.linalg.pinv(t_cov, rcond=1e-10)
+
+        guard = cls(
+            x_mean=x_mean,
+            x_prec=x_prec,
+            marginal_flow=mflow,
+            ppc_mean_emu=ppc_emu,
+            ppc_cov_chol=ppc_chol,
+            ppc_prec=ppc_prec,
+            cal_medians={},
+            cal_mads={},
+            val_thresholds_5pct={},
+            n_ppc_draws=int(n_ppc_draws),
+            probe_models=probe_models,
+            tension_mean=tension_mean,
+            tension_prec=tension_prec,
+        )
+
+        # Calibrate standardization and 5% FPR thresholds strictly on held-out validation mocks
+        raw_val = guard._raw_component_scores(x_va, d_va, post_samples_val, seed=int(seed) + 17)
+        cal_med, cal_mad = {}, {}
+        for k, vals in raw_val.items():
+            med = float(np.median(vals))
+            mad = float(np.median(np.abs(vals - med))) * 1.4826
+            cal_med[k] = med
+            cal_mad[k] = max(mad, 1e-6)
+        guard.cal_medians = cal_med
+        guard.cal_mads = cal_mad
+
+        scored_val = guard.score(x_va, d_va, post_samples_val, seed=int(seed) + 17)
+        guard.val_thresholds_5pct = {
+            k: float(np.quantile(v, 0.95)) for k, v in scored_val.items()
+        }
+        return guard
+
+    def _raw_component_scores(
+        self,
+        x_obs: np.ndarray,
+        data_obs: np.ndarray,
+        post_samples: np.ndarray,
+        *,
+        seed: int = 0,
+    ) -> dict[str, np.ndarray]:
+        x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
+        d_arr = np.atleast_2d(np.asarray(data_obs, dtype=np.float64))
+        samps = np.asarray(post_samples, dtype=np.float64)
+        if samps.ndim == 2:
+            samps = samps[None, :, :]
+        n_obs, n_d = d_arr.shape
+
+        # 1. Compressed-space Mahalanobis distance
+        dx = x_arr - self.x_mean[None, :]
+        maha = np.sqrt(np.maximum(np.sum((dx @ self.x_prec) * dx, axis=1), 0.0))
+
+        # 2. Marginal flow negative log-density
+        flow_nll = -self.marginal_flow.log_prob(x_arr)
+
+        # 3. Posterior-predictive reduced chi2 & whitened energy distance
+        rng = np.random.default_rng(int(seed))
+        m_draw = min(int(self.n_ppc_draws), samps.shape[1])
+        ppc_chi2 = np.zeros(n_obs, dtype=np.float64)
+        ppc_edist = np.zeros(n_obs, dtype=np.float64)
+        # Precompute whitening solve via Cholesky L: y = L^{-1} diff
+        for i in range(n_obs):
+            idx = rng.choice(samps.shape[1], size=m_draw, replace=False)
+            th_s = samps[i, idx]  # (M, d_th)
+            mu_s = self.ppc_mean_emu.predict(th_s)  # (M, D)
+            diff = d_arr[i][None, :] - mu_s  # (M, D)
+            # Whitened residuals w_s = L^{-1} (d_obs - mu(theta_s))
+            w_obs = np.linalg.solve(self.ppc_cov_chol, diff.T).T  # (M, D)
+            ppc_chi2[i] = float(np.mean(np.sum(w_obs * w_obs, axis=1))) / float(n_d)
+
+            # Posterior-predictive synthetic draws in whitened space: w_pred ~ N(0, I) + L^{-1}(mu_s - mu_mean)
+            # Exact whitened distance: ||L^{-1}(d_obs - d_pred)|| = ||w_obs - eps||
+            eps = rng.normal(0.0, 1.0, size=(m_draw, n_d))
+            d_to_obs = np.linalg.norm(w_obs - eps, axis=1)  # (M,)
+            # Pairwise distance among posterior-predictive draws: L^{-1}(mu_s - mu_s') + (eps - eps')
+            w_mu = np.linalg.solve(self.ppc_cov_chol, (mu_s - np.mean(mu_s, axis=0, keepdims=True)).T).T
+            w_pred = w_mu + eps
+            pdist = np.linalg.norm(w_pred[:, None, :] - w_pred[None, :, :], axis=-1)
+            mean_pdist = float(np.sum(pdist) / max(m_draw * (m_draw - 1), 1))
+            ppc_edist[i] = float(2.0 * np.mean(d_to_obs) - mean_pdist) / math.sqrt(float(n_d))
+
+        out = {
+            "mahalanobis": maha,
+            "flow_nll": flow_nll,
+            "ppc_chi2": ppc_chi2,
+            "ppc_energy": ppc_edist,
+        }
+        if self.probe_models is not None and self.tension_mean is not None and self.tension_prec is not None:
+            preds = []
+            for _pname, sl, mu_b, sd_b, wb in self.probe_models:
+                xs = np.column_stack([np.ones(n_obs), (d_arr[:, sl] - mu_b[None, :]) / sd_b[None, :]])
+                preds.append(xs @ wb)
+            diffs = [preds[j] - preds[0] for j in range(1, len(preds))]
+            if len(preds) >= 3:
+                diffs.append(preds[-1] - preds[-2])
+            t_obs = np.concatenate(diffs, axis=1)
+            dt = t_obs - self.tension_mean[None, :]
+            out["probe_tension"] = np.sqrt(np.maximum(np.sum((dt @ self.tension_prec) * dt, axis=1), 0.0))
+        return out
+
+    def score(
+        self,
+        x_obs: np.ndarray,
+        data_obs: np.ndarray,
+        post_samples: np.ndarray,
+        *,
+        seed: int = 0,
+    ) -> dict[str, np.ndarray]:
+        """Compute individual and combined zero-shot OOD anomaly scores."""
+        raw = self._raw_component_scores(x_obs, data_obs, post_samples, seed=seed)
+        z_scores = {
+            k: (v - self.cal_medians[k]) / self.cal_mads[k]
+            for k, v in raw.items()
+        }
+        ppc_z = 0.5 * (z_scores["ppc_chi2"] + z_scores["ppc_energy"])
+        pillars = [z_scores["mahalanobis"], z_scores["flow_nll"], ppc_z]
+        if "probe_tension" in z_scores:
+            pillars.append(z_scores["probe_tension"])
+        combined = sum(pillars) / float(len(pillars))
+        combined_max = np.maximum.reduce(pillars)
+        out = dict(raw)
+        out["combined_mean_z"] = combined
+        out["combined_max_z"] = combined_max
+        return out
