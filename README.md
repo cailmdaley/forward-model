@@ -44,6 +44,7 @@ Full API usage, limits, and validation plots live on the [documentation site](ht
 | [`transfer`](docs/tools/transfer.md) | Pure-JAX emulator of detection, measured photometry, shapes, and shear response trained on injections | detection, shapes, expected apply | DES Y6 Balrog (143.9M injections), `edelweiss`, `photerr` |
 | [`catalog`](docs/tools/catalog.md) | Shear and convergence evaluated off-grid at galaxy positions, without a pixel window | yes | healpy, unit tests |
 | [`redshift`](docs/tools/redshift.md) | Self-organising maps (SOMs), single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | DES Y6 data, `sompz_y6`, CAMB, analytic 3sDir |
+| [`frostz`](docs/tools/frostz.md) | Differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$ | yes | standalone PyTorch `frostz` on 50k UNIONS+DESI galaxies, finite differences |
 | [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance, and DES Y6-style $n(z)$ likelihood | likelihood | `yet_another_wizz`, UNIONS DR6, 12-sky mocks |
 
 ### 3D full-shape clustering
