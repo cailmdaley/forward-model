@@ -417,3 +417,48 @@ def test_nbody_lens_3x2pt_and_fullshape_fisher_composition():
     assert np.isclose(out["sigmas"]["c_m"], 0.01, rtol=1e-10)
     assert out["sigmas"]["S_8"] < 1.0 / np.sqrt(f_2d[0, 0])
     assert "test_shift" in out["biases"]
+
+
+def test_quadratic_balrog_crowding_identity_and_autodiff() -> None:
+    """Verify 4-parameter quadratic Balrog crowding reduces to identity and differentiates cleanly."""
+    rng = np.random.default_rng(2026)
+    n_pix = 512
+    g1 = jnp.asarray(rng.normal(0.0, 0.02, size=(2, n_pix)), dtype=jnp.float64)
+    g2 = jnp.asarray(rng.normal(0.0, 0.02, size=(2, n_pix)), dtype=jnp.float64)
+    n1 = jnp.asarray(rng.normal(0.0, 0.05, size=(2, n_pix)), dtype=jnp.float64)
+    n2 = jnp.asarray(rng.normal(0.0, 0.05, size=(2, n_pix)), dtype=jnp.float64)
+    proxy = jnp.asarray(rng.normal(0.0, 1.0, size=(1, n_pix)), dtype=jnp.float64)
+
+    # Exact identity when all 4 params are 0
+    e1_0, e2_0 = beyond2pt.apply_balrog_crowding(
+        g1, g2, n1, n2, proxy, beyond2pt.BalrogCrowdingParams(0.0, 0.0, 0.0, 0.0), crowding_std=1.0
+    )
+    np.testing.assert_allclose(np.asarray(e1_0), np.asarray(g1 + n1), atol=1e-14)
+    np.testing.assert_allclose(np.asarray(e2_0), np.asarray(g2 + n2), atol=1e-14)
+
+    # Backward compatibility: 2-arg call matches explicit c_m2=0, c_n2=0
+    e1_lin, e2_lin = beyond2pt.apply_balrog_crowding(
+        g1, g2, n1, n2, proxy, beyond2pt.BalrogCrowdingParams(0.012, -0.25), crowding_std=1.0
+    )
+    e1_lin4, e2_lin4 = beyond2pt.apply_balrog_crowding(
+        g1, g2, n1, n2, proxy, beyond2pt.BalrogCrowdingParams(0.012, -0.25, 0.0, 0.0), crowding_std=1.0
+    )
+    np.testing.assert_allclose(np.asarray(e1_lin), np.asarray(e1_lin4), atol=1e-15)
+    np.testing.assert_allclose(np.asarray(e2_lin), np.asarray(e2_lin4), atol=1e-15)
+
+    # Autodiff vs FD for all 4 parameters
+    def loss(cm, cn, cm2, cn2):
+        e1, e2 = beyond2pt.apply_balrog_crowding(
+            g1, g2, n1, n2, proxy, beyond2pt.BalrogCrowdingParams(cm, cn, cm2, cn2), crowding_std=1.0
+        )
+        return jnp.sum(e1**2 + 0.7 * e2**2)
+
+    p0 = (0.012, -0.25, 0.004, -0.04)
+    grads_ad = jax.grad(loss, argnums=(0, 1, 2, 3))(*p0)
+    for idx in range(4):
+        def _f(v):
+            args = list(p0)
+            args[idx] = v
+            return loss(*args)
+        g_fd = _fd_grad_1d(_f, p0[idx], eps=1e-6)
+        assert np.isclose(float(grads_ad[idx]), g_fd, rtol=1e-6, atol=1e-10)

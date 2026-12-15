@@ -36,25 +36,32 @@ ARCMIN_TO_RAD = math.pi / (180.0 * 60.0)
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True)
 class BalrogCrowdingParams:
-    """Differentiable 2-parameter density-coupled Balrog crowding/blending model.
+    """Differentiable 4-parameter density-coupled Balrog crowding/blending model.
 
-    Models the two leading density-coupled systematic effects measured in real
-    MegaCam Balrog injections (River 3 Wave 2 `JointTransferEmulator`):
+    Models linear and second-order (quadratic) density-coupled systematic effects
+    measured in real MegaCam Balrog injections (River 3 Wave 2/8):
 
-    - `c_m`: density-coupled multiplicative shear bias amplitude in overdense
-      regions, `m_blend(x) = c_m * softplus_beta * softplus(x / softplus_beta)`.
-    - `c_n`: density-coupled effective source-density / shape-noise modulation
+    - `c_m`: linear density-coupled multiplicative shear bias amplitude in overdense
+      regions, `m_blend(x) = c_m * x_pos + c_m2 * (x_pos**2 - x_pos)`, where
+      `x_pos = softplus_beta * softplus(x / softplus_beta)`.
+    - `c_n`: linear density-coupled effective source-density / shape-noise modulation
       amplitude, `sigma_e_obs(x) = sigma_e / sqrt(n_eff_ratio(x))`, where
-      `n_eff_ratio(x) = f_min + (1 - f_min) * exp(c_n * x_clip / (1 - f_min))`.
+      `n_eff_ratio(x) = f_min + (1 - f_min) * exp((c_n * x_clip + c_n2 * x_clip**2) / (1 - f_min))`.
+    - `c_m2`: quadratic density-coupled multiplicative shear bias curvature
+      (defaults to `0.0` for backward compatibility with the 2-parameter linear model).
+    - `c_n2`: quadratic density-coupled effective source-density curvature
+      (defaults to `0.0` for backward compatibility with the 2-parameter linear model).
 
-    When `c_m = 0` and `c_n = 0`, `apply_balrog_crowding` is the exact identity.
+    When `c_m = c_n = c_m2 = c_n2 = 0`, `apply_balrog_crowding` is the exact identity.
     """
 
     c_m: float | jax.Array = 0.0
     c_n: float | jax.Array = 0.0
+    c_m2: float | jax.Array = 0.0
+    c_n2: float | jax.Array = 0.0
 
     def tree_flatten(self):
-        return (self.c_m, self.c_n), ()
+        return (self.c_m, self.c_n, self.c_m2, self.c_n2), ()
 
     @classmethod
     def tree_unflatten(cls, aux_data, children):
@@ -126,15 +133,18 @@ def apply_balrog_crowding(
     x_pos = beta * jax.nn.softplus(x / beta)
     c_m = jnp.asarray(params.c_m, dtype=g1.dtype)
     c_n = jnp.asarray(params.c_n, dtype=g1.dtype)
+    c_m2 = jnp.asarray(params.c_m2, dtype=g1.dtype)
+    c_n2 = jnp.asarray(params.c_n2, dtype=g1.dtype)
 
-    m_blend = c_m * x_pos
+    m_blend = c_m * x_pos + c_m2 * (x_pos * x_pos - x_pos)
 
     clip = jnp.asarray(clip_sigma, dtype=g1.dtype)
     x_clip = clip * jnp.tanh(x / clip)
     f_min = jnp.asarray(min_neff_ratio, dtype=g1.dtype)
     span = jnp.asarray(1.0, dtype=g1.dtype) - f_min
-    # Exact value 1.0 and exact slope 1.0 at c_n = 0, strictly > f_min everywhere.
-    exponent = jnp.clip((c_n * x_clip) / span, -10.0, 10.0)
+    # Exact value 1.0 and exact linear slope 1.0 at c_n = c_n2 = 0, strictly > f_min everywhere.
+    u_n = c_n * x_clip + c_n2 * (x_clip * x_clip)
+    exponent = jnp.clip(u_n / span, -10.0, 10.0)
     neff_ratio = f_min + span * jnp.exp(exponent)
     noise_scale = 1.0 / jnp.sqrt(neff_ratio)
 
