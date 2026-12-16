@@ -19,7 +19,7 @@ Submodules are loaded lazily on attribute access (`from narcissus import fullsha
 
 ```python
 import jax.numpy as jnp
-from narcissus.theory import Cosmology
+from narcissus.cosmology.theory import Cosmology
 from narcissus.fullshape import eft, window, estimators, covariance, mocks, joint
 
 cosmo = Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, sigma_8=0.8111)

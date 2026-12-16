@@ -49,11 +49,11 @@ Problem: `nside` 1024, 8 DR9 templates, a linear multiplicative selection, about
 
 | Code | Wall time [s] | Peak memory [GiB] | Galaxies |
 |---|---:|---:|---:|
-| narcissus (`template_selection` + `galaxies.sample_positions_from_delta`) | 1.91 | 3.44 | 15061769 |
+| narcissus (`template_selection` + `clustering.sample_positions_from_delta`) | 1.91 | 3.44 | 15061769 |
 | `sys_mapping` 1.4.7 (`apply_contamination` + GLASS sampling) | 1.71 | 3.43 | 15061328 |
 | `regressis` 1.0.0 (`create_flag_imaging_systematic`, thinning a 1.6× denser mock) | 3.24 | 4.43 | 15331681 |
 
-`narcissus` loses 12% to `sys_mapping`; the difference is in the position sampler (GLASS's against `galaxies.sample_positions_from_delta`), which the galaxies page covers. `regressis` only thins an existing mock and its time excludes making that mock.
+`narcissus` loses 12% to `sys_mapping`; the difference is in the position sampler (GLASS's against `clustering.sample_positions_from_delta`), which the galaxies page covers. `regressis` only thins an existing mock and its time excludes making that mock.
 
 ## Mitigation closure
 
@@ -88,7 +88,7 @@ The two agree on the effect, including its template-specific wiggles in $\ell$, 
 
 | Code | Run here | What it does and does not do |
 |---|---|---|
-| narcissus.selection | measured | template (linear, exponential, quadratic, product), stellar obscuration and contamination; physical selection from extinction, depth and seeing through any cut; per-pixel n(z); exact expected pseudo-spectra for clustering, galaxy-galaxy lensing and convergence; truth and organised randoms; differentiable throughout except sampling |
+| narcissus.survey.selection | measured | template (linear, exponential, quadratic, product), stellar obscuration and contamination; physical selection from extinction, depth and seeing through any cut; per-pixel n(z); exact expected pseudo-spectra for clustering, galaxy-galaxy lensing and convergence; truth and organised randoms; differentiable throughout except sampling |
 | NaMaster 3.0.1 | measured | mode-coupling matrices and template deprojection; computes the coupling of any window but has no model of how a selection arises; one workspace per window pair, O(lmax^3) |
 | sys_mapping 1.4.7 | measured | linear additive+multiplicative and per-template nonlinear contamination of an overdensity map, GLASS mocks, ISD, ElasticNet, MCMC fits; real-space two-point correction for linear models; no physical selection, no n(z) variation |
 | regressis 1.0.0 | measured | random-forest, MLP and linear regression of target density on templates (k-fold); thins mocks by inverse weights; no physical selection, no n(z) variation |

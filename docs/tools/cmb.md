@@ -16,7 +16,7 @@ No pixel window is applied implicitly; put any harmonic transfer in `response_el
 ## Use it
 
 ```python
-from narcissus import cmb, lensing
+from narcissus.fields import cmb, lensing
 
 res = lensing.born_lensing(delta, z_eff, w_lens, chi, h_over_h0, cosmo.omega_m,
                            nz_weights=nz, chi_sources=chi_src, chi_cmb=chi_cmb,

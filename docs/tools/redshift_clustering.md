@@ -11,7 +11,8 @@
 
 ```python
 import numpy as np
-from narcissus import redshift_clustering as wz, theory
+from narcissus.cosmology import theory
+from narcissus.redshift import redshift_clustering as wz
 
 cosmo = theory.Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, sigma_8=0.811, A_s=None)
 z_edges = np.linspace(0.10, 1.30, 25)

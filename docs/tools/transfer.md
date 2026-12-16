@@ -3,7 +3,7 @@
 ## What it does
 
 A survey pipeline turns every true object into either nothing or a row of measured quantities, and the mapping depends on the object (brightness, size, shape), on how the sky was observed where it fell (depth, seeing, sky noise, airmass, extinction, stellar density) and on what lies next to it.
-Synthetic-source injection (DES Balrog, SKiLLS, [`pixel`](pixel.md)) samples that mapping object by object at a cost of hundreds of CPU-hours per square degree.
+Synthetic-source injection (DES Balrog, SKiLLS, [`images`](images.md)) samples that mapping object by object at a cost of hundreds of CPU-hours per square degree.
 `transfer` learns it from such a matched truth-to-measurement table and then applies it to any truth catalogue in pure JAX, with gradients: 0.7 million objects per second on 16 CPU cores in under 0.6 GB, and 31 million per second on an A100 slice ([landscape comparison](../validation/landscape/transfer.md)).
 
 The emulator is three fitted layers, each a function of a table of named per-object *inputs* (true properties, the survey conditions at the object's position, and local-blending features):
@@ -20,7 +20,7 @@ A model with only a detection layer is a selection-function emulator: fitted wit
 
 ```python
 import jax
-from narcissus import transfer
+from narcissus.survey import transfer
 
 # Matched table: one row per injection, detected or not. `inputs` maps names to (N,) arrays.
 det = transfer.fit_detection(inputs, detected, key=jax.random.key(0))
@@ -113,7 +113,7 @@ Against other codes on the same held-out injections, see the [landscape comparis
 
 ## Limits
 
-- **Trained on one survey's injections.** A fitted model is a statement about DES Y6 metadetect and Gold/MagLim++ processing of the Y6 deep-field population. Applying it to another survey, or to galaxies unlike the deep fields (fainter than $i \approx 25.5$, extreme colours), extrapolates. The code itself assumes no survey; a UNIONS model needs UNIONS injections from [`pixel`](pixel.md) and [`measure`](measure.md).
+- **Trained on one survey's injections.** A fitted model is a statement about DES Y6 metadetect and Gold/MagLim++ processing of the Y6 deep-field population. Applying it to another survey, or to galaxies unlike the deep fields (fainter than $i \approx 25.5$, extreme colours), extrapolates. The code itself assumes no survey; a UNIONS model needs UNIONS injections from [`images`](images.md) and [`measure`](measure.md).
 - **Refitting for another survey.** The code assumes no survey; a new fit needs a synthetic-source-injection table for that survey with one row per injected object, detected or not:
   - truth: position, intrinsic flux per band, the Milky Way extinction applied, size, bulge fraction, intrinsic ellipticity and the rotation applied;
   - the label: in the measured catalogue after its quality cuts;
@@ -121,7 +121,7 @@ Against other codes on the same held-out injections, see the [landscape comparis
   - for the shear layer, the measured ellipticity in sheared arms (metadetect's `1p/1m/2p/2m`, or paired injections at $\pm g$);
   - and, in the survey's own maps at each injection position: depth, seeing, sky noise and airmass per band, extinction, stellar density, the footprint mask, and the survey's real detections as neighbours.
 
-  How many: the 4-million-injection fit (2 million detected) matches the 20-million one to 0.0004 in detection AUC and 0.0004 in Brier score on held-out sky (`results/transfer_bench_summary.json`), but, fitted with the smaller default mixture, its median measured-minus-true magnitudes are 2–3 times further off. A few million injections spread over the full range of conditions is the minimum; for UNIONS, at Balrog's density of about 14,000 injections per 0.5 deg² tile, that is 300 or more tiles chosen to span the survey's depth, seeing and stellar density. [`pixel`](pixel.md) and [`measure`](measure.md) produce such a table.
+  How many: the 4-million-injection fit (2 million detected) matches the 20-million one to 0.0004 in detection AUC and 0.0004 in Brier score on held-out sky (`results/transfer_bench_summary.json`), but, fitted with the smaller default mixture, its median measured-minus-true magnitudes are 2–3 times further off. A few million injections spread over the full range of conditions is the minimum; for UNIONS, at Balrog's density of about 14,000 injections per 0.5 deg² tile, that is 300 or more tiles chosen to span the survey's depth, seeing and stellar density. [`images`](images.md) and [`measure`](measure.md) produce such a table.
 - **Selection layers know only what Balrog knows.** MagLim++ selection uses DNF photometric redshifts and WISE photometry that Balrog copies from the deep fields rather than measuring; the emulator inherits both. That copy is a plausible cause of the low magnification response in MagLim++ bins 1 and 2 (WISE fluxes are not magnified in Balrog's paired run while optical fluxes are), but this was not tested.
 - **The faint end is the least accurate.** Above $i \approx 23.5$, where metadetect's $S/N > 10$ cut truncates the distributions, medians of measured-minus-true magnitude are off by up to 0.03 mag (0.08 mag in $z$ at $i = 25$) and widths by up to 9%; a larger mixture trained longer helps (`results/transfer_mdn_capacity.json`).
 - **Draws are clipped to the training range** of each measured quantity; a mixture component of negligible weight otherwise produces values far outside it about once per million draws.

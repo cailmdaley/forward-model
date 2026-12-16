@@ -1,8 +1,8 @@
-# `redshift`: SOM calibration, 3sDir and weak-lensing modes
+# `calibration`: SOM calibration, 3sDir and weak-lensing modes
 
 ## What it does
 
-`redshift` provides survey-agnostic, array-level tools in JAX for photometric-redshift calibration, uncertainty propagation and likelihood-aware compression.
+`narcissus.redshift.calibration` provides survey-agnostic, array-level tools in JAX for photometric-redshift calibration, uncertainty propagation and likelihood-aware compression.
 `train_som` and `assign_som` train and assign self-organising maps under either a Euclidean metric or DES's noise-aware `NoiseSOM` asinh flux metric (`asinh_distance_sq`, `fuzzy_prob`, `soft_cell_weights`), with differentiable soft assignment so zero-point and selection derivatives flow cleanly through JAX autodiff.
 For single-SOM direct calibration, `group_som_cells` clusters map cells hierarchically, `gold_threshold` and `gold_selection` apply quality cuts, `deposit_nz` deposits redshifts conserving zeroth and first trapezoid moments, and `direct_cell_weights` / `direct_calibrate` produce tomographic $n(z)$.
 For two-SOM calibration (DES SOMPZ / Euclid), `transfer_matrix` builds deep-to-wide transfer weights from hard indices or soft probabilities, `deep_cell_nz` and `twosom_calibrate` form tomographic $n(z)$ with optional bin conditioning, `sample_variance_lambda` computes patch sample variance from [`theory`](theory.md), and `sample_3sdir` / `sample_3sdir_nz` draw three-step Dirichlet realisations separating sample variance from phenotype shot noise.
@@ -12,7 +12,8 @@ For two-SOM calibration (DES SOMPZ / Euclid), `transfer_matrix` builds deep-to-w
 
 ```python
 import jax, jax.numpy as jnp
-from narcissus import redshift as rz, theory
+from narcissus.cosmology import theory
+from narcissus.redshift import calibration as rz
 
 # 1. Train and assign a SOM (Euclidean or DES noise-aware asinh)
 som = rz.train_som(features, (32, 32), metric="euclidean", epochs=60, key=key)
@@ -68,7 +69,7 @@ nz_model = modes.decode(u)      # n(z | u) = mean + sum_k u_k d_k
 | Transfer matrix $p(c|\hat{c})$ and 4-bin two-SOM $n(z)$ | `sompz_y6` `calculate_pcchat` & histogram algebra | 1.73e-17 max abs ($p(c|\hat{c})$); 7.77e-16 max abs ($n(z)$) | same |
 | Zero-point derivatives $\partial\langle z\rangle / \partial\delta_{\rm ZP}$ (4 bands) | Central finite differences ($h = 10^{-6}$ mag) | 1.54e-9 (soft Euclidean), 5.40e-10 (soft asinh), 7.14e-10 (`fuzzy_prob`) max rel diff | same |
 | 4-bin multi-band mock recovery (8-band deep 16×16, 4-band wide 8×8, brightness-dependent shear weight) | Mock truth catalogue | Weighted + bin-conditioned 2-SOM: $\Delta\langle z\rangle = (+1.8, -3.5, +4.0, -1.0)\times 10^{-3}$; 1-SOM: $(+4.7, -4.8, +1.8, +1.0)\times 10^{-3}$; unweighted 2-SOM biases by $+0.013$ to $+0.029$ | same |
-| Empirical patch sample variance on a 16-shell `narcissus.lognormal` lightcone (`nside = 128` averaged to `16`, 13.43 deg²) | `sample_variance_lambda` (`narcissus.theory`) | Median empirical / theory ratio 0.9903 across 16 shells ($z \in [0.1, 1.7]$) | same |
+| Empirical patch sample variance on a 16-shell `narcissus.fields.lognormal` lightcone (`nside = 128` averaged to `16`, 13.43 deg²) | `sample_variance_lambda` (`narcissus.cosmology.theory`) | Median empirical / theory ratio 0.9903 across 16 shells ($z \in [0.1, 1.7]$) | same |
 | 3sDir moments (20,000 draws, $\lambda_z = 1$ and $\lambda_z \in [1.4, 44.0]$) | Exact closed-form 3sDir mean & variance | $\langle f_z \rangle$ max abs err $1.9\times 10^{-5}$ (shot) / $9.6\times 10^{-5}$ (SV); $\sigma(f_z)$ max rel err 1.22% / 0.91%; conditional $\mathrm{Var}(f_{c|z})$ ratio SV/shot 0.9991 while $\mathrm{Var}(f_z)$ inflates 12.0× | same |
 | `cosmic_shear_cls` (4 bins, $\ell \in [30, 1500]$) | CAMB `mead2020` (`source_type="lensing"`) | 0.054% median, 0.70% max rel diff with `cloelib` `mead2020` (4.9% median, 7.5% max with built-in Halofit) | same |
 | WL-modes (`fisher_metric` and `cosmic_shear_metric` with exact `jax.jvp`) | `sp_validation.nz.modes` | `fisher_metric` 3.78e-15 max rel eigenvalue diff; `cosmic_shear_metric` 3.54e-10 vs FD ($h=10^{-4}$), 3.11e-4 vs default FD ($h=0.1$); min mode cosine 1.0000 across all 4 kept modes | same |

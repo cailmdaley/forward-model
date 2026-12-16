@@ -7,13 +7,34 @@ It serves UNIONS 3×2pt (cosmic shear, galaxy clustering, and their cross-correl
 
 It is a set of tools, not a pipeline.
 Each tool is a plain function with explicit inputs, including its random numbers, and explicit outputs; nothing schedules them, and a user composes only the ones a question needs.
-A covariance mock uses `theory`, `lognormal`, `lensing`, and `catalog`; a Balrog-style injection run uses `sampling`, `pixel`, and `measure`; a constrained realisation uses `lognormal`, `lensing`, and `condition`.
+A covariance mock uses `theory`, `lognormal`, `lensing`, and `catalog`; a Balrog-style injection run uses `images` (`sampling`, `injection`, `coaddition`) and `measure`; a constrained realisation uses `lognormal`, `lensing`, and `condition`.
 
 The lightcone engine is written from scratch in JAX rather than wrapped around GLASS, so that gradients flow through it.
 GLASS serves as the test oracle for every lightcone tool ([validation](validation/glass.md)).
 All spherical harmonic transforms go through `ducc0` (with optional GPU SHTns), wrapped as JAX primitives with exact adjoints ([`sht`](tools/sht.md)).
 Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the non-Limber projection onto thin shells is implemented in [`theory`](tools/theory.md), and the tomographic 3×2pt and 6×2pt theory data vector lives in [`spectra`](tools/spectra.md).
 Angular 2D two-point estimators and cosmological parameter-inference likelihoods stay outside the package, while [`fullshape`](fullshape.md) provides 3D redshift-space estimators, analytic covariance, and joint 3D×2D forecasts, and [`redshift_clustering`](tools/redshift_clustering.md) provides clustering-redshift $n(z)$ estimation and likelihoods.
+
+## Package layout
+
+The package has one subpackage per stage of the forward model, listed here in the order the data flows; a tool is a module in the stage it belongs to.
+
+| Subpackage | Stage | Modules |
+|---|---|---|
+| `contracts` | data formats the stages exchange | `fields`, `truth`, `conditions` |
+| `cosmology` | cosmological parameters to power spectra | `theory`, `spectra` |
+| `fields` | matter shells, and the lensing, alignment and CMB-lensing fields they source | `sht`, `lognormal`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `cmb` |
+| `galaxies` | objects on the lightcone | `clustering`, `population`, `sources`, `catalog` |
+| `survey` | observing conditions, selection, catalogue-level observation model | `skymaps`, `selection`, `transfer`, `surveys` |
+| `images` | truth catalogue to survey pixels | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
+| `measure` | pixels to a matched catalogue and its shear and redshift response | `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `blending` |
+| `redshift` | redshift distributions | `calibration`, `redshift_clustering`, `frostz` |
+| `fullshape` | 3D redshift-space clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
+
+Import a module from its stage and call functions through it: `from narcissus.fields import lensing, sht`.
+`images`, `measure` and `fullshape` also expose their main functions directly, as `contracts` does its data types.
+Subpackages and their modules load on first use, so a tool needs only its own optional dependencies: `narcissus.cosmology.theory` works without `ducc0`, and `narcissus.images.sampling` without GalSim.
+Code specific to one survey lives in `survey.surveys`; everything else takes the survey's conditions as arguments.
 
 ## Data flow
 
@@ -29,13 +50,13 @@ flowchart TD
     condition --> sky
     lensing --> cmb
     cmb -- "observed CMB lensing" --> sky
-    sky --> catalog["catalog / galaxies / population"]
+    sky --> catalog["galaxies: clustering, population, catalog"]
     catalog -- "lensed truth objects" --> truth[("TruthCatalog")]
     sampling -- "paired arms" --> truth
     surveys --> cond[("SurveyConditions")]
     surveys -- "exposures, CCDs" --> skymaps["skymaps: depth, seeing, dust, footprint"]
     psf -- "true and modelled PSF" --> cond
-    truth --> pixel["pixel: render, inject, coadd"]
+    truth --> pixel["images: rendering, injection, coaddition"]
     cond --> pixel
     pixel -- "images" --> measure["measure: SExtractor, ShapePipe, metadetect, Tractor, genshear"]
     measure --> meas[("MeasuredCatalog")]
@@ -71,11 +92,15 @@ Downstream, **`MeasuredCatalog`** is what a measurement code returned and **`Mat
 
 Built and validated:
 
-- **Lightcone and lensing:** [`theory`](tools/theory.md), [`spectra`](tools/spectra.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`lensing`](tools/lensing.md), [`raytrace`](tools/raytrace.md) (multi-plane ray tracing), [`alignments`](tools/alignments.md) (NLA and TATT), [`baryons`](tools/baryons.md) (`BCemu2025`, $A_{\rm mod}$, HMcode-2020), [`sources`](tools/sources.md) (reduced shear, magnification bias, source clustering), [`cmb`](tools/cmb.md), and [`condition`](tools/condition.md).
-- **Galaxies, catalogues, and systematics:** [`galaxies`](tools/galaxies.md) (clustered positions, bias, HOD, RSD, and per-galaxy lensing), [`population`](tools/population.md) (multi-band galaxy, star, and quasar populations), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`transfer`](tools/transfer.md) (catalogue-level emulator fitted on DES Y6 Balrog), [`catalog`](tools/catalog.md) (off-grid shear painting), [`redshift`](tools/redshift.md) (SOMs, 3sDir, WL-modes), [`frostz`](tools/frostz.md) (differentiable template-fitting photo-$z$), and [`redshift_clustering`](tools/redshift_clustering.md) (clustering redshifts).
-- **3D full-shape clustering:** [`fullshape`](fullshape.md) (`eft`, `window`, `estimators`, `covariance`, `mocks`, and `joint` 3D×2D lensing).
-- **Image injection and measurement:** [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane, atmospheric, Piff/PSFEx wrappers, and physical phase-screen simulation), [`pixel`](tools/pixel.md) (rendering, single-exposure injection, SWarp coaddition), [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, plus truth matching), and [`blending`](tools/blending.md) (joint $m$ and $n(z)$ calibration).
-- **Infrastructure:** [`sht`](tools/sht.md), [`contracts`](tools/contracts.md), [`surveys`](tools/surveys.md) (UNIONS tiles, exposures, and CADC/Maunakea site metadata), and [`skymaps`](tools/skymaps.md) (depth, seeing, exposure, extinction, footprints, and randoms).
+- **Cosmology:** [`theory`](tools/theory.md) and [`spectra`](tools/spectra.md).
+- **Fields:** [`sht`](tools/sht.md), [`lognormal`](tools/lognormal.md), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`condition`](tools/condition.md), [`lensing`](tools/lensing.md), [`raytrace`](tools/raytrace.md) (multi-plane ray tracing), [`alignments`](tools/alignments.md) (NLA and TATT), [`baryons`](tools/baryons.md) (`BCemu2025`, $A_{\rm mod}$, HMcode-2020), and [`cmb`](tools/cmb.md).
+- **Galaxies:** [`clustering`](tools/clustering.md) (clustered positions, bias, HOD, RSD, and per-galaxy lensing), [`population`](tools/population.md) (multi-band galaxy, star, and quasar populations), [`sources`](tools/sources.md) (reduced shear, magnification bias, source clustering), and [`catalog`](tools/catalog.md) (off-grid shear painting).
+- **Survey:** [`skymaps`](tools/skymaps.md) (depth, seeing, exposure, extinction, footprints, and randoms), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`transfer`](tools/transfer.md) (catalogue-level emulator fitted on DES Y6 Balrog), and [`surveys`](tools/surveys.md) (UNIONS tiles, exposures, and CADC/Maunakea site metadata).
+- **Images:** [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane, atmospheric, Piff/PSFEx wrappers, and physical phase-screen simulation), and [rendering, single-exposure injection, and SWarp coaddition](tools/images.md).
+- **Measure:** [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, plus truth matching) and [`blending`](tools/blending.md) (joint $m$ and $n(z)$ calibration).
+- **Redshift:** [`calibration`](tools/calibration.md) (SOMs, 3sDir, WL-modes), [`redshift_clustering`](tools/redshift_clustering.md) (clustering redshifts), and [`frostz`](tools/frostz.md) (differentiable template-fitting photo-$z$).
+- **Full shape:** [`fullshape`](fullshape.md) (`eft`, `window`, `estimators`, `covariance`, `mocks`, and `joint` 3D×2D lensing).
+- **Contracts:** [`contracts`](tools/contracts.md).
 
 Planned additions:
 
@@ -88,7 +113,7 @@ Injection into UNIONS images targets 3×2pt and catalogue understanding: detecti
 It is never used for the production calibration of the cosmic-shear redshift distribution $n(z)$.
 
 The first target of the pixel path is to reproduce the multiplicative shear bias $m$ measured with the UNIONS multi-band image simulations.
-Once `sampling`, `pixel`, and `measure` reproduce it end to end on real tiles, the simulations can be extended to richer survey systematics.
+Once `images` and `measure` reproduce it end to end on real tiles, the simulations can be extended to richer survey systematics.
 
 Injection is into single exposures only, never into coadds: coadd-level injection misses the per-exposure WCS, PSF variation, and resampling that the real pipeline sees.
 
@@ -98,7 +123,7 @@ Most of the lightcone chain is differentiable: spectra with respect to cosmology
 Differentiability provides:
 
 - **Field-level inference and constrained realisations.** Gradients through shells, lensing, and the mask let a sampler or optimiser find matter fields that agree with an observed map, including under inhomogeneous noise, disconnected masks, and masked spin-2 shear ([`condition`](tools/condition.md)).
-- **Exact response derivatives.** $\partial(\text{data})/\partial\theta$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), autodiff magnification responses ([`transfer`](tools/transfer.md)), and per-object shear responses through rendering and shape measurement without finite-difference step bias ([`pixel`](tools/pixel.md), JAX backend).
+- **Exact response derivatives.** $\partial(\text{data})/\partial\theta$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), autodiff magnification responses ([`transfer`](tools/transfer.md)), and per-object shear responses through rendering and shape measurement without finite-difference step bias ([`images`](tools/images.md), JAX backend).
 - **Joint fits of systematics** together with the fields they contaminate.
 
 Differentiability does not provide:

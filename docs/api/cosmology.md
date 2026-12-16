@@ -1,0 +1,3 @@
+# Cosmology
+
+::: narcissus.cosmology

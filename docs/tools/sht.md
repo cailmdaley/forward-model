@@ -12,7 +12,7 @@ Conventions throughout: HEALPix `m`-major triangular $a_{\ell m}$ packing, RING 
 ## Use it
 
 ```python
-from narcissus import sht
+from narcissus.fields import sht
 
 m = sht.alm2map(alm, nside, lmax, spin=0, nthreads=8)            # (npix,); spin=2: (2, nalm) -> (2, npix)
 alm = sht.map2alm(m, lmax, spin=0, niter=3, weights=None)         # HEALPix analysis, Richardson-iterated

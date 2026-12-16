@@ -8,7 +8,7 @@ Pure-JAX, end-to-end differentiable 1-loop Eulerian EFTofLSS redshift-space gala
 - **Differentiable IR resummation** via orthonormal DST-I wiggle/no-wiggle split (Hamann et al. 2010) and anisotropic damping $\Sigma^2_{\text{tot}}(\mu)$ (Baldauf et al. 2015; Ivanov & Sibiryakov 2018).
 - **Exact Alcock-Paczynski multipoles** $P_\ell(k)$ ($\ell = 0, 2, 4$) for arbitrary $(\alpha_\parallel, \alpha_\perp)$ via Gauss-Legendre quadrature.
 - **Differentiable FFTLog spherical Hankel transform** $P_\ell(k) \to \xi_\ell(s)$ ($\ell = 0, 2, 4$) and **projected correlation function** $w_p(r_p)$ via $\pi = r_p \sinh(u)$ Gauss-Legendre quadrature.
-- **Cosmology bridge** from `narcissus.theory.Cosmology` (`eft_multipoles_from_cosmology`, `eft_xi_from_cosmology`).
+- **Cosmology bridge** from `narcissus.cosmology.theory.Cosmology` (`eft_multipoles_from_cosmology`, `eft_xi_from_cosmology`).
 
 The third-order nonlocal bias enters as $2 b_1 b_{3\text{nl}} \sigma_3^2(k) P_L(k)$ in $P_{gg}$ and $b_{3\text{nl}} \sigma_3^2(k) P_L(k)$ in $P_{g\theta}$ (and in $P_{gm}$ in `fullshape.joint`), with
 $\sigma_3^2(k) = \frac{105}{16} \int \frac{d^3q}{(2\pi)^3} P_L(q) \left[D_2(-\mathbf{q}, \mathbf{k}) S_2(\mathbf{q}, \mathbf{k}-\mathbf{q}) + \frac{8}{63}\right]$
@@ -21,7 +21,7 @@ Core functions use standard spectroscopic units: $k$ in $h\,\mathrm{Mpc}^{-1}$, 
 
 ```python
 import jax.numpy as jnp
-from narcissus.theory import Cosmology
+from narcissus.cosmology.theory import Cosmology
 from narcissus.fullshape.eft import (
     EFTParams,
     coevolution_bias,

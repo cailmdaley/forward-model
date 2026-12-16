@@ -14,7 +14,8 @@ It also provides the CAMB shell spectra lensing needs: `camb_matter_shell_cls` r
 
 ```python
 import jax.numpy as jnp
-from narcissus import lensing, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing
 
 z_eff = jnp.array([s.zeff for s in shells])                                    # shells from theory.linear_windows
 w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])

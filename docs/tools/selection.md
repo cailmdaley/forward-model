@@ -14,7 +14,7 @@ The observed density is therefore the true density modulated by a *selection fun
 - Any other observation model with the signature `observe(key, truth, conditions) -> measured`, such as the transfer function learned from image injections by [`transfer`](transfer.md) (`transfer.observer(model, features)`), replaces it without changing anything downstream. Blending inputs enter as per-pixel neighbour summaries among the conditions.
 
 **Spectra, mocks and randoms.**
-- `shell_visibility` turns $n(z\,|\,\hat n)$ into per-shell visibilities for [`galaxies.sample_galaxies`](galaxies.md).
+- `shell_visibility` turns $n(z\,|\,\hat n)$ into per-shell visibilities for [`clustering.sample_galaxies`](clustering.md).
 - `overdensity_weights` writes the observed field as $\sum_s w_s(\hat n)\,f_s(\hat n) + c(\hat n)$.
 - `expected_cls` gives its exact expected pseudo-spectrum for densities, convergence and shear (EE, BB and density–shear), the multiplicative cross-terms and E-to-B leakage included. It evaluates the Wigner-3j mode coupling as a product of correlation functions, at $O(\ell_{\max}^2)$ cost and differentiably.
 - `apply_selection` thins an existing catalogue; `sample_randoms` draws randoms that follow $S$ and the local $n(z)$; `organised_visibility` builds KiDS-style organised randoms.
@@ -28,12 +28,13 @@ The templates and observing conditions can be built with [`skymaps`](skymaps.md)
 
 ```python
 import jax, jax.numpy as jnp
-from narcissus import galaxies, selection, transfer
+from narcissus.galaxies import clustering
+from narcissus.survey import selection, transfer
 
 # Template contamination from real maps.
 t = selection.standardize_templates(templates, mask)                    # (K, npix)
 S = selection.template_selection(t, a, quadratic=q, form="product")     # (npix,)
-cat = galaxies.sample_galaxies(deltas, shells, z, nz, ngal, key, visibility=S * mask)
+cat = clustering.sample_galaxies(deltas, shells, z, nz, ngal, key, visibility=S * mask)
 
 # Physically derived selection: any cut on what the survey measures.
 def cut(m):                                     # m["flux"], m["flux_err"] (N, B) nanomaggies; m["resolution"] (N,)

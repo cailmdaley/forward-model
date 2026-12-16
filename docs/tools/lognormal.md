@@ -11,7 +11,7 @@ The random numbers are an explicit input (`latents`), so a realisation is a pure
 ```python
 import jax
 import jax.numpy as jnp
-from narcissus import lognormal, sht
+from narcissus.fields import lognormal, sht
 
 latents = lognormal.white_noise_latents(key, lmax, shape=(n_shells,))   # (S, (lmax + 1)**2) standard normals
 

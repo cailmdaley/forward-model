@@ -10,7 +10,7 @@ It models three populations in a single JAX module:
 - **Quasars** with the Palanque-Delabrouille et al. (2016) pure-luminosity-evolution double power-law luminosity function and the Selsing et al. (2016) composite spectrum.
 
 `sed_tables` tabulates template band fluxes on a uniform redshift grid for any sequence of shipped or custom `(wavelength, response)` filter curves (`bandpass_names` lists the 41 shipped curves covering CFHT MegaCam, HSC, Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell).
-`galaxy_nz` returns the redshift distribution $dN/dz$ for each galaxy population complete to a magnitude limit; pass it to [`galaxies.sample_galaxies`](galaxies.md) for clustered sky positions and call `sample_galaxy_properties` to attach fluxes, sizes, and shapes, or call `sample_population` to draw an unclustered area containing galaxies, stars, and quasars together.
+`galaxy_nz` returns the redshift distribution $dN/dz$ for each galaxy population complete to a magnitude limit; pass it to [`clustering.sample_galaxies`](clustering.md) for clustered sky positions and call `sample_galaxy_properties` to attach fluxes, sizes, and shapes, or call `sample_population` to draw an unclustered area containing galaxies, stars, and quasars together.
 `observe` applies size-dependent Gaussian-aperture (GAaP-like) flux recovery, sky and Poisson noise, and PSF-convolved radius measurement.
 `spectroscopic_selection` evaluates the probability that an object is targeted by overlapping magnitude- and colour-selected spectroscopic programmes and receives a secure redshift.
 `galaxy_log_density` and `star_log_density` evaluate the exact latent-variable log densities, enabling gradient-based tuning of all parameters with `fit` via importance-weighted histograms.
@@ -23,7 +23,7 @@ It models three populations in a single JAX module:
 ```python
 import jax
 import numpy as np
-from narcissus import population as pop
+from narcissus.galaxies import population as pop
 
 # 1. Tabulate template band fluxes for your survey filters
 bands = ("cfht_megacam-u", "hsc2017-g", "cfht_megacam-r", "panstarrs-i", "hsc2017-z")
@@ -36,7 +36,7 @@ field = pop.sample_population(
     mag_limit=24.5, band="cfht_megacam-r",
 )
 
-# 3. Or attach properties to clustered redshifts from narcissus.galaxies
+# 3. Or attach properties to clustered redshifts from narcissus.galaxies.clustering
 nz = pop.galaxy_nz(params.galaxies, tables, mag_limit=24.5, band="cfht_megacam-r")
 # After drawing (ra, dec, z) per population with galaxies.sample_galaxies:
 props = pop.sample_galaxy_properties(
@@ -84,7 +84,7 @@ Poisson deviance across all 12 joint histograms fell from 44,780 to 4,889 (galax
 
 ![UNIONS DR6 forward-model tuning across counts, colours, sizes, and spectroscopic selection](../figures/population_tuning.png)
 
-*UNIONS DR6 data (black dots/contours), GalSBI-based starting parameters (teal), and gradient-tuned `narcissus.population` (orange) across extended number counts, colour-magnitude, size-magnitude, $(g-r, u-g)$ colour-colour contours, and the colour-redshift and magnitude-redshift relations of the matched spectroscopic subsample.*
+*UNIONS DR6 data (black dots/contours), GalSBI-based starting parameters (teal), and gradient-tuned `narcissus.galaxies.population` (orange) across extended number counts, colour-magnitude, size-magnitude, $(g-r, u-g)$ colour-colour contours, and the colour-redshift and magnitude-redshift relations of the matched spectroscopic subsample.*
 
 **Zero-refit cross-survey check on DES Y3/Y6 deep fields (`results/population_validation.json`).**
 Evaluating the UNIONS-tuned parameters without refitting in DECam `griz` (`decam2014-{g,r,i,z}`) against 536,774 $\mathrm{S/N} > 5$ detections in 5.88 deg² of DES deep fields ($19 < i < 24.5$) reduces total variation distance relative to the GalSBI-based starting parameters on every colour plane: $(i, g-r)$ drops from 0.222 to **0.122**, $(g-r, r-i)$ from 0.344 to **0.204**, and $(r-i, i-z)$ from 0.311 to **0.180**, with total $19 < i < 24.5$ counts at 0.863× observed (78.8k vs 91.3k deg$^{-2}$).
@@ -98,6 +98,6 @@ Reproduce with `python scripts/validate_population.py --part all` and `python sc
 
 - **Five-template empirical SED basis.** Galaxies are linear combinations of the five Blanton & Roweis (2007) `kcorrect` templates without explicit nebular emission-line strengths, dust attenuation curves, or physical star-formation histories. This leaves a residual $\sim 0.2$ mag deficit in the reddest $g - r$ peak of $z \approx 0.5$ luminous red galaxies and limits fidelity when extrapolating far into the rest-frame ultraviolet or near-infrared.
 - **High-redshift $\phi^*(z)$ extrapolation.** `z_const` freezes $M^*(z)$ at high redshift but not $\phi^*(z)$. With the UNIONS-tuned blue $\phi^*$ slope (`phi_star_exp = +0.50`, constrained by $z \lesssim 1.5$ data), integrating to $z = 6$ oversamples faint high-$z$ blue galaxies by $6.8\times$ before an $r < 24.5$ cut, which makes 10 deg² CPU generation slower than `skypy` (49.6 s vs 31.8 s on 4 CPUs). Set `z_max` to the redshift range of interest or refit with a high-$z$ deep-field constraint when simulating $z > 2$ samples.
-- **Unclustered sampling in `sample_population`.** `sample_population` draws Poisson counts with no sky positions or spatial clustering; for clustered 3×2pt catalogues, draw positions and redshifts from `galaxy_nz` via [`galaxies.sample_galaxies`](galaxies.md) and attach properties with `sample_galaxy_properties`.
+- **Unclustered sampling in `sample_population`.** `sample_population` draws Poisson counts with no sky positions or spatial clustering; for clustered 3×2pt catalogues, draw positions and redshifts from `galaxy_nz` via [`clustering.sample_galaxies`](clustering.md) and attach properties with `sample_galaxy_properties`.
 - **No Galactic extinction or blending.** `sed_tables` produces unextincted fluxes (`Reddening.INTRINSIC`) and `observe` models isolated-object noise without source blending; apply Milky Way dust and image-level blending downstream.
 - **Fixed cosmology per `SedTables`.** Cosmological distances and $dV/dz$ are precomputed in `sed_tables` and are not differentiated through; rebuild `SedTables` when changing $(\Omega_m, h)$.

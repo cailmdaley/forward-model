@@ -1,0 +1,3 @@
+# Galaxies
+
+::: narcissus.galaxies

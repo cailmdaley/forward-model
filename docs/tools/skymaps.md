@@ -20,7 +20,7 @@ Every property map is then a weighted sum over that table, written in JAX and di
 
 **Synthetic survey** (`skymaps.synthetic`): `camera_grid` lays out a focal plane of CCDs, `dither_pointings` tiles an RA–Dec rectangle in offset passes, and `observe` schedules the exposures into nights under `Weather`: log-normal seeing correlated from exposure to exposure within a night and growing as airmass$^{0.6}$, extinction $kX$, cloudy nights with exponential extra losses, and a per-night sky brightening. It returns an [`ExposureTable`](contracts.md) with a TAN WCS header and `psf_fwhm` for every CCD, plus the CCD corners, so every downstream tool can run without survey data. `project_camera` places any `Camera` at any boresights; the real-survey loaders use it too.
 
-**UNIONS exposures from public metadata** (`surveys.site_metadata`). The CADC archive publishes, for every CFHT MegaCam exposure of the CFIS (UNIONS u and r) programmes, the pointing, filter, start time, exposure time and telescope elevation (CAOM2 tables, TAP service), each exposure's FITS headers (air mass, SkyProbe transparency, a zeropoint per camera run) and the Maunakea Weather Center publishes the site DIMM and MASS seeing. `fetch_cadc_exposure_ids` lists a band's exposures, `fetch_cadc_tap_metadata` fetches their metadata, `megacam_focal_plane` builds the 40-CCD `FocalPlaneLayout` from one exposure's public headers, and `cadc_exposure_table` places it at every pointing, giving an `ExposureTable` with air mass from the elevation (Kasten & Young 1989) and the CCD corners; `attach_site_metadata` adds the site seeing and header columns. The public metadata do not contain each exposure's image quality, photometric zeropoint, sky level or sky noise: those columns are `NaN`, so UNIONS exposure count, exposure time, air mass, transparency and site seeing can be mapped, but image quality and depth cannot.
+**UNIONS exposures from public metadata** (`survey.surveys.site_metadata`). The CADC archive publishes, for every CFHT MegaCam exposure of the CFIS (UNIONS u and r) programmes, the pointing, filter, start time, exposure time and telescope elevation (CAOM2 tables, TAP service), each exposure's FITS headers (air mass, SkyProbe transparency, a zeropoint per camera run) and the Maunakea Weather Center publishes the site DIMM and MASS seeing. `fetch_cadc_exposure_ids` lists a band's exposures, `fetch_cadc_tap_metadata` fetches their metadata, `megacam_focal_plane` builds the 40-CCD `FocalPlaneLayout` from one exposure's public headers, and `cadc_exposure_table` places it at every pointing, giving an `ExposureTable` with air mass from the elevation (Kasten & Young 1989) and the CCD corners; `attach_site_metadata` adds the site seeing and header columns. The public metadata do not contain each exposure's image quality, photometric zeropoint, sky level or sky noise: those columns are `NaN`, so UNIONS exposure count, exposure time, air mass, transparency and site seeing can be mapped, but image quality and depth cannot.
 
 These maps are what [`selection`](selection.md) consumes: its templates and per-pixel observing conditions are `skymaps` outputs passed as plain HEALPix arrays.
 
@@ -28,8 +28,8 @@ These maps are what [`selection`](selection.md) consumes: its templates and per-
 
 ```python
 import jax
-from narcissus import skymaps
-from narcissus.surveys.legacy_surveys import read_legacy_ccds
+from narcissus.survey import skymaps
+from narcissus.survey.surveys.legacy_surveys import read_legacy_ccds
 
 cols, ra, dec = read_legacy_ccds("ccds-annotated-90prime-dr9.fits.gz", band="r")   # or an ExposureTable + skymaps.ccd_corners
 cov = skymaps.ccd_coverage(ra, dec, nside=1024, nside_render=32768)                # Coverage: pixels, row, index, area, fracarea
@@ -54,7 +54,7 @@ parts = [(c.pixels, skymaps.property_maps(c, cols))
          for c in skymaps.ccd_coverage_by_region(ra, dec, nside=4096, nside_render=32768)]
 
 # UNIONS r band from the public CADC metadata (fetch once, on a node with internet).
-from narcissus.surveys import site_metadata as sm
+from narcissus.survey.surveys import site_metadata as sm
 sm.fetch_cadc_exposure_ids("cfis_r_ids.csv", bandpass="r.MP9602")                       # about 22,600 exposures
 sm.fetch_cadc_tap_metadata(sm.load_cadc_exposure_ids("cfis_r_ids.csv"), "cfis_r_meta.csv")
 sm.fetch_megacam_ccd_headers(2074312, "2074312p.hdr")                                  # one exposure's 41 headers

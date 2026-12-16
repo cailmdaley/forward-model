@@ -2,7 +2,7 @@
 
 ## What it does
 
-`narcissus.sampling` draws the fake sources that [`pixel`](pixel.md) injects into a real UNIONS tile, Balrog-style, and builds the paired copies of that catalogue that a shear-response measurement needs.
+`narcissus.images.sampling` draws the fake sources that [`images`](images.md) injects into a real UNIONS tile, Balrog-style, and builds the paired copies of that catalogue that a shear-response measurement needs.
 
 `sample_tile_balrog` places objects on a hexagonal lattice with 20 arcsec spacing (so injected objects rarely blend with each other, only with real sources), randomly rotated and shifted, and kept 250 pixels inside the tile edge.
 About 10% of the sites get a point-source star drawn from a TRILEGAL Milky Way model at the tile's Galactic latitude; the rest get a galaxy from the SKiLLS mock (redshift, $r$-band magnitude, Sérsic index, axis ratio, circularised half-light radius $\sqrt{ab}$).
@@ -27,8 +27,8 @@ Because the arms share their random numbers (common random numbers), the differe
 ## Use it
 
 ```python
-from narcissus.sampling import sample_tile_balrog, make_paired_arms, write_tile_balrog_artifacts
-from narcissus.surveys.unions_tiles import (load_tile_geometry, load_skills_galaxies,
+from narcissus.images.sampling import sample_tile_balrog, make_paired_arms, write_tile_balrog_artifacts
+from narcissus.survey.surveys.unions_tiles import (load_tile_geometry, load_skills_galaxies,
                                             load_trilegal_stars)
 
 tile = load_tile_geometry("253.246", root=image_sims_root)
@@ -57,7 +57,7 @@ The numbers on real data were measured on UNIONS tile 253.246 on the Nibi cluste
 | Tile 253.246 | its coadd weight map | a 3×3 interior tile; 8 of 8 exposures and PSF models staged; 99.991% non-zero weight inside the 250 px buffer |
 | Catalogue for tile 253.246 | — | 8,988 objects: 8,089 galaxies and 899 stars |
 
-The 8,988-object `noshear` catalogue is the one [`pixel`](pixel.md) injected and [`measure`](measure.md) cross-matched with the real detections (686 objects, 7.63%, have a real source within 1.5 arcsec, against 7.36% expected for random positions).
+The 8,988-object `noshear` catalogue is the one [`images`](images.md) injected and [`measure`](measure.md) cross-matched with the real detections (686 objects, 7.63%, have a real source within 1.5 arcsec, against 7.36% expected for random positions).
 No figure yet.
 
 ## Limits

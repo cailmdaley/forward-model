@@ -1,8 +1,8 @@
-# `galaxies`: clustered galaxy catalogues from matter shells
+# `clustering`: clustered galaxy catalogues from matter shells
 
 ## What it does
 
-`galaxies` turns the matter shells of a `narcissus` lightcone into the galaxy samples of a 3×2pt analysis: the lens sample of galaxy clustering and galaxy-galaxy lensing, and the source sample whose shapes carry the shear.
+`narcissus.galaxies.clustering` turns the matter shells of a `narcissus` lightcone into the galaxy samples of a 3×2pt analysis: the lens sample of galaxy clustering and galaxy-galaxy lensing, and the source sample whose shapes carry the shear.
 
 **Expected counts.** Given HEALPix matter overdensity shells $\delta_s(\hat n)$ with radial windows $W_s(z)$, a redshift distribution $n(z)$, a bias model and a surface density $\bar n$, `expected_counts` returns the expected number of galaxies per pixel in each shell,
 
@@ -32,13 +32,14 @@ For a flux-limited sample, drawing galaxies deeper than the limit, magnifying th
 
 ```python
 import jax
-from narcissus import galaxies, lensing, sht
+from narcissus.fields import lensing, sht
+from narcissus.galaxies import clustering
 
 # deltas: (S, npix) matter shells; shells: theory.linear_windows(zb); cosmo: theory.Cosmology
-lam = galaxies.expected_counts(deltas, shells, z, nz, ngal=0.3, bias=lambda z: 1.0 + 0.8 * z)  # (S, npix), differentiable
+lam = clustering.expected_counts(deltas, shells, z, nz, ngal=0.3, bias=lambda z: 1.0 + 0.8 * z)  # (S, npix), differentiable
 
 delta_alm = np.stack([sht.map2alm(d, lmax) for d in deltas])           # or keep the engine's band-limited alm
-cat = galaxies.sample_galaxies(
+cat = clustering.sample_galaxies(
     deltas, shells, z, nz, ngal=0.3, key=jax.random.key(0),
     bias=lambda z: 1.0 + 0.8 * z,             # or (b1, b2, bs2) with bias_model="quadratic", tidal=...
     visibility=mask,                          # (npix,) or (S, npix)
@@ -46,14 +47,14 @@ cat = galaxies.sample_galaxies(
     nthreads=32,                              # or device=jax.devices("gpu")[0]
 )                                             # GalaxyCatalog: ra, dec (deg), z, shell, shell_counts
 
-v_alm = galaxies.shell_velocities(delta_alm, shells, cosmo, lmax=256)  # v_r / c at each shell
-z_obs = galaxies.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=32)
+v_alm = clustering.shell_velocities(delta_alm, shells, cosmo, lmax=256)  # v_r / c at each shell
+z_obs = clustering.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=32)
 
 kappa_alm = np.stack([lensing.kappa_to_alm(k, lmax=lmax) for k in kappa_shells])
-lensed = galaxies.lens_galaxies(cat.ra, cat.dec, cat.z, kappa_alm, shells, nthreads=32)
+lensed = clustering.lens_galaxies(cat.ra, cat.dec, cat.z, kappa_alm, shells, nthreads=32)
 observed = flux * lensed.magnification > flux_limit                    # magnification bias, from fluxes
 
-ra_r, dec_r, z_r = galaxies.sample_uniform_randoms(1.5, jax.random.key(1), visibility=mask, z_nz=z, nz=nz)
+ra_r, dec_r, z_r = clustering.sample_uniform_randoms(1.5, jax.random.key(1), visibility=mask, z_nz=z, nz=nz)
 ```
 
 ## Checked against

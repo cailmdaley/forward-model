@@ -20,7 +20,7 @@ Passing a perturbed prior mean and noise (`prior_mean=`, `pix_noise_std=`) turns
 ## Use it
 
 ```python
-from narcissus import condition
+from narcissus.fields import condition
 
 a_cond = condition.condition_hr(gls, obs_alm, latents,
                                 obs_weights=W, noise_cov=N_ell,          # or cross_cov=, obs_cov=

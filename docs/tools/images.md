@@ -1,8 +1,8 @@
-# `pixel`: rendering, injection into real exposures, coaddition
+# `images`: rendering, injection into real exposures, coaddition
 
 ## What it does
 
-`narcissus.pixel` turns catalogue rows into pixels, in three steps.
+`narcissus.images` turns catalogue rows into pixels, in three steps.
 
 - **`render`** draws one PSF-convolved, pixel-integrated postage stamp, or a batch of them, with either of two backends written against the same GalSim API: C++ GalSim (`backend="galsim"`, the default) or JAX-GalSim (`backend="jax"`). The JAX backend is differentiable and runs batched on a GPU, but supports fewer profiles.
 - **`inject`** renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (`bg="real"`, Balrog-style) or synthetic sky backgrounds (`bg="synthetic"`, optionally inheriting real weight and flag maps via `use_real_masks=True`) with C++ GalSim, streaming PSFEx evaluations in chunks of 256 objects to keep per-worker RAM bounded. It injects into each exposure separately, never into a coadd. Noise is handled in a fixed order: render onto an empty buffer, add Poisson shot noise with the per-amplifier gain, then add the real or synthetic background; injected pixels clip at the saturation level (each physics toggle is configurable for cross-code parity). The weight plane keeps the survey's own weight by default, as UNIONS weights carry sky variance only: `update_variance_plane=True` adds each object's Poisson variance to it, which caps the S/N SExtractor assigns bright injected stars (median reserve-star S/N 77 against 145 on the real exposures of 20 g2-253-246 tiles) and weights injected objects unlike real ones. Paired arms (`noshear`, `1p`, `1m`, optional `2p`/`2m`, `mag_p`, from [`sampling`](sampling.md)) are injected together: objects identical across arms, such as stars, are rendered once and shared, and every arm uses the same random numbers. Objects that cannot be rendered are flagged with an `InjectionFlag` bit, never silently dropped.
@@ -11,8 +11,8 @@
 ## Use it
 
 ```python
-from narcissus.pixel import GalaxyParams, PsfSpec, render_stamp, render_batch, inject_arms, coadd
-from narcissus.surveys import load_tile_conditions
+from narcissus.images import GalaxyParams, PsfSpec, render_stamp, render_batch, inject_arms, coadd
+from narcissus.survey.surveys import load_tile_conditions
 
 psf = PsfSpec(kind="moffat", fwhm=0.65, beta=3.5)
 gal = GalaxyParams(profile="exponential", flux=100.0, hlr=0.5, g1=0.02, g2=0.0, mu=1.02)

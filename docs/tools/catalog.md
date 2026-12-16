@@ -10,7 +10,7 @@ Both are pure functions, differentiable with respect to the fields and the syste
 ## Use it
 
 ```python
-from narcissus import catalog
+from narcissus.galaxies import catalog
 
 painted = catalog.paint_sources(
     ra, dec, e_mod, weight,                        # real positions (degrees), |e|, weights
@@ -28,7 +28,7 @@ e1_obs, e2_obs, e1_inj, e2_inj = catalog.inject_systematics(
 **Conventions are explicit.** `spin2="IAU"` gives $e_2 = -\gamma_2^{\rm HEALPix}$, the convention of ShapePipe, metadetect, TreeCorr and GalSim; `spin2="HEALPix"` keeps the sign of `healpy`, GLASS and `ducc0`.
 `reduced_shear=True` uses $g = \gamma / (1 - \kappa)$ and needs `kappa_alm`; `composition="seitz_schneider"` applies $(\epsilon + g)/(1 + g^* \epsilon)$, `"linear"` applies $\epsilon + g$.
 
-**Paint at the positions you hand over.** The `(ra, dec)` you pass are where the shear is evaluated and where the galaxies end up in the catalogue, so they must be the same point. For a catalogue at observed (lensed) positions, evaluate the field at those observed positions; Born shear there matches ray-traced shear power to $10^{-4}$. Do not paint the shear of a galaxy's true position and then move it to where it is seen (for example with `raytrace.lens_positions`): that raises the shear power by up to 0.6% on large scales and 1–2% at $\ell \approx 1000$–3000, $\Delta\chi^2 \approx 2.6$ for one Stage-IV bin at $z = 1$ and 10–15 at $z = 2$ ([ray-tracing validation](../validation/raytrace.md#which-positions-to-paint-shear-at)). Either paint at the drawn positions and keep them, or move the galaxies first (`raytrace.lens_positions`, or `galaxies.lens_galaxies`) and paint at the new positions.
+**Paint at the positions you hand over.** The `(ra, dec)` you pass are where the shear is evaluated and where the galaxies end up in the catalogue, so they must be the same point. For a catalogue at observed (lensed) positions, evaluate the field at those observed positions; Born shear there matches ray-traced shear power to $10^{-4}$. Do not paint the shear of a galaxy's true position and then move it to where it is seen (for example with `raytrace.lens_positions`): that raises the shear power by up to 0.6% on large scales and 1–2% at $\ell \approx 1000$–3000, $\Delta\chi^2 \approx 2.6$ for one Stage-IV bin at $z = 1$ and 10–15 at $z = 2$ ([ray-tracing validation](../validation/raytrace.md#which-positions-to-paint-shear-at)). Either paint at the drawn positions and keep them, or move the galaxies first (`raytrace.lens_positions`, or `clustering.lens_galaxies`) and paint at the new positions.
 
 **Systematics.** `inject_systematics` computes $e_{\rm obs} = e + c + \alpha\, e_{\rm PSF} + \beta\, \delta e_{\rm PSF} + \eta\, q_{\rm PSF}$, where the PSF templates are pairs of arrays per galaxy and each coefficient is a scalar, one value per bin, or one per galaxy.
 
@@ -61,5 +61,5 @@ At UNIONS scale (`lmax = 8192`, $1.4 \times 10^8$ galaxies in 4 bins, 16 threads
 
 - **Positions are fixed.** Gradients flow through the fields, shapes and systematics, not through `(ra, dec)`, and galaxies do not move with lensing (no magnification or position deflection).
 - **Intrinsic alignments are an input.** Orientations are uniform and independent unless you pass `intrinsic_shear=(g1, g2)` per galaxy ([`alignments`](alignments.md)), which is added to the shape noise before the lensing shear; positions, and so any source clustering, are whatever catalogue you supply ([`sources`](sources.md) gives the expected signature).
-- **Systematics are linear templates.** Multiplicative bias and anything a template cannot express need [the pixel path](pixel.md).
+- **Systematics are linear templates.** Multiplicative bias and anything a template cannot express need [the pixel path](images.md).
 - **Accuracy is set by `epsilon`**: $10^{-10}$ in `float64`, $10^{-5}$ in `float32` by default.

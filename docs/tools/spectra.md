@@ -32,7 +32,7 @@ The quadratic bias fields also correlate with the $C_1$ alignment term, as they 
 ```python
 import jax
 import numpy as np
-from narcissus import spectra, theory
+from narcissus.cosmology import spectra, theory
 
 cosmo = theory.Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.81, A_s=None,
                          w0=-1.0, m_nu=0.06, log10_T_AGN=7.8)

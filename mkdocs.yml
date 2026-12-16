@@ -40,6 +40,25 @@ extra_javascript:
   - javascripts/mathjax.js
   - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
 
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: numpy
+            filters: public
+            show_submodules: true
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: true
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            separate_signature: true
+            show_signature_annotations: true
+            members_order: source
+
 markdown_extensions:
   - tables
   - attr_list
@@ -61,39 +80,58 @@ nav:
   - Home: index.md
   - Design: design.md
   - Tools:
-      - theory: tools/theory.md
-      - spectra: tools/spectra.md
-      - lognormal: tools/lognormal.md
-      - nbody: tools/nbody.md
-      - lensing: tools/lensing.md
-      - raytrace: tools/raytrace.md
-      - alignments: tools/alignments.md
-      - baryons: tools/baryons.md
-      - sources: tools/sources.md
-      - cmb: tools/cmb.md
-      - condition: tools/condition.md
-      - galaxies: tools/galaxies.md
-      - population: tools/population.md
-      - selection: tools/selection.md
-      - transfer: tools/transfer.md
-      - catalog: tools/catalog.md
-      - redshift: tools/redshift.md
-      - frostz: tools/frostz.md
-      - redshift_clustering: tools/redshift_clustering.md
-      - fullshape (3D clustering overview): fullshape.md
-      - fullshape.eft: tools/fullshape_eft.md
-      - fullshape.window: tools/fullshape_window.md
-      - fullshape.estimators & covariance: tools/fullshape-estimators.md
-      - fullshape.mocks: tools/fullshape-mocks.md
-      - sampling: tools/sampling.md
-      - psf: tools/psf.md
-      - pixel: tools/pixel.md
-      - measure: tools/measure.md
-      - blending: tools/blending.md
-      - sht: tools/sht.md
-      - contracts: tools/contracts.md
-      - surveys: tools/surveys.md
-      - skymaps: tools/skymaps.md
+      - Contracts:
+          - contracts: tools/contracts.md
+      - Cosmology:
+          - theory: tools/theory.md
+          - spectra: tools/spectra.md
+      - Fields:
+          - sht: tools/sht.md
+          - lognormal: tools/lognormal.md
+          - nbody: tools/nbody.md
+          - condition: tools/condition.md
+          - lensing: tools/lensing.md
+          - raytrace: tools/raytrace.md
+          - alignments: tools/alignments.md
+          - baryons: tools/baryons.md
+          - cmb: tools/cmb.md
+      - Galaxies:
+          - clustering: tools/clustering.md
+          - population: tools/population.md
+          - sources: tools/sources.md
+          - catalog: tools/catalog.md
+      - Survey:
+          - skymaps: tools/skymaps.md
+          - selection: tools/selection.md
+          - transfer: tools/transfer.md
+          - surveys: tools/surveys.md
+      - Images:
+          - sampling: tools/sampling.md
+          - psf: tools/psf.md
+          - rendering, injection & coaddition: tools/images.md
+      - Measure:
+          - measure: tools/measure.md
+          - blending: tools/blending.md
+      - Redshift:
+          - calibration: tools/calibration.md
+          - redshift_clustering: tools/redshift_clustering.md
+          - frostz: tools/frostz.md
+      - Full shape:
+          - Overview: fullshape.md
+          - eft: tools/fullshape_eft.md
+          - window: tools/fullshape_window.md
+          - estimators & covariance: tools/fullshape-estimators.md
+          - mocks: tools/fullshape-mocks.md
+  - API:
+      - contracts: api/contracts.md
+      - cosmology: api/cosmology.md
+      - fields: api/fields.md
+      - galaxies: api/galaxies.md
+      - survey: api/survey.md
+      - images: api/images.md
+      - measure: api/measure.md
+      - redshift: api/redshift.md
+      - fullshape: api/fullshape.md
   - Validation:
       - Against the field:
           - Overview: validation/landscape.md
