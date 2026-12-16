@@ -31,6 +31,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import jv
 
+from narcissus.fullshape.eft import coevolution_bias, sigma3_sq
 from narcissus.theory import (
     C_KMS,
     Cosmology,
@@ -72,7 +73,9 @@ class GalaxyBiasParams:
     bs2
         Nonlocal tidal bias (co-evolution prediction: `-4/7 * (b1 - 1)`).
     b3nl
-        Third-order nonlocal bias (co-evolution prediction: `32/315 * (b1 - 1)`).
+        Third-order nonlocal bias, multiplying `2 b1 sigma_3^2 P_lin` in `P_gg` and
+        `sigma_3^2 P_lin` in `P_gm`, with `sigma_3^2` from `fullshape.eft.sigma3_sq`
+        (co-evolution prediction: `32/315 * (b1 - 1)`).
     c0, c2, c4
         3D EFT counterterms in Mpc^2 multiplying `-2 c_ell k^2 mu^ell P_lin(k)`.
     c_gm
@@ -102,8 +105,7 @@ class GalaxyBiasParams:
         **kwargs,
     ) -> GalaxyBiasParams:
         """Construct with local-Lagrangian co-evolution relations for `bs2` and `b3nl`."""
-        bs2 = -(4.0 / 7.0) * (b1 - 1.0)
-        b3nl = (32.0 / 315.0) * (b1 - 1.0)
+        bs2, b3nl = coevolution_bias(b1)
         return cls(b1=b1, b2=b2, bs2=bs2, b3nl=b3nl, **kwargs)
 
     def tree_flatten(self):
@@ -360,10 +362,11 @@ def one_loop_bias_basis(
       - `P_b22`:   `2 int d^3q/(2pi)^3 [P_L(q) P_L(|k-q|) - P_L(q)^2]`
       - `P_b2s2`:  `2 int d^3q/(2pi)^3 S_2(q, k-q) P_L(q) P_L(|k-q|)`
       - `P_bs22`:  `2 int d^3q/(2pi)^3 S_2(q, k-q)^2 P_L(q) P_L(|k-q|)`
-      - `sigma3sq_Plin`: `sigma_3^2(k) * P_L(k)` (Saito+2014 Eq. A.13)
+      - `sigma3sq_Plin`: `sigma_3^2(k) * P_L(k)` (McDonald & Roy 2009 Eq. 22;
+        Saito+2014 Eq. 10), from `fullshape.eft.sigma3_sq`
 
-    Evaluated via Gauss-Legendre quadrature in `(ln q, mu)` in pure JAX so
-    `jax.grad` / `jax.jacfwd` differentiate cleanly through `cosmo`.
+    The `P_b*` terms are evaluated by Gauss-Legendre quadrature in `(ln q, mu)` in
+    pure JAX so `jax.grad` / `jax.jacfwd` differentiate cleanly through `cosmo`.
     """
     k = jnp.asarray(k)
     dtype = jnp.result_type(k, jnp.asarray(cosmo.omega_m))
@@ -423,12 +426,7 @@ def one_loop_bias_basis(
     p_b2s2 = jnp.sum(weight_qmu * (s2 * prod_pq - (2.0 / 3.0) * pk_q2), axis=(1, 2))
     p_bs22 = jnp.sum(weight_qmu * ((s2 * s2) * prod_pq - (4.0 / 9.0) * pk_q2), axis=(1, 2))
 
-    # sigma_3^2(k) via direct 2D quadrature of McDonald & Roy (2009) / Saito+2014:
-    # sigma_3^2(k) = (45/4) int d^3q/(2pi)^3 P_L(q) S_2(q, k-q) S_2(-q, k)
-    # Converges smoothly as O(k^2/q^2) in the UV and approaches sigma^2 in the IR.
-    s2_qk = mu_b * mu_b - (1.0 / 3.0)
-    sigma3_sq = (45.0 / 8.0) * jnp.sum(weight_qmu * pk_q[None, :, None] * s2 * s2_qk, axis=(1, 2))
-    sigma3sq_plin = sigma3_sq * pk_k
+    sigma3sq_plin = sigma3_sq(k, k_tab, pk_tab) * pk_k
 
     return {
         "P_b2d": p_b2d,
@@ -468,7 +466,7 @@ def galaxy_matter_power_3d(
             p_gm
             + 0.5 * b.b2 * basis["P_b2d"]
             + 0.5 * b.bs2 * basis["P_bs2d"]
-            + 0.5 * b.b3nl * basis["sigma3sq_Plin"]
+            + b.b3nl * basis["sigma3sq_Plin"]
             - b.c_gm * (k * k) * basis["P_lin"]
         )
     else:
@@ -504,7 +502,7 @@ def galaxy_auto_power_3d(
             + 0.25 * (b.b2 * b.b2) * basis["P_b22"]
             + 0.5 * b.b2 * b.bs2 * basis["P_b2s2"]
             + 0.25 * (b.bs2 * b.bs2) * basis["P_bs22"]
-            + b.b1 * b.b3nl * basis["sigma3sq_Plin"]
+            + 2.0 * b.b1 * b.b3nl * basis["sigma3sq_Plin"]
         )
     return p_gg
 
@@ -999,13 +997,13 @@ def cl_3x2pt(
             + 0.25 * (b.b2 * b.b2) * p_b22
             + 0.5 * b.b2 * b.bs2 * p_b2s2
             + 0.25 * (b.bs2 * b.bs2) * p_bs22
-            + b.b1 * b.b3nl * sig3_pl
+            + 2.0 * b.b1 * b.b3nl * sig3_pl
         )
         p_gm_ze = (
             p_gm_ze
             + 0.5 * b.b2 * p_b2d
             + 0.5 * b.bs2 * p_bs2d
-            + 0.5 * b.b3nl * sig3_pl
+            + b.b3nl * sig3_pl
         )
 
     # Integration measure: dchi / chi^2 = dz / (h_over_c * chi^2) with trapezoidal weights

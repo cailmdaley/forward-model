@@ -10,7 +10,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from narcissus.fullshape import joint
-from narcissus.theory import Cosmology, comoving_distance, nonlinear_matter_power
+from narcissus.theory import Cosmology, comoving_distance, linear_matter_power, nonlinear_matter_power
 
 
 def _fiducial_cosmo() -> Cosmology:
@@ -142,6 +142,53 @@ def test_photoz_smearing_sigma_nmad_0p01_and_kernels():
         g_sz, g_fo = jax.grad(_p0_sum, argnums=(0, 1))(0.01, 0.02)
         assert np.isfinite(float(g_sz)) and float(g_sz) < 0.0
         assert np.isfinite(float(g_fo)) and float(g_fo) < 0.0
+
+
+def _sigma3_sq_quadrature(k: np.ndarray, q: np.ndarray, pq: np.ndarray) -> np.ndarray:
+    """McDonald & Roy (2009) Eqs. 17 and 22 by direct quadrature in (ln q, mu):
+    sigma_3^2(k) = (105/16) int d^3q/(2pi)^3 P(q) [D_2(-q, k) S_2(q, k - q) + 8/63]."""
+    mu, w_mu = np.polynomial.legendre.leggauss(512)
+    out = []
+    for kk in k:
+        r = q[:, None] / kk
+        s2 = (mu - r) ** 2 / (1.0 + r * r - 2.0 * r * mu) - 1.0 / 3.0
+        d2 = (2.0 / 7.0) * (mu * mu - 1.0)
+        ang = (d2 * s2 + 8.0 / 63.0) @ w_mu
+        out.append((105.0 / 16.0) * np.trapezoid(q**3 * pq * ang / (4.0 * np.pi**2), np.log(q)))
+    return np.asarray(out)
+
+
+def test_b3nl_term_is_mcdonald_roy_sigma3():
+    """`b3nl` multiplies 2 b1 sigma_3^2 P_L in P_gg and sigma_3^2 P_L in P_gm (Saito+2014 Eqs. A22, 12)."""
+    cosmo = _fiducial_cosmo()
+    z = 0.5
+    k = jnp.asarray([1e-4, 0.02, 0.1, 0.3])
+    basis = joint.one_loop_bias_basis(cosmo, k, z, matter_type="cb")
+    sig3_code = np.asarray(basis["sigma3sq_Plin"]) / np.asarray(basis["P_lin"])
+
+    q = np.geomspace(1e-6, 1e2, 8001) * (1.0 + 1e-9)  # keep q != k
+    pq = np.asarray(linear_matter_power(cosmo, jnp.asarray(q), z, matter_type="cb"))
+    sig3_ref = _sigma3_sq_quadrature(np.asarray(k), q, pq)
+    np.testing.assert_allclose(sig3_code, sig3_ref, rtol=1e-3)
+
+    # k -> 0: I_R(r) -> 1/r^2 for q >> k, so sigma_3^2 -> k^2 int dq P_L(q) / (2 pi^2)
+    low_k = float(k[0]) ** 2 * np.trapezoid(q * pq, np.log(q)) / (2.0 * np.pi**2)
+    np.testing.assert_allclose(sig3_code[0], low_k, rtol=1e-3)
+
+    b1, b3nl = 2.0, 0.1
+
+    def _params(b3):
+        return joint.JointParams(cosmo=cosmo, bias=joint.GalaxyBiasParams(b1=b1, b3nl=b3))
+
+    d_gg = joint.galaxy_auto_power_3d(_params(b3nl), k, z, basis=basis) - joint.galaxy_auto_power_3d(
+        _params(0.0), k, z, basis=basis
+    )
+    d_gm = joint.galaxy_matter_power_3d(_params(b3nl), k, z, matter_type="cb", basis=basis) - joint.galaxy_matter_power_3d(
+        _params(0.0), k, z, matter_type="cb", basis=basis
+    )
+    sig3_plin = sig3_ref * np.asarray(basis["P_lin"])
+    np.testing.assert_allclose(np.asarray(d_gg), 2.0 * b1 * b3nl * sig3_plin, rtol=1e-3)
+    np.testing.assert_allclose(np.asarray(d_gm), b3nl * sig3_plin, rtol=1e-3)
 
 
 def test_xi_multipoles_bao_peak_and_grad():

@@ -34,6 +34,7 @@ _EFT_EXPORTS = frozenset(
         "eft_xi_multipoles",
         "linear_growth_rate",
         "pk_to_xi_multipoles",
+        "sigma3_sq",
         "split_wiggle_nowiggle",
         "xi_to_wp",
     }
