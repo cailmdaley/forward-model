@@ -71,7 +71,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 
 - [`calibration`](tools/calibration.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
 - [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalised $n(z)$ likelihood.
-- [`frostz`](tools/frostz.md): differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$.
+- [`frostz`](tools/frostz.md): differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$, plus tomographic weights from any code's $p(z)$ and their correlated shot noise.
 
 **Full shape** (`narcissus.fullshape`): three-dimensional clustering in redshift space.
 

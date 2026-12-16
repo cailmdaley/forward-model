@@ -28,6 +28,29 @@
    - Differentiable `zmean`, `zstd`, piecewise-linear quantiles (`z025`, `z16`, `z50`, `z84`, `z975`), mode `z_ml`, BPZ-style `odds`, and PIT.
    - Smooth sigmoid tomographic bin assignment (`tomographic_nz(..., temperature=...)`) enabling exact `jax.jacrev` derivatives $\partial n_b(z) / \partial g_b$ and $\partial n_b(z) / \partial f_{i,b}$.
 
+## Tomographic Weights from the Full $p(z)$
+
+A point estimate puts each galaxy in one bin. `tomographic_weights` instead gives galaxy $g$ the weight
+
+$$w_{gb} = \int_{z_b}^{z_{b+1}} p_g(z)\,\mathrm{d}z$$
+
+in bin $b$, the probability that it lies there. It takes posteriors on a redshift grid from any photo-z code, and the bin edges need not fall on the grid. The redshift distribution of bin $b$ is then the stack $\sum_g w_{gb}\,p_g(z)$, and other per-galaxy weights multiply $w_{gb}$.
+
+Bins defined this way share galaxies, so their shot noise is correlated. `shot_noise_matrix` gives the constant that Poisson sampling adds to each clustering spectrum $C_\ell^{ab}$ over a survey of area $\Omega$,
+
+$$N_{ab} = \Omega\,\frac{\sum_g w_{ga} w_{gb}}{\sum_g w_{ga}\,\sum_g w_{gb}},$$
+
+which is diagonal, $1/\bar n_b$, when each galaxy is in one bin.
+
+```python
+from narcissus.cosmology import spectra
+
+weights = frostz.tomographic_weights(pz, zg, bin_edges)       # (N, n_bins), from pz of shape (N, n_z)
+lenses = spectra.NumberCounts(zg, weights.T @ pz, bias=b)     # n(z) is normalised inside
+cls = spectra.angular_cls(cosmo, [lenses], ell, pk, pk_lin_fn=pk_lin)
+observed = cls + frostz.shot_noise_matrix(weights, area_sr)[..., None]
+```
+
 ## Minimal Usage
 
 ```python
@@ -75,7 +98,25 @@ Benchmarked on Nibi Slurm (job `30300801`, 4 CPU cores, `JAX 0.11.1`) against st
 
 Reproduced by Slurm job `30300801` (`pytest -v tests/test_frostz.py` + `bench_frostz_unions.py 50000 1024`).
 
+### Tomographic weights and shot noise
+
+Checked on 48 full-sky mock catalogues of 2 million galaxies, Poisson-sampled from lognormal matter shells (bias 1) with Gaussian photo-z errors of median $0.05(1+z)$ that differ between galaxies, in four bins with edges 0.2, 0.45, 0.65, 0.85 and 1.4:
+
+| Check | Reference | Agreement |
+|---|---|---|
+| $n_b(z)$ stacked from weighted posteriors | true redshifts with the same weights | $\chi^2 = 172$ for 181 histogram bins; mean redshifts within $2 \times 10^{-5}$ |
+| `shot_noise_matrix` | healpy spectra of the same weighted galaxies at random positions | bins with themselves and with neighbours within 0.15% (errors 0.05% to 0.13%); the other pairs, whose noise is at most 3% correlated, within $2\sigma$ |
+| Spectra of the clustered galaxies, $8 \le \ell < 288$ | theory for the stacked $n_b(z)$ plus `shot_noise_matrix` | $\chi^2 = 129$ for 120 band powers; $1.9 \times 10^6$ without the off-diagonal noise |
+
+![Tomographic weights](../figures/tomographic_weights.png)
+
+*Left: redshift distribution of each bin from the stacked posteriors (lines) and the true redshifts (circles); shading marks the bins. Middle: correlation of the shot noise between bins, 0.27 to 0.37 for neighbours. Right: cross-spectra between bins measured on the mocks (points) against theory with the shot-noise matrix (solid) and without (dashed).*
+
+Command: `sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=1:00:00 slurm/run.sh python scripts/validate_tomographic_weights.py` (numbers in `results/tomographic_weights.json`).
+
 ## Limits
+
+- **Tomographic weights trust the posteriors.** The stacked $n_b(z)$ is right only if each $p_g(z)$ is calibrated and has the sample's redshift distribution as its prior; the mocks have both by design. `shot_noise_matrix` needs neither, but is Poisson: halo exclusion and satellites are `p_shot` of [`spectra.NumberCounts`](spectra.md).
 
 - **Single-template amplitude marginalization:** Matches broadband `frostz` (`zsed_unions` / `frostz_des`) with one amplitude per template and no linear template mixing or low-rank Woodbury mode covariance (SPHEREx 102-channel `L11` low-rank mode covariance is not yet included).
 - **Kinks at `flux == 0` and `z == z_cap`:** `prepare_photometry` clamps negative fluxes at `0` for the fractional error floor, and `GeometricVolumePrior` clamps `z / z_cap` at `1`; both are sub-differentiable everywhere and smooth away from the boundary.

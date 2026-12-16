@@ -757,6 +757,62 @@ def tomographic_nz(
     return nz_bins, bin_weights
 
 
+def tomographic_weights(pz: jax.Array, zg: jax.Array, bin_edges: jax.Array) -> jax.Array:
+    """Probability of each galaxy to lie in each tomographic bin, ``w_gb = int_bin p_g(z) dz``.
+
+    Used as weights, these put every galaxy in every bin its posterior reaches. Galaxy ``g``
+    then contributes ``w_gb p_g(z)`` to the redshift distribution of bin ``b``, which is
+    ``weights.T @ pz`` up to normalisation, and the bins share galaxies, so their shot noise
+    is correlated (``shot_noise_matrix``). Any other weight per galaxy multiplies the rows.
+
+    Parameters
+    ----------
+    pz : (N, nz) array
+        Posterior densities ``p(z | f)`` of unit integral on ``zg``, from any photo-z code.
+    zg : (nz,) array
+        Redshift grid; ``p`` is linear between its points, so bin edges can fall anywhere.
+    bin_edges : (n_bins + 1,) array
+        Increasing bin edges.
+
+    Returns
+    -------
+    weights : (N, n_bins) array
+        Linear in ``pz``; differentiable with respect to ``pz`` and ``bin_edges``.
+    """
+    z, edges = jnp.asarray(zg), jnp.asarray(bin_edges)
+    dz = jnp.diff(z)
+    t = jnp.clip((edges[:, None] - z[:-1]) / dz, 0.0, 1.0)  # fraction of each grid interval below each edge
+    cumulative = jnp.pad(dz * (t - 0.5 * t**2), ((0, 0), (0, 1))) + jnp.pad(dz * 0.5 * t**2, ((0, 0), (1, 0)))
+    return jnp.asarray(pz) @ jnp.diff(cumulative, axis=0).T
+
+
+def shot_noise_matrix(weights: jax.Array, area: float) -> jax.Array:
+    """Shot-noise power between tomographic bins that share weighted galaxies.
+
+    For overdensities ``delta_b = sum_g w_gb delta_D(n - n_g) / mean - 1``, Poisson sampling
+    adds to every angular power spectrum ``C_ell^{ab}`` the constant
+
+        ``N_ab = area * sum_g w_ga w_gb / (sum_g w_ga  sum_g w_gb)``,
+
+    diagonal, with entries ``1 / n_b``, when each galaxy is in one bin only.
+
+    Parameters
+    ----------
+    weights : (N, n_bins) array
+        Weight of each galaxy in each bin (``tomographic_weights``, or 0 and 1).
+    area : float
+        Survey area in steradians.
+
+    Returns
+    -------
+    noise : (n_bins, n_bins) array
+        In steradians, the unit of the dimensionless spectra of ``cosmology.spectra``.
+    """
+    w = jnp.asarray(weights)
+    total = jnp.sum(w, axis=0)
+    return area * (w.T @ w) / (total[:, None] * total[None, :])
+
+
 # ---------------------------------------------------------------------------
 # 5. Differentiable training objective & smoothness regularization
 # ---------------------------------------------------------------------------
@@ -971,9 +1027,11 @@ __all__ = [
     "prepare_photometry",
     "prior_penalty",
     "reference_magnitude",
+    "shot_noise_matrix",
     "template_fluxes",
     "template_spectra",
     "tomographic_nz",
+    "tomographic_weights",
     "training_loss",
     "trap_weights",
 ]

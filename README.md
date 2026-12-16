@@ -100,7 +100,7 @@ Redshift distributions from photometry and from clustering.
 |---|---|---|---|
 | [`calibration`](docs/tools/calibration.md) | Self-organising maps (SOMs), single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | DES Y6 data, `sompz_y6`, CAMB, analytic 3sDir |
 | [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance, and DES Y6-style $n(z)$ likelihood | likelihood | `yet_another_wizz`, UNIONS DR6, 12-sky mocks |
-| [`frostz`](docs/tools/frostz.md) | Differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$ | yes | standalone PyTorch `frostz` on 50k UNIONS+DESI galaxies, finite differences |
+| [`frostz`](docs/tools/frostz.md) | Differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior, tomographic $n(z)$, and weights from the full $p(z)$ with their shot-noise matrix | yes | standalone PyTorch `frostz` on 50k UNIONS+DESI galaxies, healpy on mock catalogues, finite differences |
 
 ### Full shape (`narcissus.fullshape`)
 
