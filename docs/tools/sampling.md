@@ -21,6 +21,9 @@ Each galaxy carries `inj_tier` and `inj_weight` (its inverse draw probability), 
 Passing `z_slice=(z_lo, z_hi)` to `make_paired_arms` restricts the shear and position displacement in `1p` and `1m` to galaxies in `[z_lo, z_hi)` and records `shear_slice` (`0` inside, `-1` outside and for stars).
 For a full multi-slice blending calibration, `make_zslice_arms` builds `noshear`, constant-shear arms (`1p`, `1m`, `2p`, `2m`), and one slice arm per component and true-redshift slice (`1p_z0`, …) in DES Y3 `minus`-background (`+g` inside slice $\alpha$, `-g` outside), paired `zero`-background, or one-sided `noshear` mode, stamping each galaxy's slice index into `shear_slice`.
 
+Positions are sheared about `tangent_center`, one point for the catalogue or one per row.
+With a centre per row, a blend keeps its place on the sky while its companions are sheared about the primary ([`contracts`](contracts.md)).
+
 Stars never move and are never sheared.
 Because the arms share their random numbers (common random numbers), the differences between them carry the response with most of the noise cancelled.
 

@@ -247,6 +247,40 @@ def test_position_shearing_matches_galsim_exact() -> None:
         np.testing.assert_allclose(sheared["dec"][idx], c_s.dec.deg, atol=1e-11)
 
 
+def test_per_row_centres_shear_companions_about_their_primary() -> None:
+    galsim = pytest.importorskip("galsim")
+    cat = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
+    primary = np.flatnonzero(cat["object_type"] == int(ObjectType.GALAXY))[:40]
+    cols = {name: np.repeat(cat[name][primary], 2) for name in cat.column_names}
+    is_companion = np.arange(80) % 2 == 1
+    sky = galsim.CelestialCoord
+    rng = np.random.default_rng(3)
+    offsets = rng.uniform(-3.0, 3.0, (40, 2))  # (West, North) arcsec
+    for i, (u, v) in enumerate(offsets):
+        centre = sky(cols["ra"][2 * i] * galsim.degrees, cols["dec"][2 * i] * galsim.degrees)
+        moved = centre.deproject(u * galsim.arcsec, v * galsim.arcsec)
+        cols["ra"][2 * i + 1], cols["dec"][2 * i + 1] = moved.ra.deg, moved.dec.deg
+    pairs = TruthCatalog.from_arrays(cols, metadata=cat.metadata)
+    centres = (np.repeat(cols["ra"][::2], 2), np.repeat(cols["dec"][::2], 2))
+
+    g = dict(g1=0.03, g2=-0.02)
+    out = pairs.with_added_shear(g["g1"], g["g2"], shear_positions=True, tangent_center=centres)
+    np.testing.assert_allclose(out["ra"][~is_companion], cols["ra"][::2], atol=1e-12, rtol=0)
+    np.testing.assert_allclose(out["dec"][~is_companion], cols["dec"][::2], atol=1e-12, rtol=0)
+    expected = offsets @ galsim.Shear(**g).getMatrix().T
+    for i in range(40):
+        centre = sky(out["ra"][2 * i] * galsim.degrees, out["dec"][2 * i] * galsim.degrees)
+        u, v = centre.project(sky(out["ra"][2 * i + 1] * galsim.degrees, out["dec"][2 * i + 1] * galsim.degrees))
+        np.testing.assert_allclose([u / galsim.arcsec, v / galsim.arcsec], expected[i], atol=1e-6)
+
+    # A companion outside the mask (another redshift) keeps its place and shape.
+    out = pairs.with_added_shear(
+        g["g1"], g["g2"], shear_positions=True, tangent_center=centres, mask=~is_companion
+    )
+    np.testing.assert_array_equal(out["ra"][is_companion], cols["ra"][1::2])
+    np.testing.assert_array_equal(out["gamma1"][is_companion], cols["gamma1"][1::2])
+
+
 def test_truth_catalog_with_magnification() -> None:
     cat = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
     extragal = cat["object_type"] != int(ObjectType.STAR)

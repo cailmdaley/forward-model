@@ -43,6 +43,10 @@ arrays = truth.to_jax(["gamma1", "gamma2"])            # dict of jax arrays
 
 # a sheared arm for shear-response measurements; stars are left untouched
 plus = truth.with_added_shear(0.02, 0.0, shear_positions=True, tangent_center=(253.25, 24.85))
+
+# a blend at a fixed place on real sky: companions are sheared about their own primary, which stays put
+plus = pairs.with_added_shear(0.02, 0.0, shear_positions=True, tangent_center=(ra_primary, dec_primary),
+                              mask=same_redshift)      # one centre per row; unmasked rows are not sheared
 mu = truth.magnification()                             # [(1 - kappa)^2 - |gamma|^2]^-1
 
 exposures = ExposureTable.read_parquet("exposures.parquet")
@@ -61,12 +65,14 @@ vals = sky.query(ra, dec, ("footprint_mask", "depth_r", "ebv_dust"))  # dict of 
 | What | Reference | Agreement |
 |---|---|---|
 | Gnomonic position shearing in `with_added_shear` | GalSim `CelestialCoord.project` and `deproject` with `Shear.getMatrix()` | within $10^{-11}$ deg in RA and Dec, 25 objects |
+| Companions sheared about their own primary, 40 pairs | GalSim `Shear.getMatrix()` on the (West, North) offset | within $10^{-6}$ arcsec; primaries move by less than $10^{-12}$ deg |
+| Image of a pair with sheared shapes and offset, 50 pairs (`scripts/validate_response.py`) | the whole pair sheared as one GalSim object | within $10^{-7}$ of the peak |
 | Parquet round trip of truth, measured, matched and exposure tables | the tables before writing | exact; missing, malformed or wrong-type metadata is refused |
 | `ExposureTable.query` across RA = 0/360 | a hand-built wrapping footprint | the right exposures are returned |
 | `HealpixSkyConditions.query` and `pixel_area_deg2` (`nside` 64–1024, RING & NEST) | `healpy.ang2pix` and `healpy.nside2pixarea` over 100,007 positions (including poles and RA seams) | 0 mismatches; pixel area to $1.3\times10^{-16}$ relative; $10^6$ queries at `nside = 1024` in 51.6 ms (0.92× `healpy`) |
-| `HealpixSkyConditions.area_deg2` on a 3,730 deg² synthetic footprint | Monte Carlo solid-angle draws ($10^4$ to $10^6$) | agrees within $1\sigma$ (0.18% at $10^6$ draws) |
+| `HealpixSkyConditions.area_deg2` on a 3,730 deg² synthetic footprint | Monte Carlo solid-angle draws ($10^4$ to $10^6$) | within $1.3\sigma$ at every number of draws (0.18% at $10^6$) |
 
-The catalogue and exposure checks are unit tests in `tests/test_contracts.py`, run on the synthetic one-tile fixture (`tests/fixtures/one_tile/generate.py`): 500 objects around UNIONS tile 253.246 (450 galaxies including 20 ring-clone pairs, 45 stars, 5 quasars) and 3 MegaCam-like `cfis_megacam_r` CCDs.
+The other catalogue and exposure checks are unit tests in `tests/test_contracts.py`, run on the synthetic one-tile fixture (`tests/fixtures/one_tile/generate.py`): 500 objects around UNIONS tile 253.246 (450 galaxies including 20 ring-clone pairs, 45 stars, 5 quasars) and 3 MegaCam-like `cfis_megacam_r` CCDs.
 The HEALPix sky-conditions check is `scripts/validate_sky_conditions.py` (`results/sky_conditions_validation.json`), run via `slurm/run.sh` on 4 CPUs.
 
 ![HEALPix sky-conditions footprint query and area convergence against healpy](../figures/sky_conditions_validation.png)

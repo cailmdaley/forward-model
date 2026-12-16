@@ -616,13 +616,35 @@ class TruthCatalog(_ColumnarCatalog):
             return table.set_column(idx, name, array)
         return table.append_column(pa.field(name, array.type, nullable=False), array)
 
+    def _with_moved_positions(
+        self,
+        table: pa.Table,
+        selected: np.ndarray,
+        matrix: np.ndarray,
+        tangent_center: tuple[float | np.ndarray, float | np.ndarray],
+    ) -> pa.Table:
+        """Apply a `(West, North)` tangent-plane matrix to the positions of the selected rows of `table`."""
+        ra, dec = self["ra"], self["dec"]
+        pre_ra = self["prelensed_ra"] if "prelensed_ra" in self.column_names else ra
+        pre_dec = self["prelensed_dec"] if "prelensed_dec" in self.column_names else dec
+        ra0, dec0 = (np.broadcast_to(c, ra.shape)[selected] for c in tangent_center)
+        u, v = _gnomonic_project_west_north(ra[selected], dec[selected], ra0, dec0)
+        moved = matrix @ np.stack([u, v])
+        ra_new, dec_new = ra.copy(), dec.copy()
+        ra_new[selected], dec_new[selected] = _gnomonic_deproject_west_north(*moved, ra0, dec0)
+        for name, values in (
+            ("ra", ra_new), ("dec", dec_new), ("prelensed_ra", pre_ra), ("prelensed_dec", pre_dec)
+        ):
+            table = self._with_column(table, name, pa.array(values, type=pa.float64()))
+        return table
+
     def with_added_shear(
         self,
         dg1: float,
         dg2: float,
         *,
         shear_positions: bool = False,
-        tangent_center: tuple[float, float] | None = None,
+        tangent_center: tuple[float | np.ndarray, float | np.ndarray] | None = None,
         mask: np.ndarray | None = None,
     ) -> TruthCatalog:
         """Return a copy with `(dg1, dg2)` added to extragalactic `(gamma1, gamma2)`.
@@ -635,6 +657,10 @@ class TruthCatalog(_ColumnarCatalog):
         matrix in `(West, North)` tangent coordinates (respecting `metadata.spin2`),
         and the pre-lensing coordinates are preserved in `prelensed_ra` and
         `prelensed_dec`.
+
+        `ra0_deg` and `dec0_deg` are one centre for the catalogue, or one per row. With each
+        row's centre at the primary of its group, primaries stay in place and companions are
+        sheared about them: the arms of a blend injected at a fixed position on real sky.
         """
         selected = self["object_type"] != int(ObjectType.STAR)
         if mask is not None:
@@ -652,38 +678,14 @@ class TruthCatalog(_ColumnarCatalog):
                 raise ValueError(
                     "tangent_center=(ra0_deg, dec0_deg) is required when shear_positions=True."
                 )
-            ra0, dec0 = float(tangent_center[0]), float(tangent_center[1])
             g_sq = float(dg1) ** 2 + float(dg2) ** 2
             if g_sq >= 1.0:
                 raise ValueError(f"Added shear magnitude must be < 1, got |dg|^2={g_sq}")
-
-            ra_cur = self["ra"]
-            dec_cur = self["dec"]
-            pre_ra = self["prelensed_ra"] if "prelensed_ra" in self.column_names else ra_cur
-            pre_dec = self["prelensed_dec"] if "prelensed_dec" in self.column_names else dec_cur
-
-            ra_new = ra_cur.copy()
-            dec_new = dec_cur.copy()
-            if np.any(selected):
-                u, v = _gnomonic_project_west_north(ra_cur[selected], dec_cur[selected], ra0, dec0)
-                # Convert (dg1, dg2) into IAU / GalSim (West, North) tangent convention.
-                g1_iau = float(dg1)
-                g2_iau = float(dg2) if self.metadata.spin2 is Spin2Convention.IAU else -float(dg2)
-                inv_norm = 1.0 / np.sqrt(1.0 - g_sq)
-                u_s = inv_norm * ((1.0 + g1_iau) * u + g2_iau * v)
-                v_s = inv_norm * (g2_iau * u + (1.0 - g1_iau) * v)
-                ra_s, dec_s = _gnomonic_deproject_west_north(u_s, v_s, ra0, dec0)
-                ra_new[selected] = ra_s
-                dec_new[selected] = dec_s
-
-            updated = self._with_column(updated, "ra", pa.array(ra_new, type=pa.float64()))
-            updated = self._with_column(updated, "dec", pa.array(dec_new, type=pa.float64()))
-            updated = self._with_column(
-                updated, "prelensed_ra", pa.array(pre_ra, type=pa.float64())
-            )
-            updated = self._with_column(
-                updated, "prelensed_dec", pa.array(pre_dec, type=pa.float64())
-            )
+            # Convert (dg1, dg2) into IAU / GalSim (West, North) tangent convention.
+            g1_iau = float(dg1)
+            g2_iau = float(dg2) if self.metadata.spin2 is Spin2Convention.IAU else -float(dg2)
+            matrix = np.array([[1.0 + g1_iau, g2_iau], [g2_iau, 1.0 - g1_iau]]) / np.sqrt(1.0 - g_sq)
+            updated = self._with_moved_positions(updated, selected, matrix, tangent_center)
 
         return TruthCatalog(table=updated, metadata=self.metadata)
 
@@ -692,7 +694,7 @@ class TruthCatalog(_ColumnarCatalog):
         dkappa: float,
         *,
         magnify_positions: bool = False,
-        tangent_center: tuple[float, float] | None = None,
+        tangent_center: tuple[float | np.ndarray, float | np.ndarray] | None = None,
     ) -> TruthCatalog:
         """Return a paired magnification arm with `dkappa` added to extragalactic `kappa`.
 
@@ -700,8 +702,8 @@ class TruthCatalog(_ColumnarCatalog):
         half-light radii remain pre-magnification so `images.rendering` applies
         `mu = [(1 - kappa)^2 - |gamma|^2]^{-1}` exactly once without double-counting.
         When `magnify_positions=True`, extragalactic positions dilate radially around
-        `tangent_center` by `1 / (1 - dkappa)` and pre-lensing coordinates are saved in
-        `prelensed_ra` and `prelensed_dec`.
+        `tangent_center` (one centre, or one per row) by `1 / (1 - dkappa)` and pre-lensing
+        coordinates are saved in `prelensed_ra` and `prelensed_dec`.
         """
         if float(dkappa) >= 1.0:
             raise ValueError(f"dkappa must be < 1, got {dkappa}")
@@ -715,29 +717,8 @@ class TruthCatalog(_ColumnarCatalog):
                 raise ValueError(
                     "tangent_center=(ra0_deg, dec0_deg) is required when magnify_positions=True."
                 )
-            ra0, dec0 = float(tangent_center[0]), float(tangent_center[1])
-            ra_cur = self["ra"]
-            dec_cur = self["dec"]
-            pre_ra = self["prelensed_ra"] if "prelensed_ra" in self.column_names else ra_cur
-            pre_dec = self["prelensed_dec"] if "prelensed_dec" in self.column_names else dec_cur
-
-            ra_new = ra_cur.copy()
-            dec_new = dec_cur.copy()
-            if np.any(extragal):
-                scale = 1.0 / (1.0 - float(dkappa))
-                u, v = _gnomonic_project_west_north(ra_cur[extragal], dec_cur[extragal], ra0, dec0)
-                ra_m, dec_m = _gnomonic_deproject_west_north(scale * u, scale * v, ra0, dec0)
-                ra_new[extragal] = ra_m
-                dec_new[extragal] = dec_m
-
-            updated = self._with_column(updated, "ra", pa.array(ra_new, type=pa.float64()))
-            updated = self._with_column(updated, "dec", pa.array(dec_new, type=pa.float64()))
-            updated = self._with_column(
-                updated, "prelensed_ra", pa.array(pre_ra, type=pa.float64())
-            )
-            updated = self._with_column(
-                updated, "prelensed_dec", pa.array(pre_dec, type=pa.float64())
-            )
+            matrix = np.eye(2) / (1.0 - float(dkappa))
+            updated = self._with_moved_positions(updated, extragal, matrix, tangent_center)
 
         return TruthCatalog(table=updated, metadata=self.metadata)
 

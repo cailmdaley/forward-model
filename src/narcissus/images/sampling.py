@@ -395,7 +395,7 @@ def with_slice_shear(
     background_dg1: float = 0.0,
     background_dg2: float = 0.0,
     shear_positions: bool = True,
-    tangent_center: tuple[float, float] | None = None,
+    tangent_center: tuple[float | np.ndarray, float | np.ndarray] | None = None,
 ) -> TruthCatalog:
     """Apply `(dg1, dg2)` only to extragalactic rows with `z_range[0] <= z_true < z_range[1]`.
 
@@ -425,7 +425,7 @@ def with_slice_shear(
 def make_paired_arms(
     truth_base: TruthCatalog,
     *,
-    tangent_center: tuple[float, float],
+    tangent_center: tuple[float | np.ndarray, float | np.ndarray],
     dg1: float = 0.025,
     dg2: float = 0.0,
     dkappa: float = 0.01,
@@ -493,7 +493,7 @@ def make_zslice_arms(
     truth_base: TruthCatalog,
     z_slices: Sequence[tuple[float, float]],
     *,
-    tangent_center: tuple[float, float],
+    tangent_center: tuple[float | np.ndarray, float | np.ndarray],
     g_in: float = 0.025,
     components: Sequence[int] = (1, 2),
     background: Literal["minus", "zero", "noshear"] = "minus",
