@@ -1625,3 +1625,363 @@ def compute_spatial_chromatic_cl_and_xip_bias(
         delta_xip_over_xip=dxip_over_xip,
         w_m_theta=w_m_th,
     )
+
+
+# ---------------------------------------------------------------------------
+# 40-CCD MegaCam focal-plane chromatic optics, outer-row steps & QSO checks
+# ---------------------------------------------------------------------------
+
+MEGACAM_CCD_NX = 2048.0
+MEGACAM_CCD_NY = 4612.0
+MEGACAM_PIXSCALE_ARCSEC = 0.187
+
+
+def megacam_ccd_grid_position(ccd_nb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (row, col, region_code) for CFHT MegaCam 40-CCD mosaic.
+
+    Layout:
+      - CCDs 0..35: central 4 rows x 9 columns (row = ccd // 9 in 0..3, col = ccd % 9 in 0..8)
+      - CCDs 36..39: 4 outer 'ear' CCDs flanking rows 1 & 2:
+          36 -> (row=1, col=-1), 37 -> (row=1, col=9),
+          38 -> (row=2, col=-1), 39 -> (row=2, col=9)
+    Region codes:
+      - 0: inner rows (rows 1 & 2, CCDs 9..26)
+      - 1: outer rows (rows 0 & 3, CCDs 0..8 and 27..35)
+      - 2: ear CCDs (CCDs 36..39)
+    """
+    ccd = np.asarray(ccd_nb, dtype=np.int32)
+    col = np.where(ccd < 36, ccd % 9, np.where((ccd == 36) | (ccd == 38), -1, 9)).astype(np.int32)
+    row = np.where(ccd < 36, ccd // 9, np.where((ccd == 36) | (ccd == 37), 1, 2)).astype(np.int32)
+    region = np.where(ccd >= 36, 2, np.where((row == 1) | (row == 2), 0, 1)).astype(np.int32)
+    return row, col, region
+
+
+def megacam_focal_plane_coords(
+    ccd_nb: np.ndarray,
+    x_pix: np.ndarray,
+    y_pix: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Map MegaCam (CCD_NB, X, Y) to focal-plane (x_deg, y_deg, r_deg, phi_rad).
+
+    Center of the 4x9 central mosaic is at (col=4.0, x=NX/2), (row=1.5, y=NY/2).
+    """
+    row, col, _ = megacam_ccd_grid_position(ccd_nb)
+    x = np.asarray(x_pix, dtype=np.float64)
+    y = np.asarray(y_pix, dtype=np.float64)
+    pix_deg = MEGACAM_PIXSCALE_ARCSEC / 3600.0
+    x_deg = ((col.astype(np.float64) - 4.0) * MEGACAM_CCD_NX + (x - 0.5 * MEGACAM_CCD_NX)) * pix_deg
+    y_deg = ((row.astype(np.float64) - 1.5) * MEGACAM_CCD_NY + (y - 0.5 * MEGACAM_CCD_NY)) * pix_deg
+    r_deg = np.hypot(x_deg, y_deg)
+    phi_rad = np.arctan2(y_deg, x_deg)
+    return x_deg, y_deg, r_deg, phi_rad
+
+
+def project_radial_tangential_ellipticity(
+    g1: np.ndarray,
+    g2: np.ndarray,
+    phi_rad: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project Cartesian (g1, g2) into tangential (g_t) and cross (g_x) components around origin.
+
+    Convention:
+      g_t = -(g1 cos(2 phi) + g2 sin(2 phi))  (>0 tangential, <0 radial)
+      g_x =  (g1 sin(2 phi) - g2 cos(2 phi))  (45-degree cross mode)
+    """
+    c2 = np.cos(2.0 * phi_rad)
+    s2 = np.sin(2.0 * phi_rad)
+    g1_a = np.asarray(g1, dtype=np.float64)
+    g2_a = np.asarray(g2, dtype=np.float64)
+    g_t = -(g1_a * c2 + g2_a * s2)
+    g_x = g1_a * s2 - g2_a * c2
+    return g_t, g_x
+
+
+@dataclass(frozen=True)
+class FocalPlaneOpticsModelComparison:
+    """Weighted model comparison separating 3 physical origins of MegaCam chromatic PSF slope."""
+
+    n_ccds: int
+    uniform_slope: float
+    uniform_slope_se: float
+    uniform_chi2: float
+    uniform_dof: int
+    intrinsic_chip_scatter: float
+    radial_quad_c0: float
+    radial_quad_c2_per_deg2: float
+    radial_quad_c2_se: float
+    radial_quad_chi2: float
+    radial_quad_dof: int
+    row_inner_mean: float
+    row_outer_mean: float
+    row_ear_mean: float
+    row_outer_minus_inner: float
+    row_outer_minus_inner_se: float
+    row_ear_minus_inner: float
+    row_ear_minus_inner_se: float
+    row_step_chi2: float
+    row_step_dof: int
+    tilt_2d_c0: float
+    tilt_2d_cx_per_deg: float
+    tilt_2d_cx_se: float
+    tilt_2d_cy_per_deg: float
+    tilt_2d_cy_se: float
+    tilt_2d_chi2: float
+    tilt_2d_dof: int
+    tilt_2d_resid_chip_scatter: float
+    aic_uniform: float
+    aic_radial_quad: float
+    aic_row_step: float
+    aic_tilt_2d: float
+    bic_uniform: float
+    bic_radial_quad: float
+    bic_row_step: float
+    bic_tilt_2d: float
+    preferred_model: str
+
+
+def fit_focal_plane_chromatic_models(
+    ccd_nb: np.ndarray,
+    r_fp_deg: np.ndarray,
+    slopes: np.ndarray,
+    slope_se: np.ndarray,
+) -> FocalPlaneOpticsModelComparison:
+    """Compare uniform floor vs smooth radial corrector (c0 + c2 r^2) vs discrete row/ear steps
+    vs 2D focal-plane tilt (c0 + cx*x + cy*y, longitudinal chromatic aberration x focus wedge)
+    across the 40 MegaCam CCDs using inverse-variance weighted least squares + AIC/BIC.
+    """
+    ccd = np.asarray(ccd_nb, dtype=np.int32)
+    r = np.asarray(r_fp_deg, dtype=np.float64)
+    y = np.asarray(slopes, dtype=np.float64)
+    se = np.asarray(slope_se, dtype=np.float64)
+    ok = np.isfinite(r) & np.isfinite(y) & np.isfinite(se) & (se > 0)
+    ccd, r, y, se = ccd[ok], r[ok], y[ok], se[ok]
+    n = len(y)
+    if n < 4:
+        raise ValueError("Need at least 4 valid CCDs to compare focal-plane models.")
+    w = 1.0 / (se * se)
+    _, _, reg = megacam_ccd_grid_position(ccd)
+    x_c, y_c, _, _ = megacam_focal_plane_coords(
+        ccd, np.full(n, 0.5 * MEGACAM_CCD_NX), np.full(n, 0.5 * MEGACAM_CCD_NY)
+    )
+
+    def _wls(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        Xw = X * w[:, None]
+        cov = np.linalg.inv(X.T @ Xw)
+        beta = cov @ (Xw.T @ y)
+        resid = y - X @ beta
+        chi2 = float(np.sum(w * resid * resid))
+        return beta, np.sqrt(np.maximum(np.diag(cov), 0.0)), chi2
+
+    w_sum = float(np.sum(w))
+    w2_sum = float(np.sum(w * w))
+    c_dl = w_sum - w2_sum / max(w_sum, 1e-30)
+
+    # 1. Uniform floor (k=1)
+    X_uni = np.ones((n, 1), dtype=np.float64)
+    b_uni, se_uni, chi2_uni = _wls(X_uni)
+    dof_uni = n - 1
+    tau2 = max(0.0, (chi2_uni - dof_uni) / max(c_dl, 1e-30))
+    sigma_chip = float(np.sqrt(tau2))
+
+    # 2. Smooth radial quadratic wide-field corrector (k=2): s0 + s2 * r_fp^2
+    X_rad = np.column_stack([np.ones(n, dtype=np.float64), r * r])
+    b_rad, se_rad, chi2_rad = _wls(X_rad)
+    dof_rad = n - 2
+
+    # 3. Discrete row/ear step model (k=3): inner_rows (reg=0), outer_rows (reg=1), ears (reg=2)
+    X_row = np.column_stack([
+        (reg == 0).astype(np.float64),
+        (reg == 1).astype(np.float64),
+        (reg == 2).astype(np.float64),
+    ])
+    b_row, se_row, chi2_row = _wls(X_row)
+    dof_row = n - 3
+
+    # 4. 2D focal-plane tilt (k=3): c0 + cx * x_fp + cy * y_fp (LCA coupled to focal-plane tilt!)
+    X_tilt = np.column_stack([np.ones(n, dtype=np.float64), x_c, y_c])
+    b_tilt, se_tilt, chi2_tilt = _wls(X_tilt)
+    dof_tilt = n - 3
+    tau2_tilt = max(0.0, (chi2_tilt - dof_tilt) / max(c_dl, 1e-30))
+    sigma_chip_tilt = float(np.sqrt(tau2_tilt))
+
+    # Information criteria (chi2 + 2k for AIC, chi2 + k ln(n) for BIC)
+    aic_u = chi2_uni + 2.0 * 1
+    aic_r = chi2_rad + 2.0 * 2
+    aic_s = chi2_row + 2.0 * 3
+    aic_t = chi2_tilt + 2.0 * 3
+    bic_u = chi2_uni + np.log(n) * 1
+    bic_r = chi2_rad + np.log(n) * 2
+    bic_s = chi2_row + np.log(n) * 3
+    bic_t = chi2_tilt + np.log(n) * 3
+
+    aics = {
+        "uniform_floor": aic_u,
+        "radial_corrector": aic_r,
+        "row_ear_steps": aic_s,
+        "focal_plane_tilt_2d": aic_t,
+    }
+    preferred = min(aics, key=aics.get)  # type: ignore[arg-type]
+
+    return FocalPlaneOpticsModelComparison(
+        n_ccds=int(n),
+        uniform_slope=float(b_uni[0]),
+        uniform_slope_se=float(se_uni[0]),
+        uniform_chi2=chi2_uni,
+        uniform_dof=int(dof_uni),
+        intrinsic_chip_scatter=sigma_chip,
+        radial_quad_c0=float(b_rad[0]),
+        radial_quad_c2_per_deg2=float(b_rad[1]),
+        radial_quad_c2_se=float(se_rad[1]),
+        radial_quad_chi2=chi2_rad,
+        radial_quad_dof=int(dof_rad),
+        row_inner_mean=float(b_row[0]),
+        row_outer_mean=float(b_row[1]),
+        row_ear_mean=float(b_row[2]),
+        row_outer_minus_inner=float(b_row[1] - b_row[0]),
+        row_outer_minus_inner_se=float(np.hypot(se_row[1], se_row[0])),
+        row_ear_minus_inner=float(b_row[2] - b_row[0]),
+        row_ear_minus_inner_se=float(np.hypot(se_row[2], se_row[0])),
+        row_step_chi2=chi2_row,
+        row_step_dof=int(dof_row),
+        tilt_2d_c0=float(b_tilt[0]),
+        tilt_2d_cx_per_deg=float(b_tilt[1]),
+        tilt_2d_cx_se=float(se_tilt[1]),
+        tilt_2d_cy_per_deg=float(b_tilt[2]),
+        tilt_2d_cy_se=float(se_tilt[2]),
+        tilt_2d_chi2=chi2_tilt,
+        tilt_2d_dof=int(dof_tilt),
+        tilt_2d_resid_chip_scatter=sigma_chip_tilt,
+        aic_uniform=float(aic_u),
+        aic_radial_quad=float(aic_r),
+        aic_row_step=float(aic_s),
+        aic_tilt_2d=float(aic_t),
+        bic_uniform=float(bic_u),
+        bic_radial_quad=float(bic_r),
+        bic_row_step=float(bic_s),
+        bic_tilt_2d=float(bic_t),
+        preferred_model=preferred,
+    )
+
+
+def predict_qso_chromatic_dt_rel(
+    qso_gr: np.ndarray,
+    *,
+    star_gr_samples: np.ndarray,
+    alpha_eff: float = -0.4293,
+    zenith_deg: float = 35.0,
+    psf_fwhm_arcsec: float = 0.69,
+    sed_lib: MegacamSEDLibrary | None = None,
+) -> tuple[np.ndarray, float]:
+    """Zero-free-parameter prediction of MegaCam PSF size residual dT/T for unresolved blue
+    quasars relative to the UNIONS PSF star population, using power-law QSO SEDs matched to
+    observed (g-r) and Burst 12's BFE-deconfounded empirical MegaCam chromatic kernel alpha_eff.
+
+    Returns (dt_rel_pred_per_qso, t_star_ref_rel).
+    """
+    lib = sed_lib if sed_lib is not None else load_megacam_sed_library()
+    q_pts = np.linspace(0.05, 0.95, 19)
+    star_q = np.quantile(np.asarray(star_gr_samples, dtype=np.float64), q_pts)
+    w_star = np.mean([lib.star_photon_weights_from_gr(float(c)) for c in star_q], axis=0)
+    t_star = float(
+        lib.chromatic_psf_moments(
+            w_star, kolmogorov_alpha=alpha_eff, zenith_deg=zenith_deg, psf_fwhm_arcsec=psf_fwhm_arcsec
+        )["total_t_rel"]
+    )
+
+    # Build a smooth lookup table mapping power-law QSO continuum f_lambda ~ lambda^beta
+    # to synthetic MegaCam (g-r) color and chromatic PSF size T_rel(beta)
+    beta_grid = np.linspace(-3.5, 2.5, 121)
+    wave_a = np.linspace(3500.0, 9500.0, 601)
+    gr_grid = np.empty_like(beta_grid)
+    t_grid = np.empty_like(beta_grid)
+    for i, beta in enumerate(beta_grid):
+        f_lam = (wave_a / 6200.0) ** beta
+        fg = _synth_ab_flux(wave_a, f_lam, lib.bp_g_w, lib.bp_g_r)
+        fr = _synth_ab_flux(wave_a, f_lam, lib.bp_r_w, lib.bp_r_r)
+        gr_grid[i] = -2.5 * np.log10(max(fg / max(fr, 1e-30), 1e-30))
+        w_q = lib._flam_to_r_photon_weights(wave_a, f_lam)
+        t_grid[i] = float(
+            lib.chromatic_psf_moments(
+                w_q, kolmogorov_alpha=alpha_eff, zenith_deg=zenith_deg, psf_fwhm_arcsec=psf_fwhm_arcsec
+            )["total_t_rel"]
+        )
+
+    order = np.argsort(gr_grid)
+    gr_sorted = gr_grid[order]
+    t_sorted = t_grid[order]
+    q_gr = np.asarray(qso_gr, dtype=np.float64)
+    t_qso = np.interp(np.clip(q_gr, gr_sorted[0], gr_sorted[-1]), gr_sorted, t_sorted)
+    dt_pred = (t_qso - t_star) / t_star
+    return dt_pred, t_star
+
+
+@dataclass(frozen=True)
+class FocalPlaneChromaticBiasImpact:
+    """Propagated impact of 40-CCD focal-plane chromatic slope variation on shear bias."""
+
+    bin_name: str
+    uniform_2col_dm: float
+    focalplane_2col_dm_mean: float
+    focalplane_2col_dm_ccd_std: float
+    focalplane_2col_dm_ccd_max_abs: float
+    focalplane_2col_dm_outer_minus_inner: float
+    uniform_delta_cl_max_abs: float
+    focalplane_extra_cl_rms: float
+    uniform_2col_sufficient: bool
+
+
+def evaluate_focal_plane_chromatic_shear_impact(
+    bin_name: str,
+    *,
+    ccd_slopes: np.ndarray,
+    ccd_nb: np.ndarray,
+    mean_star_slope: float,
+    dm_uncorr_all: float,
+    dm_2col_uniform_all: float,
+    uniform_delta_cl_max_abs: float,
+    ccd_weights: np.ndarray | None = None,
+    budget_limit: float = 1.5e-3,
+) -> FocalPlaneChromaticBiasImpact:
+    """Propagate measured 40-CCD chromatic slope variation s_c around mean s_bar into per-CCD
+    residual multiplicative bias under a uniform 2-color correction vs a 40-CCD template.
+
+    If a uniform 2-color template cancels the focal-plane-averaged chromatic bias dm_uncorr_all
+    down to dm_2col_uniform_all, then on CCD c whose true chromatic slope is s_c = (1 + eps_c) s_bar,
+    the uncancelled chromatic mismatch is:
+        dm_resid(c) = dm_2col_uniform_all + eps_c * dm_uncorr_all,
+    where eps_c = (s_c - s_bar) / s_bar.
+    """
+    s_c = np.asarray(ccd_slopes, dtype=np.float64)
+    ccd = np.asarray(ccd_nb, dtype=np.int32)
+    w = np.ones_like(s_c) if ccd_weights is None else np.asarray(ccd_weights, dtype=np.float64)
+    w = w / np.sum(w)
+    eps = (s_c - mean_star_slope) / mean_star_slope
+    dm_ccd = dm_2col_uniform_all + eps * dm_uncorr_all
+
+    _, _, reg = megacam_ccd_grid_position(ccd)
+    m_in = reg == 0
+    m_out = reg == 1
+    dm_in = float(np.sum(w[m_in] * dm_ccd[m_in]) / np.sum(w[m_in])) if np.any(m_in) else float("nan")
+    dm_out = float(np.sum(w[m_out] * dm_ccd[m_out]) / np.sum(w[m_out])) if np.any(m_out) else float("nan")
+
+    dm_mean = float(np.sum(w * dm_ccd))
+    dm_std = float(np.sqrt(np.sum(w * (dm_ccd - dm_mean) ** 2)))
+    dm_max = float(np.max(np.abs(dm_ccd)))
+
+    # On coadd sky with ~5 dithered exposures per point, focal-plane CCD variance averages down
+    # by 1/sqrt(N_exp) in the mean, while its spatial power contribution scales as dm_std^2 / N_exp.
+    # Conservatively report both single-exposure max |dm_ccd| and 2*dm_std as focal-plane C_ell RMS bound.
+    extra_cl_rms = float(2.0 * dm_std)
+    sufficient = bool(dm_max < budget_limit and (uniform_delta_cl_max_abs + extra_cl_rms) < 3.0e-3)
+
+    return FocalPlaneChromaticBiasImpact(
+        bin_name=bin_name,
+        uniform_2col_dm=float(dm_2col_uniform_all),
+        focalplane_2col_dm_mean=dm_mean,
+        focalplane_2col_dm_ccd_std=dm_std,
+        focalplane_2col_dm_ccd_max_abs=dm_max,
+        focalplane_2col_dm_outer_minus_inner=float(dm_out - dm_in),
+        uniform_delta_cl_max_abs=float(uniform_delta_cl_max_abs),
+        focalplane_extra_cl_rms=extra_cl_rms,
+        uniform_2col_sufficient=sufficient,
+    )
