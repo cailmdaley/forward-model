@@ -59,7 +59,7 @@ Positions, properties and shapes of the objects on the lightcone.
 |---|---|---|---|
 | [`clustering`](docs/tools/clustering.md) | Clustered galaxy positions and redshifts from matter shells (sub-pixel, bias, HOD, RSD, lensing) | expected counts | GLASS, FLASK, CoLoRe, input theory |
 | [`population`](docs/tools/population.md) | Multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection | properties, noise, log-densities | UNIONS DR6 (8.1M galaxies), DES deep fields, GalSBI, SkyPy, `diffsky` |
-| [`sources`](docs/tools/sources.md) | Reduced shear, magnification bias, and source clustering on source shear maps | yes | direct evaluation, paired mocks, TreeCorr |
+| [`sources`](docs/tools/sources.md) | Reduced shear, magnification bias, source clustering and density-dependent shear bias on source shear maps | yes | direct evaluation, paired mocks, TreeCorr |
 | [`catalog`](docs/tools/catalog.md) | Shear and convergence evaluated off-grid at galaxy positions, without a pixel window | yes | healpy, unit tests |
 
 ### Survey (`narcissus.survey`)
