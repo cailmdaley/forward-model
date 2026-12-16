@@ -65,6 +65,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 **Measure** (`narcissus.measure`): from pixels to a measured catalogue matched to the truth, and the calibration it gives.
 
 - [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
+- [`neighbours`](tools/neighbours.md): neighbour masks, and the companions a detection catalogue failed to deblend.
 - [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
 **Redshift** (`narcissus.redshift`): redshift distributions from photometry and from clustering.

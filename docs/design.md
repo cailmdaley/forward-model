@@ -27,7 +27,7 @@ The package has one subpackage per stage of the forward model, listed here in th
 | `galaxies` | objects on the lightcone | `clustering`, `population`, `sources`, `catalog` |
 | `survey` | observing conditions, selection, catalogue-level observation model | `skymaps`, `selection`, `transfer`, `surveys` |
 | `images` | truth catalogue to survey pixels | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
-| `measure` | pixels to a matched catalogue and its shear and redshift response | `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `blending` |
+| `measure` | pixels to a matched catalogue and its shear and redshift response | `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `blending` |
 | `redshift` | redshift distributions | `calibration`, `redshift_clustering`, `frostz` |
 | `fullshape` | 3D redshift-space clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
 
@@ -97,7 +97,7 @@ Built and validated:
 - **Galaxies:** [`clustering`](tools/clustering.md) (clustered positions, bias, HOD, RSD, and per-galaxy lensing), [`population`](tools/population.md) (multi-band galaxy, star, and quasar populations), [`sources`](tools/sources.md) (reduced shear, magnification bias, source clustering), and [`catalog`](tools/catalog.md) (off-grid shear painting).
 - **Survey:** [`skymaps`](tools/skymaps.md) (depth, seeing, exposure, extinction, footprints, and randoms), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`transfer`](tools/transfer.md) (catalogue-level emulator fitted on DES Y6 Balrog), and [`surveys`](tools/surveys.md) (UNIONS tiles, exposures, and CADC/Maunakea site metadata).
 - **Images:** [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane, atmospheric, Piff/PSFEx wrappers, and physical phase-screen simulation), and [rendering, single-exposure injection, and SWarp coaddition](tools/images.md).
-- **Measure:** [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, plus truth matching) and [`blending`](tools/blending.md) (joint $m$ and $n(z)$ calibration).
+- **Measure:** [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, plus truth matching), [`neighbours`](tools/neighbours.md) (neighbour masks and undeblended companions) and [`blending`](tools/blending.md) (joint $m$ and $n(z)$ calibration).
 - **Redshift:** [`calibration`](tools/calibration.md) (SOMs, 3sDir, WL-modes), [`redshift_clustering`](tools/redshift_clustering.md) (clustering redshifts), and [`frostz`](tools/frostz.md) (differentiable template-fitting photo-$z$).
 - **Full shape:** [`fullshape`](fullshape.md) (`eft`, `window`, `estimators`, `covariance`, `mocks`, and `joint` 3D×2D lensing).
 - **Contracts:** [`contracts`](tools/contracts.md).

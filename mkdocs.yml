@@ -111,6 +111,7 @@ nav:
           - rendering, injection & coaddition: tools/images.md
       - Measure:
           - measure: tools/measure.md
+          - neighbours: tools/neighbours.md
           - blending: tools/blending.md
       - Redshift:
           - calibration: tools/calibration.md

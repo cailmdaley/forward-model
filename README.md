@@ -90,6 +90,7 @@ From pixels to a measured catalogue matched to the truth, and the calibration it
 | Tool | Role | Differentiable | Checked against |
 |---|---|---|---|
 | [`measure`](docs/tools/measure.md) | SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, matched back to truth | no | real UNIONS tiles, unit tests |
+| [`neighbours`](docs/tools/neighbours.md) | Neighbour masks from a segmentation map, and a census of undeblended companions | no | exhaustive search, astropy, SEP detections |
 | [`blending`](docs/tools/blending.md) | Joint calibration of multiplicative shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | synthetic matched tables |
 
 ### Redshift (`narcissus.redshift`)
