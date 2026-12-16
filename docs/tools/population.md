@@ -14,6 +14,7 @@ It models three populations in a single JAX module:
 `observe` applies size-dependent Gaussian-aperture (GAaP-like) flux recovery, sky and Poisson noise, and PSF-convolved radius measurement.
 `spectroscopic_selection` evaluates the probability that an object is targeted by overlapping magnitude- and colour-selected spectroscopic programmes and receives a secure redshift.
 `galaxy_log_density` and `star_log_density` evaluate the exact latent-variable log densities, enabling gradient-based tuning of all parameters with `fit` via importance-weighted histograms.
+`sersic_morphology` converts external semi-major Sérsic-fit catalogues ($r_{\rm maj}$, axis ratio $q = b/a$, Sérsic index $n$, optional position angle and pixel aperture radii) into `population` conventions ($r_{50,\rm circ} = r_{\rm maj}\sqrt{q}$, reduced-shear ellipticity $|e| = (1-q)/(1+q)$, and spin-2 components in `IAU` or `HEALPix`).
 `truth_catalog` packs any sampled population and sky positions into a [`TruthCatalog`](../design.md).
 
 **Differentiability.** `galaxy_nz`, `sample_galaxy_properties` (pathwise and implicit gradients), `observe` (pathwise), `spectroscopic_selection`, `galaxy_log_density`, and `star_log_density` are differentiable in JAX. `sed_tables` (one-time NumPy bandpass integration) and `sample_population` (discrete Poisson counts) are not differentiable; tune population parameters through `galaxy_log_density` and `star_log_density`.
@@ -57,6 +58,10 @@ obs = pop.observe(field.flux, field.hlr, jax.random.key(2), noise, detection_ban
 
 # 5. Export to TruthCatalog
 cat = pop.truth_catalog(field, ra, dec, bands=("u", "g", "r", "i", "z"))
+
+# 6. Convert an external semi-major Sersic-fit catalogue to population conventions
+morph = pop.sersic_morphology(r_maj_arcsec, axis_ratio, sersic_n, pa_deg=pa_deg)
+# morph.hlr = r_maj * sqrt(q), morph.e_abs = (1 - q) / (1 + q), morph.e1, morph.e2, morph.valid
 ```
 
 **Conventions.** All magnitudes are AB; fluxes are in nanomaggies ($m = 22.5 - 2.5\log_{10} f$); half-light radii are circularised in arcsec; ellipticities are shear-type ($|e| = (1 - q)/(1 + q)$) in the HEALPix spin-2 convention; `sed_tables` uses a flat $\Lambda$CDM cosmology ($\Omega_m = 0.3$, $h = 0.7$ by default).
@@ -94,6 +99,15 @@ On an A100 GPU, `sample_population` generates 10 deg² ($r < 24.5$, 521k galaxie
 
 Reproduce with `python scripts/validate_population.py --part all` and `python scripts/bench_population.py --area 1 --out <dir>`.
 
+**Sérsic-fit catalogue conversion against C++ GalSim 2D profiles (`results/sersic_morphology_validation.json`).**
+Rendering sheared `galsim.Sersic` profiles from the converted `(hlr, e1, e2, sersic_n)` over $q \in [0.20, 1.00]$ and $n \in \{0.5, 1.0, 2.0, 4.0\}$ at $0.02''/\mathrm{px}$ recovers the 50% enclosed flux inside the original semi-major ellipse $(r_{\rm maj}, q\,r_{\rm maj})$ to within $0.0012$ ($0.23\%$), recovers $(r_{\rm maj}, q, g)$ from the 50% isophote to $(0.20\%, 0.0018, 0.0036)$ across all $n$, and matches GalSim HSM `FindAdaptiveMom` to $0.0015$ in $q$ and $1.3\times 10^{-4}$ in $(g_1, g_2)$ across all four combinations of `pa_convention` (`ccw_from_x`, `east_of_north`) and `spin2` (`IAU`, `HEALPix`).
+The same rendered profiles show that a circular-aperture half-light radius exceeds $r_{\rm maj}\sqrt{q}$ by $4.4\%$–$5.5\%$ at $q = 0.5$ and up to $34.2\%$ at $q = 0.2$, demonstrating why elliptical Sérsic conversion is required for elongated galaxies.
+Reproduce with `python scripts/validate_sersic_morphology.py` (4 CPUs / 16 GB via `slurm/run.sh`).
+
+![GalSim 2D verification of Sersic-fit morphology conversion and circular-aperture size bias](../figures/sersic_morphology_validation.png)
+
+*Left: relative deviation from 0.500 of the 2D flux enclosed inside the original semi-major ellipse $(r_{\rm maj}, q\,r_{\rm maj})$ on GalSim profiles rendered from `sersic_morphology` outputs. Right: ratio of circular-aperture 50%-flux radius to $r_{\rm maj}\sqrt{q}$ across axis ratio $q$ and Sérsic index $n$.*
+
 ## Limits
 
 - **Five-template empirical SED basis.** Galaxies are linear combinations of the five Blanton & Roweis (2007) `kcorrect` templates without explicit nebular emission-line strengths, dust attenuation curves, or physical star-formation histories. This leaves a residual $\sim 0.2$ mag deficit in the reddest $g - r$ peak of $z \approx 0.5$ luminous red galaxies and limits fidelity when extrapolating far into the rest-frame ultraviolet or near-infrared.
@@ -101,3 +115,4 @@ Reproduce with `python scripts/validate_population.py --part all` and `python sc
 - **Unclustered sampling in `sample_population`.** `sample_population` draws Poisson counts with no sky positions or spatial clustering; for clustered 3×2pt catalogues, draw positions and redshifts from `galaxy_nz` via [`clustering.sample_galaxies`](clustering.md) and attach properties with `sample_galaxy_properties`.
 - **No Galactic extinction or blending.** `sed_tables` produces unextincted fluxes (`Reddening.INTRINSIC`) and `observe` models isolated-object noise without source blending; apply Milky Way dust and image-level blending downstream.
 - **Fixed cosmology per `SedTables`.** Cosmological distances and $dV/dz$ are precomputed in `sed_tables` and are not differentiated through; rebuild `SedTables` when changing $(\Omega_m, h)$.
+- **Sérsic index range in downstream renderers.** `sersic_morphology` validates `sersic_n` against `sersic_range` without silently clipping; GalSim `Sersic` profiles support $n \in [0.3, 6.2]$ and `population` samples $n \in [0.3, 6.0]$, so callers fitting external catalogues with $n$ up to 8 must decide explicitly how to filter or clip high-$n$ objects before image rendering.

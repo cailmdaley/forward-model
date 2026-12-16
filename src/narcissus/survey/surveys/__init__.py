@@ -1,6 +1,11 @@
 """Survey-specific geometry, observing conditions, and parent-population loaders."""
 
-from . import site_metadata, unions_conditions, unions_sky
+from . import euclid, site_metadata, unions_conditions, unions_sky
+from .euclid import (
+    VIS_PIXEL_SCALE,
+    classify_euclid_sources,
+    euclid_sersic_morphology,
+)
 from .site_metadata import (
     CADC_PRIMARY_HEADER_KEYS,
     CFIS_PROGRAMMES,
@@ -38,8 +43,12 @@ __all__ = [
     "PsfExField",
     "PsfExModel",
     "UnionsTileConditions",
+    "VIS_PIXEL_SCALE",
     "attach_site_metadata",
     "cadc_exposure_table",
+    "classify_euclid_sources",
+    "euclid",
+    "euclid_sersic_morphology",
     "fetch_cadc_exposure_ids",
     "fetch_cadc_headers",
     "fetch_cadc_tap_metadata",
