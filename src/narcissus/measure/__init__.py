@@ -4,6 +4,7 @@
   code and return a `MeasuredCatalog`.
 - `match`: the function joining measured objects to the truth catalogue.
 - `neighbours`: the neighbour mask, and the companions a detection catalogue failed to deblend.
+- `response`: shear response split into its shear and selection parts.
 - `blending`: shear bias and effective redshift distribution from matched catalogues.
 
 The adapters' functions are also available from the package itself. An adapter such as
@@ -14,7 +15,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["blending", "genshear", "metadetect", "neighbours", "sextractor", "shapepipe", "tractor"],
+    ["blending", "genshear", "metadetect", "neighbours", "response", "sextractor", "shapepipe", "tractor"],
     {
         "genshear": [
             "GenshearConfig",

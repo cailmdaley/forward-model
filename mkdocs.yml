@@ -112,6 +112,7 @@ nav:
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md
+          - response: tools/response.md
           - blending: tools/blending.md
       - Redshift:
           - calibration: tools/calibration.md

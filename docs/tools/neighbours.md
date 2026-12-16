@@ -54,7 +54,7 @@ sbatch --account=<account> --cpus-per-task=2 --mem=16G --time=00:20:00 slurm/run
 
 ## Limits
 
-- **The mask is as good as the segmentation.** It removes detected neighbours only, and the light of a neighbour that spreads into the source's own pixels stays.
+- **The mask is as good as the segmentation.** It removes detected neighbours only, and the light of a neighbour that spreads into the source's own pixels stays. [`response`](response.md) measures what is left.
 - **Detected objects are not a random sample.** In the crowded field, sources with a brighter companion are detected 21% of the time and the others 74%. Detected objects therefore have fewer companions (20.4%) than `expected_companions` gives for their fluxes (26.1%), while all sources agree with it (27.3% against 27.2%). Compare the census of a clustered field with that of the same sources at random positions, put through the same detection.
 - **It needs the truth**: a simulation, injected sources, or a deeper and sharper catalogue converted to a `TruthCatalog`. Companions below that catalogue's limit are missed.
 - The official MEDS implementation of uberseg was not run; the reference above is a direct search written from the definition.

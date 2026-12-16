@@ -66,6 +66,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 
 - [`measure`](tools/measure.md): SExtractor, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
 - [`neighbours`](tools/neighbours.md): neighbour masks, and the companions a detection catalogue failed to deblend.
+- [`response`](tools/response.md): shear response split into its shear and selection parts.
 - [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
 
 **Redshift** (`narcissus.redshift`): redshift distributions from photometry and from clustering.
