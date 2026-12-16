@@ -41,6 +41,7 @@ __all__ = [
     "restrict_nz",
     "effective_bias",
     "shell_average",
+    "project_shells",
     "linear_bias",
     "loglinear_bias",
     "quadratic_bias",
@@ -245,6 +246,47 @@ def _shell_densities(
         weights.append(jnp.trapezoid(nz_s, z_s))
     w = jnp.stack(weights)
     return jnp.asarray(ngal) * w / jnp.sum(w)
+
+
+def project_shells(
+    fields: np.ndarray | jax.Array,
+    shells: Sequence[RadialWindow],
+    z_nz: np.ndarray | jax.Array,
+    nz: np.ndarray | jax.Array,
+) -> tuple[np.ndarray | jax.Array, list[RadialWindow]]:
+    """Project shell fields `(S, ...)` onto a tomographic redshift distribution `n(z)`.
+
+    Forms the normalised shell-weighted sum `sum_s p_s fields[s]` with
+    `p_s = int W_s(z) n(z) dz / sum_{s'} int W_{s'}(z) n(z) dz`, and returns
+    `(projected, [bin_window])` with leading axis `1` ready for `expected_counts`
+    or `sample_galaxies`.
+
+    Projecting onto a tomographic lens bin before applying `linear_bias` avoids
+    the per-shell rectification bias (`max(1 + b delta_s, 0)`) that occurs on
+    thin nonlinear lognormal shells when `b > 1` and `std(delta_s) ~ 1`. Works
+    on HEALPix maps, Gauss-Legendre maps, or harmonic coefficients (`delta_alm`),
+    and is differentiable with respect to `fields` and `nz`.
+    """
+    n_shells = len(shells)
+    if fields.shape[0] != n_shells:
+        raise ValueError(f"Expected {n_shells} shells along axis 0, got shape {fields.shape}")
+    use_jax = isinstance(fields, jax.Array) or isinstance(nz, jax.Array)
+    weights = _shell_densities(shells, z_nz, nz, 1.0)
+    if use_jax:
+        w = weights.astype(fields.dtype) if jnp.iscomplexobj(fields) else weights.astype(jnp.result_type(fields, weights))
+        proj = jnp.tensordot(w, jnp.asarray(fields), axes=(0, 0))[None]
+    else:
+        w_np = np.asarray(weights, dtype=np.float64)
+        proj = np.tensordot(w_np, np.asarray(fields), axes=(0, 0))[None]
+    z_j = jnp.asarray(z_nz, dtype=jnp.float64)
+    nz_j = jnp.asarray(nz, dtype=jnp.float64)
+    norm = jnp.trapezoid(nz_j, z_j)
+    mid = 0.5 * (z_j[0] + z_j[-1])
+    zeff = jnp.where(norm > 0.0, jnp.trapezoid(z_j * nz_j, z_j) / jnp.where(norm > 0.0, norm, 1.0), mid)
+    if not isinstance(nz, jax.Array):
+        zeff = float(zeff)
+    win = RadialWindow(za=z_j, wa=nz_j, zeff=zeff)
+    return proj, [win]
 
 
 # ---------------------------------------------------------------------------
