@@ -1190,6 +1190,59 @@ def kappa_to_shear(
     )
 
 
+def shear_alm_to_kappa_alm(shear_alm: jax.Array, *, lmax: int | None = None) -> jax.Array:
+    """Kaiser-Squires inverse of `kappa_alm_to_shear_alm`: `[E_lm, B_lm]` `(..., nalm)` to convergence.
+
+    Divides both by `-sqrt((l+2)(l-1) / (l(l+1)))`, so the first axis of the result holds the
+    convergence and, from the B modes, the curl-like `kappa_B` that lensing alone leaves at zero.
+    The multipoles `l < 2`, which shear does not carry, are zero.
+    """
+    if lmax is None:
+        lmax = sht.alm_size_to_lmax(shear_alm.shape[-1])
+    rdtype = jnp.float32 if shear_alm.dtype == jnp.complex64 else jnp.float64
+    fl = kappa_to_shear_factor(lmax, dtype=rdtype)
+    inverse = jnp.where(fl != 0.0, 1.0 / jnp.where(fl != 0.0, fl, 1.0), 0.0)
+    return sht.almxfl(shear_alm, inverse, lmax=lmax)
+
+
+def shear_to_kappa(
+    shear: jax.Array,
+    *,
+    lmax: int | None = None,
+    niter: int | None = None,
+    weights: jax.Array | str | None = "pixel",
+    nthreads: int = 1,
+) -> jax.Array:
+    """Kaiser-Squires convergence `[kappa_E, kappa_B]` of a full-sky shear map, on the same grid.
+
+    Parameters
+    ----------
+    shear
+        `[gamma1, gamma2]` in the HEALPix spin-2 convention, HEALPix `(2, npix)` or
+        Gauss-Legendre `(2, ntheta, nphi)`.
+    lmax, niter, weights
+        Analysis of the map, as in `kappa_to_alm`.
+
+    Returns
+    -------
+    Convergence maps of the shape of `shear`, without their monopole and dipole. Differentiable.
+    """
+    shear = jnp.asarray(shear)
+    if shear.ndim == 3:
+        ntheta, nphi = shear.shape[1:]
+        lmax = ntheta - 1 if lmax is None else lmax
+        kappa_alm = shear_alm_to_kappa_alm(sht.map2alm_gl(shear, lmax, spin=2, nthreads=nthreads), lmax=lmax)
+        return jnp.stack(
+            [sht.alm2map_gl(a, lmax, ntheta=ntheta, nphi=nphi, nthreads=nthreads) for a in kappa_alm]
+        )
+    nside = sht.npix2nside(shear.shape[-1])
+    lmax = 3 * nside - 1 if lmax is None else lmax
+    w, niter = _resolve_hpx_analysis(nside, niter, weights)
+    shear_alm = sht.map2alm(shear, lmax, spin=2, niter=niter, weights=w, nthreads=nthreads)
+    kappa_alm = shear_alm_to_kappa_alm(shear_alm, lmax=lmax)
+    return jnp.stack([sht.alm2map(a, nside, lmax=lmax, nthreads=nthreads) for a in kappa_alm])
+
+
 def camb_matter_shell_cls(
     pars,
     lmax: int,
