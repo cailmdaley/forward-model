@@ -1,8 +1,8 @@
 """Tomographic angular power spectra: the theory data vector of 3x2pt and 6x2pt analyses.
 
 A tracer is a description of an observed field in tomographic bins: galaxy number counts
-(`NumberCounts`: linear and one-loop bias, redshift-space distortions, lensing
-magnification), cosmic shear (`WeakLensing`: with intrinsic alignments in the tidal
+(`NumberCounts`: linear and one-loop bias, residual shot noise, redshift-space distortions,
+lensing magnification), cosmic shear (`WeakLensing`: with intrinsic alignments in the tidal
 alignment and tidal torquing (TATT) model, of which nonlinear alignment (NLA) is the
 linear part) and CMB lensing convergence (`CMBLensing`). `angular_cls` turns a list of
 tracers into every auto- and cross-spectrum `C_ell^{ab}` for a cosmology and a matter
@@ -27,10 +27,11 @@ projection is a single FFTLog per term (the FKEM scheme of Fang et al. 2020, use
 
 The quadratic fields (galaxy bias `b2 delta^2 / 2 + bs s^2 / 2`; the alignment terms
 `C1delta delta s_ij` and `C2 (s_ik s_kj - s^2 delta_ij / 3)`) correlate with the matter
-and with each other through one-loop spectra that scale as `D(z)^4`. They are added in
-the Limber approximation, as in CCL's `EulerianPTCalculator`; the templates are computed
-from `P_lin(k, 0)` by the FAST-PT algorithm (McEwen et al. 2016, Fang et al. 2017),
-written here in JAX.
+and with each other through one-loop spectra that scale as `D(z)^4`, and the third-order
+bias `b3nl` with the matter alone. They are added in the Limber approximation, as in CCL's
+`EulerianPTCalculator`; the templates are computed from `P_lin(k, 0)` by the FAST-PT
+algorithm (McEwen et al. 2016, Fang et al. 2017), written here in JAX, and
+`fullshape.eft.sigma3_sq`. The `k^2` counterterm `bk2` of the same order is added with them.
 
 Everything is a JAX function of the cosmology, the bias, magnification and alignment
 parameters, and the redshift distributions, so `jax.grad` and `jax.jacfwd` differentiate
@@ -51,6 +52,7 @@ from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
 
 from narcissus.cosmology.theory import C1_RHO_CRIT, C_KMS, Cosmology, growth_rate, hubble_e, linear_growth
+from narcissus.fullshape.eft import sigma3_sq
 
 __all__ = [
     "NumberCounts",
@@ -70,13 +72,19 @@ Z_CMB = 1089.9
 
 # Bessel-derivative type and multipole factor of each kernel family
 _DER = {"density": 0, "rsd": 2, "convergence": -1, "shear": -1}
-# Quadratic fields, each with the kernel family whose multipole factor it carries: the
-# galaxy bias terms delta^2 / 2 and s^2 / 2, and the alignment terms delta s_ij and the
-# tidal torque s_ik s_kj - s^2 delta_ij / 3
-_ONE_LOOP = {"delta2": "density", "s2": "density", "delta_s": "shear", "torque": "shear"}
+# Higher-order fields, each with the kernel family whose multipole factor it carries: the
+# galaxy bias terms delta^2 / 2, s^2 / 2, the third-order tidal field and k^2 delta, and the
+# alignment terms delta s_ij and the tidal torque s_ik s_kj - s^2 delta_ij / 3
+_ONE_LOOP = {
+    "delta2": "density", "s2": "density", "third": "density", "k2_delta": "density",
+    "delta_s": "shear", "torque": "shear",
+}
 # One-loop spectrum of each pair of fields ("matter" is the linear part of every tracer),
-# as (template of `one_loop_pk`, factor); CCL's EulerianPTCalculator convention
+# as (template, factor): the templates of `one_loop_pk`, which grow as D^4, and
+# "k2_lin" = k^2 P_lin, which grows as D^2
 _ONE_LOOP_PAIRS = {
+    ("matter", "third"): ("sigma3", 1.0),
+    ("matter", "k2_delta"): ("k2_lin", 1.0),
     ("matter", "delta2"): ("d1d2", 0.5),
     ("matter", "s2"): ("d1s2", 0.5),
     ("delta2", "delta2"): ("d2d2", 0.25),
@@ -105,12 +113,21 @@ _NU = {0: 0.0, 2: 0.0, -1: -0.5}
 class NumberCounts:
     """Galaxy number counts in tomographic bins.
 
-    The observed overdensity is `b delta + b2 delta^2 / 2 + bs s^2 / 2 + delta_RSD +
-    (5 s - 2) kappa`: galaxy bias to second order in the matter overdensity `delta` and its
-    tidal field `s_ij` (`s^2 = s_ij s_ij`), linear redshift-space distortions (Kaiser) and
-    lensing magnification. The second-order terms enter through one-loop spectra
-    (`one_loop_pk`) in CCL's convention, with the linear bias multiplying the nonlinear
-    matter power. They correlate with the linear alignment term `C1 s_ij` as with the
+    The observed overdensity is the galaxy overdensity plus linear redshift-space distortions
+    (Kaiser) and lensing magnification `(5 s - 2) kappa`. The galaxy overdensity is expanded
+    in the matter overdensity `delta` and its tidal field `s_ij` (`s^2 = s_ij s_ij`) to the
+    order of the one-loop power spectrum, so that
+
+        P_gm = b P + b2 P_d1d2 / 2 + bs P_d1s2 / 2 + b3nl sigma_3^2 P_lin + bk2 k^2 P_lin
+        P_gg = b^2 P + b b2 P_d1d2 + b bs P_d1s2 + b2^2 P_d2d2 / 4 + b2 bs P_d2s2 / 2
+               + bs^2 P_s2s2 / 4 + 2 b b3nl sigma_3^2 P_lin + 2 b bk2 k^2 P_lin + p_shot
+
+    with `P` the nonlinear matter power and the templates of `one_loop_pk`. These are the
+    conventions of `fullshape` (`fullshape.eft.sigma3_sq` for `b3nl`; `bk2 = -c_gm` of
+    `fullshape.joint`). In CCL's `PTNumberCountsTracer`, which normalises `b3nl` by FAST-PT's
+    `sig3nl` and divides both terms by two, `b3nl` is 315/32 times and `bk2` twice the value here.
+
+    The higher-order terms correlate with the linear alignment term `C1 s_ij` as with the
     matter (the linear tidal field is a linear function of `delta`), but not with the
     quadratic alignment terms; CCL neglects both.
 
@@ -125,8 +142,21 @@ class NumberCounts:
     b2
         Quadratic bias, in the same shapes as `bias`; `None` omits it.
     bs
-        Tidal bias, in the same shapes as `bias` (`-4/7 (b - 1)` for local Lagrangian
-        bias); `None` omits it.
+        Tidal bias, in the same shapes as `bias`; `None` omits it.
+        `fullshape.eft.coevolution_bias(b)` gives `(bs, b3nl)` for local Lagrangian bias,
+        `-4/7 (b - 1)` and `32/315 (b - 1)`.
+    b3nl
+        Third-order nonlocal bias, in the same shapes as `bias`; `None` omits it.
+    bk2
+        Coefficient of the `k^2` counterterm (higher-derivative bias) in Mpc^2, in the same
+        shapes as `bias`; negative values suppress small scales. `None` omits it.
+    p_shot
+        Residual shot noise in Mpc^3, in the same shapes as `bias`: the white-noise power
+        left by halo exclusion, satellites and the renormalised `k -> 0` limit of the
+        quadratic bias terms. The Poisson noise `1 / n` is not part of it, nor of the
+        spectra. Bins are taken as parts of one sample, so two bins that overlap in redshift
+        share it, with the mean of their values; separate `NumberCounts` do not.
+        `None` omits it.
     magnification_slope
         Slope `s = d log10 N / dm` of the cumulative number counts at the flux limit, in the
         same shapes as `bias`; `None` omits magnification.
@@ -139,6 +169,9 @@ class NumberCounts:
     bias: jax.Array | float = 1.0
     b2: jax.Array | float | None = None
     bs: jax.Array | float | None = None
+    b3nl: jax.Array | float | None = None
+    bk2: jax.Array | float | None = None
+    p_shot: jax.Array | float | None = None
     magnification_slope: jax.Array | float | None = None
     rsd: bool = field(default=False, metadata=dict(static=True))
 
@@ -146,7 +179,7 @@ class NumberCounts:
         n = _nz_on_grid(self.z, self.nz, bg.z)
         w = n * bg.h_over_c
         out = {"density": _on_grid(self.bias, self.z, bg.z, n.shape) * w}
-        for name, value in (("delta2", self.b2), ("s2", self.bs)):
+        for name, value in (("delta2", self.b2), ("s2", self.bs), ("third", self.b3nl), ("k2_delta", self.bk2)):
             if value is not None:
                 out[name] = _on_grid(value, self.z, bg.z, n.shape) * w
         if self.rsd:
@@ -155,6 +188,15 @@ class NumberCounts:
             s = _on_grid(self.magnification_slope, self.z, bg.z, n.shape)
             out["convergence"] = _lensing_efficiency((5.0 * s - 2.0) * n, bg)
         return out
+
+    def _residual_shot_noise(self, bg: _Background, weights: jax.Array) -> jax.Array:
+        """`int dchi / chi^2 K_a K_b (P_a + P_b) / 2` for white noise of power `p_shot`, `(n_bins, n_bins)`.
+
+        White noise projects to the same value at every multipole, exactly.
+        """
+        w = _nz_on_grid(self.z, self.nz, bg.z) * bg.h_over_c
+        half = jnp.einsum("az,bz,z->ab", 0.5 * _on_grid(self.p_shot, self.z, bg.z, w.shape) * w, w, weights)
+        return half + half.T
 
 
 @jax.tree_util.register_dataclass
@@ -394,8 +436,8 @@ def angular_cls(
     pk_lin_fn
         Linear matter power spectrum with the same contract. When given, multipoles up to
         `ell_limber` get the exact (non-Limber) projection; otherwise all are Limber. Needed
-        by the second-order bias (`b2`, `bs`) and alignment (`a1delta`, `a2`) terms, whose
-        one-loop templates are computed from `P_lin(k, 0)`.
+        by the higher-order bias (`b2`, `bs`, `b3nl`, `bk2`) and alignment (`a1delta`, `a2`)
+        terms, whose templates are computed from `P_lin(k, 0)`.
     pk_cb_fn
         Power spectrum of cold dark matter and baryons, used for the density and
         redshift-space-distortion terms of number counts (galaxies trace CDM and baryons,
@@ -425,7 +467,7 @@ def angular_cls(
     bg = _background(cosmo, zg)
 
     tables = _kernel_tables(tracers, bg)
-    quadratic = {name: tables.pop(name) for name in tuple(tables) if name in _ONE_LOOP}
+    higher_order = {name: tables.pop(name) for name in tuple(tables) if name in _ONE_LOOP}
     pk_cb_fn = pk_fn if pk_cb_fn is None else pk_cb_fn
 
     nodes, interp = _nodes(ell)
@@ -434,11 +476,11 @@ def angular_cls(
     sp_cb = sp if pk_cb_fn is pk_fn else _sqrt_pk(cosmo, pk_cb_fn, k, bg)
     w = jnp.where(bg.chi > 0.0, bg.weights / _safe_chi(bg.chi) ** 2, 0.0)
     cl_nodes = _limber(tables, bg.chi, w, nodes, sp_cb, sp, bg.growth)
-    if quadratic:
+    if higher_order:
         if pk_lin_fn is None:
-            raise ValueError("second-order bias and alignment terms need pk_lin_fn")
+            raise ValueError("higher-order bias and alignment terms need pk_lin_fn")
         cl_nodes = cl_nodes + _one_loop_limber(
-            tables, quadratic, w, nodes, k, bg.growth, pk_lin_fn(cosmo, jnp.asarray(_PT_K), 0.0)
+            tables, higher_order, w, nodes, k, bg.growth, pk_lin_fn(cosmo, jnp.asarray(_PT_K), 0.0)
         )
     cls = _apply(interp, cl_nodes)
 
@@ -450,6 +492,13 @@ def angular_cls(
         cls = cls.at[..., : ell_nl.size].add(dcl) if np.all(np.diff(ell) >= 0) else cls + _scatter(
             dcl, ell <= ell_limber
         )
+
+    start = 0
+    for tracer in tracers:
+        stop = start + _n_fields(tracer)
+        if isinstance(tracer, NumberCounts) and tracer.p_shot is not None:
+            cls = cls.at[start:stop, start:stop].add(tracer._residual_shot_noise(bg, w)[..., None])
+        start = stop
     return cls
 
 
@@ -555,7 +604,7 @@ def _rsd_limber_kernel(table: jax.Array, chi: jax.Array, ell: np.ndarray) -> jax
 
 def _one_loop_limber(
     tables: dict[str, jax.Array],
-    quadratic: dict[str, jax.Array],
+    higher_order: dict[str, jax.Array],
     weights: jax.Array,
     ell: np.ndarray,
     k: jax.Array,
@@ -565,22 +614,22 @@ def _one_loop_limber(
     """Limber spectra of the one-loop terms, shape `(N, N, n_ell)`.
 
     Every tracer's linear part (all kernel families but redshift-space distortions, which
-    have no one-loop terms here) is the "matter" field; it and the quadratic fields
-    correlate through `D^4` times the templates of `one_loop_pk`, evaluated at the Limber
-    wavenumbers `k` `(n_ell, n)` of the grid.
+    have no one-loop terms here) is the "matter" field; it and the higher-order fields
+    correlate through `D^4` times the templates of `one_loop_pk`, or `D^2 k^2 P_lin(k, 0)`,
+    evaluated at the Limber wavenumbers `k` `(n_ell, n)` of the grid.
     """
     fields = {
         "matter": sum(
             _limber_factor(name, ell)[None, :, None] * table[:, None, :] for name, table in tables.items() if name != "rsd"
         )
     }
-    for name, table in quadratic.items():
+    for name, table in higher_order.items():
         fields[name] = _limber_factor(_ONE_LOOP[name], ell)[None, :, None] * table[:, None, :]
     pairs = {pair: spec for pair, spec in _ONE_LOOP_PAIRS.items() if pair[0] in fields and pair[1] in fields}
     names = sorted({name for name, _ in pairs.values()})
-    templates = one_loop_pk(_PT_K, pk_lin0, names)
+    templates = one_loop_pk(_PT_K, pk_lin0, [n for n in names if n != "k2_lin"]) | {"k2_lin": _PT_K**2 * pk_lin0}
     on_grid = jax.vmap(lambda t: _interp_cubic(jnp.log(k), np.log(_PT_K), t))(jnp.stack([templates[n] for n in names]))
-    power = {n: growth**4 * p for n, p in zip(names, on_grid)}
+    power = {n: growth ** (2 if n == "k2_lin" else 4) * p for n, p in zip(names, on_grid)}
     # C^ab = sum over ordered pairs (x, y) of int F_x^a F_y^b P_xy: one contraction over (x, chi)
     left, right = [], []
     for x in fields:
@@ -761,9 +810,13 @@ _PT_TEMPLATES = {
     "d2s2": ((4 / 3, "J002"),),
     "s2s2": ((8 / 45, "J000"), (16 / 63, "J002"), (16 / 35, "J004")),
 }
+# k -> 0 limits of the bias auto-templates, in units of sigma^4 = int dk k^2 P_lin^2 / (2 pi^2)
+_PT_LOW_K = {"d2d2": 2.0, "d2s2": 4 / 3, "s2s2": 8 / 9}
 
 
-def one_loop_pk(k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = tuple(_PT_TEMPLATES)) -> dict[str, jax.Array]:
+def one_loop_pk(
+    k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = (*_PT_TEMPLATES, "sigma3")
+) -> dict[str, jax.Array]:
     """One-loop perturbation-theory templates at `z = 0`, by the FAST-PT algorithm in JAX.
 
     Each template, times `D(z)^4`, is the one-loop power spectrum of a pair of fields
@@ -774,7 +827,16 @@ def one_loop_pk(k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = tuple(_
       `"cdelta_cdelta"` (`A_0E0E`), `"c2_c2"` (`A_E2E2`), `"cdelta_c2"` (`D_0E|E2`), and the
       B-mode spectra `"cdelta_cdelta_bb"`, `"c2_c2_bb"`, `"cdelta_c2_bb"`;
     - galaxy bias: `"d1d2"`, `"d2d2"`, `"d1s2"`, `"d2s2"`, `"s2s2"` (`P_d1d2` etc.: matter or
-      `delta^2` or `s^2` with `delta^2` or `s^2`, without the low-k `sigma^4` subtraction).
+      `delta^2` or `s^2` with `delta^2` or `s^2`), of which `d2d2`, `d2s2` and
+      `s2s2` are renormalised (below);
+    - third-order galaxy bias: `"sigma3"`, `sigma_3^2(k) P_lin(k)` with
+      `fullshape.eft.sigma3_sq` (FAST-PT's `sig3nl` is 64/315 of it).
+
+    The auto-spectra of the quadratic bias fields tend to constants as `k -> 0`, 2, 4/3 and
+    8/9 times `sigma^4 = int dk k^2 P_lin^2 / (2 pi^2)`, which come from small scales where
+    perturbation theory fails and cannot be told from shot noise. They are subtracted, so
+    the templates vanish on large scales (and are negative on small ones); their amplitude
+    belongs to `NumberCounts.p_shot`.
 
     The settings are those of CCL's `EulerianPTCalculator`: `P` is extended by power laws
     to `log10 k = -5` and `3`, padded with `len(k)` zeros on each side, and its Fourier
@@ -795,7 +857,12 @@ def one_loop_pk(k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = tuple(_
     templates
         Dict of arrays of shape `(n_k,)`, in Mpc^3. Differentiable with respect to `pk_lin`.
     """
-    k_tuple, names = tuple(float(x) for x in np.asarray(k)), tuple(names)
+    out = {}
+    if "sigma3" in names:
+        out["sigma3"] = sigma3_sq(jnp.asarray(k), jnp.asarray(k), jnp.asarray(pk_lin)) * pk_lin
+    k_tuple, names = tuple(float(x) for x in np.asarray(k)), tuple(n for n in names if n != "sigma3")
+    if not names:
+        return out
     grid = _pt_grid(k_tuple)
     rows = _pt_rows(k_tuple, names)
     k_np = np.asarray(k_tuple)
@@ -805,9 +872,9 @@ def one_loop_pk(k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = tuple(_
     slope_hi = (log_p[-1] - log_p[-2]) / grid.dlnk
     p_ext = jnp.concatenate([p[0] * (grid.k_low / k_np[0]) ** slope_lo, p, p[-1] * (grid.k_high / k_np[-1]) ** slope_hi])
     values = _j_sum(p_ext, rows, grid)[:, grid.k_low.size : grid.k_low.size + k_np.size]
-    out = {}
+    sigma4 = jnp.sum(grid.k_ext**3 * p_ext**2) * grid.dlnk / (2.0 * np.pi**2)
     for i, name in enumerate(names):
-        out[name] = values[i]
+        out[name] = values[i] - _PT_LOW_K.get(name, 0.0) * sigma4
         for coefficient, kernel, norm in rows.type2[i]:
             convolved = jnp.convolve(p, jnp.asarray(kernel))[k_np.size - 1 : 2 * k_np.size - 1] * grid.dlnk
             out[name] = out[name] + coefficient * norm * k_np**3 * p * convolved

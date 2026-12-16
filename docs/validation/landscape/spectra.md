@@ -54,7 +54,7 @@ The Boltzmann codes include their Boltzmann solve, so their times are not a proj
 | Gradients | JAX: cosmology, bias, magnification, alignments, $n(z)$ | no | JAX | ForwardDiff | JAX export of quadrature rules | no |
 | GPU | yes | no | yes | no | via JAX export | no |
 
-narcissus matches CCL's TATT alignments and one-loop galaxy bias ($b_2$, $b_s$) to 0.06σ or better, with the one-loop templates computed in JAX (FAST-PT's algorithm), so they are differentiable in cosmology; the relativistic number-count terms are the capability CAMB and CLASS have that narcissus lacks.
+narcissus matches CCL's TATT alignments and one-loop galaxy bias ($b_2$, $b_s$, $b_{3\rm nl}$, $k^2$ counterterm, residual shot noise) to 0.06σ or better, with the one-loop templates computed in JAX (FAST-PT's algorithm), so they are differentiable in cosmology; the relativistic number-count terms are the capability CAMB and CLASS have that narcissus lacks.
 Codes not run: BLAST.jl, and the JAX Boltzmann solvers (DISCO-EB) and emulators (CosmoPower-JAX), which provide $P(k)$ rather than projections; narcissus takes CosmoPower-JAX spectra through `cloelib`.
 
 ![landscape](../../figures/spectra_landscape.png)

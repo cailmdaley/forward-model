@@ -189,7 +189,7 @@ def plot_tatt() -> None:
     ax = axes[1]
     for c, (name, dev) in enumerate(zip(["clustering", "galaxy-galaxy lensing", "cosmic shear"], d["tatt_tatt_bias_max_dev_over_sigma"])):
         ax.plot(ells, dev, color=f"C{c}", label=name)
-    ax.plot(ells, d["tatt_tatt_bias_ccl_omitted_over_sigma"], color="C1", ls=":", label=r"$C_1 \times (b_2, b_s)$ term, absent in CCL")
+    ax.plot(ells, d["tatt_tatt_bias_ccl_omitted_over_sigma"], color="C1", ls=":", label=r"$C_1 \times$ higher-order bias, absent in CCL")
     ax.axhline(0.1, color="0.6", lw=0.8)
     ax.set(xscale="log", yscale="log", xlabel=r"multipole $\ell$", ylabel=r"max $|\Delta C_\ell| / \sigma(C_\ell)$ over the block", title="TATT and one-loop bias, against CCL")
     ax.legend(fontsize=7, loc="lower right")
@@ -197,6 +197,26 @@ def plot_tatt() -> None:
     plt.close(fig)
 
 
+def plot_bias() -> None:
+    d = np.load(RESULTS / "spectra_tatt.npz")
+    ells, linear = d["tatt_ells"], d["tatt_term_linear"]
+    labels = {"b2": "$b_2$", "bs": "$b_s$", "b3nl": r"$b_{3\rm nl}$", "bk2": "$b_{k^2}$", "p_shot": r"$P_{\rm shot}$"}
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharey=True)
+    for i, (ax, title) in enumerate(zip(axes, ["clustering, lens bin 5", "galaxy-galaxy lensing, lens bin 5 × source bin 5"])):
+        for c, (name, label) in enumerate(labels.items()):
+            if i == 1 and name == "p_shot":
+                continue
+            ax.plot(ells, 100 * d[f"tatt_term_{name}_ours"][i] / linear[i], color=f"C{c}", label=label)
+            ax.plot(ells[::6], 100 * (d[f"tatt_term_{name}_ccl"][i] / linear[i])[::6], "o", ms=3, mfc="none", color=f"C{c}")
+        ax.set(xscale="log", xlabel=r"multipole $\ell$", title=title)
+        ax.axhline(0.0, color="0.6", lw=0.8)
+    axes[0].plot([], [], "ko", ms=3, mfc="none", label="CCL + FAST-PT")
+    axes[0].set(ylabel=r"term / linear-bias $C_\ell$ [%]")
+    axes[0].legend(fontsize=7)
+    fig.savefig(FIGURES / "spectra_bias.png")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
-    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real, plot_physics, plot_tatt):
+    for fn in (plot_n5k, plot_landscape, plot_mocks, plot_ccl, plot_real, plot_physics, plot_tatt, plot_bias):
         fn()
