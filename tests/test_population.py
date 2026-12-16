@@ -219,13 +219,8 @@ def test_truth_catalog_roundtrip(tmp_path, tables, params):
     assert np.allclose(back["flux_r"], p.flux[:, 2].astype(np.float32))
 
 
-def test_sersic_morphology_and_euclid_helpers():
+def test_sersic_morphology():
     from narcissus.contracts.truth import Spin2Convention
-    from narcissus.survey.surveys import (
-        VIS_PIXEL_SCALE,
-        classify_euclid_sources,
-        euclid_sersic_morphology,
-    )
 
     r_maj = np.array([0.5, 0.8, 0.4, -99.0, 0.6, 0.5])
     q = np.array([0.64, 0.25, 1.0, 0.5, 0.01, 0.5])
@@ -263,20 +258,13 @@ def test_sersic_morphology_and_euclid_helpers():
     with pytest.raises(ValueError, match="pixel_scale"):
         pop.sersic_morphology(r_maj, q, n_ser, flux_radius_pix=r_flux)
 
-    # Euclid wrapper applies VIS plate scale and SourceXtractor++ fit-validity bounds
-    m_euc = euclid_sersic_morphology(r_maj, q, n_ser, flux_radius_pix=r_flux, kron_radius_pix=r_kron)
-    assert np.array_equal(m_euc.valid, np.array([True, True, True, False, False, False]))
-    assert np.isclose(m_euc.hlr_flux[0], 4.0 * VIS_PIXEL_SCALE)
-    assert np.isclose(m_euc.concentration[0], 3.0)
-    assert np.isnan(m_euc.hlr[3]) and np.isnan(m_euc.sersic_n[5])
-
-    # Euclid source classification precedence: spurious > star > galaxy > ambiguous
-    cls = classify_euclid_sources(
-        point_like_prob=np.array([0.05, 0.92, 0.50, 0.95, 0.50]),
-        extended_prob=np.array([0.90, 0.05, 0.50, 0.02, 0.85]),
-        point_like_flag=np.array([0, 0, 0, 1, 0]),
-        extended_flag=np.array([0, 0, 0, 0, 0]),
-        spurious_flag=np.array([0, 0, 0, 1, 0]),
+    # Bounds, aperture radius and concentration
+    m_cut = pop.sersic_morphology(
+        r_maj, q, n_ser, flux_radius_pix=r_flux, kron_radius_pix=r_kron, pixel_scale=0.1, q_min=0.05,
+        sersic_range=(0.3, 8.0),
     )
-    assert np.array_equal(cls, np.array([0, 1, 2, -1, 0], dtype=np.int8))
+    assert np.array_equal(m_cut.valid, np.array([True, True, True, False, False, False]))
+    assert np.isclose(m_cut.hlr_flux[0], 0.4)
+    assert np.isclose(m_cut.concentration[0], 3.0)
+    assert np.isnan(m_cut.hlr[3]) and np.isnan(m_cut.sersic_n[5])
 

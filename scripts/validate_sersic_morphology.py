@@ -1,4 +1,4 @@
-"""Validate `population.sersic_morphology` and `survey.surveys.euclid` against C++ GalSim 2D profiles.
+"""Validate `population.sersic_morphology` against C++ GalSim 2D profiles.
 
 Checks (none pass by construction):
 1. Renders sheared 2D `galsim.Sersic` profiles using the converted `(hlr, e1, e2, sersic_n)`
@@ -32,7 +32,6 @@ import numpy as np
 
 from narcissus.contracts.truth import Spin2Convention
 from narcissus.galaxies import population as pop
-from narcissus.survey.surveys import classify_euclid_sources, euclid_sersic_morphology
 
 RESULTS_PATH = Path("results/sersic_morphology_validation.json")
 FIGURE_PATH = Path("docs/figures/sersic_morphology_validation.png")
@@ -149,7 +148,7 @@ def main() -> None:
     circ_ratio = np.zeros((n_grid.size, q_grid.size))
 
     for i_n, n_val in enumerate(n_grid):
-        conv = euclid_sersic_morphology(
+        conv = pop.sersic_morphology(
             np.full_like(q_grid, r_maj),
             q_grid,
             np.full_like(q_grid, n_val),
@@ -217,16 +216,6 @@ def main() -> None:
                 "max_hsm_g_abs_err": float(max_g_err),
             }
 
-    # 3. Euclid source-classification decision check on synthetic probability grid
-    p_grid = np.linspace(0.0, 1.0, 101)
-    cls_line = classify_euclid_sources(
-        point_like_prob=p_grid,
-        extended_prob=1.0 - p_grid,
-        point_like_flag=np.zeros_like(p_grid, dtype=int),
-        extended_flag=np.zeros_like(p_grid, dtype=int),
-        spurious_flag=np.zeros_like(p_grid, dtype=int),
-    )
-
     results = {
         "r_maj_arcsec": r_maj,
         "pixel_scale_arcsec": scale,
@@ -243,12 +232,6 @@ def main() -> None:
         "circular_ap_hlr_over_r_maj_sqrt_q": circ_ratio.tolist(),
         "circular_ap_max_excess_pct": float(100.0 * (np.max(circ_ratio) - 1.0)),
         "convention_checks": convention_checks,
-        "euclid_classifier_counts_101grid": {
-            "galaxy": int(np.sum(cls_line == 0)),
-            "star": int(np.sum(cls_line == 1)),
-            "ambiguous": int(np.sum(cls_line == 2)),
-            "spurious": int(np.sum(cls_line == -1)),
-        },
     }
 
     RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
