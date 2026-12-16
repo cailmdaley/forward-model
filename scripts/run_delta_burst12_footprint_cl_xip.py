@@ -38,7 +38,7 @@ def _build_analytic_unions_cls(b11_npz: Any, lmax: int) -> dict[str, np.ndarray]
     cosmo = Cosmology()
     z_edges = np.linspace(0.02, 2.20, 110)
     z_grid = 0.5 * (z_edges[:-1] + z_edges[1:])
-    tracers = []
+    nz_list = []
     for b in [1, 2, 3, 4]:
         z_b = b11_npz[f"S{b}_dr1_z"].astype(np.float64)
         hist, _ = np.histogram(z_b, bins=z_edges, density=True)
@@ -48,10 +48,13 @@ def _build_analytic_unions_cls(b11_npz: Any, lmax: int) -> dict[str, np.ndarray]
         nz_s = np.convolve(hist, k, mode="same")
         nz_s = np.maximum(nz_s, 0.0)
         nz_s /= np.trapezoid(nz_s, z_grid)
-        tracers.append(WeakLensing(jnp.asarray(z_grid), jnp.asarray(nz_s)))
+        nz_list.append(nz_s)
 
+    nz_stack = np.stack(nz_list, axis=0)  # shape (4, n_z)
+    tracers = [WeakLensing(jnp.asarray(z_grid), jnp.asarray(nz_stack))]
     ell_eval = np.arange(2, lmax + 1, dtype=np.float64)
     cls_mat = np.asarray(angular_cls(cosmo, tracers, ell_eval, nonlinear_matter_power, ell_limber=2))
+    assert cls_mat.shape == (4, 4, len(ell_eval)), f"Expected (4, 4, {len(ell_eval)}), got {cls_mat.shape}"
     out: dict[str, np.ndarray] = {}
     for idx, b in enumerate([1, 2, 3, 4]):
         cl_full = np.zeros(lmax + 1, dtype=np.float64)
@@ -115,14 +118,16 @@ def main() -> None:
         # - 1-color global (fixed star ref): dm_1col + dm_dgr * dgr_map(n)
         # - 1-color locally anchored: dm_1col + residual (1col_high_b - 1col_all)/dgr_lh * dgr_map(n)
         # - Tomographic 2-color locally anchored: dm_2col + tiny residual drift
-        dgr_lh = -0.092  # mean star g-r shift from low_b to high_b
-        dm_dgr_1col_loc = float((sb["dm_1col_high_b"] - dm_1col) / dgr_lh)
-        dm_dgr_2col_loc = float((sb["dm_2col_tomo_high_b"] - dm_2col) / dgr_lh)
+        # Exact mean star (g-r) shift from full footprint to high_b: 0.957 - 1.031 = -0.074 mag
+        dgr_ha = -0.074
+        dm_dgr_1col_loc = float((sb["dm_1col_high_b"] - dm_1col) / dgr_ha)
+        dm_dgr_2col_loc = float((sb["dm_2col_tomo_high_b"] - dm_2col) / dgr_ha)
 
-        # Additive chromatic ellipticity map (negligible if |de/dgr| ~ 1e-4, but included explicitly in uncorrected!)
-        # Note: galaxy - star mean color difference is constant + spatial (-dgr_map)
-        de1_map_uncorr = -de1_dgr * dgr_map
-        de2_map_uncorr = -de2_dgr * dgr_map
+        # Additive chromatic PSF ellipticity leakage into galaxy shear: delta_e_gal ~ (T_PSF/T_gal) * delta_e_PSF
+        # Using |R_T| = |dm_dgr / dt_star_dgr| as the per-bin PSF-to-galaxy size response factor
+        t_resp = abs(dm_dgr / max(abs(float(s2["spatial_sensitivity"]["dt_star_dgr_emp"])), 1e-6))
+        de1_map_uncorr = -t_resp * de1_dgr * dgr_map
+        de2_map_uncorr = -t_resp * de2_dgr * dgr_map
 
         bin_tiers = {
             "uncorrected": (dm_uncorr + dm_dgr * dgr_map, de1_map_uncorr, de2_map_uncorr),
