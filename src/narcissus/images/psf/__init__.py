@@ -10,9 +10,12 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
 - `physical`: Physical `psf_true` phase-screen, Zernike optics, chromatic DCR, and
   anisotropic zenith-stretch simulation (`PhysicalPsfField`, `PhysicalPsfConfig`,
   `AtmosphereConfig`, `OpticsConfig`, `SiteConfig`).
+- `chromatic`: PSF averaged over an object's spectrum, with wavelength-dependent seeing
+  and DCR (`load_bandpass`, `sed_photon_weights`, `chromatic_psf_moments`,
+  `sed_weighted_psf`).
 """
 
-from . import atmosphere_gp, focal_plane, physical, wrappers
+from . import atmosphere_gp, chromatic, focal_plane, physical, wrappers
 from .atmosphere_gp import (
     Gp8Hyperparams,
     Gp8Model,
@@ -20,6 +23,13 @@ from .atmosphere_gp import (
     gp8_kernel,
     matern_5_6,
     predict_gp8,
+)
+from .chromatic import (
+    ChromaticPsfMoments,
+    chromatic_psf_moments,
+    load_bandpass,
+    sed_photon_weights,
+    sed_weighted_psf,
 )
 from .focal_plane import (
     FocalPlaneLayout,
@@ -66,6 +76,7 @@ from .wrappers import (
 __all__ = [
     "AtmosphereConfig",
     "AtmosphereLayer",
+    "ChromaticPsfMoments",
     "FocalPlaneLayout",
     "Fp6Fit",
     "Fp6Prior",
@@ -84,6 +95,8 @@ __all__ = [
     "atmosphere_gp",
     "bufton_wind",
     "build_atmosphere_layers",
+    "chromatic",
+    "chromatic_psf_moments",
     "cn2_from_seeing",
     "coarse_cell_index",
     "enu_sky_basis",
@@ -96,6 +109,7 @@ __all__ = [
     "fp6_design_matrix",
     "gp8_kernel",
     "learn_fp6_prior",
+    "load_bandpass",
     "matern_5_6",
     "noll_zernikes",
     "physical",
@@ -107,6 +121,8 @@ __all__ = [
     "render_gaussian_psf_stamp",
     "render_physical_psf_grid",
     "sed_beta_from_gi",
+    "sed_photon_weights",
+    "sed_weighted_psf",
     "wrappers",
     "zenith_direction_sky",
 ]

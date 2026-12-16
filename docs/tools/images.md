@@ -7,11 +7,12 @@
 - **`render`** draws one PSF-convolved, pixel-integrated postage stamp, or a batch of them, with either of two backends written against the same GalSim API: C++ GalSim (`backend="galsim"`, the default) or JAX-GalSim (`backend="jax"`). The JAX backend is differentiable and runs batched on a GPU, but supports fewer profiles.
 - **`inject`** renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (`bg="real"`, Balrog-style) or synthetic sky backgrounds (`bg="synthetic"`, optionally inheriting real weight and flag maps via `use_real_masks=True`) with C++ GalSim, streaming PSFEx evaluations in chunks of 256 objects to keep per-worker RAM bounded. It injects into each exposure separately, never into a coadd. Noise is handled in a fixed order: render onto an empty buffer, add Poisson shot noise with the per-amplifier gain, then add the real or synthetic background; injected pixels clip at the saturation level (each physics toggle is configurable for cross-code parity). The weight plane keeps the survey's own weight by default, as UNIONS weights carry sky variance only: `update_variance_plane=True` adds each object's Poisson variance to it, which caps the S/N SExtractor assigns bright injected stars (median reserve-star S/N 77 against 145 on the real exposures of 20 g2-253-246 tiles) and weights injected objects unlike real ones. Paired arms (`noshear`, `1p`, `1m`, optional `2p`/`2m`, `mag_p`, from [`sampling`](sampling.md)) are injected together: objects identical across arms, such as stars, are rendered once and shared, and every arm uses the same random numbers. Objects that cannot be rendered are flagged with an `InjectionFlag` bit, never silently dropped.
 - **`coadd`** runs SWarp on the injected exposures onto the UNIONS tile grid, inside an Apptainer image you pass as `container=` when SWarp is not on `PATH`, staging intermediates in `$SLURM_TMPDIR`, with `shapepipe_naming=True` and `exp_outdir=` to emit ShapePipe `input_type=image_sims` exposure and tile FITS directly.
+- **`coadd_psf_stamps`** gives the PSF of a coadd at one position: the weighted mean of the exposures' PSF stamps, with weight 0 for an exposure that misses the position. With `shifts_px` it also resamples each stamp from where the star fell within a pixel, as SWarp does with Lanczos-3, so the result carries the size change that resampling causes.
 
 ## Use it
 
 ```python
-from narcissus.images import GalaxyParams, PsfSpec, render_stamp, render_batch, inject_arms, coadd
+from narcissus.images import GalaxyParams, PsfSpec, render_stamp, render_batch, inject_arms, coadd, coadd_psf_stamps
 from narcissus.survey.surveys import load_tile_conditions
 
 psf = PsfSpec(kind="moffat", fwhm=0.65, beta=3.5)
@@ -23,6 +24,7 @@ stamps = render_batch("exponential", columns, psf, nx=48, ny=48, scale=0.187,
 cond = load_tile_conditions("253.246", root=image_sims_root)               # real exposures + PSFEx
 images = inject_arms({"noshear": t0, "1p": tp, "1m": tm}, cond, bg="real")  # dict of ImageSet
 tile = coadd(images["noshear"], cond, outdir="coadds/", container=sif)    # CoaddSet: science + weight FITS
+psf_coadd = coadd_psf_stamps(exp_psfs, exp_weights, shifts_px=-subpixel_offsets)
 ```
 
 `inject(truth, cond, ...)` is the one-arm form of `inject_arms`.
@@ -58,6 +60,12 @@ The single-tile and 20-tile injection benchmarks were run on real UNIONS `g2-253
 | 20-tile grid (`bg="synthetic"`, matched physics, 59,099 WL galaxies) | `MultiBand_ImSim` (59,100 WL galaxies) | $m_{\mathrm{iso}} = +0.07\pm4.38$ vs $+3.57\pm5.34\times10^{-3}$; paired $\Delta m_{\mathrm{iso}} = -3.50\pm2.20\times10^{-3}$ ($-1.59\sigma$) |
 | Injected minus baseline SWarp coadd, bright sources | input positions | centroid rms 0.0265 px (0.0049 arcsec) |
 | SWarp coadd of the un-injected exposures | the UNIONS tile | median 0.0864 ADU; weight coverage 0.99992 |
+| `coadd_psf_stamps`, no shift | analytic moments of five elliptical Gaussians | size and ellipticity within $5\times10^{-10}$ |
+| `coadd_psf_stamps`, shifted | a separate NumPy Lanczos-3 | equal to rounding error |
+
+![Size error of a coadd PSF from resampling, against PSF sampling and sub-pixel offset](../figures/coadd_psf_validation.png)
+
+*Size change from resampling, measured with HSM (`scripts/validate_coadd_psf.py`, `results/coadd_psf_validation.json`). Left: a coadd of five dithered Moffat PSFs, against the same profiles summed without resampling. Lanczos-3, SWarp's kernel, makes the coadd PSF 0.6% smaller at MegaCam's sampling (3.74 pixels FWHM), an effect absent if one simply averages the exposures' PSF models. Right: the change for one exposure against its sub-pixel offset.*
 
 ![Pixel and shape agreement between JAX-GalSim and C++ GalSim across galaxy size, FFT size and precision](../figures/render_agreement.png)
 
@@ -73,4 +81,4 @@ The single-tile and 20-tile injection benchmarks were run on real UNIONS `g2-253
 - Two traps on the JAX backend: the gradient of `Moffat` with respect to `beta` is silently wrong (sign and size), and `PoissonNoise` fails under `jit` and `vmap`.
 - `inject` and `coadd` use C++ GalSim and SWarp and are not differentiable. On CPU, C++ GalSim is 4.4× faster per core on matched 48×48 stamps (up to 86× on 16 cores). For dense full-scene synthetic catalogues, `default_gsparams(folding_threshold=5e-3)` with `trunc_hlr=5.0` cuts injection time 5.3× (1.06 h vs 5.62 h per 20-tile arm on 48 cores) with no shift in $m_{\mathrm{iso}}$; for sparse real-sky Balrog (~9k objects/tile), injection is only ~21 min (8% of ShapePipe walltime) even at `folding_threshold=1e-4`.
 - `inject` reads UNIONS MegaCam exposures and PSFEx models through [`surveys`](surveys.md); other surveys need their own conditions loader.
-- `coadd` supports SWarp only.
+- `coadd` supports SWarp only. `coadd_psf_stamps` expects stamps already on the coadd's pixel grid (no rotation or scale change), and has not been compared with stars on a real SWarp coadd.

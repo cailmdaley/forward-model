@@ -34,6 +34,6 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "inject",
             "inject_arms",
         ],
-        "coaddition": ["CoaddSet", "coadd"],
+        "coaddition": ["CoaddSet", "coadd", "coadd_psf_stamps"],
     },
 )

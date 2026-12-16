@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -363,3 +366,52 @@ def test_gridded_psf_field_interpolation_and_physical_render():
     )
     assert grids[0].shape == (2, 2, 21, 21)
     np.testing.assert_allclose(grids[0].sum(axis=(2, 3)), 1.0, atol=1e-5)
+
+
+def test_exposure_ellipticity_shears_the_physical_psf():
+    galsim = pytest.importorskip("galsim")
+
+    def shape(ellipticity):
+        cfg = PhysicalPsfConfig(
+            ra0_deg=150.0,
+            dec0_deg=30.0,
+            atmosphere=AtmosphereConfig(
+                exptime_s=10.0,
+                screen_scale_m=1.0,
+                free_alt_km=(4.0,),
+                free_cn2_m13=(2e-14,),
+                ground_alt_km=(0.05,),
+                ground_weights=(1.0,),
+            ),
+            exposure_ellipticity=ellipticity,
+            n_photons=40_000,
+            seed=5,
+            include_optics=False,
+            include_dcr=False,
+        )
+        stamp = PhysicalPsfField(cfg).eval(
+            150.0, 30.0, exp_id=1, ccd_id=0, band="r", render_mode=RenderMode.CENTRED
+        )
+        return galsim.hsm.FindAdaptiveMom(galsim.Image(stamp.image, scale=0.187)).observed_shape
+
+    round_, sheared = shape((0.0, 0.0)), shape((0.04, -0.03))
+    # The pixel is not sheared, so the measured change is slightly below the input.
+    assert 0.030 < sheared.g1 - round_.g1 < 0.044
+    assert -0.034 < sheared.g2 - round_.g2 < -0.022
+
+
+def test_physical_psf_is_reproducible_at_seed_zero_and_across_processes():
+    pytest.importorskip("galsim")
+    code = (
+        "from narcissus.contracts import RenderMode\n"
+        "from narcissus.images.psf import AtmosphereConfig, PhysicalPsfConfig, PhysicalPsfField\n"
+        "atm = AtmosphereConfig(exptime_s=10.0, screen_scale_m=1.0, free_alt_km=(4.0,), free_cn2_m13=(2e-14,))\n"
+        "cfg = PhysicalPsfConfig(150.0, 30.0, atmosphere=atm, n_photons=2000, seed=0)\n"
+        "stamp = PhysicalPsfField(cfg).eval(150.0, 30.0, exp_id=1, ccd_id=0, band='r')\n"
+        "print(stamp.image.tobytes().hex())\n"
+    )
+    first, second = (
+        subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True).stdout
+        for _ in range(2)
+    )
+    assert first == second
