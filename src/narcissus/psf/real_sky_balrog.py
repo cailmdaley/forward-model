@@ -21,8 +21,11 @@ from scipy import ndimage
 
 __all__ = [
     "BalrogArmDelta",
+    "CentroidResult",
     "ChromaticPsfShiftSpec",
     "CoShearMitigationSummary",
+    "PsfLeakageSummary",
+    "PsfLeakageXiBudget",
     "RealSkyBalrogSummary",
     "UbersegResult",
     "apply_chromatic_psf_size_shift",
@@ -33,6 +36,11 @@ __all__ = [
     "calibrate_metacal_real_sky",
     "compute_balrog_arm_delta",
     "compute_coshear_mitigation",
+    "compute_psf_leakage_delta",
+    "compute_psf_leakage_xi_budget",
+    "measure_psf_leakage_genshear_paired",
+    "measure_psf_leakage_metacal_paired",
+    "measure_windowed_centroid",
 ]
 
 
@@ -887,3 +895,546 @@ def build_dr1_blend_prior_transfer_table(
         }
     table["estimators"] = est_dict
     return table
+
+
+@dataclass(frozen=True)
+class CentroidResult:
+    """Output of iterative windowed centroiding + matched-filter detection on one stamp."""
+
+    cy: float
+    cx: float
+    dy: float
+    dx: float
+    snr_det: float
+    detected: bool
+    converged: bool
+
+
+@dataclass(frozen=True)
+class PsfLeakageSummary:
+    """Tile-jackknife `+-e_PSF` CRN PSF-ellipticity leakage summary with exact same+sel split."""
+
+    alpha_psf: float
+    alpha_psf_err: float
+    alpha_1: float
+    alpha_2: float
+    alpha_same: float
+    alpha_same_err: float
+    alpha_sel: float
+    alpha_sel_err: float
+    mean_R: float
+    n_pairs_total: int
+    det_frac: float
+    mean_abs_epsf: float
+    jk_alpha: tuple[float, ...] = ()
+    jk_alpha_same: tuple[float, ...] = ()
+    jk_alpha_sel: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
+class PsfLeakageXiBudget:
+    """Propagated cosmic-shear `dxi_plus / xi_plus` and coadd B-mode budget from `alpha_PSF`."""
+
+    theta_arcmin: tuple[float, ...]
+    dxi_alpha2: tuple[float, ...]
+    dxi_2alphabeta: tuple[float, ...]
+    dxi_beta2: tuple[float, ...]
+    dxi_leakage_only: tuple[float, ...]
+    dxi_total: tuple[float, ...]
+    frac_dxi_leakage: tuple[float, ...]
+    frac_dxi_total: tuple[float, ...]
+    max_abs_frac_leakage: float
+    max_abs_frac_total: float
+    passes_0p3_pct_leakage: bool
+    passes_0p3_pct_total: bool
+    r_ap_arcmin: tuple[float, ...] = ()
+    mx2_leakage: tuple[float, ...] = ()
+    mx2_total: tuple[float, ...] = ()
+
+
+def measure_windowed_centroid(
+    image: np.ndarray,
+    sigma_sky: float,
+    *,
+    init_center: tuple[float, float] | None = None,
+    mode: str = "round",
+    psf_stamp: np.ndarray | None = None,
+    filter_sigma_px: float = 1.5,
+    window_sigma_px: float = 2.0,
+    max_shift_px: float = 3.0,
+    n_iter: int = 10,
+    detect_snr_thresh: float = 3.5,
+    search_radius_px: int = 3,
+) -> CentroidResult:
+    """Measure a SExtractor-like filtered detection S/N and iterative windowed centroid.
+
+    Supports two detection-filter modes:
+    - ``mode="round"``: isotropic Gaussian detection filter (``filter_sigma_px=1.5``,
+      matching ShapePipe's ``gauss_3.0_7x7``) followed by iterative Gaussian-windowed
+      centroiding (``XWIN_IMAGE``-like, ``window_sigma_px=2.0``) on the stamp.
+    - ``mode="psf_matched"``: PSF-matched correlation filter using ``psf_stamp``
+      (matching decoupled PSF-matched detection) followed by iterative Gaussian-windowed
+      centroiding seeded at the PSF-matched peak.
+
+    Passing an independent-noise realization of the same stamp implements the
+    ``decoupled`` (noise-independent) centroiding regime.
+    """
+    arr = np.asarray(image, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError(f"Expected 2D stamp, got shape {arr.shape}")
+    ny, nx = arr.shape
+    cy0, cx0 = ((ny - 1) / 2.0, (nx - 1) / 2.0) if init_center is None else (float(init_center[0]), float(init_center[1]))
+    sig = max(float(sigma_sky), 1e-12)
+    clean = np.where(np.isfinite(arr), arr, 0.0)
+
+    # 1. Detection filter (round Gaussian or PSF-matched kernel)
+    if mode == "round":
+        rad = max(2, int(np.ceil(3.0 * float(filter_sigma_px))))
+        ky, kx = np.mgrid[-rad : rad + 1, -rad : rad + 1]
+        kern = np.exp(-0.5 * (ky * ky + kx * kx) / (float(filter_sigma_px) ** 2))
+        kern /= np.sum(kern)
+    elif mode == "psf_matched":
+        if psf_stamp is None:
+            raise ValueError("psf_stamp is required when mode='psf_matched'")
+        pk = np.asarray(psf_stamp, dtype=np.float64)
+        # Crop central 15x15 core around PSF peak to match ShapePipe coadd_psf_map kernel
+        py, px = pk.shape
+        r_crop = min(7, py // 2, px // 2)
+        cy_p, cx_p = py // 2, px // 2
+        kern = pk[cy_p - r_crop : cy_p + r_crop + 1, cx_p - r_crop : cx_p + r_crop + 1].copy()
+        ksum = float(np.sum(kern))
+        if abs(ksum) <= 1e-12:
+            raise ValueError("psf_stamp has zero flux in central core")
+        kern /= ksum
+    else:
+        raise ValueError(f"Unknown centroiding mode: {mode!r}")
+
+    filt = ndimage.correlate(clean, kern, mode="constant", cval=0.0)
+    sig_filt = sig * float(np.sqrt(np.sum(kern * kern)))
+
+    # Local peak search within search_radius_px of init_center
+    iy0 = int(np.clip(np.round(cy0), 0, ny - 1))
+    ix0 = int(np.clip(np.round(cx0), 0, nx - 1))
+    sr = max(1, int(search_radius_px))
+    y_lo, y_hi = max(0, iy0 - sr), min(ny, iy0 + sr + 1)
+    x_lo, x_hi = max(0, ix0 - sr), min(nx, ix0 + sr + 1)
+    sub = filt[y_lo:y_hi, x_lo:x_hi]
+    flat_idx = int(np.argmax(sub))
+    py_loc, px_loc = divmod(flat_idx, sub.shape[1])
+    pk_y = float(y_lo + py_loc)
+    pk_x = float(x_lo + px_loc)
+    snr_det = float(sub[py_loc, px_loc] / max(sig_filt, 1e-12))
+
+    # 2. Iterative Gaussian-windowed centroid (XWIN_IMAGE-like) on a compact cutout
+    # Use the detection-filtered peak as seed if detected, else init_center
+    cy = pk_y if snr_det >= 2.0 else cy0
+    cx = pk_x if snr_det >= 2.0 else cx0
+    w_sig2 = float(window_sigma_px) ** 2
+    cut_r = max(4, int(np.ceil(4.0 * float(window_sigma_px))))
+    yc_lo, yc_hi = max(0, iy0 - cut_r), min(ny, iy0 + cut_r + 1)
+    xc_lo, xc_hi = max(0, ix0 - cut_r), min(nx, ix0 + cut_r + 1)
+    patch = clean[yc_lo:yc_hi, xc_lo:xc_hi]
+    yy, xx = np.mgrid[yc_lo:yc_hi, xc_lo:xc_hi]
+
+    converged = False
+    for _ in range(max(1, int(n_iter))):
+        w = np.exp(-0.5 * ((yy - cy) ** 2 + (xx - cx) ** 2) / w_sig2)
+        denom = float(np.sum(w * patch))
+        if denom <= 1e-6 * sig:
+            break
+        dy_step = float(np.sum(w * patch * (yy - cy)) / denom)
+        dx_step = float(np.sum(w * patch * (xx - cx)) / denom)
+        # SExtractor XWIN factor-of-2 Newton step, softly damped for faint stability
+        step_y = np.clip(1.5 * dy_step, -1.0, 1.0)
+        step_x = np.clip(1.5 * dx_step, -1.0, 1.0)
+        cy_new = cy + step_y
+        cx_new = cx + step_x
+        if np.hypot(cy_new - cy0, cx_new - cx0) > float(max_shift_px):
+            break
+        cy, cx = float(cy_new), float(cx_new)
+        if np.hypot(step_y, step_x) < 1e-3:
+            converged = True
+            break
+
+    shift = float(np.hypot(cy - cy0, cx - cx0))
+    if not np.isfinite(cy) or not np.isfinite(cx) or shift > float(max_shift_px):
+        cy, cx = cy0, cx0
+        converged = False
+
+    detected = bool((snr_det >= float(detect_snr_thresh)) and np.isfinite(snr_det))
+    return CentroidResult(
+        cy=float(cy),
+        cx=float(cx),
+        dy=float(cy - cy0),
+        dx=float(cx - cx0),
+        snr_det=snr_det,
+        detected=detected,
+        converged=converged,
+    )
+
+
+def _split_same_and_sel_diff(
+    w_pos: np.ndarray,
+    e_pos: np.ndarray,
+    w_neg: np.ndarray,
+    e_neg: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact algebraic split of `0.5 * (w_pos*e_pos - w_neg*e_neg)` into `same + sel`.
+
+    When both arms have finite weights and ellipticities (`w > 0`), uses the exact identity:
+      `0.5*(w+ e+ - w- e-) = 0.5 * 0.5*(w+ + w-) * (e+ - e-) + 0.5 * (w+ - w-) * 0.5*(e+ + e-)`.
+    When only one arm is valid/selected, the entire difference is attributed to `sel`.
+    """
+    vp = (w_pos > 0.0) & np.isfinite(e_pos)
+    vn = (w_neg > 0.0) & np.isfinite(e_neg)
+    both = vp & vn
+
+    wp_c = np.where(vp, w_pos, 0.0)
+    wn_c = np.where(vn, w_neg, 0.0)
+    ep_c = np.where(vp, e_pos, 0.0)
+    en_c = np.where(vn, e_neg, 0.0)
+
+    total = 0.5 * (wp_c * ep_c - wn_c * en_c)
+    same = np.where(both, 0.25 * (wp_c + wn_c) * (ep_c - en_c), 0.0)
+    sel = total - same
+    return same, sel
+
+
+def measure_psf_leakage_genshear_paired(
+    gs_pos: Mapping[str, np.ndarray],
+    gs_neg: Mapping[str, np.ndarray],
+    pair_id: np.ndarray,
+    *,
+    e1_psf: np.ndarray,
+    e2_psf: np.ndarray,
+    tile_id: np.ndarray | None = None,
+    det_pos: np.ndarray | None = None,
+    det_neg: np.ndarray | None = None,
+    n_jackknife: int = 20,
+) -> PsfLeakageSummary:
+    """Measure `alpha_PSF` for `genshear` from `+-e_PSF` CRN + 90-deg pairs with exact same/sel split."""
+    pid = np.asarray(pair_id, dtype=np.int64)
+    uniq, first_idx, inv = np.unique(pid, return_index=True, return_inverse=True)
+    n_p = len(uniq)
+    tid_p = np.asarray(tile_id)[first_idx] if tile_id is not None else None
+    blocks, n_jk = _resolve_jk_blocks(uniq, tid_p, n_jackknife)
+
+    ep1_obj = np.asarray(e1_psf, dtype=np.float64)
+    ep2_obj = np.asarray(e2_psf, dtype=np.float64)
+    d_pos = np.ones(len(pid), dtype=bool) if det_pos is None else np.asarray(det_pos, dtype=bool)
+    d_neg = np.ones(len(pid), dtype=bool) if det_neg is None else np.asarray(det_neg, dtype=bool)
+
+    ok_p = (
+        d_pos
+        & (gs_pos["flags"] == 0)
+        & np.isfinite(gs_pos["w"])
+        & (gs_pos["w"] > 0.0)
+        & np.isfinite(gs_pos["e1"])
+        & np.isfinite(gs_pos["e2"])
+        & np.isfinite(gs_pos["Rw11"])
+        & np.isfinite(gs_pos["Rw22"])
+    )
+    ok_n = (
+        d_neg
+        & (gs_neg["flags"] == 0)
+        & np.isfinite(gs_neg["w"])
+        & (gs_neg["w"] > 0.0)
+        & np.isfinite(gs_neg["e1"])
+        & np.isfinite(gs_neg["e2"])
+        & np.isfinite(gs_neg["Rw11"])
+        & np.isfinite(gs_neg["Rw22"])
+    )
+
+    wp = np.where(ok_p, gs_pos["w"], 0.0)
+    wn = np.where(ok_n, gs_neg["w"], 0.0)
+    r11_avg = 0.5 * (np.where(ok_p, gs_pos["Rw11"], 0.0) + np.where(ok_n, gs_neg["Rw11"], 0.0))
+    r22_avg = 0.5 * (np.where(ok_p, gs_pos["Rw22"], 0.0) + np.where(ok_n, gs_neg["Rw22"], 0.0))
+    w_avg = 0.5 * (wp + wn)
+
+    same1, sel1 = _split_same_and_sel_diff(wp, gs_pos["e1"], wn, gs_neg["e1"])
+    same2, sel2 = _split_same_and_sel_diff(wp, gs_pos["e2"], wn, gs_neg["e2"])
+
+    num1_same = np.bincount(inv, weights=ep1_obj * same1, minlength=n_p)
+    num1_sel = np.bincount(inv, weights=ep1_obj * sel1, minlength=n_p)
+    num2_same = np.bincount(inv, weights=ep2_obj * same2, minlength=n_p)
+    num2_sel = np.bincount(inv, weights=ep2_obj * sel2, minlength=n_p)
+    den1 = np.bincount(inv, weights=(ep1_obj**2) * r11_avg, minlength=n_p)
+    den2 = np.bincount(inv, weights=(ep2_obj**2) * r22_avg, minlength=n_p)
+    r_pair = np.bincount(inv, weights=0.5 * (r11_avg + r22_avg), minlength=n_p)
+    w_pair = np.bincount(inv, weights=w_avg, minlength=n_p)
+
+    def _eval(mask: np.ndarray) -> tuple[float, float, float, float, float, float]:
+        d1 = float(np.sum(den1[mask]))
+        d2 = float(np.sum(den2[mask]))
+        dtot = d1 + d2
+        if abs(dtot) <= 1e-18:
+            return (float("nan"),) * 6
+        ns_1 = float(np.sum(num1_same[mask]))
+        nl_1 = float(np.sum(num1_sel[mask]))
+        ns_2 = float(np.sum(num2_same[mask]))
+        nl_2 = float(np.sum(num2_sel[mask]))
+        a_same = (ns_1 + ns_2) / dtot
+        a_sel = (nl_1 + nl_2) / dtot
+        a_tot = a_same + a_sel
+        a1 = (ns_1 + nl_1) / d1 if abs(d1) > 1e-18 else float("nan")
+        a2 = (ns_2 + nl_2) / d2 if abs(d2) > 1e-18 else float("nan")
+        wsum = float(np.sum(w_pair[mask]))
+        mean_r = float(np.sum(r_pair[mask]) / wsum) if wsum > 1e-12 else float("nan")
+        return a_tot, a1, a2, a_same, a_sel, mean_r
+
+    full = _eval(np.ones(n_p, dtype=bool))
+    jk = np.empty((n_jk, 6), dtype=np.float64)
+    for b in range(n_jk):
+        jk[b] = _eval(blocks != b)
+
+    det_frac = float(0.5 * (np.mean(wp > 0.05) + np.mean(wn > 0.05)))
+    mean_abs_e = float(np.mean(np.hypot(ep1_obj, ep2_obj)))
+    return PsfLeakageSummary(
+        alpha_psf=float(full[0]),
+        alpha_psf_err=_jk_err(jk[:, 0]),
+        alpha_1=float(full[1]),
+        alpha_2=float(full[2]),
+        alpha_same=float(full[3]),
+        alpha_same_err=_jk_err(jk[:, 3]),
+        alpha_sel=float(full[4]),
+        alpha_sel_err=_jk_err(jk[:, 4]),
+        mean_R=float(full[5]),
+        n_pairs_total=n_p,
+        det_frac=det_frac,
+        mean_abs_epsf=mean_abs_e,
+        jk_alpha=tuple(float(x) for x in jk[:, 0]),
+        jk_alpha_same=tuple(float(x) for x in jk[:, 3]),
+        jk_alpha_sel=tuple(float(x) for x in jk[:, 4]),
+    )
+
+
+def measure_psf_leakage_metacal_paired(
+    mc_pos: Mapping[str, np.ndarray],
+    mc_neg: Mapping[str, np.ndarray],
+    pair_id: np.ndarray,
+    *,
+    size_cut: float,
+    e1_psf: np.ndarray,
+    e2_psf: np.ndarray,
+    tile_id: np.ndarray | None = None,
+    det_pos: np.ndarray | None = None,
+    det_neg: np.ndarray | None = None,
+    snr_cut: float = 10.0,
+    size_max: float = 9.0,
+    metacal_step: float = 0.01,
+    n_jackknife: int = 20,
+) -> PsfLeakageSummary:
+    """Measure `alpha_PSF` for `ngmix` Metacal from `+-e_PSF` CRN pairs with exact same/sel split."""
+    pid = np.asarray(pair_id, dtype=np.int64)
+    uniq, first_idx, inv = np.unique(pid, return_index=True, return_inverse=True)
+    n_p = len(uniq)
+    tid_p = np.asarray(tile_id)[first_idx] if tile_id is not None else None
+    blocks_p, n_jk = _resolve_jk_blocks(uniq, tid_p, n_jackknife)
+    blocks_obj = blocks_p[inv]
+
+    ep1_obj = np.asarray(e1_psf, dtype=np.float64)
+    ep2_obj = np.asarray(e2_psf, dtype=np.float64)
+    d_pos = np.ones(len(pid), dtype=bool) if det_pos is None else np.asarray(det_pos, dtype=bool)
+    d_neg = np.ones(len(pid), dtype=bool) if det_neg is None else np.asarray(det_neg, dtype=bool)
+    dg = 2.0 * float(metacal_step)
+
+    def _valid(mc: Mapping[str, np.ndarray], det_m: np.ndarray) -> np.ndarray:
+        return (
+            det_m
+            & (mc["flags"] == 0)
+            & np.isfinite(mc["e1"])
+            & np.isfinite(mc["e2"])
+            & np.isfinite(mc["e1_1p"])
+            & np.isfinite(mc["e1_1m"])
+            & np.isfinite(mc["snr"])
+            & np.isfinite(mc["Tratio"])
+        )
+
+    ok_p = _valid(mc_pos, d_pos)
+    ok_n = _valid(mc_neg, d_neg)
+
+    def _inv_var_w(mc: Mapping[str, np.ndarray]) -> np.ndarray:
+        err = np.clip(np.where(np.isfinite(mc["e_err"]), mc["e_err"], 0.26), 0.0, 1.0)
+        return 1.0 / (0.26**2 + err**2)
+
+    w_iv_p = _inv_var_w(mc_pos)
+    w_iv_n = _inv_var_w(mc_neg)
+
+    sel_p_base = ok_p & (mc_pos["snr"] > snr_cut) & (mc_pos["Tratio"] > size_cut) & (mc_pos["Tratio"] < size_max)
+    sel_n_base = ok_n & (mc_neg["snr"] > snr_cut) & (mc_neg["Tratio"] > size_cut) & (mc_neg["Tratio"] < size_max)
+
+    def _arm_response(mc: Mapping[str, np.ndarray], ok_m: np.ndarray, w_iv: np.ndarray, obj_m: np.ndarray) -> tuple[float, float]:
+        m = ok_m & obj_m
+        s0 = m & (mc["snr"] > snr_cut) & (mc["Tratio"] > size_cut) & (mc["Tratio"] < size_max)
+        s1p = m & (mc["snr_1p"] > snr_cut) & (mc["Tratio_1p"] > size_cut) & (mc["Tratio_1p"] < size_max)
+        s1m = m & (mc["snr_1m"] > snr_cut) & (mc["Tratio_1m"] > size_cut) & (mc["Tratio_1m"] < size_max)
+        if int(np.sum(s0)) < 10 or int(np.sum(s1p)) < 10 or int(np.sum(s1m)) < 10:
+            return float("nan"), float("nan")
+        r11_sh = float(np.average((mc["e1_1p"][s0] - mc["e1_1m"][s0]) / dg, weights=w_iv[s0]))
+        r11_sl = float((np.average(mc["e1"][s1p], weights=w_iv[s1p]) - np.average(mc["e1"][s1m], weights=w_iv[s1m])) / dg)
+        r11 = r11_sh + r11_sl
+        if ("e2_2p" in mc) and ("e2_2m" in mc):
+            r22_sh = float(np.average((mc["e2_2p"][s0] - mc["e2_2m"][s0]) / dg, weights=w_iv[s0]))
+        else:
+            r22_sh = r11_sh
+        if ("snr_2p" in mc) and ("Tratio_2p" in mc) and ("snr_2m" in mc) and ("Tratio_2m" in mc):
+            s2p = m & (mc["snr_2p"] > snr_cut) & (mc["Tratio_2p"] > size_cut) & (mc["Tratio_2p"] < size_max)
+            s2m = m & (mc["snr_2m"] > snr_cut) & (mc["Tratio_2m"] > size_cut) & (mc["Tratio_2m"] < size_max)
+            if int(np.sum(s2p)) >= 10 and int(np.sum(s2m)) >= 10:
+                r22_sl = float((np.average(mc["e2"][s2p], weights=w_iv[s2p]) - np.average(mc["e2"][s2m], weights=w_iv[s2m])) / dg)
+            else:
+                r22_sl = r11_sl
+        else:
+            r22_sl = r11_sl
+        return r11, r22_sh + r22_sl
+
+    wp = np.where(sel_p_base, w_iv_p, 0.0)
+    wn = np.where(sel_n_base, w_iv_n, 0.0)
+    w_avg = 0.5 * (wp + wn)
+    same1, sel1 = _split_same_and_sel_diff(wp, mc_pos["e1"], wn, mc_neg["e1"])
+    same2, sel2 = _split_same_and_sel_diff(wp, mc_pos["e2"], wn, mc_neg["e2"])
+
+    def _eval(obj_m: np.ndarray) -> tuple[float, float, float, float, float, float]:
+        r11_p, r22_p = _arm_response(mc_pos, ok_p, w_iv_p, obj_m)
+        r11_n, r22_n = _arm_response(mc_neg, ok_n, w_iv_n, obj_m)
+        if not (np.isfinite(r11_p) and np.isfinite(r11_n) and np.isfinite(r22_p) and np.isfinite(r22_n)):
+            return (float("nan"),) * 6
+        r11 = 0.5 * (r11_p + r11_n)
+        r22 = 0.5 * (r22_p + r22_n)
+        if abs(r11) <= 1e-6 or abs(r22) <= 1e-6:
+            return (float("nan"),) * 6
+        d1 = float(np.sum((ep1_obj[obj_m] ** 2) * w_avg[obj_m])) * r11
+        d2 = float(np.sum((ep2_obj[obj_m] ** 2) * w_avg[obj_m])) * r22
+        dtot = d1 + d2
+        if abs(dtot) <= 1e-18:
+            return (float("nan"),) * 6
+        ns_1 = float(np.sum(ep1_obj[obj_m] * same1[obj_m]))
+        nl_1 = float(np.sum(ep1_obj[obj_m] * sel1[obj_m]))
+        ns_2 = float(np.sum(ep2_obj[obj_m] * same2[obj_m]))
+        nl_2 = float(np.sum(ep2_obj[obj_m] * sel2[obj_m]))
+        a_same = (ns_1 + ns_2) / dtot
+        a_sel = (nl_1 + nl_2) / dtot
+        a_tot = a_same + a_sel
+        a1 = (ns_1 + nl_1) / d1 if abs(d1) > 1e-18 else float("nan")
+        a2 = (ns_2 + nl_2) / d2 if abs(d2) > 1e-18 else float("nan")
+        return a_tot, a1, a2, a_same, a_sel, 0.5 * (r11 + r22)
+
+    full = _eval(np.ones(len(pid), dtype=bool))
+    jk = np.empty((n_jk, 6), dtype=np.float64)
+    for b in range(n_jk):
+        jk[b] = _eval(blocks_obj != b)
+
+    det_frac = float(0.5 * (np.mean(sel_p_base) + np.mean(sel_n_base)))
+    mean_abs_e = float(np.mean(np.hypot(ep1_obj, ep2_obj)))
+    return PsfLeakageSummary(
+        alpha_psf=float(full[0]),
+        alpha_psf_err=_jk_err(jk[:, 0]),
+        alpha_1=float(full[1]),
+        alpha_2=float(full[2]),
+        alpha_same=float(full[3]),
+        alpha_same_err=_jk_err(jk[:, 3]),
+        alpha_sel=float(full[4]),
+        alpha_sel_err=_jk_err(jk[:, 4]),
+        mean_R=float(full[5]),
+        n_pairs_total=n_p,
+        det_frac=det_frac,
+        mean_abs_epsf=mean_abs_e,
+        jk_alpha=tuple(float(x) for x in jk[:, 0]),
+        jk_alpha_same=tuple(float(x) for x in jk[:, 3]),
+        jk_alpha_sel=tuple(float(x) for x in jk[:, 4]),
+    )
+
+
+def compute_psf_leakage_delta(
+    summary_a: PsfLeakageSummary,
+    summary_b: PsfLeakageSummary,
+) -> dict[str, float]:
+    """Correlated tile-jackknife difference `A - B` between two `PsfLeakageSummary` objects."""
+    da = float(summary_a.alpha_psf - summary_b.alpha_psf)
+    ds = float(summary_a.alpha_same - summary_b.alpha_same)
+    dl = float(summary_a.alpha_sel - summary_b.alpha_sel)
+    if len(summary_a.jk_alpha) >= 2 and len(summary_a.jk_alpha) == len(summary_b.jk_alpha):
+        da_err = _jk_err(np.asarray(summary_a.jk_alpha) - np.asarray(summary_b.jk_alpha))
+        ds_err = _jk_err(np.asarray(summary_a.jk_alpha_same) - np.asarray(summary_b.jk_alpha_same))
+        dl_err = _jk_err(np.asarray(summary_a.jk_alpha_sel) - np.asarray(summary_b.jk_alpha_sel))
+    else:
+        da_err = float(np.hypot(summary_a.alpha_psf_err, summary_b.alpha_psf_err))
+        ds_err = float(np.hypot(summary_a.alpha_same_err, summary_b.alpha_same_err))
+        dl_err = float(np.hypot(summary_a.alpha_sel_err, summary_b.alpha_sel_err))
+    z = float(da / da_err) if np.isfinite(da_err) and da_err > 1e-12 else float("nan")
+    return {
+        "delta_alpha": da,
+        "delta_alpha_err": da_err,
+        "z_alpha": z,
+        "delta_alpha_same": ds,
+        "delta_alpha_same_err": ds_err,
+        "delta_alpha_sel": dl,
+        "delta_alpha_sel_err": dl_err,
+    }
+
+
+def compute_psf_leakage_xi_budget(
+    alpha_psf: float,
+    theta_arcmin: np.ndarray,
+    rho0_xip: np.ndarray,
+    rho1_xip: np.ndarray,
+    rho2_xip: np.ndarray,
+    xi_plus_fid: np.ndarray,
+    *,
+    beta: float = 1.0,
+    budget_frac: float = 0.003,
+    r_ap_arcmin: np.ndarray | None = None,
+    ep_mx2: np.ndarray | None = None,
+    de_mx2: np.ndarray | None = None,
+) -> PsfLeakageXiBudget:
+    """Propagate `alpha_PSF` through star-only MegaCam `rho_0, rho_1, rho_2` into `dxi_+/xi_+` & `M_x^2`.
+
+    From `delta e = alpha_PSF * e_p + beta * de_p`, the additive shear correlation bias is:
+      `dxi_+ = alpha_PSF^2 * rho_0 + 2 * alpha_PSF * beta * rho_2 + beta^2 * rho_1`,
+    where `rho_0 = <e_p e_p>`, `rho_1 = <de_p de_p>`, and `rho_2 = <e_p de_p>`.
+    """
+    a = float(alpha_psf)
+    b = float(beta)
+    th = np.asarray(theta_arcmin, dtype=np.float64)
+    r0 = np.asarray(rho0_xip, dtype=np.float64)
+    r1 = np.asarray(rho1_xip, dtype=np.float64)
+    r2 = np.asarray(rho2_xip, dtype=np.float64)
+    xi = np.asarray(xi_plus_fid, dtype=np.float64)
+
+    t_a2 = (a * a) * r0
+    t_2ab = (2.0 * a * b) * r2
+    t_b2 = (b * b) * r1
+    dxi_leak = t_a2 + t_2ab
+    dxi_tot = dxi_leak + t_b2
+    frac_leak = dxi_leak / xi
+    frac_tot = dxi_tot / xi
+
+    max_leak = float(np.nanmax(np.abs(frac_leak)))
+    max_tot = float(np.nanmax(np.abs(frac_tot)))
+
+    if r_ap_arcmin is not None and ep_mx2 is not None and de_mx2 is not None:
+        rap = tuple(float(x) for x in np.asarray(r_ap_arcmin, dtype=np.float64))
+        m_ep = np.asarray(ep_mx2, dtype=np.float64)
+        m_de = np.asarray(de_mx2, dtype=np.float64)
+        mx2_leak = tuple(float(x) for x in (a * a) * m_ep)
+        mx2_tot = tuple(float(x) for x in ((a * a) * m_ep + (b * b) * m_de))
+    else:
+        rap, mx2_leak, mx2_tot = (), (), ()
+
+    return PsfLeakageXiBudget(
+        theta_arcmin=tuple(float(x) for x in th),
+        dxi_alpha2=tuple(float(x) for x in t_a2),
+        dxi_2alphabeta=tuple(float(x) for x in t_2ab),
+        dxi_beta2=tuple(float(x) for x in t_b2),
+        dxi_leakage_only=tuple(float(x) for x in dxi_leak),
+        dxi_total=tuple(float(x) for x in dxi_tot),
+        frac_dxi_leakage=tuple(float(x) for x in frac_leak),
+        frac_dxi_total=tuple(float(x) for x in frac_tot),
+        max_abs_frac_leakage=max_leak,
+        max_abs_frac_total=max_tot,
+        passes_0p3_pct_leakage=bool(max_leak <= float(budget_frac)),
+        passes_0p3_pct_total=bool(max_tot <= float(budget_frac)),
+        r_ap_arcmin=rap,
+        mx2_leakage=mx2_leak,
+        mx2_total=mx2_tot,
+    )

@@ -7,8 +7,11 @@ import pytest
 
 from narcissus.psf import (
     BalrogArmDelta,
+    CentroidResult,
     ChromaticPsfShiftSpec,
     CoShearMitigationSummary,
+    PsfLeakageSummary,
+    PsfLeakageXiBudget,
     RealSkyBalrogSummary,
     UbersegResult,
     apply_chromatic_psf_size_shift,
@@ -19,6 +22,11 @@ from narcissus.psf import (
     calibrate_metacal_real_sky,
     compute_balrog_arm_delta,
     compute_coshear_mitigation,
+    compute_psf_leakage_delta,
+    compute_psf_leakage_xi_budget,
+    measure_psf_leakage_genshear_paired,
+    measure_psf_leakage_metacal_paired,
+    measure_windowed_centroid,
 )
 
 
@@ -284,3 +292,138 @@ def test_compute_coshear_mitigation_and_transfer_table():
     assert tbl["euclid_dr1_only"] is True
     assert len(tbl["estimators"]["gs_0.4_smooth"]["dr1_s1_s4_m"]) == 4
     assert tbl["estimators"]["gs_0.4_smooth"]["euclid_dr1_blend_prior_kwargs"]["dr1_s1_s4_ref"] == [-0.06] * 4
+
+
+def test_measure_windowed_centroid_round_and_psf_matched():
+    ny = nx = 65
+    cy_true, cx_true = 32.35, 31.70
+    img = _gauss_2d(ny, nx, cy_true, cx_true, sigma=2.2, amp=80.0)
+    psf = _gauss_2d(51, 51, 25.0, 25.0, sigma=1.8, amp=1.0)
+
+    res_r = measure_windowed_centroid(img, sigma_sky=1.0, init_center=(32.0, 32.0), mode="round")
+    res_p = measure_windowed_centroid(img, sigma_sky=1.0, init_center=(32.0, 32.0), mode="psf_matched", psf_stamp=psf)
+    for res in (res_r, res_p):
+        assert isinstance(res, CentroidResult)
+        assert res.detected is True
+        assert res.converged is True
+        assert res.cy == pytest.approx(cy_true, abs=1e-2)
+        assert res.cx == pytest.approx(cx_true, abs=1e-2)
+        assert res.snr_det > 50.0
+
+    # Pure noise below threshold is not detected
+    rng = np.random.default_rng(999)
+    res_n = measure_windowed_centroid(rng.normal(0.0, 1.0, size=(ny, nx)), sigma_sky=1.0, init_center=(32.0, 32.0), detect_snr_thresh=5.0)
+    assert res_n.detected is False
+
+
+def test_measure_psf_leakage_genshear_paired_exact_recovery_and_split():
+    rng = np.random.default_rng(707)
+    n_tiles = 8
+    pairs_per_tile = 50
+    n_pairs = n_tiles * pairs_per_tile
+    n_obj = 2 * n_pairs
+    pair_id = np.concatenate([np.arange(n_pairs), np.arange(n_pairs)])
+    tile_id = np.concatenate([np.repeat(np.arange(n_tiles), pairs_per_tile)] * 2)
+
+    e_int1 = rng.normal(0.0, 0.25, size=n_pairs)
+    e_int2 = rng.normal(0.0, 0.25, size=n_pairs)
+    e1_0 = np.concatenate([e_int1, -e_int1])
+    e2_0 = np.concatenate([e_int2, -e_int2])
+    ep1 = np.concatenate([rng.normal(0.0, 0.045, size=n_pairs)] * 2)
+    ep2 = np.concatenate([rng.normal(0.0, 0.045, size=n_pairs)] * 2)
+
+    R_val = 0.72
+    alpha_same_true = -0.025
+    # Inject both same-object leakage and weight-selection leakage proportional to e_int * e_psf
+    w_base = np.ones(n_obj)
+    dw = 0.15 * (e1_0 * ep1 + e2_0 * ep2)
+    w_pos = np.clip(w_base + dw, 0.1, 2.0)
+    w_neg = np.clip(w_base - dw, 0.1, 2.0)
+    gs_pos = {
+        "e1": e1_0 + R_val * alpha_same_true * ep1,
+        "e2": e2_0 + R_val * alpha_same_true * ep2,
+        "w": w_pos,
+        "Rw11": w_pos * R_val,
+        "Rw22": w_pos * R_val,
+        "flags": np.zeros(n_obj, dtype=np.int32),
+    }
+    gs_neg = {
+        "e1": e1_0 - R_val * alpha_same_true * ep1,
+        "e2": e2_0 - R_val * alpha_same_true * ep2,
+        "w": w_neg,
+        "Rw11": w_neg * R_val,
+        "Rw22": w_neg * R_val,
+        "flags": np.zeros(n_obj, dtype=np.int32),
+    }
+
+    s = measure_psf_leakage_genshear_paired(gs_pos, gs_neg, pair_id, e1_psf=ep1, e2_psf=ep2, tile_id=tile_id)
+    assert isinstance(s, PsfLeakageSummary)
+    assert s.alpha_same == pytest.approx(alpha_same_true, abs=1e-12)
+    assert s.alpha_sel > 0.0  # positive weight-selection alignment with e_int * e_psf
+    assert s.alpha_psf == pytest.approx(s.alpha_same + s.alpha_sel, abs=1e-14)
+    assert s.alpha_same_err < 1e-10
+
+
+def test_measure_psf_leakage_metacal_paired_and_delta():
+    rng = np.random.default_rng(808)
+    n_tiles = 6
+    pairs_per_tile = 40
+    n_pairs = n_tiles * pairs_per_tile
+    n_obj = 2 * n_pairs
+    pair_id = np.concatenate([np.arange(n_pairs), np.arange(n_pairs)])
+    tile_id = np.concatenate([np.repeat(np.arange(n_tiles), pairs_per_tile)] * 2)
+
+    e_int1 = rng.normal(0.0, 0.22, size=n_pairs)
+    e_int2 = rng.normal(0.0, 0.22, size=n_pairs)
+    e1_0 = np.concatenate([e_int1, -e_int1])
+    e2_0 = np.concatenate([e_int2, -e_int2])
+    ep1 = np.concatenate([rng.normal(0.0, 0.04, size=n_pairs)] * 2)
+    ep2 = np.concatenate([rng.normal(0.0, 0.04, size=n_pairs)] * 2)
+
+    R_val = 0.80
+    step = 0.01
+    alpha_true = -0.018
+
+    def _mc(sign: float, alpha_v: float) -> dict[str, np.ndarray]:
+        e1 = e1_0 + sign * R_val * alpha_v * ep1
+        e2 = e2_0 + sign * R_val * alpha_v * ep2
+        return {
+            "flags": np.zeros(n_obj, dtype=np.int32),
+            "e1": e1, "e2": e2, "e_err": np.full(n_obj, 0.05),
+            "e1_1p": e1 + R_val * step, "e1_1m": e1 - R_val * step,
+            "e2_2p": e2 + R_val * step, "e2_2m": e2 - R_val * step,
+            "snr": np.full(n_obj, 25.0), "snr_1p": np.full(n_obj, 25.0), "snr_1m": np.full(n_obj, 25.0),
+            "snr_2p": np.full(n_obj, 25.0), "snr_2m": np.full(n_obj, 25.0),
+            "Tratio": np.full(n_obj, 1.2), "Tratio_1p": np.full(n_obj, 1.2), "Tratio_1m": np.full(n_obj, 1.2),
+            "Tratio_2p": np.full(n_obj, 1.2), "Tratio_2m": np.full(n_obj, 1.2),
+        }
+
+    sa = measure_psf_leakage_metacal_paired(_mc(+1.0, alpha_true), _mc(-1.0, alpha_true), pair_id, size_cut=0.707, e1_psf=ep1, e2_psf=ep2, tile_id=tile_id)
+    sb = measure_psf_leakage_metacal_paired(_mc(+1.0, -0.005), _mc(-1.0, -0.005), pair_id, size_cut=0.707, e1_psf=ep1, e2_psf=ep2, tile_id=tile_id)
+    assert sa.alpha_psf == pytest.approx(alpha_true, abs=1e-12)
+    assert sa.alpha_psf == pytest.approx(sa.alpha_same + sa.alpha_sel, abs=1e-14)
+    delta = compute_psf_leakage_delta(sa, sb)
+    assert delta["delta_alpha"] == pytest.approx(alpha_true - (-0.005), abs=1e-12)
+
+
+def test_compute_psf_leakage_xi_budget():
+    theta = np.array([1.0, 3.0, 10.0])
+    rho0 = np.array([1.0e-3, 8.0e-4, 5.0e-4])
+    rho1 = np.array([1.0e-5, 2.0e-6, 1.0e-7])
+    rho2 = np.array([-5.0e-6, -1.0e-6, -1.0e-7])
+    xi_fid = np.array([1.4e-4, 6.0e-5, 2.3e-5])
+
+    b_small = compute_psf_leakage_xi_budget(
+        0.005, theta, rho0, rho1, rho2, xi_fid,
+        r_ap_arcmin=np.array([2.0, 4.0]),
+        ep_mx2=np.array([1.0e-4, 5.0e-5]),
+        de_mx2=np.array([3.0e-7, 6.0e-7]),
+    )
+    assert isinstance(b_small, PsfLeakageXiBudget)
+    assert b_small.dxi_alpha2[0] == pytest.approx((0.005**2) * 1.0e-3, rel=1e-12)
+    assert b_small.dxi_2alphabeta[0] == pytest.approx(2.0 * 0.005 * (-5.0e-6), rel=1e-12)
+    assert b_small.passes_0p3_pct_leakage is True
+    assert b_small.mx2_leakage[1] == pytest.approx((0.005**2) * 5.0e-5, rel=1e-12)
+
+    b_large = compute_psf_leakage_xi_budget(-0.08, theta, rho0, rho1, rho2, xi_fid)
+    assert b_large.passes_0p3_pct_leakage is False
