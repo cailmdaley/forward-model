@@ -350,8 +350,9 @@ def test_logit_prior_spline_flow_bounds_and_euclid_dr1_blend_prior() -> None:
     lp = flow_logit.log_prob(x_te, th_te)
     assert lp.shape == (n_te,) and np.all(np.isfinite(lp))
 
-    # Euclid DR1 blend prior helper
+    # Euclid DR1 blend prior helper (Delta Burst 9-10 DR1-only co-shear + R_sel calibration)
     bp = sm.EuclidDR1BlendPrior()
+    np.testing.assert_allclose(bp.dr1_s1_s4_ref, (-0.01235, -0.01348, -0.02634, -0.03954), atol=1e-6)
     alphas = bp.sample_alpha(rng, 200)
     assert float(np.min(alphas)) >= bp.alpha_min and float(np.max(alphas)) <= bp.alpha_max
     dm1 = bp.dm_per_bin(1.0)
@@ -361,3 +362,147 @@ def test_logit_prior_spline_flow_bounds_and_euclid_dr1_blend_prior() -> None:
     g1_b, g2_b = bp.apply_to_shear(g1, g2, 1.0)
     np.testing.assert_allclose(g1_b[:, 0], 1.0 + dm1)
     np.testing.assert_allclose(g2_b[:, 0], -2.0 * (1.0 + dm1))
+
+
+def test_spline_flow_temperature_scaling_and_tarp_calibration() -> None:
+    """Verify latent temperature scaling in ConditionalSplineFlowEnsemble and validation-only TARP calibration."""
+    rng = np.random.default_rng(5050)
+    bounds = ((0.70, 0.88), (0.24, 0.40))
+    n_tr, n_va, n_te = 450, 120, 120
+
+    def _sim(n):
+        s8 = rng.uniform(*bounds[0], size=n)
+        om = rng.uniform(*bounds[1], size=n)
+        th = np.stack([s8, om], axis=-1)
+        x = np.stack([
+            14.0 * (s8 - 0.79) + rng.normal(0.0, 0.25, size=n),
+            12.0 * (om - 0.315) + rng.normal(0.0, 0.30, size=n),
+            5.0 * (s8 - 0.79) - 4.0 * (om - 0.315) + rng.normal(0.0, 0.25, size=n),
+        ], axis=-1)
+        return th, x
+
+    th_tr, x_tr = _sim(n_tr)
+    th_va, x_va = _sim(n_va)
+    th_te, x_te = _sim(n_te)
+
+    flow = sm.ConditionalSplineFlowEnsemble.train(
+        x_tr, th_tr, x_va, th_va, bounds,
+        n_ensemble=2, n_layers=4, n_bins=6, hidden_dims=(32, 32),
+        n_epochs=120, batch_size=64, lr=2e-3, patience=25, seed=21,
+    )
+    # Temperature = 1.0 matches default; higher temperature monotonically widens posterior std
+    s_t1 = flow.sample(x_te, n_samples=400, seed=31, temperature=1.0)
+    s_t12 = flow.sample(x_te, n_samples=400, seed=31, temperature=1.25)
+    assert float(np.median(np.std(s_t12[:, :, 0], axis=1))) > float(np.median(np.std(s_t1[:, :, 0], axis=1)))
+    lp_1 = flow.log_prob(x_te, th_te, temperature=1.0)
+    lp_12 = flow.log_prob(x_te, th_te, temperature=1.25)
+    assert np.all(np.isfinite(lp_1)) and np.all(np.isfinite(lp_12))
+    assert not np.allclose(lp_1, lp_12)
+
+    cal = sm.calibrate_flow_temperature_tarp(
+        flow, x_va, th_va, temp_grid=np.linspace(0.90, 1.20, 7), n_samples=300, max_epistemic_width=1.25, seed=41
+    )
+    assert 0.90 <= cal["best_temperature"] <= 1.20
+    assert cal["val_calibrated"]["cal_objective"] <= cal["val_raw"]["cal_objective"] + 1e-12
+
+
+def test_balrog_estimator_modes_and_megacam_chromatic_psf(tmp_path) -> None:
+    """Verify River 1 Wave 9 real-sky Balrog estimator modes and Burst 12/14 chromatic PSF residuals."""
+    import json
+
+    # Built-in estimator modes (strictly Euclid DR1-only, zero Q1)
+    bp_gs = sm.EuclidDR1BlendPrior.from_estimator("genshear")
+    bp_mc = sm.EuclidDR1BlendPrior.from_estimator("metacal")
+    assert bp_gs.estimator == "gs_0.4_smooth"
+    assert bp_mc.estimator == "mcal_0.707"
+    assert bp_gs.alpha_std < bp_mc.alpha_std
+    # genshear has lower shape noise in deep bins (S3/S4) relative to metacal baseline
+    np.testing.assert_allclose(bp_mc.noise_scale_bins, (1.0, 1.0, 1.0), atol=1e-12)
+    assert bp_gs.noise_scale_bins[2] < 0.96
+
+    # JSON ingestion & strict Euclid DR1-only enforcement
+    payload = {
+        "euclid_dr1_only": True,
+        "dr1_blend_prior_transfer_table": {
+            "euclid_dr1_only": True,
+            "estimators": {
+                "gs_0.4_smooth": {
+                    "dr1_s1_s4_m": list(bp_gs.dr1_s1_s4_ref),
+                    "dr1_s1_s4_m_err": [0.007, 0.005, 0.005, 0.006],
+                    "dr1_s1_s4_fom_per_pair": list(bp_gs.fom_per_pair_s1_s4),
+                    "euclid_dr1_blend_prior_kwargs": {"alpha_mean": 1.0, "alpha_std": bp_gs.alpha_std},
+                },
+                "mcal_0.707": {
+                    "dr1_s1_s4_m": list(bp_mc.dr1_s1_s4_ref),
+                    "dr1_s1_s4_m_err": [0.019, 0.015, 0.014, 0.015],
+                    "dr1_s1_s4_fom_per_pair": list(bp_mc.fom_per_pair_s1_s4),
+                    "euclid_dr1_blend_prior_kwargs": {"alpha_mean": 1.0, "alpha_std": bp_mc.alpha_std},
+                },
+            },
+        },
+    }
+    p_ok = tmp_path / "balrog_dr1.json"
+    p_ok.write_text(json.dumps(payload))
+    bp_loaded = sm.EuclidDR1BlendPrior.from_balrog_summary(p_ok, estimator="genshear")
+    np.testing.assert_allclose(bp_loaded.dm_fid_bins, bp_gs.dm_fid_bins, atol=1e-12)
+    np.testing.assert_allclose(bp_loaded.noise_scale_bins, bp_gs.noise_scale_bins, atol=1e-12)
+
+    payload["euclid_dr1_only"] = False
+    p_bad = tmp_path / "balrog_non_dr1.json"
+    p_bad.write_text(json.dumps(payload))
+    import pytest
+    with pytest.raises(ValueError, match="euclid_dr1_only"):
+        sm.EuclidDR1BlendPrior.from_balrog_summary(p_bad, estimator="genshear")
+
+    # Empirical MegaCam alpha_eff=-0.4293 chromatic PSF residual modes (Burst 12/14)
+    c_none = sm.MegaCamChromaticPSFResidual.from_mode("none")
+    c_uncorr = sm.MegaCamChromaticPSFResidual.from_mode("uncorrected")
+    c_1col = sm.MegaCamChromaticPSFResidual.from_mode("naive_1color")
+    c_2col = sm.MegaCamChromaticPSFResidual.from_mode("tomo_2color")
+    np.testing.assert_allclose(c_none.dm_per_bin(3), 0.0, atol=1e-15)
+    assert np.max(np.abs(c_2col.dm_per_bin(4))) < np.max(np.abs(c_uncorr.dm_per_bin(4)))
+    assert np.max(np.abs(c_2col.dm_per_bin(4))) < np.max(np.abs(c_1col.dm_per_bin(4)))
+    g1 = np.ones((3, 8), dtype=np.float64)
+    g2 = -0.5 * np.ones((3, 8), dtype=np.float64)
+    g1_c, g2_c = c_uncorr.apply_to_shear(g1, g2)
+    np.testing.assert_allclose(g1_c[:, 0], 1.0 + c_uncorr.dm_per_bin(3), atol=1e-12)
+    np.testing.assert_allclose(g2_c[:, 0], -0.5 * (1.0 + c_uncorr.dm_per_bin(3)), atol=1e-12)
+
+
+def test_flow_conditional_slice_posterior_recovers_conditional_slice() -> None:
+    """Verify exact importance-sampled conditional slice q(theta_free | x, theta_fixed)."""
+    rng = np.random.default_rng(6060)
+    bounds = ((0.70, 0.88), (0.24, 0.40), (-0.80, 0.10))
+    n_tr, n_va, n_te = 500, 100, 20
+
+    def _sim(n):
+        s8 = rng.uniform(*bounds[0], size=n)
+        om = rng.uniform(*bounds[1], size=n)
+        lk = rng.uniform(*bounds[2], size=n)
+        th = np.stack([s8, om, lk], axis=-1)
+        x = np.stack([
+            18.0 * (s8 - 0.79) + 3.6 * (lk + 0.35) + rng.normal(0.0, 0.25, size=n),
+            15.0 * (om - 0.315) + rng.normal(0.0, 0.25, size=n),
+            1.2 * (lk + 0.35) + rng.normal(0.0, 0.50, size=n),
+        ], axis=-1)
+        return th, x
+
+    th_tr, x_tr = _sim(n_tr)
+    th_va, x_va = _sim(n_va)
+    th_te, x_te = _sim(n_te)
+    flow = sm.ConditionalSplineFlowEnsemble.train(
+        x_tr, th_tr, x_va, th_va, bounds,
+        n_ensemble=2, n_layers=4, n_bins=6, hidden_dims=(32, 32),
+        n_epochs=120, batch_size=64, lr=2e-3, patience=25, seed=29,
+    )
+    # Conditioning on lk = -0.602 should shift S_8 mean relative to lk = +0.0 and keep high ESS
+    s_lo, ess_lo = sm.flow_conditional_slice_posterior(
+        flow, x_te[:8], fixed_indices=(2,), fixed_values=(-0.602,), n_samples=400, n_proposal=1200, seed=7
+    )
+    s_hi, ess_hi = sm.flow_conditional_slice_posterior(
+        flow, x_te[:8], fixed_indices=(2,), fixed_values=(0.0,), n_samples=400, n_proposal=1200, seed=7
+    )
+    assert s_lo.shape == (8, 400, 2)
+    assert float(np.median(ess_lo)) > 50.0 and float(np.median(ess_hi)) > 50.0
+    # Because x0 = 18*(s8-0.79) + 1.8*(lk+0.35), increasing fixed lk lowers inferred s8
+    assert float(np.mean(s_hi[:, :, 0] - s_lo[:, :, 0])) < -0.02

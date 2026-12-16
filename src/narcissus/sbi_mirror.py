@@ -13,7 +13,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import json
 import math
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -1471,10 +1473,31 @@ class ConditionalSplineFlowEnsemble:
             logit_eps=float(logit_eps),
         )
 
-    def log_prob(self, x_obs: np.ndarray, theta: np.ndarray) -> np.ndarray:
-        """Evaluate exact ensemble mixture log posterior `log q(theta | x_obs)` in physical units."""
+    def _temperature_vec(self, temperature: float | Sequence[float]) -> np.ndarray:
+        """Broadcast scalar or per-dimension positive latent temperature to `(d_theta,)`."""
+        t = np.asarray(temperature, dtype=np.float64)
+        if t.ndim == 0:
+            t_vec = np.full((self.d_theta,), float(t), dtype=np.float64)
+        else:
+            t_vec = np.asarray(t, dtype=np.float64).reshape(-1)
+            if t_vec.size != self.d_theta:
+                raise ValueError(f"Expected temperature of length {self.d_theta}, got {t_vec.size}")
+        if np.any(t_vec <= 0.0) or not np.all(np.isfinite(t_vec)):
+            raise ValueError(f"Temperature must be strictly positive and finite, got {t_vec}")
+        return t_vec
+
+    def log_prob(
+        self,
+        x_obs: np.ndarray,
+        theta: np.ndarray,
+        *,
+        temperature: float | Sequence[float] = 1.0,
+    ) -> np.ndarray:
+        """Evaluate exact ensemble mixture log posterior `log q_tau(theta | x_obs)` in physical units."""
         x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
         th_arr = np.atleast_2d(np.asarray(theta, dtype=np.float64))
+        t_vec = self._temperature_vec(temperature)
+        t_j = jnp.asarray(t_vec, dtype=jnp.float32)
         u_raw, log_jac_u = self._to_unconstrained(
             th_arr, self.prior_bounds, use_logit=self.use_logit_prior, eps=self.logit_eps
         )
@@ -1482,11 +1505,16 @@ class ConditionalSplineFlowEnsemble:
         th_s = jnp.asarray((u_raw - self.th_mean[None, :]) / self.th_std[None, :], dtype=jnp.float32)
         rots = _fixed_orthogonal_rotations(self.d_theta, self.n_layers)
         log_jac_std = float(np.sum(np.log(self.th_std)))
+        log_norm_const = -0.5 * (
+            self.d_theta * math.log(2.0 * math.pi) + 2.0 * float(np.sum(np.log(t_vec)))
+        )
 
         lps = []
         for m in self.members:
             p_j = [[(jnp.asarray(w), jnp.asarray(b)) for w, b in mlp] for mlp in m]
-            lp = _spline_flow_log_prob(p_j, th_s, x_s, self.n_bins, self.bound, rots)
+            z, log_det = _spline_flow_forward(p_j, th_s, x_s, self.n_bins, self.bound, rots)
+            z_scaled = z / t_j[None, :]
+            lp = log_norm_const - 0.5 * jnp.sum(z_scaled * z_scaled, axis=-1) + log_det
             lps.append(np.asarray(lp, dtype=np.float64) - log_jac_std + log_jac_u)
         lp_stack = np.stack(lps, axis=0)  # (K, N)
         m_max = np.max(lp_stack, axis=0)
@@ -1499,6 +1527,7 @@ class ConditionalSplineFlowEnsemble:
         n_samples: int = 2000,
         seed: int = 0,
         enforce_prior: bool = True,
+        temperature: float | Sequence[float] = 1.0,
     ) -> np.ndarray:
         """Draw `n_samples` i.i.d. posterior samples per observation in `x_obs` via exact inverse flow."""
         x_arr = np.asarray(x_obs, dtype=np.float64)
@@ -1506,6 +1535,7 @@ class ConditionalSplineFlowEnsemble:
         if single:
             x_arr = x_arr[None, :]
         x_s = jnp.asarray((x_arr - self.x_mean[None, :]) / self.x_std[None, :], dtype=jnp.float32)
+        t_vec = self._temperature_vec(temperature).astype(np.float32)
 
         n_obs = x_arr.shape[0]
         k_ens = len(self.members)
@@ -1527,7 +1557,7 @@ class ConditionalSplineFlowEnsemble:
         per_mem = int(math.ceil(oversample * int(n_samples) / k_ens)) + 32
         draws_all = []
         for m_idx in range(k_ens):
-            z_np = rng.normal(0.0, 1.0, size=(n_obs * per_mem, self.d_theta)).astype(np.float32)
+            z_np = (rng.normal(0.0, 1.0, size=(n_obs * per_mem, self.d_theta)) * t_vec[None, :]).astype(np.float32)
             x_rep = jnp.repeat(x_s, per_mem, axis=0)
             u_m = np.asarray(_inv_member(members_j[m_idx], jnp.asarray(z_np), x_rep), dtype=np.float64)
             u_phys = u_m * self.th_std[None, :] + self.th_mean[None, :]
@@ -1553,7 +1583,10 @@ class ConditionalSplineFlowEnsemble:
                         break
                     n_try = max(int(needed * 2.5), 256)
                     m_pick = int(rng.integers(0, k_ens))
-                    z_try = jnp.asarray(rng.normal(0.0, 1.0, size=(n_try, self.d_theta)), dtype=jnp.float32)
+                    z_try = jnp.asarray(
+                        rng.normal(0.0, 1.0, size=(n_try, self.d_theta)) * t_vec[None, :],
+                        dtype=jnp.float32,
+                    )
                     x_try = jnp.repeat(x_s[i : i + 1], n_try, axis=0)
                     u_try = np.asarray(_inv_member(members_j[m_pick], z_try, x_try), dtype=np.float64)
                     u_try_phys = u_try * self.th_std[None, :] + self.th_mean[None, :]
@@ -1579,6 +1612,73 @@ class ConditionalSplineFlowEnsemble:
                 out[i] = np.concatenate(collected, axis=0)
 
         return out[0] if single else out
+
+
+def calibrate_flow_temperature_tarp(
+    flow: ConditionalSplineFlowEnsemble,
+    x_val: np.ndarray,
+    theta_val: np.ndarray,
+    *,
+    param_names: Sequence[str] = ("S_8", "Omega_m"),
+    temp_grid: Sequence[float] | None = None,
+    n_samples: int = 1000,
+    max_epistemic_width: float = 1.10,
+    seed: int = 0,
+) -> dict:
+    """Strictly validation-only post-hoc latent-temperature calibration for joint TARP closure.
+
+    Scans scalar base-distribution temperatures `tau` (`z ~ N(0, tau^2 I)`) on the held-out
+    validation set `(x_val, theta_val)` and selects the `tau*` minimizing joint TARP
+    calibration error (`IAE + 0.5 |ecp_68 - 0.6827| + 0.5 |ecp_95 - 0.9545|`) subject to
+    keeping the validation epistemic width ratio `<= max_epistemic_width` (when feasible).
+    Never touches test data.
+    """
+    grid = (
+        np.linspace(0.86, 1.28, 22)
+        if temp_grid is None
+        else np.asarray(temp_grid, dtype=np.float64)
+    )
+    x_va = np.asarray(x_val, dtype=np.float64)
+    th_va = np.asarray(theta_val, dtype=np.float64)
+    scan: list[dict] = []
+
+    for tau in grid:
+        tau_f = float(tau)
+        samps = flow.sample(x_va, n_samples=int(n_samples), seed=int(seed), temperature=tau_f)
+        tarp = tarp_coverage_test(samps, th_va, seed=int(seed) + 17)
+        met = posterior_summary_metrics(samps, th_va, param_names)
+        val_nll = float(-np.mean(flow.log_prob(x_va, th_va, temperature=tau_f)))
+        max_ep = max(float(v) for v in met["epistemic_width_ratio"].values())
+        cal_obj = (
+            float(tarp["integrated_abs_error"])
+            + 0.5 * abs(float(tarp["ecp_68"]) - 0.6827)
+            + 0.5 * abs(float(tarp["ecp_95"]) - 0.9545)
+        )
+        scan.append({
+            "temperature": tau_f,
+            "val_nll_physical": val_nll,
+            "iae": float(tarp["integrated_abs_error"]),
+            "ecp_68": float(tarp["ecp_68"]),
+            "ecp_95": float(tarp["ecp_95"]),
+            "ks_pvalue": float(tarp["ks_pvalue"]),
+            "max_epistemic_width": max_ep,
+            "epistemic_width_ratio": met["epistemic_width_ratio"],
+            "cal_objective": cal_obj,
+            "feasible": bool(max_ep <= float(max_epistemic_width)),
+        })
+
+    feasible = [row for row in scan if row["feasible"]]
+    pool = feasible if feasible else scan
+    best = min(pool, key=lambda r: (r["cal_objective"], r["val_nll_physical"]))
+    raw_idx = int(np.argmin(np.abs(np.asarray([r["temperature"] for r in scan]) - 1.0)))
+    return {
+        "best_temperature": float(best["temperature"]),
+        "feasible_found": bool(len(feasible) > 0),
+        "max_epistemic_width_cap": float(max_epistemic_width),
+        "val_raw": scan[raw_idx],
+        "val_calibrated": best,
+        "scan": scan,
+    }
 
 
 @dataclass
@@ -2161,26 +2261,173 @@ class PreUnblindingOODGuard:
 
 
 # ---------------------------------------------------------------------------
-# 8. Euclid-DR1-Calibrated Unrecognized-Blend Multiplicative Bias Prior
+# 8. Euclid-DR1-Calibrated Unrecognized-Blend Prior & MegaCam Chromatic PSF
 # ---------------------------------------------------------------------------
+
+# Exact overlap matrix mapping 4 equal-number tomographic bins (S1..S4) onto
+# 3 equal-number tomographic bins (B0=[0,1/3], B1=[1/3,2/3], B2=[2/3,1]).
+_S1_S4_TO_3BIN_WEIGHTS = np.array(
+    [
+        [0.75, 0.25, 0.00, 0.00],
+        [0.00, 0.50, 0.50, 0.00],
+        [0.00, 0.00, 0.25, 0.75],
+    ],
+    dtype=np.float64,
+)
+
+
+def map_s1_s4_to_3bins(s1_s4: Sequence[float]) -> tuple[float, float, float]:
+    """Map a 4-bin (`S1..S4`) vector onto 3 equal-number source bins by exact quantile overlap."""
+    arr = np.asarray(s1_s4, dtype=np.float64)
+    if arr.shape != (4,):
+        raise ValueError(f"Expected 4-element S1..S4 sequence, got shape {arr.shape}")
+    mapped = _S1_S4_TO_3BIN_WEIGHTS @ arr
+    return (float(mapped[0]), float(mapped[1]), float(mapped[2]))
+
+
+# River 1 Wave 9 (27k-pair real-sky noise-replaced uberseg Balrog, strictly Euclid DR1-only, zero Q1)
+_R1_W9_BALROG_PRESETS: dict[str, dict[str, object]] = {
+    "gs_0.4_smooth": {
+        "dr1_s1_s4_m": (-0.04019599485967296, -0.02833936743993959, -0.025057296521031946, -0.059486531598927805),
+        "dr1_s1_s4_m_err": (0.0069797107595332124, 0.004818830160260698, 0.005326815116453871, 0.005695148968229771),
+        "alpha_std": 0.16300148510421103,
+        "fom_per_pair_s1_s4": (25.923844207743223, 26.078244553985822, 25.021620568689404, 26.965890301949035),
+    },
+    "mcal_0.707": {
+        "dr1_s1_s4_m": (-0.08009001023769002, -0.030879965876393967, -0.008433013582817006, -0.08689388051297287),
+        "dr1_s1_s4_m_err": (0.019081446057511057, 0.015186144178280785, 0.01363649447746757, 0.015074716457783084),
+        "alpha_std": 0.6301377476021961,
+        "fom_per_pair_s1_s4": (25.92704418556983, 25.96010360902684, 22.76770371792723, 23.492626190626368),
+    },
+}
+
+_ESTIMATOR_ALIASES: dict[str, str] = {
+    "genshear": "gs_0.4_smooth",
+    "gs_0.4_smooth": "gs_0.4_smooth",
+    "metacal": "mcal_0.707",
+    "mcal_0.707": "mcal_0.707",
+    "burst10_dr1_rsel": "burst10_dr1_rsel",
+}
 
 
 @dataclass(frozen=True)
 class EuclidDR1BlendPrior:
     """Euclid-DR1-calibrated unrecognized-blend multiplicative shear bias prior.
 
-    Anchored strictly to the Euclid DR1 Wide North MER/VIS (183.9 deg^2, 3.28M UNIONS
-    matches) photo-z split forecast (`S1..S4`: `-1.79%, -1.50%, -2.66%, -4.47%`),
-    mapped onto `n_src_bins` tomographic source bins with a physical calibration-uncertainty
-    amplitude `alpha_blend ~ N(1.0, rel_sigma)` clipped to `[alpha_min, alpha_max]`.
+    Default (`estimator="burst10_dr1_rsel"`) is anchored strictly to the Euclid DR1
+    Wide North MER/VIS (183.9 deg^2, 1.03M UNIONS S1-S4 galaxies, zero Q1) co-shear +
+    selection-response (`R_tot = R_shear + R_sel`) calibration (`S1..S4`: `-1.235%,
+    -1.348%, -2.634%, -3.954%`, Delta Burst 9-10).
+
+    Explicit real-sky Balrog estimator modes (`estimator="genshear"` / `"gs_0.4_smooth"`
+    and `estimator="metacal"` / `"mcal_0.707"`) ingest River 1 Wave 9's 27,000-pair
+    real-sky noise-replaced uberseg Balrog calibration (strictly Euclid DR1-only, zero
+    Q1), carrying per-bin multiplicative bias, calibration uncertainty, and relative
+    shape-noise scaling (`noise_scale_bins = sqrt(FoM_ref / FoM_est)`).
     """
 
-    dm_fid_bins: tuple[float, ...] = (-0.0165, -0.0245, -0.0410)
+    dm_fid_bins: tuple[float, ...] = (-0.0128, -0.0220, -0.0362)
     alpha_mean: float = 1.0
     alpha_std: float = 0.25
     alpha_min: float = 0.25
     alpha_max: float = 1.75
-    dr1_s1_s4_ref: tuple[float, float, float, float] = (-0.0179, -0.0150, -0.0266, -0.0447)
+    dr1_s1_s4_ref: tuple[float, float, float, float] = (-0.01235, -0.01348, -0.02634, -0.03954)
+    estimator: str = "burst10_dr1_rsel"
+    dm_err_bins: tuple[float, ...] = (0.0032, 0.0055, 0.0090)
+    fom_per_pair_s1_s4: tuple[float, float, float, float] | None = None
+    noise_scale_bins: tuple[float, ...] = (1.0, 1.0, 1.0)
+
+    @classmethod
+    def from_estimator(
+        cls,
+        estimator: str = "genshear",
+        *,
+        ref_estimator: str = "mcal_0.707",
+    ) -> EuclidDR1BlendPrior:
+        """Construct a strictly Euclid-DR1-anchored blend prior for `genshear` or `metacal`."""
+        key = _ESTIMATOR_ALIASES.get(estimator, estimator)
+        if key == "burst10_dr1_rsel":
+            return cls()
+        if key not in _R1_W9_BALROG_PRESETS:
+            raise ValueError(f"Unknown estimator '{estimator}'. Choose from {sorted(_ESTIMATOR_ALIASES)}")
+        ref_key = _ESTIMATOR_ALIASES.get(ref_estimator, ref_estimator)
+        if ref_key not in _R1_W9_BALROG_PRESETS:
+            raise ValueError(f"Unknown ref_estimator '{ref_estimator}'.")
+        p = _R1_W9_BALROG_PRESETS[key]
+        p_ref = _R1_W9_BALROG_PRESETS[ref_key]
+        s1_s4 = tuple(float(v) for v in p["dr1_s1_s4_m"])  # type: ignore[union-attr]
+        s1_s4_err = np.asarray(p["dr1_s1_s4_m_err"], dtype=np.float64)
+        dm_bins = map_s1_s4_to_3bins(s1_s4)
+        # Propagate independent S1..S4 error bars quadratically through overlap weights
+        err_3 = tuple(float(v) for v in np.sqrt((_S1_S4_TO_3BIN_WEIGHTS**2) @ (s1_s4_err**2)))
+        fom_est = np.asarray(p["fom_per_pair_s1_s4"], dtype=np.float64)
+        fom_ref = np.asarray(p_ref["fom_per_pair_s1_s4"], dtype=np.float64)
+        ns_s1_s4 = np.sqrt(fom_ref / np.maximum(fom_est, 1e-12))
+        ns_3 = map_s1_s4_to_3bins(ns_s1_s4)
+        a_std = float(p["alpha_std"])  # type: ignore[arg-type]
+        a_min = 0.0 if a_std > 0.35 else 0.25
+        a_max = 2.5 if a_std > 0.35 else 1.75
+        return cls(
+            dm_fid_bins=dm_bins,
+            alpha_mean=1.0,
+            alpha_std=a_std,
+            alpha_min=a_min,
+            alpha_max=a_max,
+            dr1_s1_s4_ref=s1_s4,  # type: ignore[arg-type]
+            estimator=key,
+            dm_err_bins=err_3,
+            fom_per_pair_s1_s4=tuple(float(v) for v in fom_est),  # type: ignore[arg-type]
+            noise_scale_bins=ns_3,
+        )
+
+    @classmethod
+    def from_balrog_summary(
+        cls,
+        json_path: str | Path,
+        *,
+        estimator: str = "genshear",
+        ref_estimator: str = "mcal_0.707",
+    ) -> EuclidDR1BlendPrior:
+        """Ingest River 1 Wave 9's exported Euclid-DR1-only real-sky Balrog JSON summary."""
+        data = json.loads(Path(json_path).read_text())
+        if not bool(data.get("euclid_dr1_only", False)):
+            raise ValueError("Balrog summary JSON must satisfy euclid_dr1_only=True (zero Q1).")
+        table = data["dr1_blend_prior_transfer_table"]
+        if not bool(table.get("euclid_dr1_only", False)):
+            raise ValueError("dr1_blend_prior_transfer_table must satisfy euclid_dr1_only=True.")
+        ests = table["estimators"]
+        key = _ESTIMATOR_ALIASES.get(estimator, estimator)
+        ref_key = _ESTIMATOR_ALIASES.get(ref_estimator, ref_estimator)
+        if key not in ests:
+            raise ValueError(f"Estimator '{key}' not found in {json_path} (available: {sorted(ests)})")
+        if ref_key not in ests:
+            raise ValueError(f"Reference estimator '{ref_key}' not found in {json_path}")
+        e_rec = ests[key]
+        r_rec = ests[ref_key]
+        s1_s4 = tuple(float(v) for v in e_rec["dr1_s1_s4_m"])
+        s1_s4_err = np.asarray(e_rec["dr1_s1_s4_m_err"], dtype=np.float64)
+        dm_bins = map_s1_s4_to_3bins(s1_s4)
+        err_3 = tuple(float(v) for v in np.sqrt((_S1_S4_TO_3BIN_WEIGHTS**2) @ (s1_s4_err**2)))
+        fom_est = np.asarray(e_rec["dr1_s1_s4_fom_per_pair"], dtype=np.float64)
+        fom_ref = np.asarray(r_rec["dr1_s1_s4_fom_per_pair"], dtype=np.float64)
+        ns_3 = map_s1_s4_to_3bins(np.sqrt(fom_ref / np.maximum(fom_est, 1e-12)))
+        kw = e_rec["euclid_dr1_blend_prior_kwargs"]
+        a_mean = float(kw.get("alpha_mean", 1.0))
+        a_std = float(kw.get("alpha_std", 0.25))
+        a_min = 0.0 if a_std > 0.35 else 0.25
+        a_max = 2.5 if a_std > 0.35 else 1.75
+        return cls(
+            dm_fid_bins=dm_bins,
+            alpha_mean=a_mean,
+            alpha_std=a_std,
+            alpha_min=a_min,
+            alpha_max=a_max,
+            dr1_s1_s4_ref=s1_s4,  # type: ignore[arg-type]
+            estimator=key,
+            dm_err_bins=err_3,
+            fom_per_pair_s1_s4=tuple(float(v) for v in fom_est),  # type: ignore[arg-type]
+            noise_scale_bins=ns_3,
+        )
 
     def sample_alpha(self, rng: np.random.Generator, size: int) -> np.ndarray:
         """Draw `size` blend-calibration amplitude realizations clipped to physical bounds."""
@@ -2214,3 +2461,156 @@ class EuclidDR1BlendPrior:
             raise ValueError(f"Expected {g1_a.shape[0]} source bins in dm, got {dm.shape[0]}")
         scale = (1.0 + dm).reshape((dm.shape[0],) + (1,) * (g1_a.ndim - 1))
         return g1_a * scale, g2_a * scale
+
+
+# Delta Burst 12 & Burst 14 empirical MegaCam chromatic PSF residual (alpha_eff = -0.4293,
+# 7.64M/9.18M clean UNIONS PSFEx stars, 97.7% Euclid DR1 purity, zero Q1, dz=0.02 closure).
+_MEGACAM_CHROMATIC_S1_S4_MODES: dict[str, tuple[float, float, float, float]] = {
+    "none": (0.0, 0.0, 0.0, 0.0),
+    "uncorrected": (-3.58e-3, -0.95e-3, +3.15e-3, -0.47e-3),
+    "uncorrected_high_b": (-2.92e-3, -0.57e-3, +5.06e-3, +0.94e-3),
+    "naive_1color": (-2.60e-3, -3.39e-3, +3.23e-3, +2.76e-3),
+    "tomo_2color": (+0.05e-3, -0.28e-3, -0.71e-3, -0.45e-3),
+    "tomo_2color_high_b": (-0.07e-3, -0.38e-3, -0.34e-3, +0.38e-3),
+}
+
+
+@dataclass(frozen=True)
+class MegaCamChromaticPSFResidual:
+    """Empirical MegaCam `alpha_eff = -0.4293` chromatic PSF multiplicative shear residual.
+
+    Anchored to Delta Burst 12 (7.64M clean UNIONS MegaCam PSFEx stars, 97.7% Euclid DR1
+    purity, zero Q1) and Delta Burst 14 (40-CCD focal-plane closure confirming uniform
+    tomographic 2-color correction stays `< 0.15%` on every CCD).
+    """
+
+    mode: str = "tomo_2color"
+    dm_s1_s4: tuple[float, float, float, float] = (+0.05e-3, -0.28e-3, -0.71e-3, -0.45e-3)
+    alpha_eff: float = -0.4293
+
+    @classmethod
+    def from_mode(cls, mode: str) -> MegaCamChromaticPSFResidual:
+        if mode not in _MEGACAM_CHROMATIC_S1_S4_MODES:
+            raise ValueError(
+                f"Unknown chromatic PSF mode '{mode}'. Choose from {sorted(_MEGACAM_CHROMATIC_S1_S4_MODES)}"
+            )
+        return cls(mode=mode, dm_s1_s4=_MEGACAM_CHROMATIC_S1_S4_MODES[mode], alpha_eff=-0.4293)
+
+    def dm_per_bin(self, n_src_bins: int = 3) -> np.ndarray:
+        """Return per-bin multiplicative chromatic shear bias `(n_src_bins,)`."""
+        if int(n_src_bins) == 4:
+            return np.asarray(self.dm_s1_s4, dtype=np.float64)
+        if int(n_src_bins) == 3:
+            return np.asarray(map_s1_s4_to_3bins(self.dm_s1_s4), dtype=np.float64)
+        raise ValueError(f"Unsupported n_src_bins={n_src_bins}; expected 3 or 4.")
+
+    def apply_to_shear(
+        self,
+        g1: np.ndarray,
+        g2: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Apply empirical MegaCam chromatic PSF multiplicative shear residual `(1 + dm_chrom_b)`."""
+        g1_a = np.asarray(g1, dtype=np.float64)
+        g2_a = np.asarray(g2, dtype=np.float64)
+        dm = self.dm_per_bin(n_src_bins=g1_a.shape[0])
+        scale = (1.0 + dm).reshape((dm.shape[0],) + (1,) * (g1_a.ndim - 1))
+        return g1_a * scale, g2_a * scale
+
+
+def flow_conditional_slice_posterior(
+    flow: ConditionalSplineFlowEnsemble,
+    x_obs: np.ndarray,
+    *,
+    fixed_indices: Sequence[int],
+    fixed_values: Sequence[float],
+    n_samples: int = 1000,
+    n_proposal: int = 2500,
+    temperature: float | Sequence[float] = 1.0,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact importance-sampled conditional slice `q(theta_free | x, theta_fixed = val)` of a trained Flow.
+
+    Draws an adaptive Gaussian proposal around the unconditional Flow posterior of `theta_free`
+    (inflated by 2.2x covariance for heavy tail coverage), evaluates exact `flow.log_prob` at
+    `(theta_free, theta_fixed)`, and returns `(resampled_free_draws, ess_per_obs)`.
+    """
+    x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
+    n_obs = x_arr.shape[0]
+    d_th = int(flow.d_theta)
+    fix_idx = [int(i) for i in fixed_indices]
+    fix_val = np.asarray(fixed_values, dtype=np.float64)
+    free_idx = [i for i in range(d_th) if i not in fix_idx]
+    d_free = len(free_idx)
+    if d_free == 0:
+        raise ValueError("At least one parameter must remain free.")
+
+    lo_free = np.array([flow.prior_bounds[i][0] for i in free_idx], dtype=np.float64)
+    hi_free = np.array([flow.prior_bounds[i][1] for i in free_idx], dtype=np.float64)
+    span_free = hi_free - lo_free
+
+    # Draw unconditional posterior samples to center the adaptive Gaussian proposal
+    base_samps = flow.sample(x_arr, n_samples=400, seed=int(seed), temperature=temperature)
+    rng = np.random.default_rng(int(seed) + 7919)
+
+    out_samps = np.zeros((n_obs, int(n_samples), d_free), dtype=np.float64)
+    ess_arr = np.zeros(n_obs, dtype=np.float64)
+
+    for i in range(n_obs):
+        b_free = base_samps[i][:, free_idx]
+        mu = np.mean(b_free, axis=0)
+        cov = np.cov(b_free, rowvar=False)
+        if cov.ndim == 0:
+            cov = np.array([[float(cov)]], dtype=np.float64)
+        # Inflate proposal covariance for safe tail coverage
+        cov_prop = 2.2 * (0.5 * (cov + cov.T)) + np.diag((0.05 * span_free) ** 2)
+        chol = np.linalg.cholesky(cov_prop)
+        logdet = 2.0 * float(np.sum(np.log(np.diag(chol))))
+
+        # Sample proposal inside prior box
+        cand_list = []
+        need = int(n_proposal)
+        for _ in range(12):
+            if need <= 0:
+                break
+            n_try = max(int(need * 1.8), 256)
+            z = rng.normal(0.0, 1.0, size=(n_try, d_free))
+            p_try = mu[None, :] + z @ chol.T
+            in_box = np.all((p_try > lo_free[None, :] + 1e-6 * span_free[None, :]) & (p_try < hi_free[None, :] - 1e-6 * span_free[None, :]), axis=1)
+            p_in = p_try[in_box]
+            if p_in.shape[0] > 0:
+                take = min(p_in.shape[0], need)
+                cand_list.append(p_in[:take])
+                need -= take
+        if need > 0:
+            u_fill = lo_free[None, :] + rng.uniform(0.01, 0.99, size=(need, d_free)) * span_free[None, :]
+            cand_list.append(u_fill)
+        prop_free = np.concatenate(cand_list, axis=0)  # (n_prop, d_free)
+
+        # Evaluate log proposal density (Gaussian)
+        diff = prop_free - mu[None, :]
+        y = np.linalg.solve(chol, diff.T)
+        log_q_prop = -0.5 * (d_free * math.log(2.0 * math.pi) + logdet + np.sum(y * y, axis=0))
+
+        # Assemble full theta with fixed parameters inserted
+        th_full = np.zeros((prop_free.shape[0], d_th), dtype=np.float64)
+        th_full[:, free_idx] = prop_free
+        for k_idx, k_val in zip(fix_idx, fix_val):
+            th_full[:, k_idx] = k_val
+
+        x_rep = np.repeat(x_arr[i : i + 1], prop_free.shape[0], axis=0)
+        log_p_target = flow.log_prob(x_rep, th_full, temperature=temperature)
+
+        log_w = log_p_target - log_q_prop
+        log_w -= np.max(log_w)
+        w = np.exp(log_w)
+        w_sum = float(np.sum(w))
+        if not np.isfinite(w_sum) or w_sum <= 0.0:
+            w = np.full(prop_free.shape[0], 1.0 / prop_free.shape[0], dtype=np.float64)
+        else:
+            w /= w_sum
+        ess_arr[i] = 1.0 / max(float(np.sum(w * w)), 1e-30)
+
+        idx_res = rng.choice(prop_free.shape[0], size=int(n_samples), replace=True, p=w)
+        out_samps[i] = prop_free[idx_res]
+
+    return out_samps, ess_arr

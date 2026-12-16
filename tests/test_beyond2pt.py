@@ -462,3 +462,80 @@ def test_quadratic_balrog_crowding_identity_and_autodiff() -> None:
             return loss(*args)
         g_fd = _fd_grad_1d(_f, p0[idx], eps=1e-6)
         assert np.isclose(float(grads_ad[idx]), g_fd, rtol=1e-6, atol=1e-10)
+
+
+def test_soft_wavelet_l1_norm_and_baryon_profile_power() -> None:
+    """Verify soft_wavelet_l1_norm matches hard L1-norm & differentiates cleanly, and bar_power alters suppression."""
+    rng = np.random.default_rng(5150)
+    n_pix = 2048
+    field = jnp.asarray(rng.normal(0.0, 0.02, size=n_pix), dtype=jnp.float64)
+    pixels = np.arange(n_pix, dtype=np.int32)
+    edges = np.array([-3.0, -1.0, 0.0, 1.0, 3.0], dtype=np.float64)
+    sigma_ref = 0.02
+
+    l1_soft = beyond2pt.soft_wavelet_l1_norm(
+        field, pixels, edges, sigma_ref=sigma_ref, bandwidth=0.05, eps_rel=1e-4
+    )
+    assert l1_soft.shape == (4,)
+    assert np.all(np.asarray(l1_soft) > 0.0)
+
+    # Compare against exact hard binned L1-norm
+    snr = np.asarray(field) / sigma_ref
+    l1_hard = np.array([
+        np.sum(np.abs(snr[(snr >= a) & (snr < b)])) / n_pix
+        for a, b in zip(edges[:-1], edges[1:])
+    ])
+    np.testing.assert_allclose(np.asarray(l1_soft), l1_hard, rtol=0.10, atol=0.02)
+
+    # Exact autodiff vs finite difference
+    def loss(scale):
+        v = beyond2pt.soft_wavelet_l1_norm(
+            scale * field, pixels, edges, sigma_ref=sigma_ref, bandwidth=0.15, eps_rel=1e-3
+        )
+        return jnp.sum(v * jnp.array([1.0, 2.0, 3.0, 4.0]))
+
+    g_ad = float(jax.grad(loss)(1.0))
+    g_fd = _fd_grad_1d(loss, 1.0, eps=1e-6)
+    assert np.isclose(g_ad, g_fd, rtol=1e-5, atol=1e-7)
+
+    # Verify bar_power alters small-scale suppression profile cleanly
+    from narcissus import nbody, theory
+
+    nside = 16
+    lmax = 32
+    cosmo = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.80, A_s=None, m_nu=0.0)
+    k = jnp.geomspace(1e-4, 10.0, 256)
+    pk = theory.linear_matter_power(cosmo, k, 0.0)
+    lat = jax.random.normal(jax.random.key(29), (16, 16, 16), dtype=jnp.float32)
+    delta = nbody.linear_field(lat, 600.0, k, pk)
+    chi_edges = np.linspace(100.0, 2500.0, 6)
+    shells = nbody.lpt_shells(cosmo, delta, box_size=600.0, chi_edges=chi_edges, nside=nside, n_blocks=2)
+    z_grid = np.linspace(0.05, 1.5, 80)
+    nz = np.exp(-0.5 * ((z_grid - 0.65) / 0.15) ** 2)[None, :]
+
+    kap_p2, _ = beyond2pt.nbody_tomographic_convergence(
+        cosmo, shells, chi_edges, z_grid, nz, a_bar=0.5, k_bar_hmpc=0.05, bar_power=2.0, nside=nside, lmax=lmax
+    )
+    kap_p4, _ = beyond2pt.nbody_tomographic_convergence(
+        cosmo, shells, chi_edges, z_grid, nz, a_bar=0.5, k_bar_hmpc=0.05, bar_power=4.0, nside=nside, lmax=lmax
+    )
+    assert np.all(np.isfinite(np.asarray(kap_p4)))
+    assert float(np.max(np.abs(np.asarray(kap_p2 - kap_p4)))) > 1e-6
+
+    # Verify JAX autodiff wrt k_bar_hmpc and bar_rebound (2-parameter baryon profile + hydro rebound)
+    def _loss_kbar(kb):
+        kp, _ = beyond2pt.nbody_tomographic_convergence(
+            cosmo, shells, chi_edges, z_grid, nz, a_bar=0.45, k_bar_hmpc=kb, bar_power=2.0, nside=nside, lmax=lmax
+        )
+        return jnp.sum(kp * kp)
+
+    g_kb_ad = float(jax.grad(_loss_kbar)(0.05))
+    g_kb_fd = _fd_grad_1d(_loss_kbar, 0.05, eps=1e-5)
+    assert np.isclose(g_kb_ad, g_kb_fd, rtol=1e-4, atol=1e-10)
+
+    kap_reb, _ = beyond2pt.nbody_tomographic_convergence(
+        cosmo, shells, chi_edges, z_grid, nz, a_bar=0.5, k_bar_hmpc=0.05, bar_power=2.0,
+        bar_rebound=0.35, k_rebound_hmpc=0.08, nside=nside, lmax=lmax,
+    )
+    assert np.all(np.isfinite(np.asarray(kap_reb)))
+    assert float(np.max(np.abs(np.asarray(kap_reb - kap_p2)))) > 1e-6

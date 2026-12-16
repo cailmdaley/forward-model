@@ -164,7 +164,10 @@ def nbody_tomographic_convergence(
     eta_ia: float | jax.Array = 0.0,
     z_pivot: float = 0.62,
     a_bar: float | jax.Array = 0.0,
-    k_bar_hmpc: float = 0.4,
+    k_bar_hmpc: float | jax.Array = 0.4,
+    bar_power: float | jax.Array = 2.0,
+    bar_rebound: float | jax.Array = 0.0,
+    k_rebound_hmpc: float | jax.Array = 2.5,
     nside: int | None = None,
     lmax: int | None = None,
     nthreads: int = 1,
@@ -279,7 +282,17 @@ def nbody_tomographic_convergence(
 
     # Optional harmonic baryonic feedback suppression per tomographic bin
     a_bar_arr = jnp.asarray(a_bar, dtype=jnp.float64)
-    apply_bar = isinstance(a_bar, jax.core.Tracer) or (float(a_bar) != 0.0)
+    k_bar_arr = jnp.asarray(k_bar_hmpc, dtype=jnp.float64)
+    bar_pow_arr = jnp.asarray(bar_power, dtype=jnp.float64)
+    bar_reb_arr = jnp.asarray(bar_rebound, dtype=jnp.float64)
+    k_reb_arr = jnp.asarray(k_rebound_hmpc, dtype=jnp.float64)
+    apply_bar = (
+        isinstance(a_bar, jax.core.Tracer)
+        or isinstance(k_bar_hmpc, jax.core.Tracer)
+        or isinstance(bar_rebound, jax.core.Tracer)
+        or (float(a_bar) != 0.0)
+        or (float(bar_rebound) != 0.0)
+    )
     if apply_bar:
         npix = shells.shape[-1]
         nside_use = int(hp.npix2nside(npix)) if nside is None else int(nside)
@@ -287,13 +300,20 @@ def nbody_tomographic_convergence(
         ell = jnp.arange(lmax_use + 1, dtype=jnp.float64)
         ell_idx = _alm_ell_indices(lmax_use)
         chi_bar_bins = jnp.sum(nz_weights * chi_src_mpc[None, :], axis=-1)  # Mpc
-        k_bar_mpc = float(k_bar_hmpc) * jnp.asarray(cosmo.h, dtype=jnp.float64)
+        k_bar_mpc = k_bar_arr * jnp.asarray(cosmo.h, dtype=jnp.float64)
         ell_bar_bins = jnp.maximum(k_bar_mpc * chi_bar_bins, 100.0)
+        k_reb_mpc = k_reb_arr * jnp.asarray(cosmo.h, dtype=jnp.float64)
+        ell_reb_bins = jnp.maximum(k_reb_mpc * chi_bar_bins, 200.0)
+        use_reb = isinstance(bar_rebound, jax.core.Tracer) or (float(bar_rebound) != 0.0)
 
         out_bins = []
         for b in range(kappa_bins.shape[0]):
-            x2 = (ell / ell_bar_bins[b]) ** 2
-            w_bar = jnp.exp(-0.5 * a_bar_arr * (x2 / (1.0 + x2))).astype(dtype)
+            x_pow = (ell / ell_bar_bins[b]) ** bar_pow_arr
+            w_bar = jnp.exp(-0.5 * a_bar_arr * (x_pow / (1.0 + x_pow)))
+            if use_reb:
+                y_reb = (ell / ell_reb_bins[b]) ** 2.0
+                w_bar = w_bar * (1.0 + 0.5 * bar_reb_arr * (y_reb / (1.0 + y_reb)))
+            w_bar = w_bar.astype(dtype)
             alm_b = sht.map2alm(kappa_bins[b], lmax=lmax_use, spin=0, nthreads=nthreads)
             out_bins.append(
                 sht.alm2map(alm_b * w_bar[ell_idx], nside=nside_use, lmax=lmax_use, spin=0, nthreads=nthreads)
@@ -897,6 +917,34 @@ def one_point_pdf(
 def _smooth_abs(x: jax.Array, eps: jax.Array) -> jax.Array:
     """C^infinity smooth modulus `sqrt(x^2 + eps^2) - eps` (differentiable at 0)."""
     return jnp.sqrt(x * x + eps * eps) - eps
+
+
+def soft_wavelet_l1_norm(
+    field: jax.Array,
+    pixels: jax.Array | np.ndarray,
+    bin_edges: jax.Array | Sequence[float],
+    *,
+    sigma_ref: float | jax.Array = 1.0,
+    bandwidth: float = 0.15,
+    eps_rel: float = 1e-3,
+) -> jax.Array:
+    """Differentiable multi-scale wavelet L1-norm binned by SNR on masked HEALPix pixels.
+
+    Computes `(1 / N_pix) * sum_{p in pixels} |u_p|_eps * w_k(u_p)` for `u_p = field[p] / sigma_ref`
+    across SNR bins `bin_edges` (Ajani et al. 2021), capturing both underdense void (`u < 0`)
+    and overdense halo-core (`u > 0`) baryonic mass redistribution across every interior pixel.
+    """
+    sig = jnp.asarray(sigma_ref, dtype=field.dtype)
+    snr = field[pixels] / jnp.maximum(sig, 1e-30)
+    eps = jnp.asarray(eps_rel, dtype=field.dtype)
+    weights = _smooth_abs(snr, eps)
+    hist = soft_histogram(
+        snr,
+        jnp.asarray(bin_edges, dtype=field.dtype),
+        weights=weights,
+        bandwidth=bandwidth,
+    )
+    return hist / jnp.maximum(jnp.asarray(snr.size, dtype=field.dtype), 1.0)
 
 
 def _scattering_from_wavelet_maps(
