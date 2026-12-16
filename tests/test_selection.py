@@ -287,3 +287,147 @@ def test_expected_cls_spin2_matches_wigner_coupling():
     # A uniform full-sky window returns the input E-mode spectrum and no B (to the HEALPix quadrature of a constant).
     full = np.asarray(selection.expected_cls(cl[None, None], np.ones((1, npix)), lmax=lmax, spins=(2, 2), window_lmax=lw))
     assert np.allclose(full[0, 2:], cl[2 : lmax + 1], rtol=1e-4) and np.all(np.abs(full[1]) < 1e-4 * cl.max())
+
+
+def test_noise_from_maps_absolute_relative_and_gradients():
+    from narcissus.galaxies import population as pop
+
+    depth = jnp.array([[24.0, 23.5, 23.0], [23.5, 23.0, 22.5]])
+    psf_fwhm = jnp.array([0.70, 1.00])
+    ebv = jnp.array([0.02, 0.10])
+    r_ext = jnp.array([4.2, 2.3, 1.3])
+
+    # Absolute depth mode matches selection.flux_error exactly
+    noise_abs, trans = selection.noise_from_maps(
+        depth, snr=5.0, psf_fwhm=psf_fwhm, ebv=ebv, extinction_coeffs=r_ext
+    )
+    assert np.allclose(noise_abs.sky_noise, selection.flux_error(depth, snr=5.0), rtol=1e-14)
+    assert np.allclose(noise_abs.psf_hlr, 0.5 * psf_fwhm, rtol=1e-14)
+    assert np.allclose(trans, 10.0 ** (-0.4 * ebv[:, None] * r_ext[None, :]), rtol=1e-14)
+    assert float(noise_abs.depth_scatter) == 0.0 and float(noise_abs.psf_scatter) == 0.0
+
+    # Matches observe_fluxes for point sources (aperture = inf, poisson_scale = 0)
+    n_mc = 100_000
+    d_mc = jnp.broadcast_to(depth[0], (n_mc, 3))
+    e_mc = jnp.full((n_mc,), 0.05)
+    noise_mc, trans_mc = selection.noise_from_maps(
+        d_mc, snr=5.0, psf_fwhm=jnp.full((n_mc,), 0.8), ebv=e_mc, extinction_coeffs=r_ext
+    )
+    flux_true = jnp.full((n_mc, 3), 10.0)
+    obs = pop.observe(flux_true * trans_mc, jnp.zeros(n_mc), jax.random.key(0), noise_mc, detection_band=1)
+    assert np.allclose(np.mean(obs.flux, axis=0), 10.0 * np.asarray(trans_mc[0]), rtol=5e-3)
+    assert np.allclose(np.std(obs.flux, axis=0), np.asarray(selection.flux_error(depth[0], snr=5.0)), rtol=1e-2)
+
+    # Relative depth mode scales base_noise.sky_noise by 10^(-0.4 * (depth - depth_ref))
+    base = pop.NoiseModel(
+        sky_noise=jnp.array([0.04, 0.02, 0.05]),
+        aperture=jnp.array([2.0, 1e3, 2.0]),
+        poisson_scale=jnp.zeros(3),
+        depth_scatter=jnp.full(3, 0.2),
+        psf_hlr=jnp.asarray(0.35),
+        psf_scatter=jnp.asarray(0.05),
+        radius_scale=jnp.asarray(1.0),
+        radius_noise=jnp.asarray(0.0),
+    )
+    depth_ref = depth[0]
+    noise_rel, trans_none = selection.noise_from_maps(depth, base_noise=base, depth_ref=depth_ref)
+    assert np.allclose(noise_rel.sky_noise[0], base.sky_noise, rtol=1e-14)
+    assert np.allclose(noise_rel.sky_noise[1] / noise_rel.sky_noise[0], 10.0 ** (0.4 * 0.5), rtol=1e-12)
+    assert np.allclose(noise_rel.aperture, base.aperture)
+    assert np.allclose(trans_none, 1.0)
+
+    # Differentiable wrt depth, psf_fwhm and ebv
+    def scalar_out(x):
+        n_m, t_m = selection.noise_from_maps(
+            depth + x[0], psf_fwhm=psf_fwhm + x[1], ebv=ebv + x[2], extinction_coeffs=r_ext
+        )
+        return jnp.sum(n_m.sky_noise**2) + jnp.sum(n_m.psf_hlr**2) + jnp.sum(t_m**2)
+
+    x0 = jnp.zeros(3)
+    assert np.allclose(jax.grad(scalar_out)(x0), _fd(scalar_out, x0), rtol=1e-6)
+
+
+def test_magnification_response_analytic_fd_and_size_coupling():
+    from narcissus.galaxies import population as pop
+
+    # 1. Exact closed-form Gaussian-noise flux-cut closure:
+    #    E[N(kappa)] = sum_i Phi((mu(kappa) F_i - F_cut) / sigma)
+    #    dE[N]/dkappa |_0 = sum_i (2 F_i / sigma) phi((F_i - F_cut) / sigma)
+    rng = np.random.default_rng(42)
+    n_obj = 4000
+    alpha_true = 1.6
+    # Pareto flux draws F >= 0.5 with p(F) ~ F^(-(alpha + 1))
+    u = rng.uniform(size=n_obj)
+    flux = jnp.asarray((0.5 * (1.0 - u) ** (-1.0 / alpha_true))[:, None], dtype=jnp.float64)
+    sigma = 0.25
+    f_cut = 1.5
+    tau = 0.02
+
+    def obs_gauss(key, f, _size):
+        return f + sigma * jax.random.normal(key, f.shape, dtype=f.dtype)
+
+    soft_cut = lambda f_obs: jax.nn.sigmoid((f_obs[:, 0] - f_cut) / tau)
+    hard_cut = lambda f_obs: (f_obs[:, 0] > f_cut).astype(f_obs.dtype)
+
+    res_ad = selection.magnification_response(soft_cut, obs_gauss, flux, jax.random.key(0), n_draws=64)
+    res_fd_soft = selection.magnification_response(
+        soft_cut, obs_gauss, flux, jax.random.key(0), n_draws=64, dkappa=1e-5
+    )
+    res_fd_hard = selection.magnification_response(
+        hard_cut, obs_gauss, flux, jax.random.key(0), n_draws=64, dkappa=0.01
+    )
+
+    # Exact AD agrees with smooth FD on same draws to < 1e-6
+    assert np.isclose(float(res_ad.dlnN_dkappa), float(res_fd_soft.dlnN_dkappa), rtol=1e-6)
+    assert np.isclose(float(res_ad.alpha), 0.5 * float(res_ad.dlnN_dkappa))
+    assert np.isclose(float(res_ad.s), 0.2 * float(res_ad.dlnN_dkappa))
+    assert np.isclose(float(res_ad.c_mag), float(res_ad.dlnN_dkappa) - 2.0)
+
+    # Analytic Gaussian integral over the exact same sample
+    z_arg = (np.asarray(flux[:, 0]) - f_cut) / sigma
+    n_exact = float(np.sum(ndtr(z_arg)))
+    dn_exact = float(np.sum((2.0 * np.asarray(flux[:, 0]) / sigma) * np.exp(-0.5 * z_arg**2) / math.sqrt(2.0 * math.pi)))
+    alpha_exact = 0.5 * dn_exact / n_exact
+    assert np.isclose(float(res_ad.alpha), alpha_exact, rtol=0.03)
+    assert np.isclose(float(res_fd_hard.alpha), alpha_exact, rtol=0.04)
+
+    # 2. Multi-bin (N, K) output, weights, GAaP aperture size magnification, and outer gradient
+    hlr = jnp.asarray(rng.lognormal(math.log(0.45), 0.4, size=n_obj), dtype=jnp.float64)
+    flux_2b = jnp.concatenate([flux, 0.8 * flux], axis=1)
+    noise = pop.NoiseModel(
+        sky_noise=jnp.array([0.08, 0.08]),
+        aperture=jnp.array([0.8, 0.8]),
+        poisson_scale=jnp.zeros(2),
+        depth_scatter=jnp.zeros(2),
+        psf_hlr=jnp.asarray(0.35),
+        psf_scatter=jnp.asarray(0.0),
+        radius_scale=jnp.asarray(1.0),
+        radius_noise=jnp.asarray(0.0),
+    )
+    obs_pop = lambda k, f, r: pop.observe(f, r, k, noise, detection_band=0)
+    cut_2bin = lambda o: jnp.stack(
+        [
+            jax.nn.sigmoid((o.flux[:, 0] - 1.2) / 0.05),
+            jax.nn.sigmoid((o.flux[:, 1] - 1.8) / 0.05),
+        ],
+        axis=1,
+    )
+    w = jnp.asarray(rng.uniform(0.5, 1.5, size=n_obj), dtype=jnp.float64)
+    r_full = selection.magnification_response(
+        cut_2bin, obs_pop, flux_2b, jax.random.key(3), size=hlr, weights=w, include_size=True
+    )
+    r_flux = selection.magnification_response(
+        cut_2bin, obs_pop, flux_2b, jax.random.key(3), size=hlr, weights=w, include_size=False
+    )
+    assert r_full.alpha.shape == (2,)
+    # Larger magnified sizes lose more flux outside a finite GAaP aperture -> smaller alpha
+    assert np.all(np.asarray(r_full.alpha) < np.asarray(r_flux.alpha) - 0.02)
+
+    # Outer differentiability of magnification_response wrt threshold
+    def alpha_of_thresh(th):
+        c = lambda o: jax.nn.sigmoid((o.flux[:, 0] - th) / 0.08)
+        return selection.magnification_response(c, obs_pop, flux_2b[:200], jax.random.key(4), size=hlr[:200]).alpha
+
+    th0 = jnp.asarray(1.5)
+    assert np.isclose(float(jax.grad(alpha_of_thresh)(th0)), float(_fd(alpha_of_thresh, th0, eps=1e-5)), rtol=1e-5)
+

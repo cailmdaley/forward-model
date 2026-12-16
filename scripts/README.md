@@ -63,3 +63,4 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_tomographic_weights.py` | Tomographic weights from each galaxy's $p(z)$ and the shot-noise matrix of bins that share galaxies, on clustered and random mock catalogues measured with healpy | [`frostz`](../docs/tools/frostz.md) |
 | `validate_fullshape_sigma3.py` | $\sigma_3^2(k)$ of the `b3nl` bias term against direct quadrature of McDonald & Roy (2009) and FAST-PT `sig3nl` | [`fullshape.eft`](../docs/tools/fullshape_eft.md) |
 | `validate_sky_conditions.py` | `HealpixSkyConditions` query parity, solid angle, timing vs `healpy` and UNIONS sky-map loaders | [`contracts`](../docs/tools/contracts.md), [`surveys`](../docs/tools/surveys.md) |
+| `validate_magnification_response.py` | `magnification_response` and `noise_from_maps` against analytic noisy power-law closure and 5-bin `population` + `frostz` selection | [`selection`](../docs/tools/selection.md) |

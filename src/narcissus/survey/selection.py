@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import math
-from typing import Callable, Literal, Sequence
+from typing import Any, Callable, Literal, NamedTuple, Sequence
 
 import ducc0
 import jax
@@ -46,7 +46,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..fields import lognormal, sht
-from ..galaxies import clustering
+from ..galaxies import clustering, population
 from ..cosmology.theory import RadialWindow
 
 __all__ = [
@@ -60,6 +60,9 @@ __all__ = [
     "observe_fluxes",
     "observe_photometry",
     "magnitude",
+    "noise_from_maps",
+    "MagnificationResponse",
+    "magnification_response",
     "selection_function",
     "shell_visibility",
     "overdensity_weights",
@@ -314,6 +317,250 @@ def magnitude(flux: jax.Array, *, floor: float = 1e-4) -> jax.Array:
     staying finite and differentiable.
     """
     return 22.5 - 2.5 * jnp.log10(jnp.maximum(jnp.asarray(flux), floor))
+
+
+def noise_from_maps(
+    depth: jax.Array,
+    *,
+    snr: float = 5.0,
+    base_noise: population.NoiseModel | None = None,
+    depth_ref: jax.Array | None = None,
+    psf_fwhm: jax.Array | None = None,
+    ebv: jax.Array | None = None,
+    extinction_coeffs: jax.Array | None = None,
+    depth_scatter: jax.Array | float = 0.0,
+    psf_scatter: jax.Array | float = 0.0,
+) -> tuple[population.NoiseModel, jax.Array]:
+    """Build a per-object `population.NoiseModel` and dust transmission from sky maps.
+
+    Turns per-object depth, seeing and reddening values (for instance queried from
+    `HealpixSkyConditions` or `pixel_values`) into a `NoiseModel` ready for
+    `population.observe(flux * transmission, hlr, key, noise, detection_band=...)`.
+    When `depth_ref` is omitted, `sky_noise` is computed directly from absolute
+    limiting magnitudes via `flux_error(depth, snr=snr)`; when `depth_ref` is
+    given, `base_noise.sky_noise` is scaled by `10**(-0.4 * (depth - depth_ref))`.
+
+    Parameters
+    ----------
+    depth
+        Limiting magnitudes per object and band, shape `(N, B)` (or `(B,)`).
+    snr
+        Signal-to-noise ratio defining `depth` when `depth_ref` is ``None``.
+    base_noise
+        Optional template `population.NoiseModel` supplying `aperture`,
+        `poisson_scale`, `radius_scale`, `radius_noise` (and `sky_noise` when
+        `depth_ref` is given, or `psf_hlr` when `psf_fwhm` is omitted).
+    depth_ref
+        Optional reference depth per band, broadcastable to `depth`. Requires
+        `base_noise`; scales `base_noise.sky_noise` relative to `depth_ref`.
+    psf_fwhm
+        Optional PSF FWHM in arcsec, shape `(N,)` or scalar; converted to
+        Gaussian half-light radius `psf_hlr = 0.5 * psf_fwhm`.
+    ebv
+        Optional Galactic reddening `E(B - V)` in mag, shape `(N,)` or scalar.
+        Requires `extinction_coeffs`.
+    extinction_coeffs
+        Per-band extinction ratios `R_b = A_b / E(B - V)`, shape `(B,)`.
+    depth_scatter, psf_scatter
+        Residual random log-normal scatter beyond the spatial maps (default `0`).
+
+    Returns
+    -------
+    noise
+        `population.NoiseModel` with per-object `sky_noise` `(N, B)` and
+        `psf_hlr`.
+    transmission
+        Multiplicative Galactic dust transmission `10**(-0.4 * R_b * E(B-V))`,
+        shape broadcast to `depth` (ones when `ebv` is ``None``).
+
+    Differentiable in every array input.
+    """
+    depth_arr = jnp.asarray(depth)
+    dtype = depth_arr.dtype
+    n_bands = depth_arr.shape[-1] if depth_arr.ndim >= 1 else 1
+
+    if depth_ref is not None:
+        if base_noise is None:
+            raise ValueError("base_noise is required when depth_ref is given.")
+        ref = jnp.asarray(depth_ref, dtype=dtype)
+        base_sky = jnp.asarray(base_noise.sky_noise, dtype=dtype)
+        sky_noise = base_sky * (10.0 ** (-0.4 * (depth_arr - ref)))
+    else:
+        sky_noise = flux_error(depth_arr, snr=snr)
+
+    if psf_fwhm is not None:
+        psf_hlr = _FWHM_TO_HLR * jnp.asarray(psf_fwhm, dtype=dtype)
+    elif base_noise is not None:
+        psf_hlr = jnp.asarray(base_noise.psf_hlr, dtype=dtype)
+    else:
+        psf_hlr = jnp.asarray(0.0, dtype=dtype)
+
+    if base_noise is not None:
+        aperture = jnp.asarray(base_noise.aperture, dtype=dtype)
+        poisson_scale = jnp.asarray(base_noise.poisson_scale, dtype=dtype)
+        radius_scale = jnp.asarray(base_noise.radius_scale, dtype=dtype)
+        radius_noise = jnp.asarray(base_noise.radius_noise, dtype=dtype)
+    else:
+        aperture = jnp.full((n_bands,), jnp.inf, dtype=dtype)
+        poisson_scale = jnp.zeros((n_bands,), dtype=dtype)
+        radius_scale = jnp.asarray(1.0, dtype=dtype)
+        radius_noise = jnp.asarray(0.0, dtype=dtype)
+
+    noise = population.NoiseModel(
+        sky_noise=sky_noise,
+        aperture=aperture,
+        poisson_scale=poisson_scale,
+        depth_scatter=jnp.asarray(depth_scatter, dtype=dtype),
+        psf_hlr=psf_hlr,
+        psf_scatter=jnp.asarray(psf_scatter, dtype=dtype),
+        radius_scale=radius_scale,
+        radius_noise=radius_noise,
+    )
+
+    if ebv is not None:
+        if extinction_coeffs is None:
+            raise ValueError("extinction_coeffs is required when ebv is given.")
+        ebv_arr = jnp.asarray(ebv, dtype=dtype)
+        coeffs = jnp.asarray(extinction_coeffs, dtype=dtype)
+        transmission = 10.0 ** (-0.4 * ebv_arr[..., None] * coeffs)
+    else:
+        transmission = jnp.ones_like(sky_noise)
+
+    return noise, transmission
+
+
+class MagnificationResponse(NamedTuple):
+    """Magnification response of selected counts to lensing convergence ``kappa``.
+
+    Under convergence ``kappa`` (at zero shear), total fluxes scale by
+    ``mu = (1 - kappa)**(-2)`` and half-light radii by ``sqrt(mu)``, while
+    lensing area dilution reduces the observed surface density by ``-2 kappa``.
+
+    Attributes
+    ----------
+    dlnN_dkappa
+        Logarithmic count response ``d ln N / d kappa`` at ``kappa = 0``,
+        scalar or shape ``(K,)`` for ``K`` tomographic bins.
+    alpha
+        ``0.5 * dlnN_dkappa`` (the slope ``alpha`` in
+        ``1 + 2 (alpha - 1) kappa``, matching `clustering` and `sources`).
+    s
+        ``0.2 * dlnN_dkappa`` (the effective number-count slope ``s`` in
+        ``(5 s - 2) kappa``, matching `cosmology.spectra.NumberCounts`).
+    c_mag
+        ``dlnN_dkappa - 2 = 2 (alpha - 1) = 5 s - 2``, the net magnification
+        bias coefficient multiplying ``kappa`` in the galaxy overdensity.
+    counts
+        Effective selected count ``N(0)``, scalar or shape ``(K,)``.
+    """
+
+    dlnN_dkappa: jax.Array
+    alpha: jax.Array
+    s: jax.Array
+    c_mag: jax.Array
+    counts: jax.Array
+
+
+def magnification_response(
+    cut: Callable[[Any], jax.Array],
+    observe: Callable[[jax.Array, jax.Array, jax.Array | None], Any],
+    flux: jax.Array,
+    key: jax.Array,
+    *,
+    size: jax.Array | None = None,
+    weights: jax.Array | None = None,
+    include_size: bool = True,
+    n_draws: int = 1,
+    dkappa: float | None = None,
+) -> MagnificationResponse:
+    """Magnification response ``d ln N / d kappa`` of a sample through an observation model and selection cut.
+
+    Applies lensing magnification ``mu(kappa) = (1 - kappa)**(-2)`` to intrinsic
+    fluxes ``mu * flux`` and, when `size` is given and `include_size` is ``True``,
+    to half-light radii ``sqrt(mu) * size``, passes them through `observe` and
+    `cut` with fixed random keys (common random numbers), and differentiates the
+    resulting effective counts at ``kappa = 0``.
+
+    With ``dkappa=None`` (default), uses exact forward-mode autodiff (`jax.jvp`),
+    which requires `observe` and `cut` to be differentiable and yields the exact
+    derivative for any number of tomographic bins in one forward pass. With a
+    positive ``dkappa``, evaluates central finite differences at ``+/- dkappa``,
+    supporting hard (non-differentiable) selection cuts.
+
+    Parameters
+    ----------
+    cut
+        ``cut(measured) -> weight`` returning per-object selection weights of
+        shape ``(N,)`` (one sample) or ``(N, K)`` (``K`` tomographic bins).
+    observe
+        ``observe(key, flux, size) -> measured`` mapping magnified intrinsic
+        fluxes ``(N, B)`` (or ``(N,)``) and half-light radii ``(N,)`` (or
+        ``None``) to whatever `cut` consumes.
+    flux
+        Intrinsic pre-magnification fluxes in linear units, shape ``(N, ...)``.
+    key
+        JAX PRNG key held fixed across ``kappa`` (common random numbers).
+    size
+        Optional intrinsic half-light radii in arcsec, shape ``(N,)``.
+    weights
+        Optional per-object population weights, shape ``(N,)``.
+    include_size
+        If ``True`` (default) and `size` is given, magnify radii by ``sqrt(mu)``;
+        set ``False`` to isolate flux-only magnification.
+    n_draws
+        Number of independent noise realisations averaged with fixed split keys.
+    dkappa
+        If ``None`` (default), compute the exact forward-mode autodiff derivative
+        at ``kappa = 0``. If positive, use central finite differences at
+        ``+/- dkappa``.
+
+    Returns
+    -------
+    MagnificationResponse
+        Differentiable with respect to `flux`, `size`, `weights` and parameters
+        closed over by `observe` and `cut` when both are smooth.
+    """
+    flux_arr = jnp.asarray(flux)
+    dtype = flux_arr.dtype
+    size_arr = None if size is None else jnp.asarray(size, dtype=dtype)
+    w_arr = None if weights is None else jnp.asarray(weights, dtype=dtype)
+    keys = None if n_draws == 1 else jax.random.split(key, n_draws)
+
+    def _counts(kappa: jax.Array) -> jax.Array:
+        mu = (1.0 - kappa) ** (-2.0)
+        f_k = mu * flux_arr
+        r_k = None if size_arr is None else (jnp.sqrt(mu) * size_arr if include_size else size_arr)
+
+        def _one_draw(k: jax.Array) -> jax.Array:
+            sel = jnp.asarray(cut(observe(k, f_k, r_k)), dtype=dtype)
+            if w_arr is None:
+                return jnp.sum(sel, axis=0)
+            return jnp.tensordot(w_arr, sel, axes=(0, 0))
+
+        if keys is None:
+            return _one_draw(key)
+        return jnp.mean(jax.vmap(_one_draw)(keys), axis=0)
+
+    kappa0 = jnp.asarray(0.0, dtype=dtype)
+    if dkappa is None:
+        counts0, dn_dkappa = jax.jvp(_counts, (kappa0,), (jnp.ones_like(kappa0),))
+        dlnn = dn_dkappa / jnp.maximum(counts0, 1e-30)
+    else:
+        dk = float(dkappa)
+        if dk <= 0.0:
+            raise ValueError(f"dkappa must be positive, got {dkappa!r}")
+        counts0 = _counts(kappa0)
+        n_plus = _counts(jnp.asarray(dk, dtype=dtype))
+        n_minus = _counts(jnp.asarray(-dk, dtype=dtype))
+        dlnn = (n_plus - n_minus) / (2.0 * dk * jnp.maximum(counts0, 1e-30))
+
+    return MagnificationResponse(
+        dlnN_dkappa=dlnn,
+        alpha=0.5 * dlnn,
+        s=0.2 * dlnn,
+        c_mag=dlnn - 2.0,
+        counts=counts0,
+    )
 
 
 def _band_flux_error(depth, snr, size, psf_fwhm):
