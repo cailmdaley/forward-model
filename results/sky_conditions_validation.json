@@ -1,0 +1,88 @@
+{
+  "parity_vs_healpy": {
+    "nside64_ring": {
+      "n_queries": 100007,
+      "n_mismatches": 0,
+      "pixel_area_rel_err": 1.3228064229484588e-16
+    },
+    "nside64_nest": {
+      "n_queries": 100007,
+      "n_mismatches": 0,
+      "pixel_area_rel_err": 1.3228064229484588e-16
+    },
+    "nside256_ring": {
+      "n_queries": 100007,
+      "n_mismatches": 0,
+      "pixel_area_rel_err": 1.3228064229484588e-16
+    },
+    "nside256_nest": {
+      "n_queries": 100007,
+      "n_mismatches": 0,
+      "pixel_area_rel_err": 1.3228064229484588e-16
+    },
+    "nside1024_ring": {
+      "n_queries": 100007,
+      "n_mismatches": 0,
+      "pixel_area_rel_err": 1.3228064229484588e-16
+    },
+    "nside1024_nest": {
+      "n_queries": 100007,
+      "n_mismatches": 0,
+      "pixel_area_rel_err": 1.3228064229484588e-16
+    }
+  },
+  "footprint_area": {
+    "nside": 256,
+    "n_pixels": 71112,
+    "sky_conditions_area_deg2": 3730.240606141031,
+    "analytic_rect_area_deg2": 3737.3816777512816,
+    "pixelisation_rel_diff": 0.0019107151010991075,
+    "mc_sizes": [
+      10000,
+      30000,
+      100000,
+      300000,
+      1000000
+    ],
+    "mc_rel_err": [
+      0.009108066149173024,
+      0.020904398695016157,
+      0.012315194060074143,
+      0.005790347620654696,
+      0.0017851096861289627
+    ],
+    "mc_1sigma_rel": [
+      0.03158554775697857,
+      0.01813766847288927,
+      0.009973638249969448,
+      0.00577539987558871,
+      0.0031741502790525672
+    ]
+  },
+  "unions_loaders": {
+    "seeing_fwhm_max_rel_err_vs_gaussian": 1.0969756726483067e-07,
+    "parquet_depth_max_abs_diff": 0.0
+  },
+  "query_benchmark_nside1024": {
+    "n_positions": [
+      10000,
+      100000,
+      1000000
+    ],
+    "narcissus_ms": [
+      0.4203076474368572,
+      4.372371546924114,
+      51.60868661478162
+    ],
+    "healpy_ms": [
+      0.3979833796620369,
+      4.082085005939007,
+      47.465875186026096
+    ],
+    "speedup_vs_healpy": [
+      0.9468858872519703,
+      0.9336089035733208,
+      0.9197264704742758
+    ]
+  }
+}
