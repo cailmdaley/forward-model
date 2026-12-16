@@ -13,7 +13,7 @@ Pure-JAX, end-to-end differentiable 1-loop Eulerian EFTofLSS redshift-space gala
 The third-order nonlocal bias enters as $2 b_1 b_{3\text{nl}} \sigma_3^2(k) P_L(k)$ in $P_{gg}$ and $b_{3\text{nl}} \sigma_3^2(k) P_L(k)$ in $P_{g\theta}$ (and in $P_{gm}$ in `fullshape.joint`), with
 $\sigma_3^2(k) = \frac{105}{16} \int \frac{d^3q}{(2\pi)^3} P_L(q) \left[D_2(-\mathbf{q}, \mathbf{k}) S_2(\mathbf{q}, \mathbf{k}-\mathbf{q}) + \frac{8}{63}\right]$
 (McDonald & Roy 2009 Eqs. 17, 22; Saito et al. 2014 Eqs. 10, 12, A22; Beutler et al. 2017 Eqs. 24, 25, 37), so that coevolution gives $b_{3\text{nl}} = \frac{32}{315}(b_1 - 1)$ (`coevolution_bias`).
-`sigma3_sq(k, k_in, pk_in)` returns $\sigma_3^2(k)$; it goes to $k^2 \int dq\, P_L(q) / 2\pi^2$ as $k \to 0$. FAST-PT's `sig3nl` is $\frac{64}{315}\sigma_3^2 P_L$, paired there with $b_{3\text{nl}} = b_1 - 1$.
+`cosmology.spectra.sigma3_sq(k, k_in, pk_in)` returns $\sigma_3^2(k)$; it goes to $k^2 \int dq\, P_L(q) / 2\pi^2$ as $k \to 0$. FAST-PT's `sig3nl` is $\frac{64}{315}\sigma_3^2 P_L$, paired there with $b_{3\text{nl}} = b_1 - 1$.
 
 Core functions use standard spectroscopic units: $k$ in $h\,\mathrm{Mpc}^{-1}$, $P(k)$ in $(\mathrm{Mpc}/h)^3$, and $s, r_p, \pi_{\max}$ in $\mathrm{Mpc}/h$.
 
@@ -21,10 +21,10 @@ Core functions use standard spectroscopic units: $k$ in $h\,\mathrm{Mpc}^{-1}$, 
 
 ```python
 import jax.numpy as jnp
+from narcissus.cosmology.spectra import coevolution_bias
 from narcissus.cosmology.theory import Cosmology
 from narcissus.fullshape.eft import (
     EFTParams,
-    coevolution_bias,
     eft_multipoles_from_cosmology,
     eft_xi_from_cosmology,
     xi_to_wp,
@@ -54,7 +54,7 @@ Validated by `python scripts/validate_fullshape_eft.py` and `pytest -v tests/tes
   - With AP ($\Omega_{m,\text{fid}} = 0.28$, $\alpha_\parallel = 0.9757$, $\alpha_\perp = 0.9878$): **0.0165%** ($P_0$), **0.0345%** ($P_2$), **0.0906%** ($P_4$).
   - Runtime (4 CPU cores, JIT): 1-loop table **26.8 ms** vs 181.0 ms (6.8× faster); multipoles **1.02 ms** vs 39.1 ms (38× faster).
 - **$\sigma_3^2(k)$ of the $b_{3\text{nl}}$ term** (`python scripts/validate_fullshape_sigma3.py`, `fastpt` 3.1.0 on `PYTHONPATH`; 4 CPUs, 16G, 10 min; Planck-like cosmology, $z = 0$, $k \in [10^{-4}, 1]\,\mathrm{Mpc}^{-1}$), against direct quadrature of the McDonald & Roy (2009) integral:
-  - `sigma3_sq`: max relative error **$3.9 \times 10^{-4}$** (and `fullshape.joint.one_loop_bias_basis`, which calls it: $4.3 \times 10^{-4}$). The quadrature itself meets the analytic $k \to 0$ limit to $6 \times 10^{-5}$ at $k = 10^{-4}\,\mathrm{Mpc}^{-1}$.
+  - `sigma3_sq`: max relative error **$4.3 \times 10^{-5}$**. The quadrature itself meets the analytic $k \to 0$ limit to $6 \times 10^{-5}$ at $k = 10^{-4}\,\mathrm{Mpc}^{-1}$.
   - FAST-PT `sig3nl` $/\, \sigma_3^2 P_L$ = **0.20317–0.20318** ($64/315 = 0.20317$); its kernel equals $\frac{128}{315} r^2 I_R(r)$ to $2 \times 10^{-11}$.
   - For $b_1 = 2$ under coevolution at $z = 0$ the term is 6.3% (10.7%) of $P_{gg}$ at $k = 0.1\,(0.3)\,\mathrm{Mpc}^{-1}$.
 - **Analytic Hankel & $w_p$ checks** (Gaussian $P_\ell(k) = k^\ell e^{-k^2 R^2 / 2}$ with $R = 12\,\mathrm{Mpc}/h$):

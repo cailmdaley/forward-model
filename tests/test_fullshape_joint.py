@@ -163,30 +163,17 @@ def test_b3nl_term_is_mcdonald_roy_sigma3():
     cosmo = _fiducial_cosmo()
     z = 0.5
     k = jnp.asarray([1e-4, 0.02, 0.1, 0.3])
-    basis = joint.one_loop_bias_basis(cosmo, k, z, matter_type="cb")
-    sig3_code = np.asarray(basis["sigma3sq_Plin"]) / np.asarray(basis["P_lin"])
-
     q = np.geomspace(1e-6, 1e2, 8001) * (1.0 + 1e-9)  # keep q != k
     pq = np.asarray(linear_matter_power(cosmo, jnp.asarray(q), z, matter_type="cb"))
     sig3_ref = _sigma3_sq_quadrature(np.asarray(k), q, pq)
-    np.testing.assert_allclose(sig3_code, sig3_ref, rtol=1e-3)
-
-    # k -> 0: I_R(r) -> 1/r^2 for q >> k, so sigma_3^2 -> k^2 int dq P_L(q) / (2 pi^2)
-    low_k = float(k[0]) ** 2 * np.trapezoid(q * pq, np.log(q)) / (2.0 * np.pi**2)
-    np.testing.assert_allclose(sig3_code[0], low_k, rtol=1e-3)
 
     b1, b3nl = 2.0, 0.1
-
-    def _params(b3):
-        return joint.JointParams(cosmo=cosmo, bias=joint.GalaxyBiasParams(b1=b1, b3nl=b3))
-
-    d_gg = joint.galaxy_auto_power_3d(_params(b3nl), k, z, basis=basis) - joint.galaxy_auto_power_3d(
-        _params(0.0), k, z, basis=basis
+    base, with_b3nl = (joint.JointParams(cosmo=cosmo, bias=joint.GalaxyBiasParams(b1=b1, b3nl=b)) for b in (0.0, b3nl))
+    d_gg = joint.galaxy_auto_power_3d(with_b3nl, k, z) - joint.galaxy_auto_power_3d(base, k, z)
+    d_gm = joint.galaxy_matter_power_3d(with_b3nl, k, z, matter_type="cb") - joint.galaxy_matter_power_3d(
+        base, k, z, matter_type="cb"
     )
-    d_gm = joint.galaxy_matter_power_3d(_params(b3nl), k, z, matter_type="cb", basis=basis) - joint.galaxy_matter_power_3d(
-        _params(0.0), k, z, matter_type="cb", basis=basis
-    )
-    sig3_plin = sig3_ref * np.asarray(basis["P_lin"])
+    sig3_plin = sig3_ref * np.asarray(linear_matter_power(cosmo, k, z, matter_type="cb"))
     np.testing.assert_allclose(np.asarray(d_gg), 2.0 * b1 * b3nl * sig3_plin, rtol=1e-3)
     np.testing.assert_allclose(np.asarray(d_gm), b3nl * sig3_plin, rtol=1e-3)
 

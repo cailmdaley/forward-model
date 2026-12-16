@@ -1,4 +1,4 @@
-"""Check `fullshape.eft.sigma3_sq`, the kernel of the `b3nl` bias term, against direct quadrature.
+"""Check `cosmology.spectra.sigma3_sq`, the kernel of the `b3nl` bias term, against direct quadrature.
 
 sigma_3^2(k) = (105/16) int d^3q/(2pi)^3 P_L(q) [D_2(-q, k) S_2(q, k - q) + 8/63]
 (McDonald & Roy 2009 Eqs. 17, 22) is computed here without any code from the package:
@@ -20,8 +20,8 @@ from scipy.integrate import quad
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus.cosmology import theory
-from narcissus.fullshape import eft, joint
+from narcissus.cosmology import spectra, theory
+from narcissus.fullshape import joint
 
 
 def mr09_integrand(mu, r):
@@ -74,13 +74,10 @@ def kernel(r):
 k = np.geomspace(1e-4, 1.0, 41)
 sig3_ref = np.array([np.trapezoid(delta2 * kernel(q / kk), lnq) for kk in k])
 k_in = jnp.geomspace(1e-5, 50.0, 800)
-sig3_eft = np.asarray(eft.sigma3_sq(jnp.asarray(k), k_in, theory.linear_matter_power(cosmo, k_in, 0.0, matter_type="cb")))
-basis = joint.one_loop_bias_basis(cosmo, jnp.asarray(k), 0.0, matter_type="cb")
-sig3_joint = np.asarray(basis["sigma3sq_Plin"]) / np.asarray(basis["P_lin"])
+sig3 = np.asarray(spectra.sigma3_sq(jnp.asarray(k), k_in, theory.linear_matter_power(cosmo, k_in, 0.0, matter_type="cb")))
 res["k_per_mpc"] = k.tolist()
 res["sigma3sq_quadrature"] = sig3_ref.tolist()
-res["eft_sigma3_sq_max_rel_dev"] = float(np.max(np.abs(sig3_eft / sig3_ref - 1)))
-res["joint_basis_max_rel_dev"] = float(np.max(np.abs(sig3_joint / sig3_ref - 1)))
+res["sigma3_sq_max_rel_dev"] = float(np.max(np.abs(sig3 / sig3_ref - 1)))
 res["lowk_sigma3sq_over_k2_intP_at_1e-4"] = float(sig3_ref[0] / (k[0] ** 2 * np.trapezoid(q * pq, lnq) / (2 * np.pi**2)))
 
 # FAST-PT sig3nl = (64/315) sigma_3^2 P_L
@@ -99,9 +96,8 @@ res["64_over_315"] = 64 / 315
 b1 = 2.0
 params = joint.JointParams(cosmo=cosmo, bias=joint.GalaxyBiasParams.coevolution(b1))
 kk = jnp.asarray([0.1, 0.3])
-b_kk = joint.one_loop_bias_basis(cosmo, kk, 0.0, matter_type="cb")
-pgg = np.asarray(joint.galaxy_auto_power_3d(params, kk, 0.0, basis=b_kk))
-term = 2 * b1 * float(params.bias.b3nl) * np.asarray(b_kk["sigma3sq_Plin"])
+pgg = np.asarray(joint.galaxy_auto_power_3d(params, kk, 0.0))
+term = 2 * b1 * float(params.bias.b3nl) * np.interp(kk, k, sig3 * pk_k)
 res["b3nl_term_over_Pgg_b1_2_coev_z0_k0.1_0.3"] = (term / pgg).tolist()
 
 with open("results/fullshape_sigma3.json", "w") as f:

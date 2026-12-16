@@ -31,7 +31,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import jv
 
-from narcissus.fullshape.eft import coevolution_bias, sigma3_sq
+from narcissus.cosmology.spectra import _interp_cubic, coevolution_bias, one_loop_pk
 from narcissus.cosmology.theory import (
     C_KMS,
     Cosmology,
@@ -74,7 +74,7 @@ class GalaxyBiasParams:
         Nonlocal tidal bias (co-evolution prediction: `-4/7 * (b1 - 1)`).
     b3nl
         Third-order nonlocal bias, multiplying `2 b1 sigma_3^2 P_lin` in `P_gg` and
-        `sigma_3^2 P_lin` in `P_gm`, with `sigma_3^2` from `fullshape.eft.sigma3_sq`
+        `sigma_3^2 P_lin` in `P_gm`, with `sigma_3^2` from `cosmology.spectra.sigma3_sq`
         (co-evolution prediction: `32/315 * (b1 - 1)`).
     c0, c2, c4
         3D EFT counterterms in Mpc^2 multiplying `-2 c_ell k^2 mu^ell P_lin(k)`.
@@ -344,99 +344,34 @@ def photoz_radial_damping(
 # Shared 1-loop Eulerian galaxy bias expansion (pure JAX)
 # ---------------------------------------------------------------------------
 
+# Wavenumbers [Mpc^-1] of the one-loop templates, fine enough to interpolate the BAO
+_LOOP_K = np.geomspace(1e-4, 100.0, 480)
 
-def one_loop_bias_basis(
-    cosmo: Cosmology,
-    k: jax.Array,
-    z: float | jax.Array,
-    *,
-    matter_type: str = "cb",
-    n_q: int = 48,
-    n_mu: int = 16,
-) -> dict[str, jax.Array]:
-    """Compute 1-loop Eulerian galaxy-bias basis spectra on `k` at redshift `z`.
 
-    Follows McDonald & Roy (2009) / Saito+2014 / Pandey+2020:
-      - `P_b2d`:   `2 int d^3q/(2pi)^3 F_2(q, k-q) P_L(q) P_L(|k-q|)`
-      - `P_bs2d`:  `2 int d^3q/(2pi)^3 F_2(q, k-q) S_2(q, k-q) P_L(q) P_L(|k-q|)`
-      - `P_b22`:   `2 int d^3q/(2pi)^3 [P_L(q) P_L(|k-q|) - P_L(q)^2]`
-      - `P_b2s2`:  `2 int d^3q/(2pi)^3 S_2(q, k-q) P_L(q) P_L(|k-q|)`
-      - `P_bs22`:  `2 int d^3q/(2pi)^3 S_2(q, k-q)^2 P_L(q) P_L(|k-q|)`
-      - `sigma3sq_Plin`: `sigma_3^2(k) * P_L(k)` (McDonald & Roy 2009 Eq. 22;
-        Saito+2014 Eq. 10), from `fullshape.eft.sigma3_sq`
+def _loop_templates(cosmo: Cosmology, k: jax.Array, z: float | jax.Array, matter_type: str) -> dict[str, jax.Array]:
+    """One-loop bias templates of `cosmology.spectra.one_loop_pk` at `k` (any shape) and redshift `z`, in Mpc^3.
 
-    The `P_b*` terms are evaluated by Gauss-Legendre quadrature in `(ln q, mu)` in
-    pure JAX so `jax.grad` / `jax.jacfwd` differentiate cleanly through `cosmo`.
+    They are computed from the linear power at `z` itself, so they include its growth.
     """
-    k = jnp.asarray(k)
-    dtype = jnp.result_type(k, jnp.asarray(cosmo.omega_m))
-    k = k.astype(dtype)
-    z_arr = jnp.asarray(z, dtype=dtype)
+    pk_lin = linear_matter_power(cosmo, jnp.asarray(_LOOP_K), z, matter_type=matter_type)
+    templates = one_loop_pk(_LOOP_K, pk_lin, ("d1d2", "d2d2", "d1s2", "d2s2", "s2s2", "sigma3"))
+    ln_k = jnp.log(jnp.clip(k, _LOOP_K[0], _LOOP_K[-1]))
+    return {name: _interp_cubic(ln_k, np.log(_LOOP_K), t) for name, t in templates.items()}
 
-    # Dense log-k lookup table for P_lin(k, z)
-    ln_k_min = math.log(1e-4)
-    ln_k_max = math.log(20.0)
-    ln_k_tab = jnp.linspace(ln_k_min, ln_k_max, 256, dtype=dtype)
-    k_tab = jnp.exp(ln_k_tab)
-    pk_tab = linear_matter_power(cosmo, k_tab, z_arr, matter_type=matter_type)
-    ln_pk_tab = jnp.log(jnp.maximum(pk_tab, 1e-40))
 
-    def _interp_pk(k_eval):
-        ln_ke = jnp.log(jnp.clip(k_eval, 1e-4, 20.0))
-        return jnp.exp(jnp.interp(ln_ke, ln_k_tab, ln_pk_tab))
+def _loop_gm(b: GalaxyBiasParams, t: dict[str, jax.Array]) -> jax.Array:
+    """One-loop bias terms of `P_gm`, from the templates `t`."""
+    return 0.5 * b.b2 * t["d1d2"] + 0.5 * b.bs2 * t["d1s2"] + b.b3nl * t["sigma3"]
 
-    # Quadrature nodes in ln(q) in [ln(1e-3), ln(5.0)] and mu in [-1, 1]
-    u_q, w_q = _leggauss_cached(n_q)
-    u_mu, w_mu = _leggauss_cached(n_mu)
-    ln_q_lo, ln_q_hi = math.log(1e-3), math.log(5.0)
-    ln_q = 0.5 * (ln_q_hi - ln_q_lo) * jnp.asarray(u_q, dtype=dtype) + 0.5 * (ln_q_hi + ln_q_lo)
-    wq = 0.5 * (ln_q_hi - ln_q_lo) * jnp.asarray(w_q, dtype=dtype)
-    q = jnp.exp(ln_q)  # (nq,)
-    mu = jnp.asarray(u_mu, dtype=dtype)  # (nmu,)
-    wmu = jnp.asarray(w_mu, dtype=dtype)  # (nmu,)
 
-    pk_q = _interp_pk(q)  # (nq,)
-    pk_k = _interp_pk(k)  # (nk,)
-
-    # Shapes: (nk, nq, nmu)
-    k_b = k[:, None, None]
-    q_b = q[None, :, None]
-    mu_b = mu[None, None, :]
-
-    # p = |k - q|
-    p2 = jnp.maximum(k_b * k_b + q_b * q_b - 2.0 * k_b * q_b * mu_b, 1e-12)
-    p = jnp.sqrt(p2)
-    pk_p = _interp_pk(p)
-
-    # Cosine of angle between q and p = k - q: (q . (k - q)) / (q p) = (k mu - q) / p
-    cos_qp = jnp.clip((k_b * mu_b - q_b) / p, -1.0, 1.0)
-    f2 = (5.0 / 7.0) + 0.5 * cos_qp * (q_b / p + p / q_b) + (2.0 / 7.0) * (cos_qp * cos_qp)
-    s2 = cos_qp * cos_qp - (1.0 / 3.0)
-
-    # Integration measure: 2 * d^3q / (2pi)^3 = 2 * q^3 d(ln q) dmu / (2pi)^2
-    prefac = (2.0 / (4.0 * math.pi * math.pi)) * (q**3) * wq  # (nq,)
-    weight_qmu = prefac[None, :, None] * wmu[None, None, :]  # (1, nq, nmu)
-
-    prod_pq = pk_q[None, :, None] * pk_p
-    pk_q2 = pk_q[None, :, None] ** 2
-    p_b2d = jnp.sum(weight_qmu * f2 * prod_pq, axis=(1, 2))
-    p_bs2d = jnp.sum(weight_qmu * f2 * s2 * prod_pq, axis=(1, 2))
-    # Subtract UV zero-lag constants (absorbed into stochastic shot noise)
-    p_b22 = jnp.sum(weight_qmu * (prod_pq - pk_q2), axis=(1, 2))
-    p_b2s2 = jnp.sum(weight_qmu * (s2 * prod_pq - (2.0 / 3.0) * pk_q2), axis=(1, 2))
-    p_bs22 = jnp.sum(weight_qmu * ((s2 * s2) * prod_pq - (4.0 / 9.0) * pk_q2), axis=(1, 2))
-
-    sigma3sq_plin = sigma3_sq(k, k_tab, pk_tab) * pk_k
-
-    return {
-        "P_b2d": p_b2d,
-        "P_bs2d": p_bs2d,
-        "P_b22": p_b22,
-        "P_b2s2": p_b2s2,
-        "P_bs22": p_bs22,
-        "sigma3sq_Plin": sigma3sq_plin,
-        "P_lin": pk_k,
-    }
+def _loop_gg(b: GalaxyBiasParams, t: dict[str, jax.Array]) -> jax.Array:
+    """One-loop bias terms of `P_gg`, from the templates `t`."""
+    return (
+        2.0 * b.b1 * _loop_gm(b, t)
+        + 0.25 * (b.b2 * b.b2) * t["d2d2"]
+        + 0.5 * b.b2 * b.bs2 * t["d2s2"]
+        + 0.25 * (b.bs2 * b.bs2) * t["s2s2"]
+    )
 
 
 def galaxy_matter_power_3d(
@@ -446,7 +381,6 @@ def galaxy_matter_power_3d(
     *,
     matter_type: str = "total",
     nonlinear_bias: bool = True,
-    basis: dict[str, jax.Array] | None = None,
 ) -> jax.Array:
     """Real-space galaxy-matter cross power spectrum `P_gm(k, z)` in Mpc^3.
 
@@ -457,21 +391,10 @@ def galaxy_matter_power_3d(
     k = k.astype(dtype)
     pk_nl = nonlinear_matter_power(params.cosmo, k, z, nonlinear=True, matter_type=matter_type)
     b = params.bias
-    p_gm = b.b1 * pk_nl
-
+    pk_lin = linear_matter_power(params.cosmo, k, z, matter_type=matter_type)
+    p_gm = b.b1 * pk_nl - b.c_gm * (k * k) * pk_lin
     if nonlinear_bias:
-        if basis is None:
-            basis = one_loop_bias_basis(params.cosmo, k, z, matter_type=matter_type)
-        p_gm = (
-            p_gm
-            + 0.5 * b.b2 * basis["P_b2d"]
-            + 0.5 * b.bs2 * basis["P_bs2d"]
-            + b.b3nl * basis["sigma3sq_Plin"]
-            - b.c_gm * (k * k) * basis["P_lin"]
-        )
-    else:
-        pk_lin = linear_matter_power(params.cosmo, k, z, matter_type=matter_type)
-        p_gm = p_gm - b.c_gm * (k * k) * pk_lin
+        p_gm = p_gm + _loop_gm(b, _loop_templates(params.cosmo, k, z, matter_type))
     return p_gm
 
 
@@ -482,7 +405,6 @@ def galaxy_auto_power_3d(
     *,
     matter_type: str = "cb",
     nonlinear_bias: bool = True,
-    basis: dict[str, jax.Array] | None = None,
 ) -> jax.Array:
     """Real-space galaxy auto power spectrum `P_gg(k, z)` in Mpc^3."""
     k = jnp.asarray(k)
@@ -491,19 +413,8 @@ def galaxy_auto_power_3d(
     pk_nl = nonlinear_matter_power(params.cosmo, k, z, nonlinear=True, matter_type=matter_type)
     b = params.bias
     p_gg = (b.b1 * b.b1) * pk_nl
-
     if nonlinear_bias:
-        if basis is None:
-            basis = one_loop_bias_basis(params.cosmo, k, z, matter_type=matter_type)
-        p_gg = (
-            p_gg
-            + b.b1 * b.b2 * basis["P_b2d"]
-            + b.b1 * b.bs2 * basis["P_bs2d"]
-            + 0.25 * (b.b2 * b.b2) * basis["P_b22"]
-            + 0.5 * b.b2 * b.bs2 * basis["P_b2s2"]
-            + 0.25 * (b.bs2 * b.bs2) * basis["P_bs22"]
-            + 2.0 * b.b1 * b.b3nl * basis["sigma3sq_Plin"]
-        )
+        p_gg = p_gg + _loop_gg(b, _loop_templates(params.cosmo, k, z, matter_type))
     return p_gg
 
 
@@ -561,16 +472,11 @@ def pk_2d_redshift_space(
         p_mm = jnp.interp(ln_k, ln_kg, pk_mm_grid)
         p_lin = jnp.interp(ln_k, ln_kg, pk_lin_grid)
     else:
-        basis = (
-            one_loop_bias_basis(params.cosmo, k.ravel(), z_eff, matter_type=matter_type)
-            if nonlinear_bias
-            else None
-        )
         p_gg = galaxy_auto_power_3d(
-            params, k.ravel(), z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias, basis=basis
+            params, k.ravel(), z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias
         ).reshape(k.shape)
         p_gm = galaxy_matter_power_3d(
-            params, k.ravel(), z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias, basis=basis
+            params, k.ravel(), z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias
         ).reshape(k.shape)
         p_mm = nonlinear_matter_power(
             params.cosmo, k.ravel(), z_eff, nonlinear=True, matter_type=matter_type
@@ -642,16 +548,11 @@ def pk_multipoles_3d(
     k_lo = jnp.maximum(jnp.min(k) * 0.4, jnp.asarray(5e-4, dtype=dtype))
     k_hi = jnp.minimum(jnp.max(k) * 2.5, jnp.asarray(10.0, dtype=dtype))
     k_grid = jnp.geomspace(k_lo, k_hi, 384, dtype=dtype)
-    basis = (
-        one_loop_bias_basis(params.cosmo, k_grid, z_eff, matter_type=matter_type)
-        if nonlinear_bias
-        else None
-    )
     pk_gg_grid = galaxy_auto_power_3d(
-        params, k_grid, z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias, basis=basis
+        params, k_grid, z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias
     )
     pk_gm_grid = galaxy_matter_power_3d(
-        params, k_grid, z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias, basis=basis
+        params, k_grid, z_eff, matter_type=matter_type, nonlinear_bias=nonlinear_bias
     )
     pk_mm_grid = nonlinear_matter_power(
         params.cosmo, k_grid, z_eff, nonlinear=True, matter_type=matter_type
@@ -970,41 +871,15 @@ def cl_3x2pt(
     p_gm_ze = b.b1 * pk_mm_tot - b.c_gm * (k_ze * k_ze) * pk_lin_cb
 
     if nonlinear_bias:
-        # Compute 1-loop bias basis at the mean lens redshift and scale by (D(z)/D(z_ref))^4
+        # Compute the 1-loop templates at the mean lens redshift and scale by (D(z)/D(z_ref))^4
         z_ref = jnp.trapezoid(z_grid * p_l[0], z_grid)
         d_z = linear_growth(params.cosmo, z_grid, normalized=True).astype(dtype)
         d_ref = linear_growth(params.cosmo, z_ref, normalized=True).astype(dtype)
         growth4 = (d_z / jnp.maximum(d_ref, 1e-12)) ** 4  # (nz,)
 
-        k_1loop = jnp.geomspace(1e-3, 5.0, 96, dtype=dtype)
-        basis_ref = one_loop_bias_basis(params.cosmo, k_1loop, z_ref, matter_type="cb")
-        ln_k1 = jnp.log(k_1loop)
-
-        def _interp_2d(tab_1d):
-            return jnp.interp(jnp.log(jnp.clip(k_ze, k_1loop[0], k_1loop[-1])), ln_k1, tab_1d)
-
-        p_b2d = growth4[:, None] * _interp_2d(basis_ref["P_b2d"])
-        p_bs2d = growth4[:, None] * _interp_2d(basis_ref["P_bs2d"])
-        p_b22 = growth4[:, None] * _interp_2d(basis_ref["P_b22"])
-        p_b2s2 = growth4[:, None] * _interp_2d(basis_ref["P_b2s2"])
-        p_bs22 = growth4[:, None] * _interp_2d(basis_ref["P_bs22"])
-        sig3_pl = growth4[:, None] * _interp_2d(basis_ref["sigma3sq_Plin"])
-
-        p_gg_ze = (
-            p_gg_ze
-            + b.b1 * b.b2 * p_b2d
-            + b.b1 * b.bs2 * p_bs2d
-            + 0.25 * (b.b2 * b.b2) * p_b22
-            + 0.5 * b.b2 * b.bs2 * p_b2s2
-            + 0.25 * (b.bs2 * b.bs2) * p_bs22
-            + 2.0 * b.b1 * b.b3nl * sig3_pl
-        )
-        p_gm_ze = (
-            p_gm_ze
-            + 0.5 * b.b2 * p_b2d
-            + 0.5 * b.bs2 * p_bs2d
-            + b.b3nl * sig3_pl
-        )
+        templates = _loop_templates(params.cosmo, k_ze, z_ref, "cb")
+        p_gg_ze = p_gg_ze + growth4[:, None] * _loop_gg(b, templates)
+        p_gm_ze = p_gm_ze + growth4[:, None] * _loop_gm(b, templates)
 
     # Integration measure: dchi / chi^2 = dz / (h_over_c * chi^2) with trapezoidal weights
     measure = 1.0 / (h_over_c * jnp.maximum(chi * chi, 1e-12))  # (nz,)

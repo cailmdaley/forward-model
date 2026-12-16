@@ -19,12 +19,13 @@ Submodules are loaded lazily on attribute access (`from narcissus import fullsha
 
 ```python
 import jax.numpy as jnp
+from narcissus.cosmology.spectra import coevolution_bias
 from narcissus.cosmology.theory import Cosmology
 from narcissus.fullshape import eft, window, estimators, covariance, mocks, joint
 
 cosmo = Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, sigma_8=0.8111)
 b1 = 1.85
-bs2, b3nl = eft.coevolution_bias(b1)
+bs2, b3nl = coevolution_bias(b1)
 params = eft.EFTParams(b1=b1, b2=-0.45, bs2=bs2, b3nl=b3nl, c0=-2.5, c2=-6.0, P_shot=3000.0)
 
 # 1. 1-loop EFTofLSS multipoles P_0, P_2, P_4 (k in h/Mpc)
@@ -51,7 +52,15 @@ Each module was benchmarked against external reference codes, analytic limits, f
 | `window` | Wilson (2017) / `pypower` conventions, exact Gaussian-Bessel & strong-damping $k\sigma_r \le 50$ limits | Gaunt $<10^{-14}$, photo-$z$ smearing $<10^{-11}$ up to $k\sigma_r = 50$, full-pipeline autodiff $<10^{-4}$ |
 | `estimators` & `covariance` | `cosmodesi/pypower`, `Corrfunc`, `scipy.integrate.quad` + 200 mocks | Periodic $P_\ell$ matches `pypower` to $4.7 \times 10^{-14}$ ($1.9\times$ faster); cut-sky Yamamoto to $0.3\%$; $\xi_\ell, w_p$ match `Corrfunc` to $\sim 2 \times 10^{-15}$ |
 | `mocks` | 3-axis LOS-averaged $f\sigma_8$ closure (12 mocks) + lightcone benchmark + autodiff | Recovers $f\sigma_8$ to $-2.3\%$ in the high-$z$ $\sigma_{\rm NMAD} = 0.01, f_{\rm cat}=2\%$ regime; 2LPT forward+grad in 13 ms ($32^3$) |
-| `joint` | Shared-bias 3D×2D Fisher forecasts + real-sky DESI DR1 LRG NGC (UNIONS shear blinded) | Tightens $S_8$ by $4.8\times$ (DESI spec-$z$) and $\sim 13\times$ ($\sigma_{\rm NMAD}=0.01$ / LSx); recovers DESI DR1 LRG $b_1 = 2.03 \pm 0.20$ |
+| `joint` | Fisher forecasts, clustering with galaxy-galaxy lensing; a fit to the public DESI DR1 LRG catalogue (`scripts/benchmark_fullshape_joint.py`, `results/fullshape_joint.json`) | Adding lensing tightens $S_8$ over clustering alone by $4.8\times$ for a DESI-like sample and $12$ to $13\times$ for $\sigma_{\rm NMAD} \approx 0.01$ photo-$z$ samples. The DESI fit gives $b_1 = 2.04 \pm 0.20$ but $f\sigma_8 = 0.360 \pm 0.033$, $3.5\sigma$ below Planck's 0.477 (see below) |
+
+![DESI DR1 LRG multipoles and the fitted model](figures/fullshape_joint_desi.png)
+
+*Power-spectrum monopole and quadrupole of 347,000 DESI DR1 luminous red galaxies (North Galactic Cap, $0.4 < z < 0.6$) and the best fit of `fullshape.joint`, with cosmology fixed apart from $\sigma_8$. The shape fits, but do not read a growth measurement from it: $f\sigma_8$ comes out low, and $\chi^2 = 9.8$ for 23 degrees of freedom says the analytic errors are too large. The fit leaves out the survey window, which `fullshape.window` can supply and which mixes the multipoles; whether that explains the low value is untested.*
+
+![Forecast constraints on galaxy bias and clustering amplitude](figures/fullshape_joint_contours.png)
+
+*Forecast 68% and 95% contours. Clustering and lensing depend differently on bias and $\sigma_8$, so together they constrain both much better than either alone.*
 
 Run the combined full-shape test suite with:
 

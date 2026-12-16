@@ -34,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.special import gamma as _scipy_gamma
 
+from narcissus.cosmology.spectra import sigma3_sq
 from narcissus.cosmology.theory import (
     Cosmology,
     comoving_distance,
@@ -57,7 +58,7 @@ class EFTParams:
     (Noriega et al. 2022, arXiv:2208.02791) basis:
 
     - Bias: `b1`, `b2`, `bs2`, `b3nl` [`b3nl` multiplies `2 b1 sigma_3^2 P_lin` in
-      `P_gg` and `sigma_3^2 P_lin` in `P_g theta`; `sigma_3^2` as in `sigma3_sq`]
+      `P_gg` and `sigma_3^2 P_lin` in `P_g theta`; `sigma_3^2` from `cosmology.spectra.sigma3_sq`]
     - Counterterms: `c0`, `c2`, `c4` [in `(Mpc/h)^2`, multiplying
       `(c0 + c2*mu^2 + c4*mu^4) * k^2 * P_lin(k)`] and NLO counterterm
       `ctilde` [multiplying `ctilde * (mu*k*f0)^4 * (sigma2_w)^2 * P_Kaiser`]
@@ -97,19 +98,6 @@ class EFTParams:
     @classmethod
     def tree_unflatten(cls, aux, children):
         return cls(*children)
-
-
-def coevolution_bias(b1: float | jax.Array) -> tuple[jax.Array, jax.Array]:
-    """Local-in-matter Lagrangian coevolution relations for `(bs2, b3nl)`.
-
-    Returns `bs2 = -4/7 * (b1 - 1)` and `b3nl = 32/315 * (b1 - 1)`
-    (Baldauf et al. 2012; Saito et al. 2014 Eq. 42), the latter in the
-    normalisation of `sigma3_sq`.
-    """
-    b1_arr = jnp.asarray(b1)
-    bs2 = (-4.0 / 7.0) * (b1_arr - 1.0)
-    b3nl = (32.0 / 315.0) * (b1_arr - 1.0)
-    return bs2, b3nl
 
 
 @jax.tree_util.register_pytree_node_class
@@ -439,7 +427,7 @@ def _eft_matrices_np(
     k_min: float = 1e-7,
     k_max: float = 100.0,
     b_nu: float = -0.1,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Precompute cosmology-independent 1-loop FFTLog matrices in float64/complex128.
 
     Implements Eqs. (4.1)-(4.19) and Appendix A of Noriega et al. (2022,
@@ -630,12 +618,7 @@ def _eft_matrices_np(
         axis=0,
     )
 
-    # 1 bias M13 vector (sigma23)
-    tan_b = np.tan(nu_b * np.pi)
-    denom_b = np.pi * (-3.0 + nu_b) * (-2.0 + nu_b) * (-1.0 + nu_b) * nu_b * (1.0 + nu_b)
-    Msigma23 = (45.0 * tan_b) / (128.0 * denom_b)
-
-    return M22_matter, M22_bias, M13_matter, Msigma23, eta_m, eta_b
+    return M22_matter, M22_bias, M13_matter, eta_m, eta_b
 
 
 # ---------------------------------------------------------------------------
@@ -662,59 +645,6 @@ def _fftlog_cm(
     return c_m
 
 
-def sigma3_sq(
-    k: jax.Array,
-    k_in: jax.Array,
-    pk_in: jax.Array,
-    *,
-    n_fftlog: int = 128,
-    k_min: float = 1e-7,
-    k_max: float = 100.0,
-    b_nu: float = -0.1,
-) -> jax.Array:
-    """Kernel `sigma_3^2(k)` of the third-order nonlocal bias term `b3nl`.
-
-    McDonald & Roy (2009, arXiv:0902.0991) Eqs. 17, 18 and 22; Saito et al.
-    (2014, arXiv:1405.1447) Eq. 10; Beutler et al. (2017, arXiv:1607.03150) Eq. 37:
-
-        sigma_3^2(k) = (105/16) int d^3q/(2 pi)^3 P_L(q) [D_2(-q, k) S_2(q, k - q) + 8/63]
-                     = int d ln q Delta^2(q) I_R(q/k),
-
-    with `S_2(a, b) = (a.b / ab)^2 - 1/3`, `D_2(a, b) = (2/7) [(a.b / ab)^2 - 1]`,
-    `Delta^2(q) = q^3 P_L(q) / (2 pi^2)` and
-
-        I_R(r) = 5 / (128 r^4) [(1 + r^2)(-3 + 14 r^2 - 3 r^4)
-                                + 3 (r^2 - 1)^4 / (2 r) ln|(1 + r) / (1 - r)|].
-
-    (Saito et al. 2014 Eq. 11 prints the logarithm's coefficient as 3/256
-    instead of 15/256.) `I_R(r) -> 1 - 3 r^2 / 7` as `r -> 0` and
-    `I_R(r) -> 1/r^2` as `r -> infinity`, so `sigma_3^2(k) -> k^2 int dq P_L(q) / (2 pi^2)`
-    as `k -> 0`: the `k -> 0` constant of the integral has been absorbed into `b1`.
-
-    In this normalisation the `b3nl` term is `2 b1 b3nl sigma_3^2 P_L` in `P_gg` and
-    `b3nl sigma_3^2 P_L` in `P_gm` and `P_g theta` (Saito et al. 2014 Eqs. A22, 12, 22),
-    and coevolution gives `b3nl = 32/315 (b1 - 1)` (their Eq. 42). FAST-PT's `sig3nl`
-    is `(64/315) sigma_3^2 P_L`.
-
-    Evaluated by FFTLog (`sigma_3^2(k) = k^3 sum_m c_m k^{eta_m} M(nu_m)`, Noriega et
-    al. 2022) from `P_L` tabulated on `k_in`. Dimensionless; `k` and `k_in` only need
-    the same units.
-    """
-    dtype = jnp.result_type(k, k_in, pk_in)
-    cdtype = jnp.complex128 if dtype == jnp.float64 else jnp.complex64
-    _, _, _, Msig23_np, _, eta_b_np = _eft_matrices_np(n_fftlog, k_min, k_max, b_nu)
-    Msig23 = jnp.asarray(Msig23_np, dtype=cdtype)
-    eta_b = jnp.asarray(eta_b_np, dtype=cdtype)
-
-    delta = math.log(k_max / k_min) / (n_fftlog - 1)
-    k_bins = k_min * jnp.exp(jnp.arange(n_fftlog, dtype=dtype) * delta)
-    pk_bins = _extrapolate_pk_loglog(k_in, pk_in, k_bins)
-    cm_b = _fftlog_cm(k_bins, pk_bins, k_min, 15.1 * b_nu, eta_b)
-    k = jnp.asarray(k, dtype=dtype)
-    vec_b = cm_b[None, :] * k[:, None] ** eta_b[None, :]
-    return (k**3 * (vec_b @ Msig23)).real
-
-
 def _compute_single_loop_table(
     k_out: jax.Array,
     k_in: jax.Array,
@@ -731,7 +661,7 @@ def _compute_single_loop_table(
     dtype = jnp.result_type(k_out, k_in, pk_in, fk_ratio_in)
     cdtype = jnp.complex128 if dtype == jnp.float64 else jnp.complex64
 
-    M22_m_np, M22_b_np, M13_m_np, _, eta_m_np, eta_b_np = _eft_matrices_np(
+    M22_m_np, M22_b_np, M13_m_np, eta_m_np, eta_b_np = _eft_matrices_np(
         n_fftlog, k_min, k_max, b_nu
     )
     M22_m = jnp.asarray(M22_m_np, dtype=cdtype)
@@ -833,7 +763,7 @@ def _compute_single_loop_table(
         * fk_ratio_out
         * k2
     )
-    sigma23_o = sigma3_sq(k_out, k_in, pk_in, n_fftlog=n_fftlog, k_min=k_min, k_max=k_max, b_nu=b_nu)
+    sigma23_o = sigma3_sq(k_out, k_in, pk_in)
 
     I1udd_1a = (
         (k3 * (fk_ratio_out * (vec @ M13_m[3]) + (vecf @ M13_m[4]))).real

@@ -182,10 +182,10 @@ def test_quadratic_bias_templates_vanish_on_large_scales():
 
 
 def test_bias_terms_match_fullshape_joint():
-    """Bias terms of C^gg and C^g gamma against `fullshape.joint`, which has its own Limber projection and P_d1d2.
+    """Bias terms of C^gg and C^g gamma against `fullshape.joint`, which takes the same templates at each
+    redshift instead of scaling them by D(z)^4, and has its own Limber projection.
 
-    `joint` has the counterterm `c_gm = -bk2` in C^g gamma alone. Its P_d1s2 is a coarse
-    quadrature, so the tidal term is left to the direct integration above.
+    `joint` has the counterterm `c_gm = -bk2` in C^g gamma alone.
     """
     ells = np.array([50, 200, 600])
     z = np.linspace(0.01, 2.0, 400)
@@ -205,7 +205,7 @@ def test_bias_terms_match_fullshape_joint():
     base, base_ref = ours(), reference()
     np.testing.assert_allclose(base, base_ref, rtol=5e-3)
     for name, name_ref, value, sign, probes in [
-        ("b2", "b2", 0.8, 1, (0, 1)), ("b3nl", "b3nl", 0.1, 1, (0, 1)), ("bk2", "c_gm", -4.0, -1, (1,)),
+        ("b2", "b2", 0.8, 1, (0, 1)), ("bs", "bs2", -0.4, 1, (0, 1)), ("b3nl", "b3nl", 0.1, 1, (0, 1)), ("bk2", "c_gm", -4.0, -1, (1,)),
     ]:
         term, term_ref = ours(**{name: value}), reference(**{name_ref: sign * value})
         for i in probes:

@@ -31,7 +31,7 @@ and with each other through one-loop spectra that scale as `D(z)^4`, and the thi
 bias `b3nl` with the matter alone. They are added in the Limber approximation, as in CCL's
 `EulerianPTCalculator`; the templates are computed from `P_lin(k, 0)` by the FAST-PT
 algorithm (McEwen et al. 2016, Fang et al. 2017), written here in JAX, and
-`fullshape.eft.sigma3_sq`. The `k^2` counterterm `bk2` of the same order is added with them.
+`sigma3_sq`. The `k^2` counterterm `bk2` of the same order is added with them.
 
 Everything is a JAX function of the cosmology, the bias, magnification and alignment
 parameters, and the redshift distributions, so `jax.grad` and `jax.jacfwd` differentiate
@@ -52,7 +52,6 @@ from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
 
 from narcissus.cosmology.theory import C1_RHO_CRIT, C_KMS, Cosmology, growth_rate, hubble_e, linear_growth
-from narcissus.fullshape.eft import sigma3_sq
 
 __all__ = [
     "NumberCounts",
@@ -60,6 +59,8 @@ __all__ = [
     "CMBLensing",
     "angular_cls",
     "one_loop_pk",
+    "sigma3_sq",
+    "coevolution_bias",
     "shift_stretch_nz",
     "correlation",
     "bandpower_windows",
@@ -123,8 +124,7 @@ class NumberCounts:
                + bs^2 P_s2s2 / 4 + 2 b b3nl sigma_3^2 P_lin + 2 b bk2 k^2 P_lin + p_shot
 
     with `P` the nonlinear matter power and the templates of `one_loop_pk`. These are the
-    conventions of `fullshape` (`fullshape.eft.sigma3_sq` for `b3nl`; `bk2 = -c_gm` of
-    `fullshape.joint`). In CCL's `PTNumberCountsTracer`, which normalises `b3nl` by FAST-PT's
+    conventions of `fullshape` (`bk2 = -c_gm` of `fullshape.joint`). In CCL's `PTNumberCountsTracer`, which normalises `b3nl` by FAST-PT's
     `sig3nl` and divides both terms by two, `b3nl` is 315/32 times and `bk2` twice the value here.
 
     The higher-order terms correlate with the linear alignment term `C1 s_ij` as with the
@@ -143,7 +143,7 @@ class NumberCounts:
         Quadratic bias, in the same shapes as `bias`; `None` omits it.
     bs
         Tidal bias, in the same shapes as `bias`; `None` omits it.
-        `fullshape.eft.coevolution_bias(b)` gives `(bs, b3nl)` for local Lagrangian bias,
+        `coevolution_bias(b)` gives `(bs, b3nl)` for local Lagrangian bias,
         `-4/7 (b - 1)` and `32/315 (b - 1)`.
     b3nl
         Third-order nonlocal bias, in the same shapes as `bias`; `None` omits it.
@@ -830,7 +830,7 @@ def one_loop_pk(
       `delta^2` or `s^2` with `delta^2` or `s^2`), of which `d2d2`, `d2s2` and
       `s2s2` are renormalised (below);
     - third-order galaxy bias: `"sigma3"`, `sigma_3^2(k) P_lin(k)` with
-      `fullshape.eft.sigma3_sq` (FAST-PT's `sig3nl` is 64/315 of it).
+      `sigma3_sq` (FAST-PT's `sig3nl` is 64/315 of it).
 
     The auto-spectra of the quadratic bias fields tend to constants as `k -> 0`, 2, 4/3 and
     8/9 times `sigma^4 = int dk k^2 P_lin^2 / (2 pi^2)`, which come from small scales where
@@ -879,6 +879,76 @@ def one_loop_pk(
             convolved = jnp.convolve(p, jnp.asarray(kernel))[k_np.size - 1 : 2 * k_np.size - 1] * grid.dlnk
             out[name] = out[name] + coefficient * norm * k_np**3 * p * convolved
     return out
+
+
+def sigma3_sq(k: jax.Array, k_in: jax.Array, pk_in: jax.Array) -> jax.Array:
+    """Kernel `sigma_3^2(k)` of the third-order nonlocal bias term `b3nl`.
+
+    McDonald & Roy (2009, arXiv:0902.0991) Eqs. 17, 18 and 22; Saito et al.
+    (2014, arXiv:1405.1447) Eq. 10; Beutler et al. (2017, arXiv:1607.03150) Eq. 37:
+
+        sigma_3^2(k) = (105/16) int d^3q/(2 pi)^3 P_L(q) [D_2(-q, k) S_2(q, k - q) + 8/63]
+                     = int d ln q Delta^2(q) I_R(q/k),
+
+    with `S_2(a, b) = (a.b / ab)^2 - 1/3`, `D_2(a, b) = (2/7) [(a.b / ab)^2 - 1]`,
+    `Delta^2(q) = q^3 P_L(q) / (2 pi^2)` and
+
+        I_R(r) = 5 / (128 r^4) [(1 + r^2)(-3 + 14 r^2 - 3 r^4)
+                                + 3 (r^2 - 1)^4 / (2 r) ln|(1 + r) / (1 - r)|].
+
+    (Saito et al. 2014 Eq. 11 prints the logarithm's coefficient as 3/256
+    instead of 15/256.) `I_R(r) -> 1 - 3 r^2 / 7` as `r -> 0` and
+    `I_R(r) -> 1/r^2` as `r -> infinity`, so `sigma_3^2(k) -> k^2 int dq P_L(q) / (2 pi^2)`
+    as `k -> 0`: the `k -> 0` constant of the integral has been absorbed into `b1`.
+
+    In this normalisation the `b3nl` term is `2 b1 b3nl sigma_3^2 P_L` in `P_gg` and
+    `b3nl sigma_3^2 P_L` in `P_gm` and `P_g theta` (Saito et al. 2014 Eqs. A22, 12, 22),
+    and local Lagrangian bias gives `b3nl = 32/315 (b1 - 1)` (`coevolution_bias`).
+    FAST-PT's `sig3nl` is `(64/315) sigma_3^2 P_L`.
+
+    Parameters
+    ----------
+    k
+        Wavenumbers of the output, shape `(n_k,)`.
+    k_in, pk_in
+        Linear power spectrum `P_L(k_in)`, shape `(n_in,)`, interpolated and continued as
+        power laws. `k` and `k_in` need only the same units.
+
+    Returns
+    -------
+    Dimensionless array of shape `(n_k,)`, differentiable with respect to `k` and `pk_in`.
+    """
+    grid = np.linspace(np.log(1e-6), np.log(1e4), 1024)
+    ln_q = jnp.asarray(grid, dtype=jnp.result_type(k, k_in, pk_in))
+    ln_k, ln_p = jnp.log(k_in), jnp.log(pk_in)
+    inside = jnp.clip(ln_q, ln_k[0], ln_k[-1])
+    slope_lo = (ln_p[1] - ln_p[0]) / (ln_k[1] - ln_k[0])
+    slope_hi = (ln_p[-1] - ln_p[-2]) / (ln_k[-1] - ln_k[-2])
+    ln_pq = _interp_cubic(inside, ln_k, ln_p) + (ln_q - inside) * jnp.where(ln_q < ln_k[0], slope_lo, slope_hi)
+    delta2 = jnp.exp(3.0 * ln_q + ln_pq) / (2.0 * np.pi**2)
+    r = jnp.exp(ln_q)[None, :] / jnp.asarray(k)[:, None]
+
+    # I_R(r) = I_R(1/r) / r^2, so the kernel is needed for t <= 1 alone; by its series below
+    # t = 0.3, where the closed form cancels to O(t^4)
+    t = jnp.minimum(r, 1.0 / r)
+    x = t * t
+    series = 1.0 - 3.0 * x / 7.0 + x**2 / 21.0 + x**3 / 231.0
+    regular = (t > 0.3) & (t < 1.0)
+    t_safe = jnp.where(regular, t, 0.5)
+    log_term = jnp.where(regular, 1.5 * (x - 1.0) ** 4 / t_safe * jnp.log((1.0 + t_safe) / (1.0 - t_safe)), 0.0)
+    closed = 5.0 / (128.0 * jnp.where(t > 0.3, x, 1.0) ** 2) * ((1.0 + x) * (-3.0 + 14.0 * x - 3.0 * x * x) + log_term)
+    kernel = jnp.where(t > 0.3, closed, series) * jnp.where(r > 1.0, x, 1.0)
+    return kernel @ (delta2 * (grid[1] - grid[0]))  # the integrand vanishes at both ends
+
+
+def coevolution_bias(b1: jax.Array | float) -> tuple[jax.Array, jax.Array]:
+    """Tidal and third-order bias `(bs, b3nl)` of galaxies whose Lagrangian bias is local in the matter density.
+
+    `bs = -4/7 (b1 - 1)` (Baldauf et al. 2012) and `b3nl = 32/315 (b1 - 1)` (Saito et al.
+    2014 Eq. 42), the latter in the normalisation of `sigma3_sq`.
+    """
+    b1 = jnp.asarray(b1)
+    return -4.0 / 7.0 * (b1 - 1.0), 32.0 / 315.0 * (b1 - 1.0)
 
 
 class _PTGrid(NamedTuple):

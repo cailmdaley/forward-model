@@ -45,7 +45,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.cosmology import spectra, theory
-from narcissus.fullshape.eft import coevolution_bias
 
 jax.config.update("jax_enable_x64", True)
 
@@ -455,7 +454,7 @@ def part_physics(store: dict, arrays: dict) -> None:
 BIAS_TERMS = ("b2", "bs", "b3nl", "bk2", "p_shot")
 TATT = dict(a1=0.7, a1delta=0.7, a2=-1.36, eta1=-1.7, eta2=-2.5, z_pivot=0.62)
 N5K_B2 = 0.412 - 2.143 * N5K_BIAS + 0.929 * N5K_BIAS**2 + 0.008 * N5K_BIAS**3
-N5K_BS, N5K_B3NL = (np.asarray(b) for b in coevolution_bias(N5K_BIAS))
+N5K_BS, N5K_B3NL = (np.asarray(b) for b in spectra.coevolution_bias(N5K_BIAS))
 # A k^2 counterterm of the order of a squared halo radius [Mpc^2], and a residual shot noise [Mpc^3]
 BK2, P_SHOT = -2.0, 300.0
 # Set-ups of the `tatt` part: (alignment model, higher-order galaxy bias)

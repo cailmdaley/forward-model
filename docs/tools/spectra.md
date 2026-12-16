@@ -32,7 +32,7 @@ $$P_{gg} = b^2 P + b\,b_2 P_{d1d2} + b\,b_s P_{d1s2} + \tfrac14 b_2^2 P_{d2d2} +
 
 with $P$ the nonlinear matter power.
 
-- **Third-order bias** $b_{3\rm nl}$ multiplies $\sigma_3^2(k)$ of McDonald & Roy (2009), computed by [`fullshape.eft.sigma3_sq`](fullshape_eft.md). The normalisation is that of Saito et al. (2014), where local Lagrangian bias predicts $b_{3\rm nl} = \frac{32}{315}(b - 1)$. Codes built on FAST-PT use its `sig3nl` $= \frac{64}{315}\sigma_3^2 P_{\rm lin}$ with $\tfrac12 b_{3\rm nl}$ in $P_{gm}$, where the same prediction reads $b_{3\rm nl} = b - 1$: a value quoted for one convention is wrong in the other by 315/32.
+- **Third-order bias** $b_{3\rm nl}$ multiplies $\sigma_3^2(k)$ of McDonald & Roy (2009), computed by `sigma3_sq`. The normalisation is that of Saito et al. (2014), where local Lagrangian bias predicts $b_{3\rm nl} = \frac{32}{315}(b - 1)$. Codes built on FAST-PT use its `sig3nl` $= \frac{64}{315}\sigma_3^2 P_{\rm lin}$ with $\tfrac12 b_{3\rm nl}$ in $P_{gm}$, where the same prediction reads $b_{3\rm nl} = b - 1$: a value quoted for one convention is wrong in the other by 315/32.
 - **The $k^2$ counterterm** $b_{k^2}$ [Mpc$^2$] absorbs the finite size of haloes and the scales the loops cannot describe. It is $-c_{gm}$ of `fullshape.joint` and half of CCL's `bk2`.
 - **Residual shot noise** $P_{\rm shot}$ [Mpc$^3$] is the departure from Poisson noise on large scales. It adds the same constant to every multipole, including between two bins of a sample that overlap in redshift. Poisson noise itself is not in the spectra: add it as $1/\bar n$, or as [`frostz.shot_noise_matrix`](frostz.md) for bins that share galaxies.
 - **Renormalisation.** $P_{d2d2}$, $P_{d2s2}$ and $P_{s2s2}$ tend to 2, $\frac43$ and $\frac89$ times $\sigma^4 = \int dk\,k^2 P_{\rm lin}^2/2\pi^2$ as $k \to 0$, a white noise set by scales beyond perturbation theory. `one_loop_pk` subtracts it, as `fullshape` does, so quadratic bias leaves large scales unchanged and $P_{\rm shot}$ is the whole white noise.
@@ -73,7 +73,7 @@ Without `pk_lin_fn`, every multipole is Limber.
 TATT alignments and higher-order bias are further arguments of the same tracers; all but `p_shot` need `pk_lin_fn`:
 
 ```python
-from narcissus.fullshape import coevolution_bias
+from narcissus.cosmology.spectra import coevolution_bias
 
 bs, b3nl = coevolution_bias(b)                # local Lagrangian: -4/7 (b - 1), 32/315 (b - 1)
 tracers = [
