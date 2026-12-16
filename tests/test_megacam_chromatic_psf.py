@@ -8,8 +8,11 @@ import pytest
 
 from narcissus.megacam_chromatic_psf import (
     NgmixSelectionCuts,
+    compute_spatial_chromatic_cl_and_xip_bias,
+    decompose_bfe_and_chromaticity,
     equatorial_to_galactic_b,
     fit_chromatic_psf_size_correction,
+    fit_effective_chromatic_alpha,
     fit_two_color_chromatic_psf_correction,
     load_megacam_sed_library,
     make_sed_chromatic_megacam_r_psf,
@@ -151,3 +154,65 @@ def test_ngmix_positive_rsel_blend_and_morphology_smoke():
         )
         < 1e-12
     )
+
+
+
+def test_bfe_and_chromaticity_decomposition_recovers_true_slope():
+    rng = np.random.default_rng(1234)
+    n = 4000
+    gr = rng.uniform(0.2, 1.6, n)
+    # Redder stars are systematically fainter (positive color-magnitude correlation)
+    mag = np.clip(19.2 + 0.9 * gr + rng.normal(0.0, 0.55, n), 18.0, 22.0)
+    # True chromatic slope = -6.5e-3/mag, BFE = +18e-3 * flux19 (brighter = larger!)
+    flux19 = 10.0 ** (-0.4 * (mag - 19.0))
+    dt_rel = -6.5e-3 * (gr - 1.0) + 18.0e-3 * (flux19 - 0.5) + rng.normal(0.0, 4.0e-3, n)
+
+    res = decompose_bfe_and_chromaticity(gr, mag, dt_rel, mag_lo=18.0, mag_hi=22.0, n_mag_bins=40)
+    assert res.n == n
+    assert res.dmag_dgr > 0.5
+    # Raw slope is biased steeper negative by BFE x color-magnitude correlation
+    assert res.raw_dt_slope_per_mag < -9.0e-3
+    # Both non-parametric mag-controlled and OLS slopes recover true -6.5e-3/mag within 0.6e-3
+    assert abs(res.np_mag_ctrl_dt_slope_per_mag - (-6.5e-3)) < 0.6e-3
+    assert abs(res.ols_gr_coef - (-6.5e-3)) < 0.6e-3
+    assert res.bfe_confound_fraction > 0.25
+
+
+def test_fit_effective_chromatic_alpha_recovers_input_exponent():
+    lib = load_megacam_sed_library(n_lam=21)
+    gr_mids = np.linspace(0.25, 1.55, 14)
+    alpha_true = -0.35
+    t_rel = np.array(
+        [
+            lib.chromatic_psf_moments(
+                lib.star_photon_weights_from_gr(float(c)), kolmogorov_alpha=alpha_true, zenith_deg=35.0
+            )["total_t_rel"]
+            for c in gr_mids
+        ]
+    )
+    dt = (t_rel - np.mean(t_rel)) / np.mean(t_rel)
+    fit = fit_effective_chromatic_alpha(gr_mids, dt, np.full_like(dt, 1e-4), zenith_deg=35.0, sed_lib=lib)
+    assert abs(fit["alpha_eff"] - alpha_true) < 1e-3
+    assert fit["rms_resid"] < 1e-5
+
+
+def test_spatial_chromatic_cl_and_xip_bias_constant_and_varying():
+    import healpy as hp
+
+    nside = 16
+    npix = hp.nside2npix(nside)
+    theta, _ = hp.pix2ang(nside, np.arange(npix))
+    mask = theta < np.deg2rad(60.0)
+    # Constant m = +0.005 -> Delta C_ell / C_ell = 2m + m^2 = +0.010025 everywhere
+    m_const = np.full(npix, 0.005, dtype=np.float64)
+    ell = np.arange(3 * nside, dtype=np.float64)
+    cl_ee = np.where(ell >= 2, 1e-7 * (np.maximum(ell, 1.0) / 100.0) ** (-1.0), 0.0)
+
+    res = compute_spatial_chromatic_cl_and_xip_bias(
+        m_const, mask, cl_ee, label="const_test", ell_bins=np.array([6, 15, 25, 40]), n_mc=8, seed=12
+    )
+    expected = 2.0 * 0.005 + 0.005**2
+    assert abs(res.delta_cl_mean_only - expected) < 1e-12
+    assert np.allclose(res.delta_cl_over_cl, expected, atol=1e-6)
+    assert np.allclose(res.delta_xip_over_xip, expected, atol=1e-6)
+    assert np.allclose(res.w_m_theta, 0.0, atol=1e-12)

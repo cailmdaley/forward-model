@@ -32,6 +32,8 @@ __all__ = [
     "ChromaticPSFSummary",
     "ChromaticPSFCorrectionFit",
     "TwoColorChromaticPSFCorrectionFit",
+    "BfeChromaticitySummary",
+    "SpatialChromaticPowerBiasResult",
     "RealisticChromaticBiasResult",
     "NgmixSelectionCuts",
     "PositiveRselBlendResult",
@@ -39,9 +41,12 @@ __all__ = [
     "equatorial_to_galactic_b",
     "load_megacam_sed_library",
     "make_sed_chromatic_megacam_r_psf",
+    "decompose_bfe_and_chromaticity",
+    "fit_effective_chromatic_alpha",
     "fit_chromatic_psf_size_correction",
     "fit_two_color_chromatic_psf_correction",
     "simulate_realistic_chromatic_psf_bias",
+    "compute_spatial_chromatic_cl_and_xip_bias",
     "measure_ngmix_like_moments",
     "calibrate_positive_rsel_t_cut",
     "simulate_positive_rsel_blend_response",
@@ -569,6 +574,8 @@ def simulate_realistic_chromatic_psf_bias(
     stamp_size: int = 48,
     shear_step: float = 0.02,
     t_ratio_min: float = 0.50,
+    sed_cache_dcolor: float = 0.05,
+    sed_cache_dz: float = 0.02,
     sed_lib: MegacamSEDLibrary | None = None,
     seed: int = 2026,
 ) -> RealisticChromaticBiasResult:
@@ -627,13 +634,24 @@ def simulate_realistic_chromatic_psf_bias(
         w_star_real, kolmogorov_alpha=kolmogorov_alpha, zenith_deg=zenith_deg, psf_fwhm_arcsec=psf_fwhm_arcsec
     )
 
-    # Precompute galaxy photon weights & moments (quantized on compact (gr, ri, z) grid for speed & exactness)
+    # Precompute galaxy photon weights & moments (quantized on fine (gr, ri, z) grid;
+    # default dz=0.02 eliminates Burst 11's dz=0.10 4000A-break quantization artifact in S2)
+    dcol = max(float(sed_cache_dcolor), 1e-4)
+    dz = max(float(sed_cache_dz), 1e-4)
+
+    def _sed_key(g_val: float, r_val: float, z_val: float) -> tuple[float, float, float]:
+        return (
+            round(g_val / dcol) * dcol,
+            round(r_val / dcol) * dcol,
+            round(z_val / dz) * dz,
+        )
+
     gal_w_real = np.empty((n_gal, len(lib.r_grid_nm)), dtype=np.float64)
     gal_w_pl = np.empty((n_gal, len(lib.r_grid_nm)), dtype=np.float64)
     gal_t_rel = np.empty(n_gal, dtype=np.float64)
     sed_cache: dict[tuple[float, float, float], np.ndarray] = {}
     for i in range(n_gal):
-        key = (round(float(gr[i]) * 10.0) / 10.0, round(float(ri[i]) * 10.0) / 10.0, round(float(z_arr[i]) * 10.0) / 10.0)
+        key = _sed_key(float(gr[i]), float(ri[i]), float(z_arr[i]))
         if key not in sed_cache:
             sed_cache[key] = lib.galaxy_photon_weights_from_colors(key[0], key[1], key[2])
         gal_w_real[i] = sed_cache[key]
@@ -676,11 +694,7 @@ def simulate_realistic_chromatic_psf_bias(
         e1_0 = float(em[i] * np.cos(2.0 * phi[i]))
         e2_0 = float(em[i] * np.sin(2.0 * phi[i]))
 
-        k_sed = (
-            round(float(gr[i]) * 10.0) / 10.0,
-            round(float(ri[i]) * 10.0) / 10.0,
-            round(float(z_arr[i]) * 10.0) / 10.0,
-        )
+        k_sed = _sed_key(float(gr[i]), float(ri[i]), float(z_arr[i]))
         if k_sed not in psf_real_cache:
             psf_real_cache[k_sed] = make_sed_chromatic_megacam_r_psf(
                 galsim,
@@ -1312,4 +1326,302 @@ def simulate_positive_rsel_morphology_bias(
         dm_dr1_sersic_vs_narcissus=_paired_dm_jackknife(dr1s_tup, narc_tup, shear_step),
         dm_dr1_bd_vs_narcissus=_paired_dm_jackknife(dr1b_tup, narc_tup, shear_step),
         dm_dr1_bd_vs_dr1_sersic=_paired_dm_jackknife(dr1b_tup, dr1s_tup, shear_step),
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# 3. BFE vs True Chromatic PSF Decomposition & 2D Spatial Power-Spectrum Bias
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BfeChromaticitySummary:
+    """Deconfounded Brighter-Fatter Effect (BFE) vs true chromatic PSF size slope summary."""
+
+    n: int
+    dmag_dgr: float
+    raw_dt_slope_per_mag: float
+    raw_dt_slope_se: float
+    np_mag_ctrl_dt_slope_per_mag: float
+    np_mag_ctrl_dt_slope_se: float
+    bfe_confound_delta_slope: float
+    bfe_confound_fraction: float
+    ols_gr_coef: float
+    ols_gr_se: float
+    ols_mag_coef: float
+    ols_mag_se: float
+    ols_flux19_coef: float
+    ols_flux19_se: float
+
+
+def decompose_bfe_and_chromaticity(
+    gr_color: np.ndarray,
+    mag: np.ndarray,
+    dt_rel: np.ndarray,
+    *,
+    mag_lo: float = 18.0,
+    mag_hi: float = 22.0,
+    n_mag_bins: int = 40,
+) -> BfeChromaticitySummary:
+    """Separate raw d(dT/T)/d(g-r) into Brighter-Fatter x color-magnitude confound vs true chromaticity.
+
+    Combines:
+      1. Non-parametric fine-magnitude-bin demeaning (subtracting exact mean dT/T(MAG) in
+         ``n_mag_bins`` bins over ``[mag_lo, mag_hi]``) before regressing on ``g - r``;
+      2. Joint HC1-robust OLS ``dT/T ~ 1 + (g-r) + (MAG - 20) + 10^{-0.4(MAG - 19)}``.
+    """
+    gr = np.asarray(gr_color, dtype=np.float64)
+    m = np.asarray(mag, dtype=np.float64)
+    dt = np.asarray(dt_rel, dtype=np.float64)
+    ok = np.isfinite(gr) & np.isfinite(m) & np.isfinite(dt) & (m >= mag_lo) & (m <= mag_hi)
+    gr, m, dt = gr[ok], m[ok], dt[ok]
+    n = len(gr)
+    if n < 10:
+        raise ValueError(f"Need >= 10 valid stars for BFE decomposition, got {n}")
+
+    def _uni(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+        dx = x - float(np.mean(x))
+        dy = y - float(np.mean(y))
+        sxx = float(np.sum(dx * dx))
+        b = float(np.sum(dx * dy) / max(sxx, 1e-18))
+        r = dy - b * dx
+        se = float(np.sqrt(np.sum((dx * r) ** 2)) / max(sxx, 1e-18))
+        return b, se
+
+    dmag_dgr, _ = _uni(gr, m)
+    raw_slope, raw_se = _uni(gr, dt)
+
+    edges = np.linspace(mag_lo, mag_hi, max(int(n_mag_bins), 4) + 1)
+    bidx = np.clip(np.digitize(m, edges) - 1, 0, len(edges) - 2)
+    counts = np.bincount(bidx, minlength=len(edges) - 1).astype(np.float64)
+    dt_means = np.where(counts > 0, np.bincount(bidx, weights=dt, minlength=len(edges) - 1) / np.maximum(counts, 1.0), 0.0)
+    gr_means = np.where(counts > 0, np.bincount(bidx, weights=gr, minlength=len(edges) - 1) / np.maximum(counts, 1.0), 0.0)
+    # Exact Frisch-Waugh-Lovell (FWL) within-magnitude-bin demeaning of BOTH y and x
+    dt_ctrl = dt - dt_means[bidx]
+    gr_ctrl = gr - gr_means[bidx]
+    ctrl_slope, ctrl_se = _uni(gr_ctrl, dt_ctrl)
+
+    flux19 = 10.0 ** (-0.4 * (m - 19.0))
+    X = np.column_stack([np.ones(n, dtype=np.float64), gr, m - 20.0, flux19])
+    xtx = X.T @ X
+    beta = np.linalg.solve(xtx, X.T @ dt)
+    resid = dt - X @ beta
+    xtx_inv = np.linalg.inv(xtx)
+    Xr = X * resid[:, None]
+    cov = (n / max(n - X.shape[1], 1)) * (xtx_inv @ (Xr.T @ Xr) @ xtx_inv)
+    se = np.sqrt(np.maximum(np.diag(cov), 0.0))
+
+    delta_bfe = raw_slope - ctrl_slope
+    frac_bfe = delta_bfe / raw_slope if abs(raw_slope) > 1e-12 else 0.0
+
+    return BfeChromaticitySummary(
+        n=int(n),
+        dmag_dgr=float(dmag_dgr),
+        raw_dt_slope_per_mag=float(raw_slope),
+        raw_dt_slope_se=float(raw_se),
+        np_mag_ctrl_dt_slope_per_mag=float(ctrl_slope),
+        np_mag_ctrl_dt_slope_se=float(ctrl_se),
+        bfe_confound_delta_slope=float(delta_bfe),
+        bfe_confound_fraction=float(frac_bfe),
+        ols_gr_coef=float(beta[1]),
+        ols_gr_se=float(se[1]),
+        ols_mag_coef=float(beta[2]),
+        ols_mag_se=float(se[2]),
+        ols_flux19_coef=float(beta[3]),
+        ols_flux19_se=float(se[3]),
+    )
+
+
+def fit_effective_chromatic_alpha(
+    gr_mids: np.ndarray,
+    dt_ctrl_means: np.ndarray,
+    dt_ctrl_se: np.ndarray,
+    *,
+    zenith_deg: float = 35.0,
+    psf_fwhm_arcsec: float = 0.70,
+    sed_lib: MegacamSEDLibrary | None = None,
+) -> dict[str, float]:
+    """Fit effective wavelength power-law exponent alpha_eff (T ~ lambda^{2 alpha_eff} + DCR)
+    to a magnitude-controlled stellar dT/T(g-r) curve."""
+    from scipy.optimize import minimize_scalar
+
+    lib = load_megacam_sed_library() if sed_lib is None else sed_lib
+    gr_m = np.asarray(gr_mids, dtype=np.float64)
+    yt = np.asarray(dt_ctrl_means, dtype=np.float64)
+    se = np.asarray(dt_ctrl_se, dtype=np.float64)
+    w_inv = 1.0 / np.maximum(se**2, 1e-14)
+    w_stars = [lib.star_photon_weights_from_gr(float(c)) for c in gr_m]
+
+    def _curve(alpha: float) -> np.ndarray:
+        t_rel = np.array(
+            [
+                lib.chromatic_psf_moments(
+                    w, kolmogorov_alpha=alpha, zenith_deg=zenith_deg, psf_fwhm_arcsec=psf_fwhm_arcsec
+                )["total_t_rel"]
+                for w in w_stars
+            ],
+            dtype=np.float64,
+        )
+        return (t_rel - np.mean(t_rel)) / np.mean(t_rel)
+
+    def _chi2(alpha: float) -> float:
+        ym = _curve(alpha)
+        c0 = float(np.sum(w_inv * (yt - ym)) / np.sum(w_inv))
+        return float(np.sum(w_inv * (yt - (ym + c0)) ** 2))
+
+    opt = minimize_scalar(_chi2, bounds=(-1.2, 0.2), method="bounded")
+    a_best = float(opt.x)
+    ym_best = _curve(a_best)
+    c0_best = float(np.sum(w_inv * (yt - ym_best)) / np.sum(w_inv))
+    resid = yt - (ym_best + c0_best)
+    return {
+        "alpha_eff": a_best,
+        "offset": c0_best,
+        "rms_resid": float(np.sqrt(np.mean(resid**2))),
+    }
+
+
+@dataclass(frozen=True)
+class SpatialChromaticPowerBiasResult:
+    """2D footprint spatial chromatic bias on cosmic shear C_ell and xi_+(theta) (mock-only!)."""
+
+    label: str
+    m_mean: float
+    m_std_footprint: float
+    ell_centers: np.ndarray
+    delta_cl_over_cl: np.ndarray
+    delta_cl_over_cl_se: np.ndarray
+    delta_cl_mean_only: float
+    delta_cl_spatial_only: np.ndarray
+    theta_arcmin: np.ndarray
+    delta_xip_over_xip: np.ndarray
+    w_m_theta: np.ndarray
+
+
+def compute_spatial_chromatic_cl_and_xip_bias(
+    m_map: np.ndarray,
+    mask: np.ndarray,
+    cl_theory_ee: np.ndarray,
+    *,
+    label: str = "S3",
+    de1_map: np.ndarray | None = None,
+    de2_map: np.ndarray | None = None,
+    ell_bins: np.ndarray | None = None,
+    theta_arcmin: np.ndarray | None = None,
+    n_mc: int = 32,
+    seed: int = 202612,
+) -> SpatialChromaticPowerBiasResult:
+    """Propagate a 2D spatial multiplicative chromatic bias map m(n) (and optional additive
+    chromatic ellipticity maps de1(n), de2(n)) across a real survey footprint mask onto
+    analytic/mock cosmic shear C_ell^{EE} and real-space xi_+(theta).
+
+    STRICT HARD BLINDING WALL:
+    - Uses ONLY star-photometry-derived spatial maps m(n) + analytic theory C_ell^{EE}
+      and synthetic Gaussian lensing realizations (NEVER real galaxy shear!).
+    """
+    import healpy as hp
+
+    m_arr = np.asarray(m_map, dtype=np.float64)
+    msk = np.asarray(mask, dtype=bool)
+    nside = hp.npix2nside(len(m_arr))
+    lmax = min(len(cl_theory_ee) - 1, 3 * nside - 1)
+    cl_ee = np.asarray(cl_theory_ee[: lmax + 1], dtype=np.float64)
+    cl_zero = np.zeros_like(cl_ee)
+
+    m_valid = m_arr[msk]
+    m_mean = float(np.mean(m_valid))
+    m_std = float(np.std(m_valid))
+    dm_map = np.where(msk, m_arr - m_mean, 0.0)
+    m_full = np.where(msk, m_arr, 0.0)
+    w_mask = msk.astype(np.float64)
+
+    has_add = de1_map is not None and de2_map is not None
+    add_q = np.where(msk, np.asarray(de1_map, dtype=np.float64), 0.0) if has_add else None
+    add_u = np.where(msk, np.asarray(de2_map, dtype=np.float64), 0.0) if has_add else None
+
+    if ell_bins is None:
+        ell_bins = np.array([10, 20, 35, 55, 80, 110, 150, 190], dtype=np.int32)
+    ell_bins = np.asarray(ell_bins, dtype=np.int32)
+    ell_bins = ell_bins[ell_bins <= lmax]
+    ell_centers = 0.5 * (ell_bins[:-1] + ell_bins[1:])
+    n_eb = len(ell_centers)
+
+    # Exact Monte Carlo pseudo-C_ell comparison on the real footprint mask (CRN pairs: biased vs true!)
+    rng = np.random.default_rng(seed)
+    rel_tot = np.empty((n_mc, n_eb), dtype=np.float64)
+    rel_spatial = np.empty((n_mc, n_eb), dtype=np.float64)
+    ell_arr = np.arange(lmax + 1, dtype=np.float64)
+
+    for k in range(n_mc):
+        # Deterministic seed per realization via numpy RNG -> healpy synfast
+        np.random.seed(int(rng.integers(0, 2**31 - 1)))
+        _, q_true, u_true = hp.synfast([cl_zero, cl_ee, cl_zero, cl_zero], nside=nside, lmax=lmax, pol=True, new=True)
+        q_m = q_true * w_mask
+        u_m = u_true * w_mask
+        cl_true_mc = hp.anafast([np.zeros_like(q_m), q_m, u_m], lmax=lmax, pol=True)[1]
+
+        q_bias = q_m * (1.0 + m_full) + (add_q if has_add else 0.0)
+        u_bias = u_m * (1.0 + m_full) + (add_u if has_add else 0.0)
+        cl_bias_mc = hp.anafast([np.zeros_like(q_bias), q_bias, u_bias], lmax=lmax, pol=True)[1]
+
+        # Spatial-modulation-only (zero-mean dm_map)
+        q_sp = q_m * (1.0 + dm_map)
+        u_sp = u_m * (1.0 + dm_map)
+        cl_sp_mc = hp.anafast([np.zeros_like(q_sp), q_sp, u_sp], lmax=lmax, pol=True)[1]
+
+        for bi in range(n_eb):
+            lo, hi = int(ell_bins[bi]), int(ell_bins[bi + 1])
+            sel = (ell_arr >= lo) & (ell_arr < hi)
+            denom = float(np.mean(cl_true_mc[sel]))
+            rel_tot[k, bi] = float(np.mean(cl_bias_mc[sel] - cl_true_mc[sel])) / max(denom, 1e-30)
+            rel_spatial[k, bi] = float(np.mean(cl_sp_mc[sel] - cl_true_mc[sel])) / max(denom, 1e-30)
+
+    dcl_mean = np.mean(rel_tot, axis=0)
+    dcl_se = np.std(rel_tot, axis=0, ddof=1) / np.sqrt(max(n_mc, 1))
+    dcl_sp = np.mean(rel_spatial, axis=0)
+
+    # Real-space exact multiplicative relation: Delta xi_+ / xi_+ = 2*m_mean + m_mean^2 + w_m(theta)
+    # Compute w_m(theta) directly from the angular power spectrum C_ell^{dm} of the masked dm_map / f_sky!
+    f_sky = float(np.mean(w_mask))
+    cl_dm = hp.anafast(dm_map, lmax=lmax) / max(f_sky, 1e-6)
+    if theta_arcmin is None:
+        theta_arcmin = np.geomspace(5.0, 250.0, 12)
+    th_arc = np.asarray(theta_arcmin, dtype=np.float64)
+    cos_th = np.cos(np.deg2rad(th_arc / 60.0))
+    from scipy.special import eval_legendre
+
+    w_m_th = np.empty(len(th_arc), dtype=np.float64)
+    fac = (2.0 * ell_arr + 1.0) / (4.0 * np.pi)
+    for ti, cth in enumerate(cos_th):
+        p_ell = np.array([eval_legendre(int(l), cth) for l in ell_arr], dtype=np.float64)
+        w_m_th[ti] = float(np.sum(fac * cl_dm * p_ell))
+
+    # Optional additive xi_+^add / xi_+^true
+    dxip_over_xip = (2.0 * m_mean + m_mean * m_mean) + w_m_th
+    if has_add:
+        cl_add_ee = hp.anafast([np.zeros_like(add_q), add_q, add_u], lmax=lmax, pol=True)[1] / max(f_sky, 1e-6)
+        # Approximate xi_+ ratio using (2l+1) J_0(l theta) / 2pi (flat-sky accurate to <1% for theta < 4 deg)
+        from scipy.special import j0
+
+        th_rad = np.deg2rad(th_arc / 60.0)
+        for ti, tr in enumerate(th_rad):
+            k_j0 = (2.0 * ell_arr + 1.0) / (4.0 * np.pi) * j0(ell_arr * tr)
+            xip_true = float(np.sum(k_j0[2:] * cl_ee[2:]))
+            xip_add = float(np.sum(k_j0[2:] * cl_add_ee[2:]))
+            if abs(xip_true) > 1e-20:
+                dxip_over_xip[ti] += xip_add / xip_true
+
+    return SpatialChromaticPowerBiasResult(
+        label=label,
+        m_mean=m_mean,
+        m_std_footprint=m_std,
+        ell_centers=ell_centers,
+        delta_cl_over_cl=dcl_mean,
+        delta_cl_over_cl_se=dcl_se,
+        delta_cl_mean_only=float(2.0 * m_mean + m_mean * m_mean),
+        delta_cl_spatial_only=dcl_sp,
+        theta_arcmin=th_arc,
+        delta_xip_over_xip=dxip_over_xip,
+        w_m_theta=w_m_th,
     )
