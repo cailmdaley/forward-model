@@ -521,3 +521,21 @@ def test_soft_wavelet_l1_norm_and_baryon_profile_power() -> None:
     )
     assert np.all(np.isfinite(np.asarray(kap_p4)))
     assert float(np.max(np.abs(np.asarray(kap_p2 - kap_p4)))) > 1e-6
+
+    # Verify JAX autodiff wrt k_bar_hmpc and bar_rebound (2-parameter baryon profile + hydro rebound)
+    def _loss_kbar(kb):
+        kp, _ = beyond2pt.nbody_tomographic_convergence(
+            cosmo, shells, chi_edges, z_grid, nz, a_bar=0.45, k_bar_hmpc=kb, bar_power=2.0, nside=nside, lmax=lmax
+        )
+        return jnp.sum(kp * kp)
+
+    g_kb_ad = float(jax.grad(_loss_kbar)(0.05))
+    g_kb_fd = _fd_grad_1d(_loss_kbar, 0.05, eps=1e-5)
+    assert np.isclose(g_kb_ad, g_kb_fd, rtol=1e-4, atol=1e-10)
+
+    kap_reb, _ = beyond2pt.nbody_tomographic_convergence(
+        cosmo, shells, chi_edges, z_grid, nz, a_bar=0.5, k_bar_hmpc=0.05, bar_power=2.0,
+        bar_rebound=0.35, k_rebound_hmpc=0.08, nside=nside, lmax=lmax,
+    )
+    assert np.all(np.isfinite(np.asarray(kap_reb)))
+    assert float(np.max(np.abs(np.asarray(kap_reb - kap_p2)))) > 1e-6

@@ -164,8 +164,10 @@ def nbody_tomographic_convergence(
     eta_ia: float | jax.Array = 0.0,
     z_pivot: float = 0.62,
     a_bar: float | jax.Array = 0.0,
-    k_bar_hmpc: float = 0.4,
-    bar_power: float = 2.0,
+    k_bar_hmpc: float | jax.Array = 0.4,
+    bar_power: float | jax.Array = 2.0,
+    bar_rebound: float | jax.Array = 0.0,
+    k_rebound_hmpc: float | jax.Array = 2.5,
     nside: int | None = None,
     lmax: int | None = None,
     nthreads: int = 1,
@@ -280,7 +282,17 @@ def nbody_tomographic_convergence(
 
     # Optional harmonic baryonic feedback suppression per tomographic bin
     a_bar_arr = jnp.asarray(a_bar, dtype=jnp.float64)
-    apply_bar = isinstance(a_bar, jax.core.Tracer) or (float(a_bar) != 0.0)
+    k_bar_arr = jnp.asarray(k_bar_hmpc, dtype=jnp.float64)
+    bar_pow_arr = jnp.asarray(bar_power, dtype=jnp.float64)
+    bar_reb_arr = jnp.asarray(bar_rebound, dtype=jnp.float64)
+    k_reb_arr = jnp.asarray(k_rebound_hmpc, dtype=jnp.float64)
+    apply_bar = (
+        isinstance(a_bar, jax.core.Tracer)
+        or isinstance(k_bar_hmpc, jax.core.Tracer)
+        or isinstance(bar_rebound, jax.core.Tracer)
+        or (float(a_bar) != 0.0)
+        or (float(bar_rebound) != 0.0)
+    )
     if apply_bar:
         npix = shells.shape[-1]
         nside_use = int(hp.npix2nside(npix)) if nside is None else int(nside)
@@ -288,13 +300,20 @@ def nbody_tomographic_convergence(
         ell = jnp.arange(lmax_use + 1, dtype=jnp.float64)
         ell_idx = _alm_ell_indices(lmax_use)
         chi_bar_bins = jnp.sum(nz_weights * chi_src_mpc[None, :], axis=-1)  # Mpc
-        k_bar_mpc = float(k_bar_hmpc) * jnp.asarray(cosmo.h, dtype=jnp.float64)
+        k_bar_mpc = k_bar_arr * jnp.asarray(cosmo.h, dtype=jnp.float64)
         ell_bar_bins = jnp.maximum(k_bar_mpc * chi_bar_bins, 100.0)
+        k_reb_mpc = k_reb_arr * jnp.asarray(cosmo.h, dtype=jnp.float64)
+        ell_reb_bins = jnp.maximum(k_reb_mpc * chi_bar_bins, 200.0)
+        use_reb = isinstance(bar_rebound, jax.core.Tracer) or (float(bar_rebound) != 0.0)
 
         out_bins = []
         for b in range(kappa_bins.shape[0]):
-            x_pow = (ell / ell_bar_bins[b]) ** float(bar_power)
-            w_bar = jnp.exp(-0.5 * a_bar_arr * (x_pow / (1.0 + x_pow))).astype(dtype)
+            x_pow = (ell / ell_bar_bins[b]) ** bar_pow_arr
+            w_bar = jnp.exp(-0.5 * a_bar_arr * (x_pow / (1.0 + x_pow)))
+            if use_reb:
+                y_reb = (ell / ell_reb_bins[b]) ** 2.0
+                w_bar = w_bar * (1.0 + 0.5 * bar_reb_arr * (y_reb / (1.0 + y_reb)))
+            w_bar = w_bar.astype(dtype)
             alm_b = sht.map2alm(kappa_bins[b], lmax=lmax_use, spin=0, nthreads=nthreads)
             out_bins.append(
                 sht.alm2map(alm_b * w_bar[ell_idx], nside=nside_use, lmax=lmax_use, spin=0, nthreads=nthreads)
