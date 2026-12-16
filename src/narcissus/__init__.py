@@ -87,3 +87,7 @@ def __getattr__(name: str):
         globals()[name] = val
         return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+_SUBMODULES = _SUBMODULES | frozenset({"eft", "frostz_pdf_tomography"})
+__all__ = sorted([*__all__, "eft", "frostz_pdf_tomography"])
