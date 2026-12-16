@@ -46,7 +46,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 
 - [`clustering`](tools/clustering.md): clustered galaxy positions and redshifts from matter shells (exact sub-pixel positions, quadratic/tidal bias, HOD, RSD, per-galaxy lensing, CPU/GPU draw).
 - [`population`](tools/population.md): differentiable multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection.
-- [`sources`](tools/sources.md): higher-order source-sample shear effects (reduced shear, magnification bias, source clustering).
+- [`sources`](tools/sources.md): higher-order source-sample shear effects (reduced shear, magnification bias, source clustering, density-dependent shear bias).
 - [`catalog`](tools/catalog.md): shear at galaxy positions.
 
 **Survey** (`narcissus.survey`): observing conditions, the selection they cause, and the catalogue-level observation model.

@@ -1,11 +1,14 @@
-"""Two-point signatures of reduced shear, magnification bias and source clustering on lognormal mocks.
+"""Two-point signatures of higher-order source effects and density-dependent shear bias on lognormal mocks.
 
 For an ensemble of lognormal skies (65 shells of 100 Mpc to z = 3, Gauss-Legendre
 grids, lmax = 768), builds the per-shell Born convergence and shear and forms the
 number-weighted mean shape of three source bins with `sources.source_shear_maps`,
 switching on one effect at a time. Paired realisations (same skies) give the
 change in the E- and B-mode spectra relative to the plain projected shear with
-little sample variance. A last case weights NLA intrinsic alignments by source
+little sample variance. One case gives the shear a multiplicative bias
+proportional to the projected overdensity of all sources; for an overdensity
+independent of the shear, its spectra are also compared with the mode coupling
+of `selection.expected_cls`. A last case weights NLA intrinsic alignments by source
 clustering and compares the change in the II spectrum with the density-weighting
 term of TATT from CCL/FAST-PT.
 
@@ -30,6 +33,7 @@ import treecorr
 from narcissus.cosmology import theory
 from narcissus.fields import alignments, lensing, lognormal, sht
 from narcissus.galaxies import sources
+from narcissus.survey import selection
 
 LMAX = 768
 N_MOCK = 10
@@ -38,6 +42,7 @@ DX = 100.0
 BIN_Z = (0.4, 0.75, 1.1)
 BIAS = 1.0
 ALPHA = 2.0
+M1 = -0.1  # multiplicative bias per unit projected source overdensity
 NT, NP = sht.gl_shape(LMAX, oversample=1.5)
 NSIDE_TC = 256  # pair-count estimator on HEALPix pixel centres (13.7 arcmin)
 N_TC = N_MOCK  # mocks measured with TreeCorr
@@ -94,6 +99,7 @@ CASES = {
     f"magnification bias (alpha={ALPHA})": dict(reduced_shear=False, mag_alpha=ALPHA),
     f"source clustering (b={BIAS})": dict(reduced_shear=False, bias=BIAS),
     "all three": dict(reduced_shear=True, mag_alpha=ALPHA, bias=BIAS),
+    f"shear bias m = {M1} x": dict(reduced_shear=False),
 }
 
 
@@ -142,13 +148,15 @@ for r in range(N_MOCK):
     delta = jnp.stack([syn(a) for a in d_alm])
     kappa = jnp.stack([syn(a) for a in k_alm])
     gamma = jnp.stack([syn(jnp.stack([sht.almxfl(a, ks, LMAX), jnp.zeros_like(a)]), spin=2) for a in k_alm])
+    crowding = jnp.tensordot(p.mean(0), delta, axes=1)  # projected overdensity of all sources
     base = sources.source_shear_maps(kappa, gamma, p, reduced_shear=False)
     e0, _ = spectra(base.mean)
     base_e.append(e0)
     if r < N_TC:
         xi0, theta = xip(base, weighted=False)
     for name, kw in CASES.items():
-        res = sources.source_shear_maps(kappa, gamma, p, delta_shells=delta, **kw)
+        m = M1 * crowding if name.startswith("shear bias") else 0.0
+        res = sources.source_shear_maps(kappa, gamma, p, delta_shells=delta, shear_bias=m, **kw)
         e, b = spectra(res.mean)
         acc[name]["dE"].append(e / e0 - 1.0)
         acc[name]["B"].append(b / e0)
@@ -208,6 +216,31 @@ results["density_weighted_nla"] = dict(
 )
 print("density-weighted NLA, shells:", np.round(ii_ratio.mean(0)[:, [3, 8, 13]], 4),
       "CCL TATT b_TA=1:", np.round(np.array(tta_ratio)[:, [3, 8, 13]], 3), flush=True)
+
+# shear bias following an overdensity independent of the shear, against the mode coupling of its map
+NS, LM, N_IND, M_IND = 256, 384, 40, -0.5
+x_ind = sht.alm2map(_trunc(sht.map2alm_gl(crowding, LMAX, nthreads=8), LM), NS, lmax=LM)  # last mock above
+c_in = jnp.asarray(np.mean(base_e, axis=0)[-1][: LM + 1])
+bias_map = 1.0 + M_IND * x_ind
+expected = np.asarray(selection.expected_cls(c_in[None, None], bias_map[None], lmax=LM, spins=(2, 2), nthreads=8))
+measured = []
+for r in range(N_IND):
+    real = jax.random.normal(jax.random.key(7000 + r), ((LM + 1) ** 2,))
+    e_alm = sht.almxfl(sht.real_to_complex_alm(real, LM), jnp.sqrt(c_in), LM)
+    g = sht.alm2map(jnp.stack([e_alm, jnp.zeros_like(e_alm)]), NS, lmax=LM, spin=2, nthreads=8)
+    obs = sources.source_shear_maps(jnp.zeros((1, g.shape[-1])), g[None], jnp.ones((1, 1)), shear_bias=M_IND * x_ind).mean[0]
+    a0, a = (sht.map2alm(q, LM, spin=2, nthreads=8) for q in (g, obs))
+    c0 = sht.alm2cl(a0[0], lmax=LM)
+    measured.append(np.stack([sht.alm2cl(a[0], lmax=LM) - c0 + c_in, sht.alm2cl(a[1], lmax=LM)]))
+ind_edges = np.unique(np.geomspace(10, LM, 10).astype(int))
+ind = {k: np.array([v[..., a:b].mean(-1) / c_in[a:b].mean() for a, b in zip(ind_edges[:-1], ind_edges[1:])])
+       for k, v in (("expected", expected), ("measured", np.array(measured)))}
+mean, err = ind["measured"].mean(1), ind["measured"].std(1) / np.sqrt(N_IND)
+results["independent_shear_bias"] = dict(
+    m1=M_IND, overdensity_rms=float(jnp.std(x_ind)), n_mock=N_IND, ell_edges=ind_edges.tolist(),
+    dE_expected=(ind["expected"][:, 0] - 1).tolist(), dE_measured=(mean[:, 0] - 1).tolist(), dE_err=err[:, 0].tolist(),
+    B_expected=ind["expected"][:, 1].tolist(), B_measured=mean[:, 1].tolist(), B_err=err[:, 1].tolist())
+print("independent shear bias", json.dumps(results["independent_shear_bias"]), flush=True)
 
 with open("results/sources_validation.json", "w") as f:
     json.dump(results, f, indent=1)
