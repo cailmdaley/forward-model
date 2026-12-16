@@ -1471,10 +1471,31 @@ class ConditionalSplineFlowEnsemble:
             logit_eps=float(logit_eps),
         )
 
-    def log_prob(self, x_obs: np.ndarray, theta: np.ndarray) -> np.ndarray:
-        """Evaluate exact ensemble mixture log posterior `log q(theta | x_obs)` in physical units."""
+    def _temperature_vec(self, temperature: float | Sequence[float]) -> np.ndarray:
+        """Broadcast scalar or per-dimension positive latent temperature to `(d_theta,)`."""
+        t = np.asarray(temperature, dtype=np.float64)
+        if t.ndim == 0:
+            t_vec = np.full((self.d_theta,), float(t), dtype=np.float64)
+        else:
+            t_vec = np.asarray(t, dtype=np.float64).reshape(-1)
+            if t_vec.size != self.d_theta:
+                raise ValueError(f"Expected temperature of length {self.d_theta}, got {t_vec.size}")
+        if np.any(t_vec <= 0.0) or not np.all(np.isfinite(t_vec)):
+            raise ValueError(f"Temperature must be strictly positive and finite, got {t_vec}")
+        return t_vec
+
+    def log_prob(
+        self,
+        x_obs: np.ndarray,
+        theta: np.ndarray,
+        *,
+        temperature: float | Sequence[float] = 1.0,
+    ) -> np.ndarray:
+        """Evaluate exact ensemble mixture log posterior `log q_tau(theta | x_obs)` in physical units."""
         x_arr = np.atleast_2d(np.asarray(x_obs, dtype=np.float64))
         th_arr = np.atleast_2d(np.asarray(theta, dtype=np.float64))
+        t_vec = self._temperature_vec(temperature)
+        t_j = jnp.asarray(t_vec, dtype=jnp.float32)
         u_raw, log_jac_u = self._to_unconstrained(
             th_arr, self.prior_bounds, use_logit=self.use_logit_prior, eps=self.logit_eps
         )
@@ -1482,11 +1503,16 @@ class ConditionalSplineFlowEnsemble:
         th_s = jnp.asarray((u_raw - self.th_mean[None, :]) / self.th_std[None, :], dtype=jnp.float32)
         rots = _fixed_orthogonal_rotations(self.d_theta, self.n_layers)
         log_jac_std = float(np.sum(np.log(self.th_std)))
+        log_norm_const = -0.5 * (
+            self.d_theta * math.log(2.0 * math.pi) + 2.0 * float(np.sum(np.log(t_vec)))
+        )
 
         lps = []
         for m in self.members:
             p_j = [[(jnp.asarray(w), jnp.asarray(b)) for w, b in mlp] for mlp in m]
-            lp = _spline_flow_log_prob(p_j, th_s, x_s, self.n_bins, self.bound, rots)
+            z, log_det = _spline_flow_forward(p_j, th_s, x_s, self.n_bins, self.bound, rots)
+            z_scaled = z / t_j[None, :]
+            lp = log_norm_const - 0.5 * jnp.sum(z_scaled * z_scaled, axis=-1) + log_det
             lps.append(np.asarray(lp, dtype=np.float64) - log_jac_std + log_jac_u)
         lp_stack = np.stack(lps, axis=0)  # (K, N)
         m_max = np.max(lp_stack, axis=0)
@@ -1499,6 +1525,7 @@ class ConditionalSplineFlowEnsemble:
         n_samples: int = 2000,
         seed: int = 0,
         enforce_prior: bool = True,
+        temperature: float | Sequence[float] = 1.0,
     ) -> np.ndarray:
         """Draw `n_samples` i.i.d. posterior samples per observation in `x_obs` via exact inverse flow."""
         x_arr = np.asarray(x_obs, dtype=np.float64)
@@ -1506,6 +1533,7 @@ class ConditionalSplineFlowEnsemble:
         if single:
             x_arr = x_arr[None, :]
         x_s = jnp.asarray((x_arr - self.x_mean[None, :]) / self.x_std[None, :], dtype=jnp.float32)
+        t_vec = self._temperature_vec(temperature).astype(np.float32)
 
         n_obs = x_arr.shape[0]
         k_ens = len(self.members)
@@ -1527,7 +1555,7 @@ class ConditionalSplineFlowEnsemble:
         per_mem = int(math.ceil(oversample * int(n_samples) / k_ens)) + 32
         draws_all = []
         for m_idx in range(k_ens):
-            z_np = rng.normal(0.0, 1.0, size=(n_obs * per_mem, self.d_theta)).astype(np.float32)
+            z_np = (rng.normal(0.0, 1.0, size=(n_obs * per_mem, self.d_theta)) * t_vec[None, :]).astype(np.float32)
             x_rep = jnp.repeat(x_s, per_mem, axis=0)
             u_m = np.asarray(_inv_member(members_j[m_idx], jnp.asarray(z_np), x_rep), dtype=np.float64)
             u_phys = u_m * self.th_std[None, :] + self.th_mean[None, :]
@@ -1553,7 +1581,10 @@ class ConditionalSplineFlowEnsemble:
                         break
                     n_try = max(int(needed * 2.5), 256)
                     m_pick = int(rng.integers(0, k_ens))
-                    z_try = jnp.asarray(rng.normal(0.0, 1.0, size=(n_try, self.d_theta)), dtype=jnp.float32)
+                    z_try = jnp.asarray(
+                        rng.normal(0.0, 1.0, size=(n_try, self.d_theta)) * t_vec[None, :],
+                        dtype=jnp.float32,
+                    )
                     x_try = jnp.repeat(x_s[i : i + 1], n_try, axis=0)
                     u_try = np.asarray(_inv_member(members_j[m_pick], z_try, x_try), dtype=np.float64)
                     u_try_phys = u_try * self.th_std[None, :] + self.th_mean[None, :]
@@ -1579,6 +1610,73 @@ class ConditionalSplineFlowEnsemble:
                 out[i] = np.concatenate(collected, axis=0)
 
         return out[0] if single else out
+
+
+def calibrate_flow_temperature_tarp(
+    flow: ConditionalSplineFlowEnsemble,
+    x_val: np.ndarray,
+    theta_val: np.ndarray,
+    *,
+    param_names: Sequence[str] = ("S_8", "Omega_m"),
+    temp_grid: Sequence[float] | None = None,
+    n_samples: int = 1000,
+    max_epistemic_width: float = 1.10,
+    seed: int = 0,
+) -> dict:
+    """Strictly validation-only post-hoc latent-temperature calibration for joint TARP closure.
+
+    Scans scalar base-distribution temperatures `tau` (`z ~ N(0, tau^2 I)`) on the held-out
+    validation set `(x_val, theta_val)` and selects the `tau*` minimizing joint TARP
+    calibration error (`IAE + 0.5 |ecp_68 - 0.6827| + 0.5 |ecp_95 - 0.9545|`) subject to
+    keeping the validation epistemic width ratio `<= max_epistemic_width` (when feasible).
+    Never touches test data.
+    """
+    grid = (
+        np.linspace(0.86, 1.28, 22)
+        if temp_grid is None
+        else np.asarray(temp_grid, dtype=np.float64)
+    )
+    x_va = np.asarray(x_val, dtype=np.float64)
+    th_va = np.asarray(theta_val, dtype=np.float64)
+    scan: list[dict] = []
+
+    for tau in grid:
+        tau_f = float(tau)
+        samps = flow.sample(x_va, n_samples=int(n_samples), seed=int(seed), temperature=tau_f)
+        tarp = tarp_coverage_test(samps, th_va, seed=int(seed) + 17)
+        met = posterior_summary_metrics(samps, th_va, param_names)
+        val_nll = float(-np.mean(flow.log_prob(x_va, th_va, temperature=tau_f)))
+        max_ep = max(float(v) for v in met["epistemic_width_ratio"].values())
+        cal_obj = (
+            float(tarp["integrated_abs_error"])
+            + 0.5 * abs(float(tarp["ecp_68"]) - 0.6827)
+            + 0.5 * abs(float(tarp["ecp_95"]) - 0.9545)
+        )
+        scan.append({
+            "temperature": tau_f,
+            "val_nll_physical": val_nll,
+            "iae": float(tarp["integrated_abs_error"]),
+            "ecp_68": float(tarp["ecp_68"]),
+            "ecp_95": float(tarp["ecp_95"]),
+            "ks_pvalue": float(tarp["ks_pvalue"]),
+            "max_epistemic_width": max_ep,
+            "epistemic_width_ratio": met["epistemic_width_ratio"],
+            "cal_objective": cal_obj,
+            "feasible": bool(max_ep <= float(max_epistemic_width)),
+        })
+
+    feasible = [row for row in scan if row["feasible"]]
+    pool = feasible if feasible else scan
+    best = min(pool, key=lambda r: (r["cal_objective"], r["val_nll_physical"]))
+    raw_idx = int(np.argmin(np.abs(np.asarray([r["temperature"] for r in scan]) - 1.0)))
+    return {
+        "best_temperature": float(best["temperature"]),
+        "feasible_found": bool(len(feasible) > 0),
+        "max_epistemic_width_cap": float(max_epistemic_width),
+        "val_raw": scan[raw_idx],
+        "val_calibrated": best,
+        "scan": scan,
+    }
 
 
 @dataclass
@@ -2169,18 +2267,19 @@ class PreUnblindingOODGuard:
 class EuclidDR1BlendPrior:
     """Euclid-DR1-calibrated unrecognized-blend multiplicative shear bias prior.
 
-    Anchored strictly to the Euclid DR1 Wide North MER/VIS (183.9 deg^2, 3.28M UNIONS
-    matches) photo-z split forecast (`S1..S4`: `-1.79%, -1.50%, -2.66%, -4.47%`),
+    Anchored strictly to the Euclid DR1 Wide North MER/VIS (183.9 deg^2, 1.03M UNIONS
+    S1-S4 galaxies, zero Q1) co-shear + selection-response (`R_tot = R_shear + R_sel`)
+    calibration (`S1..S4`: `-1.235%, -1.348%, -2.634%, -3.954%`, Delta Burst 9-10),
     mapped onto `n_src_bins` tomographic source bins with a physical calibration-uncertainty
     amplitude `alpha_blend ~ N(1.0, rel_sigma)` clipped to `[alpha_min, alpha_max]`.
     """
 
-    dm_fid_bins: tuple[float, ...] = (-0.0165, -0.0245, -0.0410)
+    dm_fid_bins: tuple[float, ...] = (-0.0128, -0.0220, -0.0362)
     alpha_mean: float = 1.0
     alpha_std: float = 0.25
     alpha_min: float = 0.25
     alpha_max: float = 1.75
-    dr1_s1_s4_ref: tuple[float, float, float, float] = (-0.0179, -0.0150, -0.0266, -0.0447)
+    dr1_s1_s4_ref: tuple[float, float, float, float] = (-0.01235, -0.01348, -0.02634, -0.03954)
 
     def sample_alpha(self, rng: np.random.Generator, size: int) -> np.ndarray:
         """Draw `size` blend-calibration amplitude realizations clipped to physical bounds."""

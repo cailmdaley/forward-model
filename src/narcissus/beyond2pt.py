@@ -165,6 +165,7 @@ def nbody_tomographic_convergence(
     z_pivot: float = 0.62,
     a_bar: float | jax.Array = 0.0,
     k_bar_hmpc: float = 0.4,
+    bar_power: float = 2.0,
     nside: int | None = None,
     lmax: int | None = None,
     nthreads: int = 1,
@@ -292,8 +293,8 @@ def nbody_tomographic_convergence(
 
         out_bins = []
         for b in range(kappa_bins.shape[0]):
-            x2 = (ell / ell_bar_bins[b]) ** 2
-            w_bar = jnp.exp(-0.5 * a_bar_arr * (x2 / (1.0 + x2))).astype(dtype)
+            x_pow = (ell / ell_bar_bins[b]) ** float(bar_power)
+            w_bar = jnp.exp(-0.5 * a_bar_arr * (x_pow / (1.0 + x_pow))).astype(dtype)
             alm_b = sht.map2alm(kappa_bins[b], lmax=lmax_use, spin=0, nthreads=nthreads)
             out_bins.append(
                 sht.alm2map(alm_b * w_bar[ell_idx], nside=nside_use, lmax=lmax_use, spin=0, nthreads=nthreads)
@@ -897,6 +898,34 @@ def one_point_pdf(
 def _smooth_abs(x: jax.Array, eps: jax.Array) -> jax.Array:
     """C^infinity smooth modulus `sqrt(x^2 + eps^2) - eps` (differentiable at 0)."""
     return jnp.sqrt(x * x + eps * eps) - eps
+
+
+def soft_wavelet_l1_norm(
+    field: jax.Array,
+    pixels: jax.Array | np.ndarray,
+    bin_edges: jax.Array | Sequence[float],
+    *,
+    sigma_ref: float | jax.Array = 1.0,
+    bandwidth: float = 0.15,
+    eps_rel: float = 1e-3,
+) -> jax.Array:
+    """Differentiable multi-scale wavelet L1-norm binned by SNR on masked HEALPix pixels.
+
+    Computes `(1 / N_pix) * sum_{p in pixels} |u_p|_eps * w_k(u_p)` for `u_p = field[p] / sigma_ref`
+    across SNR bins `bin_edges` (Ajani et al. 2021), capturing both underdense void (`u < 0`)
+    and overdense halo-core (`u > 0`) baryonic mass redistribution across every interior pixel.
+    """
+    sig = jnp.asarray(sigma_ref, dtype=field.dtype)
+    snr = field[pixels] / jnp.maximum(sig, 1e-30)
+    eps = jnp.asarray(eps_rel, dtype=field.dtype)
+    weights = _smooth_abs(snr, eps)
+    hist = soft_histogram(
+        snr,
+        jnp.asarray(bin_edges, dtype=field.dtype),
+        weights=weights,
+        bandwidth=bandwidth,
+    )
+    return hist / jnp.maximum(jnp.asarray(snr.size, dtype=field.dtype), 1.0)
 
 
 def _scattering_from_wavelet_maps(

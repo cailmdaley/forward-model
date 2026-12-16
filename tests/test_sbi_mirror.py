@@ -350,8 +350,9 @@ def test_logit_prior_spline_flow_bounds_and_euclid_dr1_blend_prior() -> None:
     lp = flow_logit.log_prob(x_te, th_te)
     assert lp.shape == (n_te,) and np.all(np.isfinite(lp))
 
-    # Euclid DR1 blend prior helper
+    # Euclid DR1 blend prior helper (Delta Burst 9-10 DR1-only co-shear + R_sel calibration)
     bp = sm.EuclidDR1BlendPrior()
+    np.testing.assert_allclose(bp.dr1_s1_s4_ref, (-0.01235, -0.01348, -0.02634, -0.03954), atol=1e-6)
     alphas = bp.sample_alpha(rng, 200)
     assert float(np.min(alphas)) >= bp.alpha_min and float(np.max(alphas)) <= bp.alpha_max
     dm1 = bp.dm_per_bin(1.0)
@@ -361,3 +362,45 @@ def test_logit_prior_spline_flow_bounds_and_euclid_dr1_blend_prior() -> None:
     g1_b, g2_b = bp.apply_to_shear(g1, g2, 1.0)
     np.testing.assert_allclose(g1_b[:, 0], 1.0 + dm1)
     np.testing.assert_allclose(g2_b[:, 0], -2.0 * (1.0 + dm1))
+
+
+def test_spline_flow_temperature_scaling_and_tarp_calibration() -> None:
+    """Verify latent temperature scaling in ConditionalSplineFlowEnsemble and validation-only TARP calibration."""
+    rng = np.random.default_rng(5050)
+    bounds = ((0.70, 0.88), (0.24, 0.40))
+    n_tr, n_va, n_te = 450, 120, 120
+
+    def _sim(n):
+        s8 = rng.uniform(*bounds[0], size=n)
+        om = rng.uniform(*bounds[1], size=n)
+        th = np.stack([s8, om], axis=-1)
+        x = np.stack([
+            14.0 * (s8 - 0.79) + rng.normal(0.0, 0.25, size=n),
+            12.0 * (om - 0.315) + rng.normal(0.0, 0.30, size=n),
+            5.0 * (s8 - 0.79) - 4.0 * (om - 0.315) + rng.normal(0.0, 0.25, size=n),
+        ], axis=-1)
+        return th, x
+
+    th_tr, x_tr = _sim(n_tr)
+    th_va, x_va = _sim(n_va)
+    th_te, x_te = _sim(n_te)
+
+    flow = sm.ConditionalSplineFlowEnsemble.train(
+        x_tr, th_tr, x_va, th_va, bounds,
+        n_ensemble=2, n_layers=4, n_bins=6, hidden_dims=(32, 32),
+        n_epochs=120, batch_size=64, lr=2e-3, patience=25, seed=21,
+    )
+    # Temperature = 1.0 matches default; higher temperature monotonically widens posterior std
+    s_t1 = flow.sample(x_te, n_samples=400, seed=31, temperature=1.0)
+    s_t12 = flow.sample(x_te, n_samples=400, seed=31, temperature=1.25)
+    assert float(np.median(np.std(s_t12[:, :, 0], axis=1))) > float(np.median(np.std(s_t1[:, :, 0], axis=1)))
+    lp_1 = flow.log_prob(x_te, th_te, temperature=1.0)
+    lp_12 = flow.log_prob(x_te, th_te, temperature=1.25)
+    assert np.all(np.isfinite(lp_1)) and np.all(np.isfinite(lp_12))
+    assert not np.allclose(lp_1, lp_12)
+
+    cal = sm.calibrate_flow_temperature_tarp(
+        flow, x_va, th_va, temp_grid=np.linspace(0.90, 1.20, 7), n_samples=300, max_epistemic_width=1.25, seed=41
+    )
+    assert 0.90 <= cal["best_temperature"] <= 1.20
+    assert cal["val_calibrated"]["cal_objective"] <= cal["val_raw"]["cal_objective"] + 1e-12
