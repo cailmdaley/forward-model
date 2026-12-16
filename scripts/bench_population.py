@@ -1,4 +1,4 @@
-"""Wall time and memory of narcissus.population on the common intrinsic-catalogue problem.
+"""Wall time and memory of narcissus.galaxies.population on the common intrinsic-catalogue problem.
 
 The problem matches ``scripts/bench_population_competitors.py``: every galaxy with true
 CFHT MegaCam r < 24.5 over an area ``A`` (1 and 10 deg^2), with fluxes in the five UNIONS
@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import population as pop
+from narcissus.galaxies import population as pop
 
 jax.config.update("jax_enable_x64", True)
 
@@ -118,7 +118,7 @@ def main() -> None:
         ("gradient_time", grad_s, "s", f"d(sum of squared r-count histogram)/d(all galaxy parameters) by reweighting {int(galaxy.sum())} draws"),
     ]
     out = [
-        {"stage": "population", "code": "narcissus", "version": "narcissus.population 0.1.0", "problem": PROBLEM,
+        {"stage": "population", "code": "narcissus", "version": "narcissus.galaxies.population 0.1.0", "problem": PROBLEM,
          "metric": m, "value": v, "units": u, "hardware": hw, "command": command, "note": n}
         for m, v, u, n in rows
     ]

@@ -1,4 +1,4 @@
-"""Validation and 12-sky mock closure test for narcissus.redshift_clustering.
+"""Validation and 12-sky mock closure test for narcissus.redshift.redshift_clustering.
 
 Supports `--part yaw` (head-to-head against `jlvdb/yet_another_wizz`),
 `--part closure` (12-sky UNIONS-footprint mock closure + systematic ablations
@@ -28,7 +28,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import galaxies, lensing, lognormal, redshift_clustering as wz, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
+from narcissus.galaxies import clustering
+from narcissus.redshift import redshift_clustering as wz
 
 jax.config.update("jax_enable_x64", True)
 
@@ -67,7 +70,7 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     import yaw
 
     print("=== Part A: Head-to-head against yet_another_wizz ===")
-    # Use m_nu=0 so astropy FlatLambdaCDM and narcissus.theory share identical chi(z)
+    # Use m_nu=0 so astropy FlatLambdaCDM and narcissus.cosmology.theory share identical chi(z)
     cosmo = theory.Cosmology(
         omega_m=0.3153, omega_b=0.0493, h=0.6736, sigma_8=0.811, A_s=None, m_nu=0.0
     )
@@ -97,18 +100,18 @@ def run_yaw_comparison(num_threads: int = 8) -> dict:
     nz_unk = np.exp(-0.5 * ((z_g - 0.65) / 0.16) ** 2)
     nz_unk /= np.trapezoid(nz_unk, z_g)
 
-    cat_ref = galaxies.sample_galaxies(
+    cat_ref = clustering.sample_galaxies(
         deltas, shells, z_g, nz_ref, ngal=0.008, key=jax.random.key(2027),
         bias=lambda z: 1.2 + 0.6 * z, visibility=vis,
     )
-    cat_unk = galaxies.sample_galaxies(
+    cat_unk = clustering.sample_galaxies(
         deltas, shells, z_g, nz_unk, ngal=0.008, key=jax.random.key(2028),
         bias=lambda z: 1.1 + 0.5 * z, visibility=vis,
     )
-    ra_rr, dec_rr, z_rr = galaxies.sample_uniform_randoms(
+    ra_rr, dec_rr, z_rr = clustering.sample_uniform_randoms(
         0.04, jax.random.key(2029), visibility=vis, z_nz=z_g, nz=nz_ref
     )
-    ra_ru, dec_ru, _ = galaxies.sample_uniform_randoms(
+    ra_ru, dec_ru, _ = clustering.sample_uniform_randoms(
         0.04, jax.random.key(2030), visibility=vis
     )
 
@@ -442,7 +445,7 @@ def run_closure_test(
     # Shared high-density angular randoms (same footprint for every sky; 64 k-means patches)
     print(f"Operators ready in {time.perf_counter() - t_start:.1f} s; building randoms & patches...", flush=True)
     n_patch = 64
-    ra_rand, dec_rand, _ = galaxies.sample_uniform_randoms(
+    ra_rand, dec_rand, _ = clustering.sample_uniform_randoms(
         0.005, jax.random.key(9999), visibility=vis
     )
     base_rand = treecorr.Catalog(
@@ -559,14 +562,14 @@ def run_closure_test(
         )
 
         # Sample baseline reference catalogue (alpha_r = 1 -> no ref magnification)
-        cat_ref = galaxies.sample_galaxies(
+        cat_ref = clustering.sample_galaxies(
             deltas, shells, z_grid, nz_ref, ngal=ngal_ref, key=k_ref,
             bias=b_ref_fn, bias_model="linear", visibility=vis,
         )
         p_ref = assign_patches(cat_ref.ra, cat_ref.dec)
 
         # Sample ELG-like magnified reference catalogue (alpha_r = 2.2 for z > 0.8)
-        cat_ref_elg = galaxies.sample_galaxies(
+        cat_ref_elg = clustering.sample_galaxies(
             deltas, shells, z_grid, nz_ref, ngal=ngal_ref, key=k_ref_elg,
             bias=b_ref_fn, bias_model="linear",
             kappa_shells=kappa,
@@ -581,7 +584,7 @@ def run_closure_test(
         w_rr_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
         def measure_bin(
-            cat_u: galaxies.GalaxyCatalog,
+            cat_u: clustering.GalaxyCatalog,
             scale_range: tuple[float, float],
             w_mm_arr: np.ndarray,
             cache_key: str,
@@ -629,7 +632,7 @@ def run_closure_test(
             )
 
             # Baseline sample: alpha_true=1.0, realistic source magnification ON
-            cat_base = galaxies.sample_galaxies(
+            cat_base = clustering.sample_galaxies(
                 deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_base,
                 bias=b_fn_base, bias_model="linear",
                 kappa_shells=kappa, mag_alpha=b["mag_alpha"], visibility=vis,
@@ -767,7 +770,7 @@ def run_closure_test(
             rec["baseline_des_contwmm"][b_idx].append(_fit_record(fit_cont, z_piv))
 
             # 5. Magnification-OFF mock (alpha_u = 1.0)
-            cat_nomag = galaxies.sample_galaxies(
+            cat_nomag = clustering.sample_galaxies(
                 deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_nomag,
                 bias=b_fn_base, bias_model="linear", visibility=vis,
             )
@@ -814,7 +817,7 @@ def run_closure_test(
 
                 # Combined flat-bias (alpha_true=0) + realistic source magnification ON
                 k_fm = jax.random.fold_in(k_b, 90)
-                cat_fm = galaxies.sample_galaxies(
+                cat_fm = clustering.sample_galaxies(
                     deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_fm,
                     bias=b["b0"], bias_model="linear",
                     kappa_shells=kappa, mag_alpha=b["mag_alpha"], visibility=vis,
@@ -853,7 +856,7 @@ def run_closure_test(
                     else:
                         k_a = jax.random.fold_in(k_b, 50 + a_idx)
                         b_fn_a = lambda z, b0=b["b0"], zp=z_piv, at=a_true: b0 * ((1.0 + z) / (1.0 + zp)) ** at
-                        cat_a = galaxies.sample_galaxies(
+                        cat_a = clustering.sample_galaxies(
                             deltas, shells, z_grid, b["nz"], ngal=ngal_unk, key=k_a,
                             bias=b_fn_a, bias_model="linear", visibility=vis,
                         )

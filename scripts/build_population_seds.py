@@ -1,6 +1,6 @@
-"""Build the spectral library shipped with narcissus.population.
+"""Build the spectral library shipped with narcissus.galaxies.population.
 
-Collects, on a common footing, the inputs ``narcissus.population.sed_tables`` integrates:
+Collects, on a common footing, the inputs ``narcissus.galaxies.population.sed_tables`` integrates:
 
 - the five Blanton & Roweis (2007) ``kcorrect`` v4 galaxy templates (rest frame, with
   nebular emission lines), from the ``kcorrect`` package;
@@ -10,7 +10,7 @@ Collects, on a common footing, the inputs ``narcissus.population.sed_tables`` in
 - bandpass curves from ``speclite`` (CFHT MegaCam, HSC, Pan-STARRS, DECam, SDSS, LSST,
   Euclid, Bessell), converted to Angstrom.
 
-Writes ``src/narcissus/data/population_seds.npz``. Wavelengths are in Angstrom and spectra
+Writes ``src/narcissus/galaxies/data/population_seds.npz``. Wavelengths are in Angstrom and spectra
 are ``f_lambda`` in arbitrary units per template.
 
 Run with ``python scripts/build_population_seds.py <kcorrect dir> <pickles dir> <selsing file> <speclite filter dir>``.
@@ -74,7 +74,7 @@ def main(kcorrect_dir: Path, pickles_dir: Path, selsing_file: Path, filter_dir: 
         names.append(name)
     out["bandpass_names"] = np.array(names)
 
-    dest = ROOT / "src" / "narcissus" / "data" / "population_seds.npz"
+    dest = ROOT / "src" / "narcissus" / "galaxies" / "data" / "population_seds.npz"
     dest.parent.mkdir(exist_ok=True)
     np.savez_compressed(dest, **out)
     print(f"wrote {dest} ({dest.stat().st_size / 1e6:.2f} MB): galaxy grid {keep.sum()} points "

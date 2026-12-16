@@ -34,8 +34,8 @@ import matplotlib.pyplot as plt
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.cosmology.theory import Cosmology, comoving_distance
 from narcissus.fullshape import joint
-from narcissus.theory import Cosmology, comoving_distance
 
 
 # ---------------------------------------------------------------------------

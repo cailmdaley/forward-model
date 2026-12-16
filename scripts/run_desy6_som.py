@@ -1,4 +1,4 @@
-"""Stage 1 of DES Y6 redshift validation: train & assign deep and wide SOMs with `narcissus.redshift`.
+"""Stage 1 of DES Y6 redshift validation: train & assign deep and wide SOMs with `narcissus.redshift.calibration`.
 
 Runs on a Narval GPU (or multi-core CPU) using the staged column subsets under
 `$SCRATCH/desy6/staged/`, and writes trained SOM weights and cell assignments
@@ -18,7 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.stats import norm
 
-from narcissus import redshift as rz
+from narcissus.redshift import calibration as rz
 
 SCRATCH_DIR = Path(os.environ.get("SCRATCH", "/scratch/cdaley")) / "desy6"
 STAGED_DIR = SCRATCH_DIR / "staged"

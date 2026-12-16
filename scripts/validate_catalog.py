@@ -29,7 +29,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import catalog, lensing, sht
+from narcissus.fields import lensing, sht
+from narcissus.galaxies import catalog
 
 jax.config.update("jax_enable_x64", True)
 
@@ -437,7 +438,7 @@ def validate_4_pseudo_cl_no_pixel_window(nthreads: int = 4) -> dict:
     # Also test a low-noise Seitz-Schneider catalogue (sigma_e=0.02) to resolve high-ell noisy recovery cleanly
     e_mod_low = np.clip(np.hypot(rng.normal(0.0, 0.02, size=n_pts), rng.normal(0.0, 0.02, size=n_pts)), 0.0, 0.2)
 
-    # 1. Off-grid painting with narcissus.catalog.paint_sources
+    # 1. Off-grid painting with narcissus.galaxies.catalog.paint_sources
     painted_gamma = catalog.paint_sources(
         jnp.asarray(ra),
         jnp.asarray(dec),

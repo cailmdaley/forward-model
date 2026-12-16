@@ -1,4 +1,4 @@
-"""Validate `narcissus.spectra` against the N5K benchmark, CCL, CAMB, and narcissus mocks.
+"""Validate `narcissus.cosmology.spectra` against the N5K benchmark, CCL, CAMB, and narcissus mocks.
 
 Parts (``--part``, default all):
 
@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import spectra, theory
+from narcissus.cosmology import spectra, theory
 
 jax.config.update("jax_enable_x64", True)
 
@@ -674,7 +674,7 @@ def part_tatt(store: dict, arrays: dict) -> None:
 
 def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 512) -> None:
     """Closure of the theory vector on narcissus lognormal mocks."""
-    from narcissus import lensing, lognormal, sht
+    from narcissus.fields import lensing, lognormal, sht
 
     cosmo = theory.Cosmology(sigma_8=0.811, A_s=None, m_nu=0.06)
     pk = theory.make_cloelib_pk(z_max=3.5, nonlinear_model="mead2020")

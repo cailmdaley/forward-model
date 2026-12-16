@@ -2,7 +2,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "wall_time",
   "value": 7.6070491462014616,
@@ -14,7 +14,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "compile_time",
   "value": 9.810739651788026,
@@ -26,7 +26,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "setup_time",
   "value": 3.221553389914334,
@@ -38,7 +38,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "n_galaxies",
   "value": 52600,
@@ -50,7 +50,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "galaxies_per_second",
   "value": 6914.639170730943,
@@ -62,7 +62,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "peak_rss",
   "value": 1549.60546875,
@@ -74,7 +74,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "threads",
   "value": "4",
@@ -86,7 +86,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "observe_objects_per_second",
   "value": 2336411.073994791,
@@ -98,7 +98,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "gradient_time",
   "value": 0.12766465777531266,
@@ -110,7 +110,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "wall_time",
   "value": 49.59386470261961,
@@ -122,7 +122,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "compile_time",
   "value": 7.042154815047979,
@@ -134,7 +134,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "setup_time",
   "value": 3.2608590023592114,
@@ -146,7 +146,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "n_galaxies",
   "value": 521026,
@@ -158,7 +158,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "galaxies_per_second",
   "value": 10505.855978844067,
@@ -170,7 +170,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "peak_rss",
   "value": 4921.9375,
@@ -182,7 +182,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "threads",
   "value": "4",
@@ -194,7 +194,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "observe_objects_per_second",
   "value": 3092902.85182404,
@@ -206,7 +206,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "gradient_time",
   "value": 1.4835408390499651,
@@ -218,7 +218,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "wall_time",
   "value": 1.2414958686567843,
@@ -230,7 +230,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "compile_time",
   "value": 11.1554065765813,
@@ -242,7 +242,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "setup_time",
   "value": 2.3839120641350746,
@@ -254,7 +254,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "n_galaxies",
   "value": 52600,
@@ -266,7 +266,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "galaxies_per_second",
   "value": 42368.24409001835,
@@ -278,7 +278,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "peak_rss",
   "value": 1713.125,
@@ -290,7 +290,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "threads",
   "value": "4",
@@ -302,7 +302,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "observe_objects_per_second",
   "value": 565302668.3805318,
@@ -314,7 +314,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "gradient_time",
   "value": 0.005160525906831026,
@@ -326,7 +326,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "wall_time",
   "value": 1.8443683260120451,
@@ -338,7 +338,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "compile_time",
   "value": 10.924554934725165,
@@ -350,7 +350,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "setup_time",
   "value": 2.4699811092577875,
@@ -362,7 +362,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "n_galaxies",
   "value": 521026,
@@ -374,7 +374,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "galaxies_per_second",
   "value": 282495.6342243091,
@@ -386,7 +386,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "peak_rss",
   "value": 4556.49609375,
@@ -398,7 +398,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "threads",
   "value": "4",
@@ -410,7 +410,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "observe_objects_per_second",
   "value": 579070688.418498,
@@ -422,7 +422,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0",
+  "version": "narcissus.galaxies.population 0.1.0",
   "problem": "intrinsic galaxy catalogue, true CFHT r < 24.5, UNIONS ugriz",
   "metric": "gradient_time",
   "value": 0.056104573886841536,
@@ -1682,7 +1682,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0 (UNIONS-tuned)",
+  "version": "narcissus.galaxies.population 0.1.0 (UNIONS-tuned)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_r_counts_ratio_22_24",
   "value": 1.0067317615327722,
@@ -1694,7 +1694,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0 (UNIONS-tuned)",
+  "version": "narcissus.galaxies.population 0.1.0 (UNIONS-tuned)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_r_gr_total_variation",
   "value": 0.09592063196173768,
@@ -1706,7 +1706,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0 (UNIONS-tuned)",
+  "version": "narcissus.galaxies.population 0.1.0 (UNIONS-tuned)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_gr_ug_total_variation",
   "value": 0.17965834206207487,
@@ -1718,7 +1718,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0 (UNIONS-tuned)",
+  "version": "narcissus.galaxies.population 0.1.0 (UNIONS-tuned)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_gr_ri_total_variation",
   "value": 0.15553141382610336,
@@ -1730,7 +1730,7 @@
  {
   "stage": "population",
   "code": "narcissus",
-  "version": "narcissus.population 0.1.0 (UNIONS-tuned)",
+  "version": "narcissus.galaxies.population 0.1.0 (UNIONS-tuned)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_ri_iz_total_variation",
   "value": 0.2366205159600073,
@@ -1742,7 +1742,7 @@
  {
   "stage": "population",
   "code": "narcissus-initial",
-  "version": "narcissus.population 0.1.0 (GalSBI-based initial)",
+  "version": "narcissus.galaxies.population 0.1.0 (GalSBI-based initial)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_r_counts_ratio_22_24",
   "value": 1.2362061036123757,
@@ -1754,7 +1754,7 @@
  {
   "stage": "population",
   "code": "narcissus-initial",
-  "version": "narcissus.population 0.1.0 (GalSBI-based initial)",
+  "version": "narcissus.galaxies.population 0.1.0 (GalSBI-based initial)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_r_gr_total_variation",
   "value": 0.21068330025474127,
@@ -1766,7 +1766,7 @@
  {
   "stage": "population",
   "code": "narcissus-initial",
-  "version": "narcissus.population 0.1.0 (GalSBI-based initial)",
+  "version": "narcissus.galaxies.population 0.1.0 (GalSBI-based initial)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_gr_ug_total_variation",
   "value": 0.28802258059041136,
@@ -1778,7 +1778,7 @@
  {
   "stage": "population",
   "code": "narcissus-initial",
-  "version": "narcissus.population 0.1.0 (GalSBI-based initial)",
+  "version": "narcissus.galaxies.population 0.1.0 (GalSBI-based initial)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_gr_ri_total_variation",
   "value": 0.30716725193439753,
@@ -1790,7 +1790,7 @@
  {
   "stage": "population",
   "code": "narcissus-initial",
-  "version": "narcissus.population 0.1.0 (GalSBI-based initial)",
+  "version": "narcissus.galaxies.population 0.1.0 (GalSBI-based initial)",
   "problem": "UNIONS DR6 ugriz extended galaxies, 18 < r < 24.5, matched GAaP noise",
   "metric": "ext_ri_iz_total_variation",
   "value": 0.2905682156372814,

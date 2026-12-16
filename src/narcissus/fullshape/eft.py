@@ -11,7 +11,7 @@ Implements:
   `P_ell(k)` for `ell = 0, 2, 4`.
 - Differentiable FFTLog spherical Hankel transform `P_ell(k) -> xi_ell(s)`
   and projected correlation function `w_p(r_p)`.
-- End-to-end differentiable bridge from `narcissus.theory.Cosmology`.
+- End-to-end differentiable bridge from `narcissus.cosmology.theory.Cosmology`.
 
 Units
 -----
@@ -19,7 +19,7 @@ Core EFT functions (`eft_loop_table`, `eft_pk_mu`, `eft_multipoles`,
 `pk_to_xi_multipoles`, `xi_to_wp`) operate in consistent spectroscopic
 clustering units: `k` in `h / Mpc`, `P(k)` in `(Mpc / h)^3`, and `s`, `r_p`,
 `pi_max` in `Mpc / h`. The high-level wrappers (`eft_multipoles_from_cosmology`,
-`eft_xi_from_cosmology`) convert automatically from `narcissus.theory` (`Mpc`).
+`eft_xi_from_cosmology`) convert automatically from `narcissus.cosmology.theory` (`Mpc`).
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.special import gamma as _scipy_gamma
 
-from narcissus.theory import (
+from narcissus.cosmology.theory import (
     Cosmology,
     comoving_distance,
     hubble_e,
@@ -1503,12 +1503,12 @@ def xi_to_wp(
 
 
 # ---------------------------------------------------------------------------
-# End-to-end differentiable bridge from narcissus.theory.Cosmology
+# End-to-end differentiable bridge from narcissus.cosmology.theory.Cosmology
 # ---------------------------------------------------------------------------
 
 
 def linear_growth_rate(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth rate `f(z) = d ln D(a) / d ln a` consistent with `narcissus.theory`."""
+    """Linear growth rate `f(z) = d ln D(a) / d ln a` consistent with `narcissus.cosmology.theory`."""
     z_arr = jnp.asarray(z)
     dtype = jnp.result_type(z_arr, jnp.asarray(cosmo.omega_m))
     z_arr = z_arr.astype(dtype)
@@ -1560,7 +1560,7 @@ def eft_multipoles_from_cosmology(
 ) -> jax.Array:
     """End-to-end differentiable `Cosmology` + `EFTParams` -> `P_ell(k_obs)`.
 
-    Converts `narcissus.theory.linear_matter_power` (`Mpc`) to `h / Mpc`
+    Converts `narcissus.cosmology.theory.linear_matter_power` (`Mpc`) to `h / Mpc`
     units, builds the 1-loop EFT table, and projects AP multipoles.
     """
     k_obs = jnp.asarray(k_obs)

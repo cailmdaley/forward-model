@@ -1,4 +1,4 @@
-"""Validate `narcissus.skymaps` against the Legacy Surveys, dustmaps, the extinction package and SF11.
+"""Validate `narcissus.survey.skymaps` against the Legacy Surveys, dustmaps, the extinction package and SF11.
 
 Checks, each written to `results/skymaps_validation.json`:
 
@@ -38,8 +38,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.optimize import brentq
 
-from narcissus import skymaps
-from narcissus.surveys.legacy_surveys import read_legacy_ccds
+from narcissus.survey import skymaps
+from narcissus.survey.surveys.legacy_surveys import read_legacy_ccds
 
 jax.config.update("jax_enable_x64", True)
 plt.style.use("docs/assets/narcissus.mplstyle")

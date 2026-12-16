@@ -1,4 +1,4 @@
-"""Validate `narcissus.selection` against closed forms, mock ensembles and DESI imaging data.
+"""Validate `narcissus.survey.selection` against closed forms, mock ensembles and DESI imaging data.
 
 Subcommands (run from the repository root through `slurm/run.sh`):
 
@@ -34,7 +34,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import galaxies, lognormal, selection, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lognormal, sht
+from narcissus.galaxies import clustering
+from narcissus.survey import selection
 
 jax.config.update("jax_enable_x64", True)
 
@@ -216,10 +219,10 @@ def _counts_from_mock(delta, vis, ngal, key, star_rate=None):
     """Galaxy counts per pixel from narcissus Poisson sampling of a selected field."""
     nside = hp.npix2nside(delta.size)
     k1, k2 = jax.random.split(key)
-    ra, dec = galaxies.sample_positions_from_delta(delta, ngal, k1, visibility=vis)
+    ra, dec = clustering.sample_positions_from_delta(delta, ngal, k1, visibility=vis)
     counts = np.bincount(selection._pixel_index(nside, ra, dec), minlength=delta.size).astype(np.float64)
     if star_rate is not None:
-        rs, ds, _ = galaxies.sample_uniform_randoms(1.0, k2, visibility=star_rate)
+        rs, ds, _ = clustering.sample_uniform_randoms(1.0, k2, visibility=star_rate)
         counts += np.bincount(selection._pixel_index(nside, rs, ds), minlength=delta.size)
     return counts
 
@@ -235,7 +238,7 @@ def closed_form() -> None:
     t, names = dr9_templates(geo)
     cl = _galaxy_cl(3 * nside - 1)
     ngal = 0.3  # arcmin^-2 before selection
-    pix_arcmin2 = galaxies.ARCMIN2_SPHERE / npix
+    pix_arcmin2 = clustering.ARCMIN2_SPHERE / npix
 
     a_lin = np.array([-0.04, -0.03, 0.03, 0.02, 0.03, -0.02, -0.01, -0.01])
     star_frac = 0.03 / np.mean(geo["stardens"][mask > 0])  # stars = 3 per cent of galaxies on average
@@ -547,11 +550,11 @@ def _shell_setup(lmax: int, zmax: float = 2.0, nshell: int = 20) -> dict:
         pars.set_cosmology(H0=67.66, ombh2=0.02242, omch2=0.11933, mnu=0.0)
         pars.InitPower.set_params(As=2.105e-9, ns=0.9665)
         pars.NonLinear = camb.model.NonLinear_both
-        from narcissus import lensing
+        from narcissus.fields import lensing
 
         cls = lensing.camb_matter_shell_cls(pars, lmax, _dense_windows(shells), target="delta_tot")
         np.save(path, cls)
-    from narcissus import lensing
+    from narcissus.fields import lensing
 
     om0 = (0.02242 + 0.11933) / 0.6766**2
     zeff = np.array([s.zeff for s in shells])
@@ -602,7 +605,7 @@ def variable_depth() -> None:
     vis_var = np.asarray(selection.shell_visibility(nz, nz_parent, z_edges, shells)) * mask
     nz_iso = frac[:, None] * nz_mean[None] / (nz_mean @ np.diff(z_edges))
     vis_iso = np.asarray(selection.shell_visibility(nz_iso, nz_parent, z_edges, shells)) * mask
-    restricted = [galaxies.restrict_nz(zc, nz_parent, s) for s in shells]
+    restricted = [clustering.restrict_nz(zc, nz_parent, s) for s in shells]
     f_s = np.array([np.trapezoid(n, z) for z, n in restricted])
     f_s /= f_s.sum()
 
@@ -632,7 +635,7 @@ def variable_depth() -> None:
     npix = mask.size
     lam_rel = np.tensordot(f_s, vis_var, axes=(0, 0)) + star_rel
     ngal = 0.6 / (np.sum(mask * lam_rel) / np.sum(mask))  # parent density giving 0.6 selected galaxies per arcmin^2
-    lam = mask * lam_rel * ngal * galaxies.ARCMIN2_SPHERE / npix
+    lam = mask * lam_rel * ngal * clustering.ARCMIN2_SPHERE / npix
     shot = (4 * np.pi / npix) ** 2 / (4 * np.pi) * np.sum(lam) / (np.sum(lam) / np.sum(mask)) ** 2
 
     n_sims = int(os.environ.get("N_SIMS", "40"))
@@ -644,9 +647,9 @@ def variable_depth() -> None:
         kd, ks = jax.random.split(key)
         lat = jax.random.normal(kd, (nshell, n_real))
         deltas = np.asarray(lognormal.lognormal_shells(cl_in, lat, nside, nthreads=NTHREADS))
-        cat = galaxies.sample_galaxies(deltas, shells, zc, nz_parent, ngal, ks,
+        cat = clustering.sample_galaxies(deltas, shells, zc, nz_parent, ngal, ks,
                                        visibility=vis_var, bias=1.0)
-        rs, ds, _ = galaxies.sample_uniform_randoms(ngal, jax.random.fold_in(ks, 1), visibility=star_rel)
+        rs, ds, _ = clustering.sample_uniform_randoms(ngal, jax.random.fold_in(ks, 1), visibility=star_rel)
         counts = np.bincount(selection._pixel_index(nside, np.r_[cat.ra, rs], np.r_[cat.dec, ds]),
                              minlength=npix).astype(float)
         dg = mask * (counts / (np.sum(counts * mask) / np.sum(mask)) - 1.0)
@@ -750,8 +753,8 @@ def randoms() -> None:
         kd, kc, kr = jax.random.split(key, 3)
         np.random.seed(900 + i)
         delta = hp.synfast(cl, nside, pixwin=False)
-        ra0, dec0 = galaxies.sample_positions_from_delta(delta, ngal, kc, visibility=mask)
-        ra1, dec1 = galaxies.sample_positions_from_delta(delta, ngal, kc, visibility=sel)
+        ra0, dec0 = clustering.sample_positions_from_delta(delta, ngal, kc, visibility=mask)
+        ra1, dec1 = clustering.sample_positions_from_delta(delta, ngal, kc, visibility=sel)
         counts = np.bincount(selection._pixel_index(nside, ra1, dec1), minlength=mask.size)
         t0 = time.time()
         org = selection.organised_visibility(counts, t, mask, n_groups=100, key=kr)
@@ -886,7 +889,7 @@ def cardiac() -> None:
         cls = np.load(path)
     else:
         import camb
-        from narcissus import lensing
+        from narcissus.fields import lensing
 
         pars = camb.CAMBparams()
         pars.set_cosmology(H0=67.66, ombh2=0.02242, omch2=0.11933, mnu=0.0)
@@ -894,7 +897,7 @@ def cardiac() -> None:
         pars.NonLinear = camb.model.NonLinear_both
         cls = lensing.camb_matter_shell_cls(pars, 3 * nside - 1, _dense_windows(shells), target="delta_tot")
         np.save(path, cls)
-    restricted = [galaxies.restrict_nz(zmid, nz_parent, s) for s in shells]
+    restricted = [clustering.restrict_nz(zmid, nz_parent, s) for s in shells]
     f_s = np.array([np.trapezoid(n, z) for z, n in restricted])
     f_s /= f_s.sum()
     mask = np.ones(12 * nside**2)
@@ -943,7 +946,7 @@ def shear() -> None:
     observed field. Its expectation is `sum_s lambda_p qbar_s(p) gamma_s(p)`.
     """
     import pymaster as nmt
-    from narcissus import lensing
+    from narcissus.fields import lensing
 
     plt = _plt()
     nside, lmax = int(os.environ.get("SHEAR_NSIDE", "256")), 512
@@ -968,7 +971,7 @@ def shear() -> None:
     nz_lens = _upgrade_rows(tr["nz"], 128, tr["pix"], nside) * mask[:, None]
     star_rel = _upgrade_rows(tr["star_rel"], 128, tr["pix"], nside) * mask
     vis = np.asarray(selection.shell_visibility(nz_lens, nz_parent, z_edges, shells)) * mask
-    f_s = np.array([np.trapezoid(n, z) for z, n in (galaxies.restrict_nz(zc, nz_parent, s) for s in shells)])
+    f_s = np.array([np.trapezoid(n, z) for z, n in (clustering.restrict_nz(zc, nz_parent, s) for s in shells)])
     f_s /= f_s.sum()
     w_lens, c_lens = selection.overdensity_weights(jnp.asarray(vis), jnp.asarray(mask), shell_fractions=jnp.asarray(f_s),
                                                    additive=jnp.asarray(star_rel))
@@ -981,7 +984,7 @@ def shear() -> None:
     sub = z_edges[:-1, None] + np.diff(z_edges)[:, None] * (np.arange(16) + 0.5)[None] / 16
     qbin = setup["born_at"](sub.ravel()).reshape(sub.shape + (nshell,)).mean(1)  # (Z, S)
     ngal_src = 0.3  # arcmin^-2 where frac_src = 1
-    lam = ngal_src * galaxies.ARCMIN2_SPHERE / npix
+    lam = ngal_src * clustering.ARCMIN2_SPHERE / npix
     w_src = (lam * (nz_src * np.diff(z_edges)) @ qbin).T  # (S, npix)
     ztab = np.linspace(0.0, 2.0, 2001)
     qtab = setup["born_at"](ztab)
@@ -1032,8 +1035,8 @@ def shear() -> None:
                                                        nside, nthreads=NTHREADS))
         gamma = np.stack([np.asarray(lensing.kappa_to_shear(jnp.asarray(d), lmax=lmax_sim, nthreads=NTHREADS))
                           for d in deltas])  # (S, 2, npix)
-        cat = galaxies.sample_galaxies(deltas, shells, zc, nz_parent, ngal_lens, kl, visibility=vis)
-        rs, ds, _ = galaxies.sample_uniform_randoms(ngal_lens, jax.random.fold_in(kl, 1), visibility=star_rel)
+        cat = clustering.sample_galaxies(deltas, shells, zc, nz_parent, ngal_lens, kl, visibility=vis)
+        rs, ds, _ = clustering.sample_uniform_randoms(ngal_lens, jax.random.fold_in(kl, 1), visibility=star_rel)
         counts = np.bincount(selection._pixel_index(nside, np.r_[cat.ra, rs], np.r_[cat.dec, ds]), minlength=npix)
         dg = mask * (counts / (np.sum(counts * mask) / np.sum(mask)) - 1.0)
         ra, dec, zs = selection.sample_randoms(ngal_src, ks, visibility=frac_src, nz=nz_src, z_edges=z_edges)

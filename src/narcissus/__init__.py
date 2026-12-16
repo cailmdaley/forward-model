@@ -1,89 +1,23 @@
-"""Differentiable JAX spherical lightcone forward model.
+"""A differentiable forward model of a galaxy survey, from the cosmology to the measured catalogue.
 
-The `pixel` subpackage needs GalSim and is imported explicitly (`import narcissus.pixel`).
-Submodules are imported lazily on attribute access so pure-JAX modules like
-`narcissus.theory` work even in environments without optional SHT (`jaxbind`/`ducc0`)
-dependencies.
+The subpackages follow the stages of the model:
+
+- `contracts`: the data formats the stages exchange.
+- `cosmology`: background, matter power spectra and angular power spectra.
+- `fields`: matter shells on the lightcone, and the lensing, alignment and CMB-lensing fields they source.
+- `galaxies`: galaxy positions, properties and shapes drawn from the fields.
+- `survey`: observing conditions, the selection they cause, and the catalogue-level observation model.
+- `images`: PSFs, rendered and injected sources, and coadded images.
+- `measure`: catalogues measured from the images, matched to the truth, and the calibration they give.
+- `redshift`: redshift distributions from photometry and from clustering.
+- `fullshape`: three-dimensional redshift-space clustering.
+
+Subpackages and their modules load on first use, so each needs only its own optional dependencies.
 """
 
-from __future__ import annotations
+from ._lazy import lazy_exports
 
-import importlib
-
-_SUBMODULES = frozenset(
-    {
-        "alignments",
-        "baryons",
-        "blending",
-        "catalog",
-        "cmb",
-        "condition",
-        "contracts",
-        "frostz",
-        "fullshape",
-        "galaxies",
-        "lensing",
-        "lognormal",
-        "nbody",
-        "population",
-        "psf",
-        "raytrace",
-        "redshift",
-        "redshift_clustering",
-        "selection",
-        "sht",
-        "skymaps",
-        "sources",
-        "spectra",
-        "theory",
-        "transfer",
-    }
+__getattr__, __dir__, __all__ = lazy_exports(
+    __name__,
+    ["contracts", "cosmology", "fields", "fullshape", "galaxies", "images", "measure", "redshift", "survey"],
 )
-
-__all__ = [
-    "alignments",
-    "baryons",
-    "blending",
-    "born_lensing",
-    "catalog",
-    "cmb",
-    "condition",
-    "contracts",
-    "frostz",
-    "fullshape",
-    "galaxies",
-    "lensing",
-    "lognormal",
-    "nbody",
-    "observe_cmb",
-    "population",
-    "psf",
-    "raytrace",
-    "redshift",
-    "redshift_clustering",
-    "selection",
-    "sht",
-    "skymaps",
-    "sources",
-    "spectra",
-    "stream_born_lensing",
-    "stream_born_lensing_from_key",
-    "theory",
-    "transfer",
-]
-
-
-def __getattr__(name: str):
-    if name in _SUBMODULES:
-        mod = importlib.import_module(f".{name}", __name__)
-        globals()[name] = mod
-        return mod
-    if name in ("born_lensing", "stream_born_lensing", "stream_born_lensing_from_key"):
-        val = getattr(importlib.import_module(".lensing", __name__), name)
-        globals()[name] = val
-        return val
-    if name == "observe_cmb":
-        val = importlib.import_module(".cmb", __name__).observe_cmb
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

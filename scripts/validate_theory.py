@@ -1,4 +1,4 @@
-"""Full validation suite for `narcissus.theory` against CAMB (`glass.ext.camb.matter_cls`).
+"""Full validation suite for `narcissus.cosmology.theory` against CAMB (`glass.ext.camb.matter_cls`).
 
 Produces:
   - `results/theory_validation.json` (all quantitative metrics & timings)
@@ -26,7 +26,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 

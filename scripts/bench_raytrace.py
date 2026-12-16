@@ -7,10 +7,10 @@ fresh process (`--code`), so the peak resident memory is its own. Accuracy is me
 the published GRayTrix ray-traced convergence of the same realisation, averaged to `--nside`.
 
 Codes:
-  narcissus_rt       narcissus.raytrace.raytrace (off-grid ducc0 synthesis, parallel transport)
+  narcissus_rt       narcissus.fields.raytrace.raytrace (off-grid ducc0 synthesis, parallel transport)
   dorian_nufft       Dorian (dorian-raytrace-mpi 0.2.1) raytrace, interp='nufft'
   dorian_bilinear    Dorian, interp='bilinear'
-  narcissus_born     narcissus.lensing.born_weights point weights (plane centres), summed
+  narcissus_born     narcissus.fields.lensing.born_weights point weights (plane centres), summed
   narcissus_born_quad  narcissus 16-node quadrature weights over the shell cells
   glass_born         glass.MultiPlaneConvergence with the same planes
   bornraytrace       BornRaytrace (Jeffrey et al.) lensing.raytrace
@@ -75,7 +75,7 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
         import jax
 
         jax.config.update("jax_enable_x64", True)
-        from narcissus import lensing, raytrace
+        from narcissus.fields import lensing, raytrace
 
         deltas = jax.numpy.asarray(deltas)  # a JAX pipeline holds its shells as device arrays
 
@@ -93,7 +93,7 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
                 k = sht.alm2map(lensing.kappa_to_alm(k, lmax=2 * nside, nthreads=nthreads), nside, lmax=2 * nside, nthreads=nthreads)
                 return jax.numpy.sum(k.astype(np.float64) ** 2)
 
-            from narcissus import sht
+            from narcissus.fields import sht
 
             g = jax.grad(loss)
             jax.block_until_ready(g(deltas))

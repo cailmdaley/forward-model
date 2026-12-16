@@ -1,4 +1,4 @@
-"""Unit tests for `narcissus.redshift` (SOM, direct calibration, two-SOM, 3sDir, WL-modes)."""
+"""Unit tests for `narcissus.redshift.calibration` (SOM, direct calibration, two-SOM, 3sDir, WL-modes)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import redshift as rz
-from narcissus import theory
+from narcissus.cosmology import theory
+from narcissus.redshift import calibration as rz
 
 
 # ---------------------------------------------------------------------------
@@ -432,7 +432,7 @@ def test_wl_modes_linear_exact_and_cosmic_shear():
     u_test = rng.normal(size=(5, modes_j.n_modes))
     np.testing.assert_allclose(modes_j.encode(modes_j.decode(u_test)), u_test, atol=1e-11)
 
-    # Cosmic-shear observable + metric using narcissus.theory
+    # Cosmic-shear observable + metric using narcissus.cosmology.theory
     cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
     ell = np.geomspace(30.0, 1500.0, 16)
     nz_mean = reals.mean(axis=0)

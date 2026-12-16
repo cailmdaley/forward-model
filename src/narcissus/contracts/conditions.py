@@ -51,7 +51,7 @@ class BackgroundMode(StrEnum):
 
 
 class NoiseCancellation(StrEnum):
-    """Paired-arm background/shot noise control mode for `pixel.inject`."""
+    """Paired-arm background/shot noise control mode for `images.inject`."""
 
     NONE = "none"
     COMMON = "common"
@@ -59,14 +59,14 @@ class NoiseCancellation(StrEnum):
 
 
 class NoiseOrder(StrEnum):
-    """Strict noise-addition order enforced by `pixel.inject`."""
+    """Strict noise-addition order enforced by `images.inject`."""
 
     RENDER_POISSON_THEN_ADD_BACKGROUND = "render_poisson_then_add_background"
     RENDER_THEN_ADD_SYNTHETIC_NOISE = "render_then_add_synthetic_noise"
 
 
 class InjectionMask(IntFlag):
-    """Pixel-plane mask bits written by `pixel.inject`."""
+    """Pixel-plane mask bits written by `images.inject`."""
 
     NONE = 0
     INJECTED = 1 << 0
@@ -491,7 +491,7 @@ class SkyConditions(Protocol):
 
 @dataclass(frozen=True)
 class CmbLensingConditions:
-    """CMB lensing observation model inputs matching `narcissus.cmb.observe_cmb`."""
+    """CMB lensing observation model inputs matching `narcissus.fields.cmb.observe_cmb`."""
 
     footprint_mask: np.ndarray | jax.Array | None = None
     noise_mask: np.ndarray | jax.Array | None = None
@@ -503,7 +503,7 @@ class CmbLensingConditions:
     lmax: int | None = None
 
     def observe_kwargs(self) -> dict[str, Any]:
-        """Return keyword arguments accepted directly by `narcissus.cmb.observe_cmb`."""
+        """Return keyword arguments accepted directly by `narcissus.fields.cmb.observe_cmb`."""
         return {
             "nside": self.nside,
             "lmax": self.lmax,

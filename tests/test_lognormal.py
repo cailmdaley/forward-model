@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import transformcl
 
-from narcissus import lognormal, sht
+from narcissus.fields import lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -385,7 +385,7 @@ def test_ncorr_full_below_ell_hybrid_parity_and_grads(grid: str):
 @pytest.mark.parametrize("grid", ["healpix", "GL"])
 def test_lognormal_shells_gen_lmax_oversampling_spectra_streaming_and_grads(grid: str):
     """Verify gen_lmax oversampling recovers target C_ell without aliasing, matches streaming, and differentiates."""
-    from narcissus import lensing
+    from narcissus.fields import lensing
 
     nside = 16
     lmax = 2 * nside  # 32

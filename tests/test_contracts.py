@@ -13,7 +13,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from narcissus import cmb, sht
+from narcissus.fields import cmb, sht
 
 jax.config.update("jax_enable_x64", True)
 from narcissus.contracts import (
@@ -255,7 +255,7 @@ def test_truth_catalog_with_magnification() -> None:
     mag_p = cat.with_magnification(+0.01)
     np.testing.assert_allclose(mag_p["kappa"][extragal] - cat["kappa"][extragal], 0.01, atol=1e-6)
     np.testing.assert_array_equal(mag_p["kappa"][stars], cat["kappa"][stars])
-    # Pre-magnification fluxes and HLR stay untouched so pixel.render applies mu once.
+    # Pre-magnification fluxes and HLR stay untouched so images.rendering applies mu once.
     np.testing.assert_array_equal(mag_p[f"flux_{BAND_R}"], cat[f"flux_{BAND_R}"])
     np.testing.assert_array_equal(mag_p["hlr"], cat["hlr"])
 
@@ -625,7 +625,7 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         nside=nside,
         lmax=3 * nside - 1,
     )
-    # CmbLensingConditions plugs straight into narcissus.cmb.observe_cmb.
+    # CmbLensingConditions plugs straight into narcissus.fields.cmb.observe_cmb.
     obs_map = cmb.observe_cmb(
         jnp.zeros(npix, dtype=jnp.float64),
         key=jax.random.PRNGKey(0),

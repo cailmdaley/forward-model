@@ -1,4 +1,4 @@
-"""Train and check `narcissus.transfer` on the public DES Y6 Balrog injection catalogues.
+"""Train and check `narcissus.survey.transfer` on the public DES Y6 Balrog injection catalogues.
 
 Subcommands (run in order, each through Slurm from the repository root):
 
@@ -311,7 +311,7 @@ _GOLD = {}
 def _blend_pixel(task):
     import healpy as hp
 
-    from narcissus.transfer import neighbour_features
+    from narcissus.survey.transfer import neighbour_features
 
     p, ra, dec, mag = task
     gold = _GOLD
@@ -372,7 +372,7 @@ def _columns(d, names, rows=slice(None)):
 
 def fit(steps: int, blend: bool) -> None:
     jax = _jax()
-    from narcissus import transfer
+    from narcissus.survey import transfer
 
     d = np.load(WORK / "train.npz")
     inputs = _columns(d, input_names(blend))
@@ -503,7 +503,7 @@ def source_cuts(mag, s2n, t_ratio):
 
 def check(blend: bool) -> None:
     jax = _jax()
-    from narcissus import transfer
+    from narcissus.survey import transfer
 
     d = np.load(WORK / "test.npz")
     model = transfer.load(model_path(blend))
@@ -731,7 +731,7 @@ def sp(n_random: int) -> None:
           flush=True)
 
     jax = _jax()
-    from narcissus import transfer
+    from narcissus.survey import transfer
 
     pix = hp.ang2pix(NSIDE_TREND, ra, dec, lonlat=True)
     npix = hp.nside2npix(NSIDE_TREND)
@@ -859,7 +859,7 @@ def magnification() -> None:
 
     jax = _jax()
     import jax.numpy as jnp
-    from narcissus import transfer
+    from narcissus.survey import transfer
 
     base = {k: jnp.asarray(np.asarray(cols[k], np.float32)) for k in INPUTS}
     T = jnp.asarray(T, jnp.float32)
@@ -913,7 +913,7 @@ def magnification() -> None:
 
 
 # ---------------------------------------------------------------------------
-# selection: the emulator as the observation model of narcissus.selection
+# selection: the emulator as the observation model of narcissus.survey.selection
 # ---------------------------------------------------------------------------
 
 NSIDE_SEL = 128
@@ -1022,7 +1022,7 @@ def selection_run() -> None:
     """Per-pixel selected fraction and n(z) of the six MagLim++ bins and the metadetect source sample."""
     jax = _jax()
     import jax.numpy as jnp
-    from narcissus import selection, transfer
+    from narcissus.survey import selection, transfer
 
     d = np.load(SEL_PATH)
     truth = {k: jnp.asarray(d[f"truth_{k}"]) for k in TRUTH_INPUTS}
@@ -1066,7 +1066,8 @@ def selection_compare() -> None:
     import jax.numpy as jnp
 
     _jax()
-    from narcissus import lensing, selection
+    from narcissus.fields import lensing
+    from narcissus.survey import selection
 
     d = np.load(SEL_PATH)
     o = np.load(WORK / "selection_outputs.npz")

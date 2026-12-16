@@ -1,4 +1,4 @@
-"""Benchmark `narcissus.nbody` particle-mesh boxes against JaxPM and pmwd on one GPU.
+"""Benchmark `narcissus.fields.nbody` particle-mesh boxes against JaxPM and pmwd on one GPU.
 
 Every code evolves the same 2LPT initial conditions (the same white noise through the
 same linear power spectrum, the Takahashi et al. 2017 WMAP9 cosmology) from `a = 0.1`
@@ -41,7 +41,7 @@ def cic_density(x: "jax.Array", n: int, box: float) -> "jax.Array":
     """Cloud-in-cell density contrast of positions `(N, 3)` (box units) on an `n^3` mesh."""
     import jax.numpy as jnp
 
-    from narcissus import nbody
+    from narcissus.fields import nbody
 
     counts = nbody._cic_paint(jnp.mod(x, box), jnp.ones(x.shape[:1], x.dtype), n, box / n)
     return counts.reshape(n, n, n) * (n**3 / x.shape[0]) - 1.0
@@ -53,7 +53,8 @@ def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
     import jax.numpy as jnp
 
     if code == "narcissus":
-        from narcissus import nbody, theory
+        from narcissus.cosmology import theory
+        from narcissus.fields import nbody
 
         cosmo = theory.Cosmology(omega_m=OMEGA_M, omega_b=OMEGA_B, h=H, n_s=N_S, sigma_8=SIGMA_8, A_s=None, m_nu=0.0)
 
@@ -148,7 +149,8 @@ def stage_run(args) -> None:
     import jax.numpy as jnp
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
 
     k, pk = linear_pk_mpc()
     box = args.box / H
@@ -249,7 +251,8 @@ def stage_lognormal(args) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lognormal, nbody, sht, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import lognormal, nbody, sht
 
     nside, lmax, ncorr = 1024, 2048, 3
     cls = np.load(ROOT / "truth" / "takahashi_r000_cls_nside1024.npy")

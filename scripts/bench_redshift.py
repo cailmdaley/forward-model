@@ -1,4 +1,4 @@
-"""CPU scaling benchmark for `narcissus.redshift` SOM assignment from 1e6 to 1e8 objects.
+"""CPU scaling benchmark for `narcissus.redshift.calibration` SOM assignment from 1e6 to 1e8 objects.
 
 Measures wall time, throughput (objects/s), and peak RSS on CPU for:
   - Euclidean SOM assignment (32x32 and 101x101 grids, 11 features, float32)
@@ -29,7 +29,7 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import redshift as rz
+from narcissus.redshift import calibration as rz
 
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))

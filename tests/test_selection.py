@@ -1,4 +1,4 @@
-"""Unit tests for narcissus.selection."""
+"""Unit tests for narcissus.survey.selection."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.special import ndtr
 
-from narcissus import selection, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import sht
+from narcissus.survey import selection
 
 jax.config.update("jax_enable_x64", True)
 

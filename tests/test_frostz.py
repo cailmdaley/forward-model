@@ -1,4 +1,4 @@
-"""Property, invariant, and exact float64 JVP/VJP/FD gradient tests for ``narcissus.frostz``."""
+"""Property, invariant, and exact float64 JVP/VJP/FD gradient tests for ``narcissus.redshift.frostz``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import narcissus
-from narcissus import frostz
+from narcissus.redshift import frostz
 
 jax.config.update("jax_enable_x64", True)
 
@@ -142,7 +142,7 @@ def _check_jvp_vjp_fd(
 
 
 def test_lazy_export():
-    assert narcissus.frostz is frostz
+    assert narcissus.redshift.frostz is frostz
 
 
 @pytest.mark.parametrize("prior", ["flat", "learnt"])

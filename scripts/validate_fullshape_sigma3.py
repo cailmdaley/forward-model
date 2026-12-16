@@ -20,7 +20,7 @@ from scipy.integrate import quad
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import theory
+from narcissus.cosmology import theory
 from narcissus.fullshape import eft, joint
 
 

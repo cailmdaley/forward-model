@@ -40,7 +40,7 @@ from narcissus.fullshape.eft import (
     split_wiggle_nowiggle,
     xi_to_wp,
 )
-from narcissus.theory import Cosmology, linear_matter_power
+from narcissus.cosmology.theory import Cosmology, linear_matter_power
 
 
 def run_folps_parity(folps_dir: str) -> dict:

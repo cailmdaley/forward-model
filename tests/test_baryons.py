@@ -1,4 +1,4 @@
-"""Tests for baryonic feedback (`narcissus.baryons`)."""
+"""Tests for baryonic feedback (`narcissus.fields.baryons`)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import baryons, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import baryons, sht
 
 jax.config.update("jax_enable_x64", True)
 

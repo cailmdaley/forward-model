@@ -9,8 +9,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.cosmology.theory import Cosmology, comoving_distance, linear_matter_power, nonlinear_matter_power
 from narcissus.fullshape import joint
-from narcissus.theory import Cosmology, comoving_distance, linear_matter_power, nonlinear_matter_power
 
 
 def _fiducial_cosmo() -> Cosmology:

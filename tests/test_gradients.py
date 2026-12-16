@@ -31,7 +31,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import catalog, cmb, condition, lensing, lognormal, sht, theory, transfer
+from narcissus.cosmology import theory
+from narcissus.fields import cmb, condition, lensing, lognormal, sht
+from narcissus.galaxies import catalog
+from narcissus.survey import transfer
 
 jax.config.update("jax_enable_x64", True)
 
@@ -1427,11 +1430,11 @@ def _build_case(name: str) -> GradCase:
         return GradCase(fn, p0, dp, step=1e-4)
 
     # -----------------------------------------------------------------------
-    # 9. pixel.render (JAX-GalSim backend)
+    # 9. images.rendering (JAX-GalSim backend)
     # -----------------------------------------------------------------------
     if name.startswith("pixel.render_"):
         pytest.importorskip("jax_galsim")
-        from narcissus.pixel import GalaxyParams, PsfSpec, render_batch, render_stamp
+        from narcissus.images import GalaxyParams, PsfSpec, render_batch, render_stamp
 
         if name == "pixel.render_stamp[exponential,gaussian]":
             p0 = (

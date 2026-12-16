@@ -39,7 +39,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import cmb, lensing, lognormal, sht
+from narcissus.fields import cmb, lensing, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 

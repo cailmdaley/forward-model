@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import sht
+from narcissus.fields import sht
 
 jax.config.update("jax_enable_x64", True)
 

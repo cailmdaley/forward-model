@@ -19,7 +19,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import catalog, lensing, lognormal, sht
+from narcissus.fields import lensing, lognormal, sht
+from narcissus.galaxies import catalog
 
 jax.config.update("jax_enable_x64", True)
 

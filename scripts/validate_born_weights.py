@@ -41,7 +41,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import lensing
+from narcissus.fields import lensing
 
 jax.config.update("jax_enable_x64", True)
 

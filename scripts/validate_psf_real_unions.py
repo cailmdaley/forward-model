@@ -1,4 +1,4 @@
-"""Validate `narcissus.psf` against real UNIONS stars and real MegaCam exposures on Nibi.
+"""Validate `narcissus.images.psf` against real UNIONS stars and real MegaCam exposures on Nibi.
 
 Runs four real-data checks and writes a JSON summary to `results/psf_real_unions_validation.json`:
 1. `FocalPlaneLayout` + `fp6` hierarchical moment correction on 200 real UNIONS exposures
@@ -25,7 +25,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 from narcissus.contracts import PsfField, StampOrigin
-from narcissus.psf import (
+from narcissus.images.psf import (
     AtmosphereConfig,
     Gp8Model,
     MomentPsfField,
@@ -44,8 +44,8 @@ from narcissus.psf import (
     predict_fp6_moments,
     predict_gp8,
 )
-from narcissus.psf.star_residuals import measure_ccd
-from narcissus.surveys.site_metadata import (
+from narcissus.images.psf.star_residuals import measure_ccd
+from narcissus.survey.surveys.site_metadata import (
     load_cadc_headers,
     load_cadc_tap_metadata,
     load_maunakea_seeing,
