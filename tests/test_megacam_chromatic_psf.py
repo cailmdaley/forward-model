@@ -11,12 +11,18 @@ from narcissus.megacam_chromatic_psf import (
     compute_spatial_chromatic_cl_and_xip_bias,
     decompose_bfe_and_chromaticity,
     equatorial_to_galactic_b,
+    evaluate_focal_plane_chromatic_shear_impact,
     fit_chromatic_psf_size_correction,
     fit_effective_chromatic_alpha,
+    fit_focal_plane_chromatic_models,
     fit_two_color_chromatic_psf_correction,
     load_megacam_sed_library,
     make_sed_chromatic_megacam_r_psf,
     measure_ngmix_like_moments,
+    megacam_ccd_grid_position,
+    megacam_focal_plane_coords,
+    predict_qso_chromatic_dt_rel,
+    project_radial_tangential_ellipticity,
     simulate_positive_rsel_blend_response,
     simulate_positive_rsel_morphology_bias,
     simulate_realistic_chromatic_psf_bias,
@@ -216,3 +222,89 @@ def test_spatial_chromatic_cl_and_xip_bias_constant_and_varying():
     assert np.allclose(res.delta_cl_over_cl, expected, atol=1e-6)
     assert np.allclose(res.delta_xip_over_xip, expected, atol=1e-6)
     assert np.allclose(res.w_m_theta, 0.0, atol=1e-12)
+
+
+def test_megacam_40ccd_geometry_and_radial_tangential_projection():
+    ccds = np.arange(40, dtype=np.int32)
+    rows, cols, regs = megacam_ccd_grid_position(ccds)
+    assert np.sum(regs == 0) == 18  # inner rows 1 & 2 (CCDs 9..26)
+    assert np.sum(regs == 1) == 18  # outer rows 0 & 3 (CCDs 0..8, 27..35)
+    assert np.sum(regs == 2) == 4   # ear CCDs 36..39
+
+    x_deg, y_deg, r_deg, phi = megacam_focal_plane_coords(ccds, np.full(40, 1024.0), np.full(40, 2306.0))
+    # Central mosaic is symmetric around (0, 0)
+    assert abs(float(np.mean(x_deg[:36]))) < 1e-12
+    assert abs(float(np.mean(y_deg[:36]))) < 1e-12
+    # Ears sit outside the central 9-column width (~0.53 deg)
+    assert np.all(r_deg[36:] > 0.50)
+
+    # Radial elongation along +x (phi=0, g1=+0.02, g2=0) gives g_t = -0.02, g_x = 0
+    gt, gx = project_radial_tangential_ellipticity(
+        np.array([0.02, -0.02, 0.0]), np.array([0.0, 0.0, 0.02]), np.array([0.0, np.pi / 2.0, np.pi / 4.0])
+    )
+    assert np.allclose(gt, [-0.02, -0.02, -0.02], atol=1e-12)
+    assert np.allclose(gx, [0.0, 0.0, 0.0], atol=1e-12)
+
+
+def test_fit_focal_plane_chromatic_models_distinguishes_mechanisms():
+    ccds = np.arange(40, dtype=np.int32)
+    _, _, r_deg, _ = megacam_focal_plane_coords(ccds, np.full(40, 1024.0), np.full(40, 2306.0))
+    _, _, regs = megacam_ccd_grid_position(ccds)
+    se = np.full(40, 2.0e-4)
+
+    # Case 1: smooth radial wide-field corrector (c0 + c2 * r^2)
+    y_rad = -13.0e-3 - 4.0e-3 * (r_deg**2)
+    m_rad = fit_focal_plane_chromatic_models(ccds, r_deg, y_rad, se)
+    assert m_rad.preferred_model == "radial_corrector"
+    assert abs(m_rad.radial_quad_c2_per_deg2 - (-4.0e-3)) < 1e-10
+    assert m_rad.radial_quad_chi2 < 1e-10
+
+    # Case 2: discrete outer-row step
+    y_row = np.where(regs == 0, -13.0e-3, np.where(regs == 1, -14.5e-3, -15.5e-3))
+    m_row = fit_focal_plane_chromatic_models(ccds, r_deg, y_row, se)
+    assert m_row.preferred_model == "row_ear_steps"
+    assert abs(m_row.row_outer_minus_inner - (-1.5e-3)) < 1e-10
+    assert abs(m_row.row_ear_minus_inner - (-2.5e-3)) < 1e-10
+
+    # Case 3: pure uniform floor
+    y_uni = np.full(40, -13.4e-3)
+    m_uni = fit_focal_plane_chromatic_models(ccds, r_deg, y_uni, se)
+    assert m_uni.preferred_model == "uniform_floor"
+    assert m_uni.intrinsic_chip_scatter == 0.0
+
+    # Case 4: 2D focal-plane tilt (LCA x focus wedge)
+    x_deg, y_deg, _, _ = megacam_focal_plane_coords(ccds, np.full(40, 1024.0), np.full(40, 2306.0))
+    y_tilt = -13.3e-3 - 3.2e-3 * x_deg + 2.8e-3 * y_deg
+    m_tilt = fit_focal_plane_chromatic_models(ccds, r_deg, y_tilt, se)
+    assert m_tilt.preferred_model == "focal_plane_tilt_2d"
+    assert abs(m_tilt.tilt_2d_cx_per_deg - (-3.2e-3)) < 1e-10
+    assert abs(m_tilt.tilt_2d_cy_per_deg - 2.8e-3) < 1e-10
+    assert m_tilt.tilt_2d_chi2 < 1e-10
+
+
+def test_predict_qso_chromatic_dt_rel_and_focal_plane_shear_impact():
+    lib = load_megacam_sed_library(n_lam=21)
+    star_gr = np.linspace(0.5, 1.5, 100)
+    qso_gr = np.array([0.0, 0.25, 0.50, 1.00])
+    dt_emp, _ = predict_qso_chromatic_dt_rel(qso_gr, star_gr_samples=star_gr, alpha_eff=-0.4293, sed_lib=lib)
+    dt_kol, _ = predict_qso_chromatic_dt_rel(qso_gr, star_gr_samples=star_gr, alpha_eff=-0.20, sed_lib=lib)
+    # Blue QSOs (g-r ~ 0.0-0.25) have positive PSF size excess dT/T > 0 relative to redder stars,
+    # and alpha_eff=-0.4293 predicts roughly ~2x larger excess than Kolmogorov alpha=-0.20!
+    assert dt_emp[0] > dt_emp[2] > 0.0
+    assert dt_emp[1] > 1.7 * dt_kol[1]
+
+    # Focal-plane shear impact propagation check
+    ccds = np.arange(40, dtype=np.int32)
+    slopes = np.full(40, -13.4e-3)
+    slopes[:9] = -14.0e-3  # ~4.5% steeper on row 0
+    imp = evaluate_focal_plane_chromatic_shear_impact(
+        "S3",
+        ccd_slopes=slopes,
+        ccd_nb=ccds,
+        mean_star_slope=-13.4e-3,
+        dm_uncorr_all=3.15e-3,
+        dm_2col_uniform_all=-0.71e-3,
+        uniform_delta_cl_max_abs=1.42e-3,
+    )
+    assert imp.focalplane_2col_dm_ccd_max_abs < 1.5e-3
+    assert imp.uniform_2col_sufficient is True
