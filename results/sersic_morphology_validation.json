@@ -108,11 +108,5 @@
       "max_ell_flux_abs_err_from_0.5": 0.0012245949328644201,
       "max_hsm_g_abs_err": 0.0001303526459539807
     }
-  },
-  "euclid_classifier_counts_101grid": {
-    "galaxy": 21,
-    "star": 21,
-    "ambiguous": 59,
-    "spurious": 0
   }
 }
