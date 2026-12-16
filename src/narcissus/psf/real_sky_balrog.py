@@ -21,12 +21,18 @@ from scipy import ndimage
 
 __all__ = [
     "BalrogArmDelta",
+    "ChromaticPsfShiftSpec",
+    "CoShearMitigationSummary",
     "RealSkyBalrogSummary",
     "UbersegResult",
+    "apply_chromatic_psf_size_shift",
+    "apply_coshear_offset",
+    "build_dr1_blend_prior_transfer_table",
     "build_uberseg_mask",
     "calibrate_genshear_real_sky",
     "calibrate_metacal_real_sky",
     "compute_balrog_arm_delta",
+    "compute_coshear_mitigation",
 ]
 
 
@@ -89,6 +95,30 @@ class BalrogArmDelta:
     fom_ratio_err: float
 
 
+@dataclass(frozen=True)
+class CoShearMitigationSummary:
+    """Correlated tile-jackknife co-shear mitigation of DR1 same-z physical companions."""
+
+    dm_unsheared: float
+    dm_unsheared_err: float
+    dm_coshear: float
+    dm_coshear_err: float
+    dm_mitigation: float
+    dm_mitigation_err: float
+    mitigation_frac: float
+    mitigation_frac_err: float
+
+
+@dataclass(frozen=True)
+class ChromaticPsfShiftSpec:
+    """Tomographic MegaCam chromatic PSF size shift `dT_PSF / T_PSF` per bin `S1-S4`."""
+
+    name: str
+    mean_dt_over_t: Mapping[str, float]
+    rms_dt_over_t: Mapping[str, float]
+    source: str = "Delta Burst 11 (7.75M real UNIONS MegaCam PSFEx stars, Euclid DR1-only)"
+
+
 def build_uberseg_mask(
     image: np.ndarray,
     sigma_sky: float,
@@ -100,6 +130,7 @@ def build_uberseg_mask(
     min_area: int = 5,
     central_radius: float = 3.5,
     border_width: int = 3,
+    dilate_px: int = 0,
 ) -> UbersegResult:
     """Build a zero-oracle post-injection uberseg neighbor mask for one galaxy stamp.
 
@@ -259,7 +290,15 @@ def build_uberseg_mask(
         d_targ = ndimage.distance_transform_edt(~target_seg)
         uberseg_bad = neighbor_seg | ((d_neigh < d_targ) & (~target_seg))
     else:
+        target_seg = dist_center <= min(float(central_radius), 3.0)
         uberseg_bad = neighbor_seg | (d_neigh < dist_center)
+
+    if int(dilate_px) > 0:
+        uberseg_bad = ndimage.binary_dilation(
+            uberseg_bad,
+            structure=np.ones((3, 3), dtype=bool),
+            iterations=int(dilate_px),
+        ) & (~target_seg)
 
     out_mask = bmask | uberseg_bad
     return UbersegResult(
@@ -701,3 +740,150 @@ def compute_balrog_arm_delta(
         fom_ratio=fom_ratio,
         fom_ratio_err=fr_err,
     )
+
+
+def apply_coshear_offset(
+    dx_arc: float | np.ndarray,
+    dy_arc: float | np.ndarray,
+    g1: float,
+    g2: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Transform a companion separation vector `(dx, dy)` under reduced shear `(g1, g2)`.
+
+    Matches GalSim's area-preserving `.shear(g1=g1, g2=g2)` Jacobian so that
+    shearing a composite `(primary + shifted companion)` scene is bit-identical
+    to shearing both galaxy profiles and shifting the companion by the
+    transformed offset.
+    """
+    g1_f = float(g1)
+    g2_f = float(g2)
+    g2_norm = g1_f * g1_f + g2_f * g2_f
+    if g2_norm >= 1.0:
+        raise ValueError(f"Reduced shear |g| must be < 1, got |g|^2={g2_norm}")
+    inv_det = 1.0 / np.sqrt(1.0 - g2_norm)
+    dx_a = np.asarray(dx_arc, dtype=np.float64)
+    dy_a = np.asarray(dy_arc, dtype=np.float64)
+    dx_out = inv_det * ((1.0 + g1_f) * dx_a + g2_f * dy_a)
+    dy_out = inv_det * (g2_f * dx_a + (1.0 - g1_f) * dy_a)
+    return dx_out, dy_out
+
+
+def apply_chromatic_psf_size_shift(
+    T_psf: np.ndarray,
+    delta_T_frac: float | np.ndarray,
+    *,
+    T_min: float = 0.04,
+    T_max: float = 1.2,
+) -> np.ndarray:
+    """Apply fractional chromatic PSF size mismatch `T_gal_PSF = T_star_PSF * (1 + dT/T)`."""
+    t_arr = np.asarray(T_psf, dtype=np.float64)
+    dt_arr = np.asarray(delta_T_frac, dtype=np.float64)
+    return np.clip(t_arr * (1.0 + dt_arr), float(T_min), float(T_max))
+
+
+def compute_coshear_mitigation(
+    summary_nom: RealSkyBalrogSummary,
+    summary_unsheared: RealSkyBalrogSummary,
+    summary_coshear: RealSkyBalrogSummary,
+) -> CoShearMitigationSummary:
+    """Compute correlated tile-jackknife co-shear mitigation fraction.
+
+    Defines:
+        dm_unsheared   = m(unsheared companion) - m(nominal real sky)
+        dm_coshear     = m(co-sheared companion) - m(nominal real sky)
+        dm_mitigation  = dm_coshear - dm_unsheared
+        mitigation_frac = 1 - dm_coshear / dm_unsheared = -dm_mitigation / dm_unsheared
+    """
+    dm_un = float(summary_unsheared.m - summary_nom.m)
+    dm_co = float(summary_coshear.m - summary_nom.m)
+    dm_mit = float(dm_co - dm_un)
+    mit_frac = float(1.0 - dm_co / dm_un) if abs(dm_un) > 1e-9 else float("nan")
+
+    has_jk = (
+        len(summary_nom.jk_m) >= 2
+        and len(summary_nom.jk_m) == len(summary_unsheared.jk_m)
+        and len(summary_nom.jk_m) == len(summary_coshear.jk_m)
+    )
+    if has_jk:
+        j_nom = np.asarray(summary_nom.jk_m, dtype=np.float64)
+        j_un = np.asarray(summary_unsheared.jk_m, dtype=np.float64)
+        j_co = np.asarray(summary_coshear.jk_m, dtype=np.float64)
+        j_dm_un = j_un - j_nom
+        j_dm_co = j_co - j_nom
+        j_dm_mit = j_dm_co - j_dm_un
+        dm_un_err = _jk_err(j_dm_un)
+        dm_co_err = _jk_err(j_dm_co)
+        dm_mit_err = _jk_err(j_dm_mit)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            j_mit_frac = np.where(np.abs(j_dm_un) > 1e-9, 1.0 - j_dm_co / j_dm_un, np.nan)
+        mit_frac_err = _jk_err(j_mit_frac)
+    else:
+        dm_un_err = float(np.hypot(summary_unsheared.m_err, summary_nom.m_err))
+        dm_co_err = float(np.hypot(summary_coshear.m_err, summary_nom.m_err))
+        dm_mit_err = float(np.hypot(summary_coshear.m_err, summary_unsheared.m_err))
+        mit_frac_err = float("nan")
+
+    return CoShearMitigationSummary(
+        dm_unsheared=dm_un,
+        dm_unsheared_err=dm_un_err,
+        dm_coshear=dm_co,
+        dm_coshear_err=dm_co_err,
+        dm_mitigation=dm_mit,
+        dm_mitigation_err=dm_mit_err,
+        mitigation_frac=mit_frac,
+        mitigation_frac_err=mit_frac_err,
+    )
+
+
+def build_dr1_blend_prior_transfer_table(
+    per_bin_summaries: Mapping[str, Mapping[str, RealSkyBalrogSummary]],
+    per_bin_mitigation: Mapping[str, Mapping[str, CoShearMitigationSummary]],
+    *,
+    bins: tuple[str, ...] = ("S1", "S2", "S3", "S4"),
+    estimators: tuple[str, ...] = ("gs_0.4_smooth", "mcal_0.707", "mcal_0.4"),
+    schema_version: str = "unions.dr1_balrog_blend_transfer.v1",
+) -> dict[str, object]:
+    """Build a versioned `S1-S4` calibration & blend-transfer table for `EuclidDR1BlendPrior`."""
+    table: dict[str, object] = {
+        "schema_version": schema_version,
+        "bins": list(bins),
+        "euclid_dr1_only": True,
+        "estimators": {},
+    }
+    est_dict: dict[str, object] = {}
+    for est in estimators:
+        m_vec = [float(per_bin_summaries[b][est].m) for b in bins]
+        m_err_vec = [float(per_bin_summaries[b][est].m_err) for b in bins]
+        alpha_vec = [float(per_bin_summaries[b][est].alpha_psf) for b in bins]
+        alpha_err_vec = [float(per_bin_summaries[b][est].alpha_psf_err) for b in bins]
+        dm_size_vec = [float(per_bin_summaries[b][est].delta_m_size) for b in bins]
+        dm_size_err_vec = [float(per_bin_summaries[b][est].delta_m_size_err) for b in bins]
+        fom_vec = [float(per_bin_summaries[b][est].fom_per_pair) for b in bins]
+        mit_vec = [float(per_bin_mitigation[b][est].mitigation_frac) for b in bins]
+        mit_err_vec = [float(per_bin_mitigation[b][est].mitigation_frac_err) for b in bins]
+        est_dict[est] = {
+            "dr1_s1_s4_m": m_vec,
+            "dr1_s1_s4_m_err": m_err_vec,
+            "dr1_s1_s4_alpha_psf": alpha_vec,
+            "dr1_s1_s4_alpha_psf_err": alpha_err_vec,
+            "dr1_s1_s4_delta_m_size": dm_size_vec,
+            "dr1_s1_s4_delta_m_size_err": dm_size_err_vec,
+            "dr1_s1_s4_fom_per_pair": fom_vec,
+            "dr1_s1_s4_coshear_mitigation_frac": mit_vec,
+            "dr1_s1_s4_coshear_mitigation_frac_err": mit_err_vec,
+            "euclid_dr1_blend_prior_kwargs": {
+                "dr1_s1_s4_ref": m_vec,
+                "alpha_mean": 1.0,
+                "alpha_std": float(
+                    max(
+                        0.10,
+                        np.nanmean([
+                            e / max(abs(mv), 0.005)
+                            for mv, e in zip(m_vec, m_err_vec, strict=True)
+                        ]),
+                    )
+                ),
+            },
+        }
+    table["estimators"] = est_dict
+    return table

@@ -7,12 +7,18 @@ import pytest
 
 from narcissus.psf import (
     BalrogArmDelta,
+    ChromaticPsfShiftSpec,
+    CoShearMitigationSummary,
     RealSkyBalrogSummary,
     UbersegResult,
+    apply_chromatic_psf_size_shift,
+    apply_coshear_offset,
+    build_dr1_blend_prior_transfer_table,
     build_uberseg_mask,
     calibrate_genshear_real_sky,
     calibrate_metacal_real_sky,
     compute_balrog_arm_delta,
+    compute_coshear_mitigation,
 )
 
 
@@ -204,3 +210,77 @@ def test_calibrate_metacal_real_sky_exact_recovery_and_correlated_delta():
     # Correlated tile noise cancels exactly in the jackknife difference!
     assert delta.delta_m_err < 1e-10
     assert delta.fom_ratio == pytest.approx(1.0, abs=1e-3)
+
+
+def test_uberseg_dilation_expands_neighbor_mask_without_erasing_target():
+    rng = np.random.default_rng(505)
+    ny = nx = 65
+    sigma_sky = 2.0
+    img = rng.normal(0.0, sigma_sky, size=(ny, nx))
+    img += _gauss_2d(ny, nx, 32.0, 32.0, sigma=2.2, amp=50.0)
+    img += _gauss_2d(ny, nx, 32.0, 48.0, sigma=2.2, amp=75.0)
+    res0 = build_uberseg_mask(img, sigma_sky=sigma_sky, dilate_px=0)
+    res2 = build_uberseg_mask(img, sigma_sky=sigma_sky, dilate_px=2)
+    assert res2.frac_masked > res0.frac_masked
+    assert not res2.mask[32, 32]
+    assert res2.mask[32, 48]
+
+
+def test_apply_coshear_offset_area_preserving_and_invertible():
+    dx, dy = np.array([1.2, -0.5]), np.array([0.4, 0.9])
+    g1, g2 = 0.02, -0.01
+    dx_s, dy_s = apply_coshear_offset(dx, dy, g1=g1, g2=g2)
+    # Inverse reduced shear (-g1, -g2) recovers original vector to machine precision
+    dx_back, dy_back = apply_coshear_offset(dx_s, dy_s, g1=-g1, g2=-g2)
+    np.testing.assert_allclose(dx_back, dx, atol=1e-14)
+    np.testing.assert_allclose(dy_back, dy, atol=1e-14)
+    # Determinant of shear matrix is unity (area-preserving)
+    ex_s = apply_coshear_offset(1.0, 0.0, g1=g1, g2=g2)
+    ey_s = apply_coshear_offset(0.0, 1.0, g1=g1, g2=g2)
+    det = ex_s[0] * ey_s[1] - ex_s[1] * ey_s[0]
+    assert det == pytest.approx(1.0, abs=1e-14)
+
+
+def test_apply_chromatic_psf_size_shift_and_spec():
+    spec = ChromaticPsfShiftSpec(
+        name="unmitigated_4000A",
+        mean_dt_over_t={"S1": 0.00206, "S3": -0.00217},
+        rms_dt_over_t={"S1": 0.00266, "S3": 0.00381},
+    )
+    T0 = np.array([0.18, 0.25])
+    T_sh = apply_chromatic_psf_size_shift(T0, spec.mean_dt_over_t["S3"])
+    np.testing.assert_allclose(T_sh, T0 * (1.0 - 0.00217), rtol=1e-12)
+
+
+def test_compute_coshear_mitigation_and_transfer_table():
+    def _dummy(m_val: float, jk_vals: tuple[float, ...], m_err: float = 0.003) -> RealSkyBalrogSummary:
+        return RealSkyBalrogSummary(
+            m=m_val, m_err=m_err, c1=0.0, c1_err=0.001, c2=0.0, c2_err=0.001,
+            alpha_psf=-0.01, alpha_psf_err=0.005, delta_m_size=0.004, delta_m_size_err=0.005,
+            delta_e_size=0.0, delta_e_size_err=0.001, m_small=m_val + 0.002, m_large=m_val - 0.002,
+            mean_R11=0.40, R_shear=0.40, R_sel=0.0, fom_total=1e4, fom_per_pair=25.0,
+            fom_per_pair_err=0.3, n_eff=1000.0, n_pairs_total=600, det_frac=0.97,
+            jk_m=jk_vals,
+        )
+
+    # Correlated tile noise cancels exactly in jk mitigation fraction
+    base_jk = (-0.010, -0.012, -0.008, -0.011)
+    s_nom = _dummy(-0.010, base_jk)
+    s_un = _dummy(-0.110, tuple(x - 0.100 for x in base_jk))
+    s_co = _dummy(-0.060, tuple(x - 0.050 for x in base_jk))
+    mit = compute_coshear_mitigation(s_nom, s_un, s_co)
+    assert isinstance(mit, CoShearMitigationSummary)
+    assert mit.dm_unsheared == pytest.approx(-0.100, abs=1e-12)
+    assert mit.dm_coshear == pytest.approx(-0.050, abs=1e-12)
+    assert mit.dm_mitigation == pytest.approx(+0.050, abs=1e-12)
+    assert mit.mitigation_frac == pytest.approx(0.50, abs=1e-12)
+    assert mit.mitigation_frac_err < 1e-10
+
+    per_bin_s = {b: {"gs_0.4_smooth": s_co, "mcal_0.707": s_un} for b in ("S1", "S2", "S3", "S4")}
+    per_bin_m = {b: {"gs_0.4_smooth": mit, "mcal_0.707": mit} for b in ("S1", "S2", "S3", "S4")}
+    tbl = build_dr1_blend_prior_transfer_table(
+        per_bin_s, per_bin_m, estimators=("gs_0.4_smooth", "mcal_0.707")
+    )
+    assert tbl["euclid_dr1_only"] is True
+    assert len(tbl["estimators"]["gs_0.4_smooth"]["dr1_s1_s4_m"]) == 4
+    assert tbl["estimators"]["gs_0.4_smooth"]["euclid_dr1_blend_prior_kwargs"]["dr1_s1_s4_ref"] == [-0.06] * 4
