@@ -1,13 +1,12 @@
-# `psf`: PSF models, physical PSF oracle, and closure diagnostics
+# `psf`: PSF models, physical PSF oracle, and closure benchmark
 
-`narcissus.images.psf` separates the true point-spread function (PSF) of an exposure (`psf_true`) from the PSF model fitted to stars (`psf_model`).
+`narcissus.images.psf` separates the true point-spread function (PSF) of an exposure (`psf_true`) from the model fitted to stars (`psf_model`).
 Both implement [`PsfField`](contracts.md) and return unit-sum stamps.
-`PhysicalPsfField` simulates ground-based exposures in GalSim from frozen-flow von Kármán phase screens, Zernike optics, per-CCD height offsets and tilts, per-exposure anisotropic Gaussian guiding jitter drawn from explicit latents, differential chromatic refraction (DCR), and charge diffusion.
-`physical.simulate_star_moments` evaluates each component separately and together in unweighted second-moment space $(T, M_1, M_2)$, where convolution adds linearly, and adds S/N-scaled measurement noise.
-`ResidualPsfExField` perturbs a real PSFEx model by its measured star residuals.
-For `psf_model`, `psf` wraps Piff and PSFEx and provides focal-plane `fp6`, atmospheric `gp8`, and a per-CCD polynomial baseline (`fit_predict_poly_ccd`).
-`psf.closure` scores any model against a component trace, splitting error into jitter (per-exposure constant), optics (focal-plane-fixed cells), atmosphere (per-exposure correlated, along and across the wind and across chip edges), and white frames, plus `treecorr` $\rho_1$–$\rho_5$ statistics and 2D error power spectra.
-`psf.chromatic` averages a PSF over an object's spectrum as a GalSim profile.
+`PhysicalPsfField` simulates ground-based exposures in GalSim from frozen-flow von Kármán phase screens, Zernike optics, per-CCD height offsets and tilts, 0.5% chip non-flatness along the 4612-pixel axis, two-timescale temporal instrument-state drift, per-exposure anisotropic Gaussian jitter drawn from explicit latents, $\lambda^{-0.73}$ chromaticity with a focal-plane colour wedge, and charge diffusion.
+`physical.simulate_star_moments` evaluates every component and their sum in unweighted second-moment space $(T, M_1, M_2)$, adding S/N-scaled noise, optional Gaia binaries, and brighter-fatter broadening to `measured`.
+`psf.closure` splits held-out model errors into jitter, focal-plane optics, spatially correlated atmosphere (along and across the wind and across chip edges), and white frames, plus `treecorr` $\rho_1$–$\rho_5$ statistics, per-CCD Wiener bounds, shrinkage bias, shear-bias propagation, and 2D error power spectra.
+`psf.benchmark` wraps the oracle and closure into a progressive 6-level ladder plus a disjoint-seed `heldout` pathology suite driven by one `fit_predict(train_stars, test_positions)` callable.
+For `psf_model`, `psf` wraps Piff and PSFEx and provides `fp6`, `gp8`, and a per-CCD polynomial baseline (`fit_predict_poly_ccd`).
 
 ## Usage
 
@@ -15,39 +14,38 @@ For `psf_model`, `psf` wraps Piff and PSFEx and provides focal-plane `fp6`, atmo
 import jax
 from narcissus.images import psf
 
-layout, centers_as = psf.megacam_layout(nx_ccd=4, ny_ccd=2)
-latents = psf.draw_psf_latents(jax.random.key(0), n_exp=6, n_stars=3120, n_ccd=layout.n_ccd)
-heights, tilts = psf.ccd_pathologies_from_latents(latents["ccd"], centers_as)
-optics = psf.OpticsConfig(ccd_height=heights, ccd_tilt=tilts, ccd_centers_arcsec=centers_as)
-
-trace = psf.simulate_star_moments(
-    exp_idx, ccd, u_arcmin, v_arcmin, snr,
-    optics=optics, atmosphere=psf.AtmosphereConfig(), latents=latents,
-)
-pred = psf.fit_predict_fp6_gp8(train_trace, test_trace, ccd_centers_arcmin=layout.ccd_centers_arcmin)
-report = psf.closure(test_trace, pred)
+report = psf.benchmark(psf.fit_predict_fp6_gp8, jax.random.key(0), level="drift")
+print(report["headline"])
 ```
 
-Use `render_physical_psf_grid` to pre-render exposure grids for [`images`](images.md) injection, or call `chromatic_psf_moments` for spectrum-weighted moments.
-See the [API reference](../api/images.md) for all options.
+Call `psf.simulate_star_moments` and `psf.closure` directly for custom experiments, `render_physical_psf_grid` for [`images`](images.md) injection, or `chromatic_psf_moments` for spectrum-weighted moments.
+See the [API reference](../api/images.md) and the [PSF closure study](../studies/psf-closure.md).
 
 ## Validation
 
-- **Additivity and jitter** (`OMP_NUM_THREADS=2 python scripts/validate_psf_closure.py`, 6 exposures, 8 MegaCam CCDs, 3,120 stars, $10^5$ photons/stamp): component sums match full `PhysicalPsfField` to 0.33% RMS in $T$ (mean $-0.13\%$) and $0.00125 / 0.00144$ RMS in $M_{1,2}/T$. At MegaCam baseline $T_0 = 0.310\,\mathrm{arcsec}^2$, `DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857` arcsec (`sigma_iso = 0.030` arcsec) adds $0.0216$ ellipticity RMS, bringing the $0.0151$ baseline to $0.0264$.
-- **Closure benchmark** (same script, 40 training and 25 held-out stars per CCD, $\mathrm{S/N} \in [50, 300]$, 20 s exposures, $L_0 = 50$ m, `kcrit = 0.2`, 0.35 m screen pixels): `fp6` + `gp8` cuts ellipticity error from $0.00450$ to $0.00354$ (size $0.91\% \to 0.82\%$), atmospheric error from $0.00290$ to $0.00158$, chip-edge jump from $0.00282$ to $0.00044$, and $\rho_1(0.64')$ from $2.18\times 10^{-5}$ to $9.9\times 10^{-6}$. Because `gp8` uses an isotropic kernel, its residual retains along- vs across-wind anisotropy of $1.41$.
-- **Chromatic PSF** (`scripts/validate_psf_chromatic.py`): matches `galsim.ChromaticAtmosphere` to $5.3\times 10^{-5}$ in size and $2.2\times 10^{-5}$ in ellipticity (MegaCam $r$).
-- **Real UNIONS stars** (`scripts/validate_psf_real_unions.py`, 200 exposures, 40,869 reserve stars): `fp6` cuts mean $\delta T / T$ bias $13\times$ ($-0.712\% \to -0.055\%$) against ShapePipe PSFEx; Piff reaches $r(g_1) = 0.9972$, $r(T) = 0.9946$.
+We ran the 7-level benchmark ladder (`OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py`, 5 exposures, 6 CCDs, 200 s real UNIONS exposure time, UNIONS-randomised seeing, wind, optics, and star density):
 
-Tests: `tests/test_psf.py`, `tests/test_psf_chromatic.py`, and `tests/test_psf_closure.py`.
+| Level (200 s) | `poly_ccd` $\sigma_{\delta\gamma}$ | `fp6+gp8` $\sigma_{\delta\gamma}$ | `poly_ccd` $\Delta m$ | `fp6+gp8` $\Delta m$ | `poly_ccd` $e$ RMS | `fp6+gp8` $e$ RMS | Wiener $e$ | `poly_ccd` edge | `fp6+gp8` edge |
+|---|---|---|---|---|---|---|---|---|---|
+| `optics` | 0.00153 | 0.00112 | +0.00005 | +0.00006 | 0.00262 | 0.00197 | 0.00107 | 0.00166 | 0.00028 |
+| `atmosphere` | 0.00201 | 0.00144 | -0.00016 | -0.00025 | 0.00448 | 0.00397 | 0.00307 | 0.00192 | 0.00055 |
+| `jitter` | 0.00200 | 0.00148 | -0.00037 | -0.00054 | 0.00461 | 0.00365 | 0.00307 | 0.00343 | 0.00028 |
+| `chip_edges` | 0.00168 | 0.00104 | -0.00005 | -0.00007 | 0.00463 | 0.00387 | 0.00315 | 0.00236 | 0.00000 |
+| `drift` | 0.00217 | 0.00151 | -0.00045 | -0.00004 | 0.00472 | 0.00377 | 0.00317 | 0.00270 | 0.00059 |
+| `sparse_binaries` | 0.00607 | 0.00255 | -0.00186 | -0.00052 | 0.01037 | 0.00499 | 0.00357 | 0.00524 | 0.00000 |
+| `heldout` | 0.00599 | 0.00224 | -0.00090 | +0.00068 | 0.01010 | 0.00463 | 0.00355 | 0.01033 | 0.00053 |
 
-![Ellipticity and fractional size error power against angular scale for per-CCD polynomial interpolation and fp6 plus gp8, with the true atmosphere spectrum and star-noise floor](../figures/psf_closure_power.png)
+Component additivity holds to 0.33% RMS in $T$ and $0.00125 / 0.00144$ in $M_{1,2}/T$ (`scripts/validate_psf_closure.py`, 20 s exposures).
+Extending exposure time from 20 s to 60 s to 200 s (`scripts/validate_psf_exptime.py`, 1024 m screens) reduces atmospheric ellipticity RMS as $t_{\mathrm{exp}}^{-0.57}$ ($0.00273 \to 0.00150 \to 0.00073$) and moves the noise-crossing scale from $6.1'$ (20 s) to $11.1'$ (60 s) to $> 14'$ (200 s, extrapolating to $\sim 21'$–$25'$).
+The [PSF closure study](../studies/psf-closure.md) reports full MegaCam component calibrations, shrinkage biases, real UNIONS checks, and cluster commands.
+Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, and `tests/test_psf_closure.py`.
 
-*Held-out error power $P(\theta)$ from `scripts/validate_psf_closure.py`. The atmosphere crosses the training-star noise floor at $\theta_* = 6.3'$ in ellipticity and $4.8'$ in size; `fp6` + `gp8` suppresses large-scale atmospheric power and avoids small-scale polynomial overfitting.*
+![Ellipticity and fractional size error power against angular scale for 20 s exposures, overlaid with the 200 s atmosphere spectrum and star-noise floor](../figures/psf_closure_power.png)
+
+*Held-out error power $P(\theta)$ on 20 s exposures (`scripts/validate_psf_closure.py`, crossing $\theta_* = 6.3'$ in ellipticity and $4.8'$ in size) with the 200 s atmosphere spectrum (`scripts/validate_psf_exptime.py`) overlaid to show its $12\times$ reduction.*
 
 ## Limitations
 
 - Not differentiable: `PhysicalPsfField` shoots photons in GalSim; `fp6`, `gp8`, and `closure` use NumPy, SciPy, and `treecorr`.
-- Photon shooting limits local runs to a few exposures; a 40-CCD, 100-exposure UNIONS-scale run ($\sim 2.4\times 10^5$ stars) requires a cluster ($\sim 10$–$15$ CPU core-hours at $10^5$ photons/stamp).
-- With 6 exposures, `fp6`'s 64-cell static map retains $0.00129$ optics ellipticity RMS; stacking 50–100 exposures drives that floor down.
-- Use screen pixels $\le 0.35$ m when anisotropy matters; at $0.5$ m ellipticity scatter is about 20% low.
-- `simulate_star_moments` uses unweighted moments rather than adaptive (HSM) moments so components add linearly.
+- Local runs use 512–1024 m periodic screens over 6–8 CCDs; full 40-CCD, 100-exposure, 200 s runs with 4096 m screens need a cluster (~10–15 CPU core-hours).
+- `simulate_star_moments` uses unweighted second moments rather than adaptive (HSM) moments so components add linearly.

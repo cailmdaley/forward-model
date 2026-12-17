@@ -155,41 +155,58 @@ def _plot_from_summary(summary: dict) -> None:
     tc_e = float(atm_ps["theta_cross_e_arcmin"])
     tc_t = float(atm_ps["theta_cross_T_arcmin"])
 
+    exptime_path = Path("results/psf_exptime_scaling.json")
+    row_200 = None
+    if exptime_path.exists():
+        ex_data = json.loads(exptime_path.read_text())
+        for r in ex_data.get("scaling", []):
+            if abs(float(r["exptime_s"]) - 200.0) < 1.0:
+                row_200 = r
+                break
+
     panels = [
         (
             axes[0],
             p_atm_full_e,
+            None if row_200 is None else np.asarray(row_200["P_atmosphere_e"], dtype=np.float64),
             p_poly_e,
             p_fp6_e,
             p_noise_e,
             tc_e,
             r"Ellipticity power $P_e(\theta)$ [arcmin$^2$]",
             "Ellipticity error power",
-            (6e-7, 1.3e-3),
+            (6e-7, 2.2e-3),
         ),
         (
             axes[1],
             p_atm_full_t,
+            None if row_200 is None else np.asarray(row_200["P_atmosphere_T"], dtype=np.float64),
             p_poly_t,
             p_fp6_t,
             p_noise_t,
             tc_t,
             r"Size power $P_{\delta T/T}(\theta)$ [arcmin$^2$]",
             "Fractional size error power",
-            (2e-6, 4e-3),
+            (2e-6, 6e-3),
         ),
     ]
 
-    for ax, p_atm, p_pol, p_fp, p_n, tc, ylabel, title, ylim in panels:
+    for ax, p_atm, p_atm200, p_pol, p_fp, p_n, tc, ylabel, title, ylim in panels:
         m_atm = np.isfinite(p_atm) & (p_atm > 0)
         m_pol = np.isfinite(p_pol) & (p_pol > 0)
         m_fp = np.isfinite(p_fp) & (p_fp > 0)
-        ax.plot(theta[m_atm], p_atm[m_atm], "o-", color="#3f4a9a", label="True atmosphere")
-        ax.plot(theta[m_pol], p_pol[m_pol], "s-", color="#d2691e", label="Per-CCD poly (PSFEx-like)")
-        ax.plot(theta[m_fp], p_fp[m_fp], "^-", color="#008c99", label=r"$\mathrm{fp6}+\mathrm{gp8}$")
+        ax.plot(theta[m_atm], p_atm[m_atm], "o-", color="#3f4a9a", label="Atmosphere (20 s)")
+        if p_atm200 is not None:
+            th200 = np.asarray(row_200["theta_arcmin"], dtype=np.float64)
+            m200 = np.isfinite(p_atm200) & (p_atm200 > 0)
+            ax.plot(
+                th200[m200], p_atm200[m200], "o--", color="#3f4a9a", alpha=0.55, ms=4, label="Atmosphere (200 s)"
+            )
+        ax.plot(theta[m_pol], p_pol[m_pol], "s-", color="#d2691e", label="Per-CCD poly (20 s)")
+        ax.plot(theta[m_fp], p_fp[m_fp], "^-", color="#008c99", label=r"$\mathrm{fp6}+\mathrm{gp8}$ (20 s)")
         ax.axhline(p_n, color="#5b6470", ls="--", lw=1.2, label="Star-noise floor")
         if np.isfinite(tc):
-            ax.axvline(tc, color="#9a3466", ls=":", lw=1.2, label=rf"Crossing $\theta_* = {tc:.1f}'$")
+            ax.axvline(tc, color="#9a3466", ls=":", lw=1.2, label=rf"20 s crossing $\theta_* = {tc:.1f}'$")
         ax.set_xscale("log")
         ax.set_yscale("log")
         ax.set_ylim(*ylim)
@@ -201,7 +218,7 @@ def _plot_from_summary(summary: dict) -> None:
         ax.set_xlabel(r"Angular scale $\theta = \pi / k$ [arcmin]")
         ax.set_ylabel(ylabel)
         ax.set_title(title, pad=18)
-        ax.legend(fontsize=8, loc="lower left")
+        ax.legend(fontsize=8, loc="upper right")
         top = ax.secondary_xaxis(
             "top",
             functions=(
