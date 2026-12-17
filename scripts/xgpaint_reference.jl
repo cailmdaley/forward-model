@@ -124,4 +124,34 @@ function main(infile, outfile, nside)
     npzwrite(outfile, out)
 end
 
-main(ARGS[1], ARGS[2], parse(Int, ARGS[3]))
+# With a fourth argument, a seed: only the CIB maps at 143 and 545 GHz and the 150 GHz radio map of
+# sources below 5 mJy, for an ensemble of XGPaint draws.
+function maps_only(infile, outfile, nside, seed)
+    Random.seed!(seed)
+    d = npzread(infile)
+    pos = permutedims(Float64.(d["pos"]))
+    mass = Float64.(d["mass"])
+    cosmo = get_cosmology(Float64; h=0.68, OmegaM=0.31)
+    out = Dict{String,Any}()
+    cib = CIB_Planck2013{Float64}(nside=nside)
+    src = cib_sources_with_masses(cib, cosmo, pos, mass)
+    m = HealpixMap{Float64,RingOrder}(nside)
+    fc = Array{Float64}(undef, src.N_cen); fs = Array{Float64}(undef, src.N_sat)
+    for nu in (143.0, 545.0)
+        XGPaint.paint!(m, nu * 1e9, cib, src, fc, fs)
+        out["cib_map_$(Int(nu))"] = copy(m.pixels)
+    end
+    radio = Radio_Sehgal2009{Float64}(nside=nside)
+    rs = generate_sources(radio, cosmo, pos, mass; verbose=false)
+    fl = XGPaint.paint!(m, 150e9, radio, rs; return_fluxes=true)
+    out["radio_flux_150"] = vcat(fl[1], fl[5])
+    out["radio_theta"] = vcat(fl[3], fl[7])
+    out["radio_phi"] = vcat(fl[4], fl[8])
+    npzwrite(outfile, out)
+end
+
+if length(ARGS) == 4
+    maps_only(ARGS[1], ARGS[2], parse(Int, ARGS[3]), parse(Int, ARGS[4]))
+else
+    main(ARGS[1], ARGS[2], parse(Int, ARGS[3]))
+end

@@ -101,5 +101,26 @@
     "std": 0.0105385879796462
   },
   "time_cib_sources_s": 9.798078413994517,
-  "xgpaint_time_cib_sources_s": 8.570558321
+  "xgpaint_time_cib_sources_s": 8.570558321,
+  "cib_143_cl_ratio_100_1500_ensembles": {
+    "ratio": 1.000049978827065,
+    "err": 0.005962744039037408,
+    "n_xgpaint": 4,
+    "n_narcissus": 8,
+    "xgpaint_scatter": 0.010888714632531722
+  },
+  "cib_545_cl_ratio_100_1500_ensembles": {
+    "ratio": 0.9997963973426068,
+    "err": 0.0156578021122082,
+    "n_xgpaint": 4,
+    "n_narcissus": 8,
+    "xgpaint_scatter": 0.02898801091251368
+  },
+  "radio_150_cl_ratio_100_1500_ensembles": {
+    "ratio": 1.0388625587284794,
+    "err": 0.03826244820967545,
+    "n_xgpaint": 4,
+    "n_narcissus": 8,
+    "xgpaint_scatter": 0.07124758265094747
+  }
 }
