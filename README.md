@@ -51,7 +51,7 @@ Matter shells on the lightcone, and the lensing, alignment and CMB-lensing field
 | [`raytrace`](docs/tools/raytrace.md) | Full-sky multi-plane ray tracing through matter shells and lensed galaxy positions | yes | Takahashi et al. (2017) GRayTrix maps, Dorian |
 | [`alignments`](docs/tools/alignments.md) | NLA and TATT intrinsic alignments on matter shells and catalogues | yes | CCL + FAST-PT, GLASS, BornRaytrace, UFalcon |
 | [`baryons`](docs/tools/baryons.md) | Baryonic feedback suppression (`BCemu2025`, $A_{\rm mod}$, HMcode-2020) on spectra and shells | yes | `BCemu`, CAMB, CCL, 15 hydro simulations |
-| [`cmb`](docs/tools/cmb.md) | Observed CMB-lensing map with filtering, beam, and reconstruction noise | yes | CAMB, GLASS, `lenspyx`, `pixell` |
+| [`cmb`](docs/tools/cmb.md) | CMB-lensing tail, linear observation model, differentiable lensed CMB maps (`T, Q, U`), and full-sky quadratic lensing estimator (`tt`, `pol`, `gmv`) with analytic response and $N_0$ | yes | CAMB, GLASS, `lenspyx`, `plancklens`, `pixell` |
 
 ### Galaxies (`narcissus.galaxies`)
 

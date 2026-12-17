@@ -465,8 +465,8 @@ def alm2cl(
 
 
 def _check_spin(spin: int) -> int:
-    if spin not in (0, 2):
-        raise ValueError(f"Only spin 0 and spin 2 are supported, got spin={spin}")
+    if spin not in (0, 1, 2, 3):
+        raise ValueError(f"Only spin 0, 1, 2, and 3 are supported, got spin={spin}")
     return 1 if spin == 0 else 2
 
 
@@ -1542,6 +1542,8 @@ def prepare_synthesis_points(
     real oversampled plane(s) that `eval_prepared_points` interpolates across
     arbitrary `(ra, dec)` row blocks using `float64` coordinates.
     """
+    if spin not in (0, 2):
+        raise ValueError(f"prepare_synthesis_points only supports spin 0 and 2, got spin={spin}")
     ncomp = _check_spin(spin)
     alm_np = np.asarray(alm)
     if lmax is None:

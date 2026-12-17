@@ -9,7 +9,7 @@
 - `raytrace`: multi-plane ray tracing beyond the Born approximation.
 - `alignments`: intrinsic alignments of galaxy shapes.
 - `baryons`: baryonic feedback on power spectra and shells.
-- `cmb`: the observed CMB-lensing map.
+- `cmb`: CMB-lensing tail, observation model, lensed CMB maps, and full-sky quadratic estimator.
 """
 
 from .._lazy import lazy_exports
