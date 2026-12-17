@@ -724,8 +724,9 @@ def lpt_shells(
         Names from `SCALAR_OPERATORS` and `SPIN2_OPERATORS` (static). Each particle then
         carries the linear-field columns those operators read at its lattice site
         (`lagrangian_fields`, 1 to 19 floats), and is painted with each operator times
-        `D1(a)^order` at its crossing; the shells are their painted sums. The reverse-mode
-        adjoint holds those columns and their cotangents for every particle.
+        `D1(a)^order` at its crossing; the shells are their painted sums. In reverse mode
+        each particle's columns are kept, and their cotangents accumulate in one array of
+        the same size into which every shell's painting adjoint adds.
 
     Returns
     -------
@@ -1245,10 +1246,12 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
             x = x - drift[i] * p
             if painters[i] is not None:
                 j -= 1
-                (bx, bp, *be), (b0, b1, bbg) = painters[i].backward(
-                    (blocks(x), blocks(p)) + extra, (a_steps[i], a_steps[i + 1], bg), counts_bar[j]
+                # `extra_bar` is the painter's initial carry, so its adjoint adds into it in place.
+                fields_bar, (b0, b1, bbg) = painters[i].backward(
+                    (blocks(x), blocks(p)) + extra, (a_steps[i], a_steps[i + 1], bg), counts_bar[j],
+                    (jnp.zeros_like(blocks(x)), jnp.zeros_like(blocks(p))) + extra_bar,
                 )
-                extra_bar = tuple(eb + b for eb, b in zip(extra_bar, be))
+                bx, bp, extra_bar = fields_bar[0], fields_bar[1], fields_bar[2:]
                 x_bar = x_bar + bx.reshape(x.shape)
                 p_bar = p_bar + bp.reshape(x.shape)
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
@@ -1341,8 +1344,10 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
     crossing and the `(m,)` scale factors there. With `channels`, each image is painted
     with the `K` weights `channels(fields[-1] of its block, params, r, a)` `(m, K)` and
     `counts` has shape `(S, npix, K)`. `paint` has a hand-written reverse-mode adjoint,
-    also exposed as `paint.backward(fields, params, counts_bar)`, that recomputes each
-    chunk of images instead of storing them.
+    also exposed as `paint.backward(fields, params, counts_bar, fields_bar)`, that
+    recomputes each chunk of images instead of storing them and adds the cotangents of
+    `fields` to `fields_bar`, so a caller accumulating over several paintings keeps one
+    copy.
     """
     n_shells = len(chi_edges) - 1
     npix = 12 * nside * nside
@@ -1374,7 +1379,7 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
         counts = jnp.zeros(shape, dtype=fields[0].dtype)
         return jax.lax.scan(body, counts, pairs(fields))[0]
 
-    def backward(fields, params, counts_bar):
+    def backward(fields, params, counts_bar, fields_bar):
         def body(carry, pair):
             fields_bar, params_bar = carry
             block, offset = pair
@@ -1385,14 +1390,17 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
             fields_bar = tuple(fb.at[block].add(gb) for fb, gb in zip(fields_bar, g_bar))
             return (fields_bar, jax.tree_util.tree_map(jnp.add, params_bar, prm_bar)), None
 
-        zeros = (tuple(jnp.zeros_like(f) for f in fields), jax.tree_util.tree_map(jnp.zeros_like, params))
-        return jax.lax.scan(body, zeros, pairs(fields))[0]
+        init = (tuple(fields_bar), jax.tree_util.tree_map(jnp.zeros_like, params))
+        return jax.lax.scan(body, init, pairs(fields))[0]
 
     @jax.custom_vjp
     def paint(fields, params):
         return forward(fields, params)
 
-    paint.defvjp(lambda fields, params: (forward(fields, params), (fields, params)), lambda res, bar: backward(*res, bar))
+    paint.defvjp(
+        lambda fields, params: (forward(fields, params), (fields, params)),
+        lambda res, bar: backward(*res, bar, tuple(jnp.zeros_like(f) for f in res[0])),
+    )
     paint.backward = backward
     return paint
 

@@ -83,7 +83,7 @@ For $c_f = 0.5\,h^{-1}$Mpc that underestimates the filtered auto-spectrum of a $
 **Cost.** On the lightcone above (`chunk_particles` $2^{19}$, 2 threads on a shared, loaded machine), painting all ten operators takes 265 s and 3.5 GB peak resident memory against 138 s and 2.6 GB for the matter alone.
 In reverse mode each particle carries its linear-field columns (up to 19 floats for all ten operators) and their cotangents, and `pm_shells` shrinks the default chunk by $6/(6+K)$ for $K$ weight channels to hold the peak near the matter's.
 For one gradient at $64^3$ particles, `nside` 128 and 6 shells at the default chunk, the matter alone takes 20 s and 4.1 GB, eight operators (all but $t$ and $\nabla^2 s$) 37 s and 3.7 GB, and all ten 40 s and 4.3 GB; the forward calls take 11 s and 2.2 GB, and 13 s and 2.1 GB.
-Under a 4 GB limit, pass a smaller `chunk_particles` for the full set.
+Under a 4 GB limit, pass a smaller `chunk_particles` for the full set: at $2^{22}$, three gradients with all ten operators took 42 to 50 s and 2.9 to 3.1 GB.
 The reverse-mode gradient through every operator matches central finite differences on a $16^3$ box to $10^{-3}$ at step $10^{-6}$; `tests/test_nbody.py::test_operator_shells_and_gradients` asserts it. At larger steps particles cross pixels and finite differences stop converging.
 
 Reproduce (about two hours on 2 threads; the reference step needs a Python with `aemulus_heft`, `velocileptors`, `spinosaurus` and `pyyaml`):
@@ -94,7 +94,7 @@ python scripts/validate_lagrangian_operators.py box        # three times: two PM
 python scripts/validate_lagrangian_operators.py lightcone
 /path/to/refvenv/bin/python scripts/validate_lagrangian_operators.py reference lightcone
 python scripts/validate_lagrangian_operators.py bench none  # and: bench all
-python scripts/validate_lagrangian_operators.py gradbench all grad   # and none forward, none grad, all forward
+python scripts/validate_lagrangian_operators.py gradbench all grad   # and none forward, none grad, all forward; all grad 4194304
 python scripts/validate_lagrangian_operators.py plot       # main figure
 python scripts/validate_lagrangian_operators.py limber     # tensor and growth figure
 python scripts/validate_lagrangian_operators.py electrons
@@ -113,7 +113,8 @@ We leave out:
 
 - Resolution, not the model, limits agreement above $k \approx 0.4\,h$/Mpc: the PM force mesh for the matter-like terms and the Lagrangian lattice for the quadratic ones. Aliasing dominates the $\delta^2$ auto-spectrum above 60% of the painted mesh's Nyquist frequency.
 - The painted operators are bare: a counterterm-shaped residual separates $\delta s$, $s_s$ and $t$ from one-loop theory, and advection damps $\nabla^2\delta$ and $\nabla^2 s$ by 10% to 15% at $k \approx 0.1\,h$/Mpc. Fitted coefficients absorb both, so compare coefficients only between codes that paint the same fields.
+- `pm_shells` and `lpt_shells` form each particle's spin-2 weights in its own $(e_\theta, e_\phi)$ basis and deposit them on pixels whose basis is defined at the pixel centre, so within the few pixels around each pole the spin-2 phase can be rotated by up to about 90 degrees; this affects a few pixels of $12\,n_{\rm side}^2$.
 - Weighted particles carry shot noise $\langle w^2\rangle/\bar n$, a fair fraction of the `"delta"` shell's power at high $\ell$ in nearby shells with a few particles per pixel; we do not subtract it.
-- One Lorentzian per shell misses the electron filter's variation across nearby shells (see above); use shells of $50\,h^{-1}$Mpc or less within $300\,h^{-1}$Mpc if that matters.
+- One Lorentzian per shell misses the electron filter's variation across nearby shells (see above), since the volume average is exact only where the power spectrum is flat across the shell; use shells of $50\,h^{-1}$Mpc or less within $300\,h^{-1}$Mpc if that matters.
 - We checked one cosmology, $z \le 0.5$, and lightcones of $128^3$ particles. Bias, alignment and gas parameters for real samples come from fits elsewhere (HYMALAIA; Raikman et al. for FLAMINGO gas).
 - `quadratic_bias` in `clustering` and TATT in `alignments` remain for lognormal shells, which have no particles.

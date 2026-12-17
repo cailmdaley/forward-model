@@ -221,20 +221,60 @@ def test_operator_channels_growth_and_projection():
     rng = np.random.default_rng(1)
     lag = jnp.asarray(rng.normal(size=(5, 19)))
     a = jnp.asarray([0.3, 0.5, 0.7, 0.9, 1.0])
-    r = jnp.asarray([[0.0, 0.0, 500.0]] * 5)  # on the z axis: e_theta = x, e_phi = y
+    # On the z, x and y axes, then two generic directions.
+    r = jnp.asarray([[0.0, 0.0, 500.0], [500.0, 0.0, 0.0], [0.0, 500.0, 0.0], [300.0, -200.0, 350.0], [-120.0, -410.0, -250.0]])
     w = np.asarray(nbody._operator_channels(ops, lambda p: p)(lag, bg, r, a))
     d = np.asarray(bg.at(bg.d1, a))
-    lag = np.asarray(lag)
+    lag, r = np.asarray(lag), np.asarray(r)
     np.testing.assert_allclose(w[:, 0], 1.0)
     for j, (col, order) in enumerate([(0, 1), (1, 2), (2, 2), (3, 1)]):
         np.testing.assert_allclose(w[:, 1 + j], d**order * lag[:, col], rtol=1e-12)
-    # spin-2 pair (O_yy - O_xx, -2 O_xy) on the z axis
-    for i, (col, order) in enumerate([(4, 1), (9, 2), (14, 1)]):
-        xx, yy, xy = lag[:, col], lag[:, col + 1], lag[:, col + 2]
-        c = 5 + 2 * [0, 3, 4][i]
-        np.testing.assert_allclose(w[:, c], d**order * (yy - xx), rtol=1e-12)
-        np.testing.assert_allclose(w[:, c + 1], d**order * (-2 * xy), rtol=1e-12)
-    np.testing.assert_allclose(w[:, 7], d**2 * lag[:, 0] * (lag[:, 5] - lag[:, 4]), rtol=1e-12)  # delta_s
+
+    def matrix(col):
+        xx, yy, xy, xz, yz = lag[:, col : col + 5].T
+        return np.stack([[xx, xy, xz], [xy, yy, yz], [xz, yz, -xx - yy]]).transpose(2, 0, 1)
+
+    s = matrix(4)
+    tensors = {"s": (s, 1), "delta_s": (lag[:, 0, None, None] * s, 2), "s_s": (s @ s, 2), "t": (matrix(9), 2), "nabla2s": (matrix(14), 1)}
+    # Sky basis built independently: e_phi along z x r (e_y on the pole, where phi = 0), e_theta = e_phi x r.
+    rhat = r / np.linalg.norm(r, axis=1, keepdims=True)
+    e_p = np.cross([0.0, 0.0, 1.0], rhat)
+    norm = np.linalg.norm(e_p, axis=1, keepdims=True)
+    e_p = np.where(norm > 0, e_p / np.where(norm > 0, norm, 1.0), [0.0, 1.0, 0.0])
+    e_t = np.cross(e_p, rhat)
+    np.testing.assert_allclose(e_t[:3], [[1, 0, 0], [0, 0, -1], [0, 0, -1]], atol=1e-15)
+    np.testing.assert_allclose(e_p[:3], [[0, 1, 0], [0, 1, 0], [-1, 0, 0]], atol=1e-15)
+    for i, name in enumerate(nbody.SPIN2_OPERATORS):
+        o, order = tensors[name]
+        pair = w[:, 5 + 2 * i : 7 + 2 * i] / d[:, None] ** order
+        quad = lambda u, v: np.einsum("ma,mab,mb->m", u, o, v)  # noqa: E731
+        np.testing.assert_allclose(pair[:, 0], quad(e_p, e_p) - quad(e_t, e_t), rtol=1e-10, atol=1e-12, err_msg=name)
+        np.testing.assert_allclose(pair[:, 1], -2 * quad(e_t, e_p), rtol=1e-10, atol=1e-12, err_msg=name)
+        # (O_phiphi - O_thetatheta, -2 O_thetaphi) on the z, x and y axes
+        expect = [(o[0, 1, 1] - o[0, 0, 0], -2 * o[0, 0, 1]), (o[1, 1, 1] - o[1, 2, 2], 2 * o[1, 1, 2]),
+                  (o[2, 0, 0] - o[2, 2, 2], -2 * o[2, 0, 2])]
+        np.testing.assert_allclose(pair[:3], expect, rtol=1e-10, atol=1e-12, err_msg=name)
+
+
+def test_tidal_shell_shears_like_lensing():
+    """The painted `s` shell's E mode anticorrelates with the `delta` shell, as the shear of a convergence does."""
+    from narcissus.fields import lensing
+
+    cosmo = theory.Cosmology(omega_m=0.3, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
+    n, box, nside = 32, 500.0, 32
+    k = np.logspace(-3, 1, 200)
+    pk = 2e4 * (k / 0.02) / (1 + (k / 0.02) ** 2.5)
+    delta = nbody.linear_field(jax.random.normal(jax.random.key(7), (n, n, n)), box, jnp.asarray(k), jnp.asarray(pk))
+    basis = nbody.lpt_shells(cosmo, delta, box_size=box, chi_edges=np.array([350.0, 450.0]), nside=nside, n_blocks=4,
+                             margin=40.0, chunk_particles=2**15, operators=("1", "delta", "s"))
+    lmax = 2 * nside
+    s, dens = np.asarray(basis["s"])[0], np.asarray(basis["delta"])[0]
+    e_alm = hp.map2alm(np.array([0 * dens, s[0], s[1]]), lmax=lmax, pol=True)[1]
+    d_alm = hp.map2alm(dens, lmax=lmax)
+    shear_e = np.asarray(lensing.kappa_alm_to_shear_alm(jnp.asarray(d_alm), lmax=lmax))[0]
+    # E x delta is negative at every multipole (correlation about -0.95), like E x kappa.
+    for e in (e_alm, shear_e):
+        assert np.all(hp.alm2cl(e, d_alm)[2:] < 0)
 
 
 @pytest.mark.parametrize("steps", [None, 2])

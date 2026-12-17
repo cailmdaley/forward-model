@@ -18,7 +18,8 @@ Subcommands (scratch files go to `$LAGOPS_WORK`, default `/mnt/cail/tmp/narcissu
   Writes `lightcone.npz`.
 - `bench <none|all|op,op,...>`: wall time and peak memory of one forward `pm_shells`
   call on the lightcone. Appends to `bench.jsonl`.
-- `gradbench`: the same for one forward or reverse-mode call at 64^3.
+- `gradbench`: the same for one forward or reverse-mode call at 64^3, optionally at a
+  given `chunk_particles`.
 - `plot`: `docs/figures/lagrangian_operators.png` and `results/lagrangian_operators.json`.
 - `electrons`: the `electrons_auto_error` entry of the JSON, the Limber error of one
   electron filter per shell.
@@ -455,8 +456,8 @@ def cmd_bench():
 def cmd_gradbench():
     """Peak memory and time of one `pm_shells` call, forward or reverse mode, at 64^3.
 
-    `gradbench <none|all|op,op,...> <forward|grad>`; one process per measurement, since the
-    peak resident memory only grows. Appends to `gradbench.jsonl`.
+    `gradbench <none|all|op,op,...> <forward|grad> [chunk_particles]`; one process per
+    measurement, since the peak resident memory only grows. Appends to `gradbench.jsonl`.
     """
     import resource
 
@@ -470,7 +471,9 @@ def cmd_gradbench():
     delta = nbody.linear_field(jax.random.normal(jax.random.key(1), (n,) * 3, dtype=jnp.float32), box,
                                jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3))
     ops = None if sys.argv[2] == "none" else OPS if sys.argv[2] == "all" else tuple(sys.argv[2].split(","))
-    kw = dict(box_size=box, chi_edges=np.arange(0.0, 600.1, 100.0) / H, nside=128, n_steps_init=4, n_blocks=8)
+    chunk = int(sys.argv[4]) if len(sys.argv) > 4 else 2**23
+    kw = dict(box_size=box, chi_edges=np.arange(0.0, 600.1, 100.0) / H, nside=128, n_steps_init=4, n_blocks=8,
+              chunk_particles=chunk)
 
     def loss(d):
         return sum(jnp.sum(v**2) for v in jax.tree_util.tree_leaves(nbody.pm_shells(cosmo, d, operators=ops, **kw)))
@@ -479,7 +482,7 @@ def cmd_gradbench():
     jax.block_until_ready(f(delta))
     t0 = time.time()
     jax.block_until_ready(f(delta))
-    rec = dict(operators=sys.argv[2], mode=sys.argv[3], n=n, nside=128, shells=6, run_s=time.time() - t0,
+    rec = dict(operators=sys.argv[2], mode=sys.argv[3], n=n, nside=128, shells=6, chunk_particles=chunk, run_s=time.time() - t0,
                peak_rss_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2)
     print(json.dumps(rec))
     with open(WORK / "gradbench.jsonl", "a") as fh:

@@ -308,8 +308,8 @@ def diffuse_electron_shells(
     $\\ell = 300$ and 20% at $\\ell = 1000$ for a shell at 100-200 Mpc/$h$ with
     $c_f = 0.5$ Mpc/$h$, and by less than 1% for shells beyond 800 Mpc/$h$ at
     $\\ell \\le 3000$; paint thinner nearby shells where that matters
-    (`docs/studies/lagrangian-operators.md`). Linear in `b1`, differentiable in every
-    input.
+    (`docs/studies/lagrangian-operators.md`). Linear in `b1`; differentiable with
+    respect to `basis`, `b1` and `cf2`.
 
     Parameters
     ----------
