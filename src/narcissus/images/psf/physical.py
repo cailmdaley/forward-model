@@ -212,7 +212,16 @@ class SiteConfig:
 
 @dataclass(frozen=True)
 class AtmosphereConfig:
-    """Per-exposure atmospheric state for frozen-flow von Kármán phase screens."""
+    """Per-exposure atmospheric state for frozen-flow von Kármán phase screens.
+
+    The phase screens hold turbulence below `kcrit / r0_500` cycles per metre and GalSim's second
+    kick adds the rest. A screen of pixel `screen_scale_m` resolves turbulence well only up to about
+    40% of its Nyquist frequency `1 / (2 screen_scale_m)`; turbulence between there and the split
+    is lost and the PSF comes out too small. `kcrit=None` sets the split to `1 / 2.5` of the
+    Nyquist frequency, `kcrit = r0_500 / (5 screen_scale_m)`, so any screen pixel gives the size of
+    GalSim's analytic von Kármán PSF and `screen_scale_m` trades only memory against how much
+    turbulence varies across the field.
+    """
 
     airmass: float = 1.1
     alt_deg: float = 65.0
@@ -233,7 +242,7 @@ class AtmosphereConfig:
     atm_scale: float = 1.0
     gl_scale: float = 1.0
     screen_scale_m: float = 0.5
-    kcrit: float = 0.2
+    kcrit: float | None = None
     include_free: bool = True
     include_ground: bool = True
     include_dome: bool = True
@@ -417,7 +426,8 @@ class PhysicalPsfField:
         j_total = sum(layer.cn2_eff_m13 for layer in self._layers)
         self._r0_500 = r0_from_cn2(j_total)
         r0_lam0 = self._r0_500 * (site.lam0_nm / 500.0) ** 1.2
-        self._kmax = atm.kcrit / r0_lam0
+        kcrit = atm.kcrit if atm.kcrit is not None else self._r0_500 / (5.0 * atm.screen_scale_m)
+        self._kmax = kcrit / r0_lam0
 
         # GalSim draws a random seed when given 0, so the layers' seeds are at least 1.
         seeds = 1 + np.random.SeedSequence(cfg.seed).generate_state(len(self._layers)) % (2**31 - 1)

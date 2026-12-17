@@ -71,5 +71,6 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_magnification_response.py` | `magnification_response` and `noise_from_maps` against analytic noisy power-law closure and 5-bin `population` + `frostz` selection | [`selection`](../docs/tools/selection.md) |
 | `validate_sersic_morphology.py` | `sersic_morphology` against C++ GalSim 2D rendered Sérsic profiles and HSM adaptive moments | [`population`](../docs/tools/population.md) |
 | `validate_psf_chromatic.py` | PSF averaged over a spectrum (`psf.chromatic`) against GalSim's `ChromaticAtmosphere`, for stars and galaxies | [`psf`](../docs/tools/psf.md) |
+| `validate_psf_screen_resolution.py` | `PhysicalPsfField` size and ellipticity scatter against the analytic von Kármán PSF as a function of screen pixel and `kcrit` | [`psf`](../docs/tools/psf.md) |
 | `validate_psf_physical.py` | Size of `PhysicalPsfField` with a dome layer against the analytic von Kármán PSF, `exposure_ellipticity`, and DCR ellipticity | [`psf`](../docs/tools/psf.md) |
 | `validate_coadd_psf.py` | `coadd_psf_stamps` against analytic Gaussian mixtures, a NumPy Lanczos-3 and unresampled GalSim profiles | [`images`](../docs/tools/images.md) |

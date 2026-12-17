@@ -69,10 +69,11 @@ Unit tests in `tests/test_psf.py` verify the invariants and synthetic recoveries
 | `PhysicalPsfField.eval` | GalSim phase-screen photon shooting | satisfies `PsfField` protocol, unit-sum stamp |
 | `GriddedPsfField` + `render_physical_psf_grid` | exact corner/midpoint bilinear weights + CCD WCS round-trip | unit-sum to $10^{-5}$, corner/midpoint match to $10^{-12}$ |
 | `psf.chromatic` | `galsim.ChromaticAtmosphere`, 8 Pickles stars and 5 galaxy templates at $z = 0, 0.5, 1$, 40° from the zenith | size within $5.3\times10^{-5}$ (MegaCam $r$) and $2.8\times10^{-4}$ (LSST $g$), ellipticity within $2.2\times10^{-5}$ and $1.2\times10^{-4}$, centroid within 0.02 mas |
-| `PhysicalPsfField` size, with and without a dome layer | GalSim's analytic von Kármán PSF for the same turbulence, 300 s exposures | **too small** by 14% in $T$ without dome seeing and by 25% with 0.6″ of it, at the default `screen_scale_m=0.5`; see Limits |
-| `exposure_ellipticity` | input shear, HSM | slope 0.942; the pixel, which is not sheared, accounts for about 5% of $T$ |
+| `PhysicalPsfField` size, with and without a dome layer | GalSim's analytic von Kármán PSF for the same turbulence, 300 s exposures | $T$ 0.9% to 1.1% small from no dome seeing to 0.6″ of it, at the default 0.5 m screen pixels |
+| Screen pixel and `kcrit` against size and ellipticity scatter | the same analytic PSF; 60 s exposures on 256 m screens, 8 to 16 seeds | with a fixed `kcrit` the size depends only on the screen's Nyquist frequency over the second-kick split $k_{\rm crit}/r_0$, and reaches the analytic PSF to 2% once that ratio is 2.5; `kcrit=None` holds it there for any pixel (1.8% small at 0.25 m to 0.2% large at 1 m); ellipticity scatter matches 0.1 m screens at 0.25 and 0.35 m, is 20% ± 15% low at 0.5 m and 43% low at 1 m |
+| `exposure_ellipticity` | input shear, HSM | slope 0.948; the pixel, which is not sheared, accounts for about 5% of $T$ |
 
-Reproduce with `slurm/run.sh python scripts/validate_psf_chromatic.py` (numbers in `results/psf_chromatic_validation.json`) and `scripts/validate_psf_physical.py` (`results/psf_physical_validation.json`).
+Reproduce with `slurm/run.sh python scripts/validate_psf_chromatic.py` (numbers in `results/psf_chromatic_validation.json`) `scripts/validate_psf_physical.py` (`results/psf_physical_validation.json`, 44 min and 4.6 GB on 16 cores) and `scripts/validate_psf_screen_resolution.py` (`results/psf_screen_resolution.json`, 3 min on 16 cores).
 
 ![PSF size against effective wavelength for stars and galaxies, and convergence with the number of wavelengths](../figures/psf_chromatic_validation.png)
 
@@ -80,7 +81,11 @@ Reproduce with `slurm/run.sh python scripts/validate_psf_chromatic.py` (numbers 
 
 ![Size of the PSF with a dome layer, recovered exposure ellipticity, and DCR ellipticity against airmass](../figures/psf_physical.png)
 
-*Left: PSF size against dome seeing; the phase screens fall short of the analytic PSF because their 0.5 m pixels are too coarse. Middle: ellipticity recovered from `exposure_ellipticity`. Right: ellipticity that DCR alone adds in $r$ for a source with $g - i = 0.8$ in 0.65″ DIMM seeing, $-0.012$ at airmass 1.25 and $-0.034$ at 1.8. Errors are over six phase-screen seeds.*
+*Left: PSF size against dome seeing. Middle: ellipticity recovered from `exposure_ellipticity`. Right: ellipticity that DCR alone adds in $r$ for a source with $g - i = 0.8$ in 0.65″ DIMM seeing, $-0.012$ at airmass 1.25 and $-0.034$ at 1.8. Errors are over six phase-screen seeds.*
+
+![PSF size against screen resolution, and size and ellipticity scatter with kcrit=None](../figures/psf_screen_resolution.png)
+
+*Left: PSF size over the analytic von Kármán size against the ratio of the screen's Nyquist frequency to the second-kick split, for fixed `kcrit`; the screens lose the turbulence just below the split unless it sits well under their Nyquist frequency. GalSim's default `kcrit=0.2` with 0.5 m pixels sits at 0.5 to 0.7 and gives a PSF 14% to 26% too small. Right: with `kcrit=None` (split at Nyquist / 2.5) the size is right at every pixel; the ellipticity scatter, relative to 0.1 m screens with `kcrit=0.2`, falls once the split moves above the 3.6 m pupil, because the second kick is the same everywhere.*
 
 `measure_ccd` on exposure 2362093 (40 CCDs, 2,351 isolated point-like UNIONS stars, run-1 PSFEx models) against ShapePipe's own reserve-star HSM residuals for the same exposure (275 matched stars, ShapePipe's PSFEx refit): δe₁ correlation 0.976. `apply_moment_residual` on a real PSFEx stamp asked for (δe₁, δe₂, δT/T) = (0.01, −0.005, 0.03) returns (0.0095, −0.0049, 0.028) in HSM moments, and exactly zero for a null correction.
 
@@ -100,4 +105,5 @@ Real-UNIONS star validation (`scripts/validate_psf_real_unions.py`, output in `r
 - `PhysicalPsfField` uses a power-law SED in a top-hat bandpass by default; measured filter throughput curves and stellar/galaxy template libraries can be swapped in via custom photon operators.
 - `psf.chromatic` is not differentiable. Its closed-form moments are unweighted: adaptive (HSM) moments respond less to a Moffat's wings.
 - `PhysicalPsfField` takes dome seeing (`j_dome`) and `exposure_ellipticity` as inputs and has no model that predicts them from telemetry. DCR is already in the render, so an ellipticity fitted to real stars must be what remains after it.
-- **`PhysicalPsfField` PSFs are too small at the default `screen_scale_m=0.5`.** At 0.65″ DIMM seeing and airmass 1.2, $T$ is 13% below the analytic PSF with 0.5 m screen pixels and 2.4% below with 0.25 m, which takes four times the memory. The deficit grows as the seeing worsens. Set `AtmosphereConfig(screen_scale_m=0.25)` or finer when the absolute size matters.
+- `screen_scale_m` trades memory against PSF variation: turbulence above the second-kick split $r_0 / (5\,\Delta x)$ (2.5 m at the default 0.5 m pixel and 0.65″ seeing) is the same at every position and in every exposure, so the PSF ellipticity scatter is about 20% low at 0.5 m. Use 0.35 m or finer (twice the memory) when PSF anisotropy and its correlation across the field matter. Passing `kcrit` explicitly brings back the size deficit of a coarse screen; see the figure above.
+- The atmosphere-only comparison with real UNIONS stars in the table above was made with 0.5 m screens and `kcrit=0.2`, which make $T$ about 14% too small; with the default it would read about 0.55 instead of 0.48.
