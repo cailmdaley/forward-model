@@ -33,11 +33,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..cosmology.theory import C_KMS, Cosmology, RadialWindow
+from ..cosmology.theory import _MNU_TO_OMEGAH2, C_KMS, Cosmology, RadialWindow
 
 __all__ = [
     "Background",
     "background",
+    "supereasy_factor",
+    "cb_to_total_matter_mesh",
     "linear_field",
     "lpt",
     "pm_particles",
@@ -46,6 +48,12 @@ __all__ = [
     "pm_shells",
     "healpix_interp_weights",
 ]
+
+# Physical constants for the SuperEasy free-streaming scale (Pierobon et al. 2024).
+_KB_EV_PER_K = 8.617333262e-5
+_ZETA3 = 1.2020569031595942
+_TNU_OVER_TCMB = (4.0 / 11.0) ** (1.0 / 3.0)
+_SQRT_LN2_OVER_ZETA3 = math.sqrt(math.log(2.0) / _ZETA3)
 
 
 class Background(NamedTuple):
@@ -75,6 +83,7 @@ class Background(NamedTuple):
     d2: jax.Array
     f2: jax.Array
     ln_a_of_chi: jax.Array
+    nu: tuple[jax.Array, jax.Array, jax.Array] | None = None
 
     def at(self, field: jax.Array, a: jax.Array) -> jax.Array:
         """Interpolate one tabulated `field` at scale factors `a` (linear in `ln a`)."""
@@ -87,6 +96,131 @@ class Background(NamedTuple):
     def gp(self, a: jax.Array) -> jax.Array:
         """Momentum growth `a^2 E(a) dD_1/dln a`: linear-theory momentum per unit displacement."""
         return a * a * self.at(self.e, a) * self.at(self.f1, a)
+
+
+def _supereasy_params(
+    cosmo: Cosmology,
+    num_massive_neutrinos: int = 1,
+    mass_fractions: Sequence[float] | None = None,
+    dtype=None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """`(f_nu, k_fs0, weights)` for the SuperEasy linear-response kernel (`k_fs0` in Mpc^-1)."""
+    if dtype is None:
+        dtype = jnp.result_type(float)
+    m_nu = jnp.asarray(cosmo.m_nu, dtype=dtype)
+    om = jnp.asarray(cosmo.omega_m, dtype=dtype)
+    h = jnp.asarray(cosmo.h, dtype=dtype)
+    t_nu0 = jnp.asarray(_TNU_OVER_TCMB * float(cosmo.T_cmb), dtype=dtype)
+    f_nu = (m_nu / jnp.asarray(_MNU_TO_OMEGAH2, dtype=dtype)) / (om * h * h)
+    if mass_fractions is None:
+        n_sp = int(num_massive_neutrinos)
+        weights = jnp.full((n_sp,), 1.0 / n_sp, dtype=dtype)
+    else:
+        w = jnp.asarray(mass_fractions, dtype=dtype)
+        weights = w / jnp.sum(w)
+    m_i = m_nu * weights
+    h0_over_c = jnp.asarray(100.0 / C_KMS, dtype=dtype) * h
+    k_fs0 = (
+        jnp.asarray(_SQRT_LN2_OVER_ZETA3, dtype=dtype)
+        * (m_i / (jnp.asarray(_KB_EV_PER_K, dtype=dtype) * t_nu0))
+        * h0_over_c
+        * jnp.sqrt(om)
+    )
+    return f_nu, k_fs0, weights
+
+
+def _supereasy_from_k2(
+    k2: jax.Array,
+    a: jax.Array,
+    nu: tuple[jax.Array, jax.Array, jax.Array],
+) -> jax.Array:
+    """Evaluate `S(k, a) = (1 - f_nu) / (1 - f_nu * sum_i w_i k_fs_i^2 / (k + k_fs_i)^2)`."""
+    dtype = k2.dtype
+    f_nu = nu[0].astype(dtype)
+    k_fs0 = nu[1].astype(dtype)
+    weights = nu[2].astype(dtype)
+    k_pos = k2 > 0
+    k = jnp.where(k_pos, jnp.sqrt(jnp.where(k_pos, k2, jnp.ones_like(k2))), jnp.zeros_like(k2))
+    k_fs = k_fs0 * jnp.sqrt(jnp.asarray(a, dtype=dtype))
+    # Broadcast species axis at the end.
+    denom = k[..., None] + k_fs
+    denom_pos = denom > 0
+    ratio = jnp.where(denom_pos, k_fs / jnp.where(denom_pos, denom, jnp.ones_like(denom)), jnp.zeros_like(denom))
+    resp = jnp.sum(weights * ratio * ratio, axis=-1)
+    factor = (1.0 - f_nu) / (1.0 - f_nu * resp)
+    return jnp.where(k_pos, factor, jnp.ones_like(factor))
+
+
+def supereasy_factor(
+    k: jax.Array,
+    a: float | jax.Array,
+    cosmo: Cosmology,
+    *,
+    num_massive_neutrinos: int = 1,
+    mass_fractions: Sequence[float] | None = None,
+) -> jax.Array:
+    """SuperEasy linear-response ratio `delta_m(k, a) / delta_cb(k, a)` for massive neutrinos.
+
+    Implements Chen, Upadhye & Wong (2021, arXiv:2011.12504) and Pierobon et al. (2024,
+    arXiv:2410.05816): `S(k, a) = (1 - f_nu) / (1 - f_nu sum_i w_i k_{FS,i}^2 / (k + k_{FS,i})^2)`
+    with `k_{FS,i}(a) = sqrt(ln 2 / zeta(3)) (m_{nu,i} / (k_B T_{nu,0})) (H_0 / c) sqrt(a Omega_m)`.
+    Returns `1` when `cosmo.m_nu == 0` or `k == 0`, and approaches `1 - f_nu` for `k >> k_FS`.
+    Differentiable with respect to `k`, `a`, `cosmo.m_nu`, `cosmo.omega_m`, and `cosmo.h`.
+
+    Parameters
+    ----------
+    k
+        Comoving wavenumber in Mpc^-1, any shape.
+    a
+        Scale factor `1 / (1 + z)`, scalar or broadcastable to `k`.
+    cosmo
+        Cosmology; uses `m_nu` (sum of neutrino masses in eV), `omega_m`, `h`, and `T_cmb`.
+    num_massive_neutrinos
+        Number of degenerate massive neutrino eigenstates (default `1`, matching `theory`).
+    mass_fractions
+        Optional unnormalised per-species mass fractions `m_{nu,i} / sum m_nu` (overrides
+        `num_massive_neutrinos`).
+    """
+    k_arr = jnp.asarray(k, dtype=jnp.result_type(k, float))
+    nu = _supereasy_params(cosmo, num_massive_neutrinos, mass_fractions, dtype=k_arr.dtype)
+    return _supereasy_from_k2(k_arr * k_arr, jnp.asarray(a, dtype=k_arr.dtype), nu)
+
+
+def cb_to_total_matter_mesh(
+    delta_cb: jax.Array,
+    box_size: float,
+    a: float | jax.Array,
+    cosmo: Cosmology,
+    *,
+    num_massive_neutrinos: int = 1,
+    mass_fractions: Sequence[float] | None = None,
+) -> jax.Array:
+    """Convert a 3D CDM+baryon density contrast mesh `(n, n, n)` to total matter via SuperEasy.
+
+    Multiplies `rfftn(delta_cb)` by `supereasy_factor(k, a, cosmo)` and transforms back.
+    Differentiable with respect to `delta_cb`, `a`, and `cosmo`.
+    """
+    delta_cb = jnp.asarray(delta_cb)
+    n = delta_cb.shape[0]
+    kx, ky, kz = _wavevectors(n, box_size, delta_cb.dtype)
+    k2 = kx**2 + ky**2 + kz**2
+    nu = _supereasy_params(cosmo, num_massive_neutrinos, mass_fractions, dtype=delta_cb.dtype)
+    s = _supereasy_from_k2(k2, jnp.asarray(a, dtype=delta_cb.dtype), nu)
+    return jnp.fft.irfftn(jnp.fft.rfftn(delta_cb) * s, s=delta_cb.shape)
+
+
+def _resolve_nu(
+    cosmo: Cosmology,
+    neutrinos: bool,
+    num_massive_neutrinos: int,
+    mass_fractions: Sequence[float] | None,
+    dtype,
+) -> tuple[jax.Array, jax.Array, jax.Array] | None:
+    if not neutrinos:
+        return None
+    if not isinstance(cosmo.m_nu, jax.core.Tracer) and float(cosmo.m_nu) == 0.0:
+        return None
+    return _supereasy_params(cosmo, num_massive_neutrinos, mass_fractions, dtype=dtype)
 
 
 def background(cosmo: Cosmology, *, n: int = 4096, n_ode: int = 256, a_min: float = 1e-3) -> Background:
@@ -260,6 +394,9 @@ def pm_particles(
     a_init: float = 0.1,
     n_steps: int = 10,
     mesh_factor: int = 2,
+    neutrinos: bool = True,
+    num_massive_neutrinos: int = 1,
+    mass_fractions: Sequence[float] | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Evolve the particle lattice of a periodic box to scale factor `a_final`.
 
@@ -289,6 +426,13 @@ def pm_particles(
         Number of particle-mesh steps; with `0`, the 2LPT positions at `a_final`.
     mesh_factor
         Force-mesh cells per particle along each axis.
+    neutrinos
+        Apply the SuperEasy linear-response factor (`supereasy_factor`) when `cosmo.m_nu > 0`
+        and scale the 1LPT initial momentum by its growing-mode rate ratio (default `True`).
+    num_massive_neutrinos
+        Number of degenerate massive neutrino species (default `1`).
+    mass_fractions
+        Optional per-species mass fractions overriding `num_massive_neutrinos`.
 
     Returns
     -------
@@ -298,10 +442,14 @@ def pm_particles(
     """
     n = delta.shape[0]
     bg = background(cosmo)
-    psi1, psi2 = lpt(delta, box_size)
-    q = _lattice(n, box_size, delta.dtype).reshape(-1, 3)
+    nu = _resolve_nu(cosmo, neutrinos, num_massive_neutrinos, mass_fractions, bg.ln_a.dtype)
+    if nu is not None:
+        bg = bg._replace(nu=nu)
     a_steps = jnp.linspace(a_init if n_steps else a_final, a_final, n_steps + 1)
-    x, p = _lpt_state(bg, q, psi1.reshape(-1, 3), psi2.reshape(-1, 3), a_steps[0])
+    psi1, psi2 = lpt(delta, box_size)
+    psi1_v = _scale_psi1_for_nu(psi1, box_size, a_steps[0], nu) if nu is not None else psi1
+    q = _lattice(n, box_size, delta.dtype).reshape(-1, 3)
+    x, p = _lpt_state(bg, q, psi1.reshape(-1, 3), psi2.reshape(-1, 3), a_steps[0], psi1_v.reshape(-1, 3))
     x, p, _ = _evolve(mesh_factor * n, box_size, (None,) * n_steps)(x, p, a_steps, bg)
     return x, p
 
@@ -424,6 +572,9 @@ def pm_shells(
     n_blocks: int = 8,
     margin: float = 64.0,
     chunk_particles: int = 2**23,
+    neutrinos: bool = True,
+    num_massive_neutrinos: int = 1,
+    mass_fractions: Sequence[float] | None = None,
 ) -> jax.Array:
     """Lightcone matter shells from a particle-mesh N-body simulation.
 
@@ -457,6 +608,13 @@ def pm_shells(
         Shells crossed per particle-mesh step inside the lightcone.
     mesh_factor
         Force-mesh cells per particle along each axis.
+    neutrinos
+        Apply the SuperEasy linear-response factor (`supereasy_factor`) when `cosmo.m_nu > 0`
+        and scale the 1LPT initial momentum by its growing-mode rate ratio (default `True`).
+    num_massive_neutrinos
+        Number of degenerate massive neutrino species (default `1`).
+    mass_fractions
+        Optional per-species mass fractions overriding `num_massive_neutrinos`.
     n_blocks, margin, chunk_particles
         As in `lpt_shells`.
 
@@ -470,10 +628,13 @@ def pm_shells(
     chunk = _chunk(n, n_blocks, chunk_particles)
     n_shells = len(edges) - 1
     bg = background(cosmo)
+    nu = _resolve_nu(cosmo, neutrinos, num_massive_neutrinos, mass_fractions, bg.ln_a.dtype)
+    if nu is not None:
+        bg = bg._replace(nu=nu)
     psi1, psi2 = lpt(delta, box_size)
     q = _to_blocks(_lattice(n, box_size, delta.dtype), n_blocks).reshape(-1, 3)
-    psi1 = _to_blocks(psi1, n_blocks).reshape(-1, 3)
-    psi2 = _to_blocks(psi2, n_blocks).reshape(-1, 3)
+    psi1_b = _to_blocks(psi1, n_blocks).reshape(-1, 3)
+    psi2_b = _to_blocks(psi2, n_blocks).reshape(-1, 3)
 
     groups = [(max(0, hi - shells_per_step), hi) for hi in range(n_shells, 0, -shells_per_step)]
     a_far = bg.a_of_chi(jnp.asarray(edges[-1]))
@@ -502,7 +663,8 @@ def pm_shells(
         _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, chunk)
         for lo, hi in groups
     )
-    x, p = _lpt_state(bg, q, psi1, psi2, a_steps[0])
+    psi1_v = _to_blocks(_scale_psi1_for_nu(psi1, box_size, a_steps[0], nu), n_blocks).reshape(-1, 3) if nu is not None else psi1_b
+    x, p = _lpt_state(bg, q, psi1_b, psi2_b, a_steps[0], psi1_v)
     _, _, counts = _evolve(mesh_factor * n, box_size, painters, n_blocks)(x, p, a_steps, bg)
     counts = jnp.concatenate(counts[::-1], axis=0)
     return _counts_to_delta(counts, edges, n**3, box_size)
@@ -598,12 +760,25 @@ def _to_blocks(field: jax.Array, n_blocks: int) -> jax.Array:
     return f.transpose(0, 2, 4, 1, 3, 5, 6).reshape(n_blocks**3, s**3, c)
 
 
-def _lpt_state(bg: Background, q: jax.Array, psi1: jax.Array, psi2: jax.Array, a: jax.Array):
+def _scale_psi1_for_nu(
+    psi1: jax.Array, box_size: float, a_init: jax.Array, nu: tuple[jax.Array, jax.Array, jax.Array]
+) -> jax.Array:
+    """Scale 1LPT momentum by the growing-mode rate ratio `(sqrt(1 + 24 S(k, a_init)) - 1) / 4`."""
+    n = psi1.shape[0]
+    s = _nu_scale_mesh(n, box_size, psi1.dtype, a_init, nu)
+    f_ratio = 0.25 * (jnp.sqrt(1.0 + 24.0 * s) - 1.0)
+    return jnp.fft.irfftn(jnp.fft.rfftn(psi1, axes=(0, 1, 2)) * f_ratio[..., None], s=(n, n, n), axes=(0, 1, 2))
+
+
+def _lpt_state(
+    bg: Background, q: jax.Array, psi1: jax.Array, psi2: jax.Array, a: jax.Array, psi1_v: jax.Array | None = None
+):
     """2LPT positions and momenta `p = a^2 E dx/dln a` at scale factor `a`."""
     dtype = q.dtype
     momentum = a * a * bg.at(bg.e, a)
     x = q + bg.at(bg.d1, a).astype(dtype) * psi1 + bg.at(bg.d2, a).astype(dtype) * psi2
-    p = (momentum * bg.at(bg.f1, a)).astype(dtype) * psi1 + (momentum * bg.at(bg.f2, a)).astype(dtype) * psi2
+    p1 = psi1 if psi1_v is None else psi1_v
+    p = (momentum * bg.at(bg.f1, a)).astype(dtype) * p1 + (momentum * bg.at(bg.f2, a)).astype(dtype) * psi2
     return x, p
 
 
@@ -638,18 +813,29 @@ def _cic_read(mesh: jax.Array, x: jax.Array, n_mesh: int, cell: float, *, gradie
     return out
 
 
-def _force_kernel(axis: jax.Array, n_mesh: int, box_size: float, dtype) -> jax.Array:
+def _force_kernel(
+    axis: jax.Array, n_mesh: int, box_size: float, dtype, scale: jax.Array | None = None
+) -> jax.Array:
     """Fourier kernel `i k_axis / k^2` mapping density contrast to one force component.
 
     `k_axis` is the fourth-order finite-difference derivative `(8 sin(k h) - sin(2 k h)) / (6 h)`;
-    `axis` may be traced, so the three components can be computed one at a time.
+    `axis` may be traced, so the three components can be computed one at a time. When `scale`
+    is given (e.g. the SuperEasy neutrino linear-response factor), it multiplies the kernel.
     """
     cell = box_size / n_mesh
     kx, ky, kz = _wavevectors(n_mesh, box_size, dtype)
     k2 = kx**2 + ky**2 + kz**2
     k = jnp.where(axis == 0, kx, jnp.where(axis == 1, ky, kz))
     k_fd = (8.0 * jnp.sin(k * cell) - jnp.sin(2.0 * k * cell)) / (6.0 * cell)
-    return 1j * k_fd * jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
+    g = 1j * k_fd * jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
+    return g if scale is None else g * scale
+
+
+def _nu_scale_mesh(
+    n_mesh: int, box_size: float, dtype, a: jax.Array, nu: tuple[jax.Array, jax.Array, jax.Array]
+) -> jax.Array:
+    kx, ky, kz = _wavevectors(n_mesh, box_size, dtype)
+    return _supereasy_from_k2(kx**2 + ky**2 + kz**2, a, nu)
 
 
 def _density_k(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
@@ -659,52 +845,82 @@ def _density_k(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(1, 2))
-def _pm_force(x: jax.Array, n_mesh: int, box_size: float) -> jax.Array:
+def _pm_force(
+    x: jax.Array,
+    n_mesh: int,
+    box_size: float,
+    a: jax.Array | None = None,
+    nu: tuple[jax.Array, jax.Array, jax.Array] | None = None,
+) -> jax.Array:
     """Force `-grad(laplacian^-1 delta)` (Mpc) at particle positions `(N, 3)`.
 
     Cloud-in-cell assignment to an `n_mesh^3` periodic mesh, exact inverse Laplacian,
     fourth-order finite-difference gradient, cloud-in-cell readout. Components are
     computed one at a time, and the adjoint is written by hand, so that both directions
-    hold a single force mesh.
+    hold a single force mesh. When `nu` is given, multiplies the Poisson kernel by the
+    SuperEasy linear-response factor `S(k, a)`.
     """
     shape = (n_mesh,) * 3
     delta_k = _density_k(x, n_mesh, box_size)
+    scale = None if nu is None else _nu_scale_mesh(n_mesh, box_size, x.dtype, a, nu)
 
     def component(axis):
-        mesh = jnp.fft.irfftn(_force_kernel(axis, n_mesh, box_size, x.dtype) * delta_k, s=shape).ravel()
+        mesh = jnp.fft.irfftn(_force_kernel(axis, n_mesh, box_size, x.dtype, scale) * delta_k, s=shape).ravel()
         return _cic_read(mesh, x, n_mesh, box_size / n_mesh)
 
     return jax.lax.map(component, jnp.arange(3)).T
 
 
-def _pm_force_fwd(x, n_mesh, box_size):
-    return _pm_force(x, n_mesh, box_size), x
+def _pm_force_fwd(x, n_mesh, box_size, a=None, nu=None):
+    return _pm_force(x, n_mesh, box_size, a, nu), (x, a, nu)
 
 
-def _pm_force_bwd(n_mesh, box_size, x, force_bar):
-    return (_pm_force_and_vjp(x, force_bar, n_mesh, box_size)[1],)
+def _pm_force_bwd(n_mesh, box_size, res, force_bar):
+    x, a, nu = res
+    _, x_bar, a_bar, nu_bar = _pm_force_and_vjp(x, force_bar, n_mesh, box_size, a, nu)
+    return (x_bar, a_bar, nu_bar)
 
 
-def _pm_force_and_vjp(x: jax.Array, cotangent: jax.Array, n_mesh: int, box_size: float) -> tuple[jax.Array, jax.Array]:
-    """`_pm_force(x)` and its vector-Jacobian product with `cotangent` `(N, 3)`, sharing the mesh work."""
+def _pm_force_and_vjp(
+    x: jax.Array,
+    cotangent: jax.Array,
+    n_mesh: int,
+    box_size: float,
+    a: jax.Array | None = None,
+    nu: tuple[jax.Array, jax.Array, jax.Array] | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array | None, tuple[jax.Array, jax.Array, jax.Array] | None]:
+    """`_pm_force` and its VJP with `cotangent` `(N, 3)`, sharing the mesh work."""
     shape = (n_mesh,) * 3
     cell = box_size / n_mesh
     delta_k = _density_k(x, n_mesh, box_size)
+    scale = None if nu is None else _nu_scale_mesh(n_mesh, box_size, x.dtype, a, nu)
+    s_bar_init = jnp.zeros(delta_k.shape, dtype=x.dtype) if nu is not None else None
 
     def component(axis, carry):
-        force, x_bar = carry
-        g = _force_kernel(axis, n_mesh, box_size, x.dtype)
+        force, x_bar, s_bar = carry
+        g0 = _force_kernel(axis, n_mesh, box_size, x.dtype)
+        g = g0 if scale is None else g0 * scale
         c = cotangent[:, axis]
         mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
         force = jax.lax.dynamic_update_index_in_dim(force, _cic_read(mesh, x, n_mesh, cell), axis, axis=1)
         x_bar = x_bar + c[:, None] * _cic_read(mesh, x, n_mesh, cell, gradient=True)
         force, x_bar, mesh = jax.lax.optimization_barrier((force, x_bar, mesh))
         mesh_bar = _cic_paint(x, c, n_mesh, cell)
-        counts_bar = jnp.fft.irfftn(jnp.conj(g) * jnp.fft.rfftn(mesh_bar.reshape(shape)), s=shape).ravel()
+        mesh_bar_k = jnp.fft.rfftn(mesh_bar.reshape(shape))
+        counts_bar = jnp.fft.irfftn(jnp.conj(g) * mesh_bar_k, s=shape).ravel()
         x_bar = x_bar + (n_mesh**3 / x.shape[0]) * _cic_read(counts_bar, x, n_mesh, cell, gradient=True)
-        return force, x_bar
+        if s_bar is not None:
+            s_bar = s_bar + jnp.real(jnp.conj(mesh_bar_k) * g0 * delta_k)
+        return force, x_bar, s_bar
 
-    return jax.lax.fori_loop(0, 3, component, (jnp.zeros_like(x), jnp.zeros_like(x)))
+    force, x_bar, s_bar = jax.lax.fori_loop(0, 3, component, (jnp.zeros_like(x), jnp.zeros_like(x), s_bar_init))
+    if nu is None:
+        return force, x_bar, None, None
+    w_kz = jnp.ones((1, 1, n_mesh // 2 + 1), dtype=x.dtype).at[:, :, 1 : (n_mesh + 1) // 2].set(2.0)
+    s_bar = s_bar * (w_kz / float(n_mesh**3))
+    _, s_vjp = jax.vjp(lambda a_, nu_: _nu_scale_mesh(n_mesh, box_size, x.dtype, a_, nu_), a, nu)
+    a_bar, nu_bar = s_vjp(s_bar)
+    return force, x_bar, a_bar.astype(a.dtype), jax.tree_util.tree_map(lambda t, ref: t.astype(ref.dtype), nu_bar, nu)
 
 
 _pm_force.defvjp(_pm_force_fwd, _pm_force_bwd)
@@ -735,8 +951,8 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
     so it stores no trajectory.
     """
 
-    def force(x):
-        return _pm_force(x, n_mesh, box_size)
+    def force(x, a, nu):
+        return _pm_force(x, n_mesh, box_size, a, nu)
 
     def blocks(v):
         return v.reshape(n_blocks**3, -1, 3)
@@ -748,7 +964,7 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
         return jnp.sum(u * v, dtype=jnp.result_type(float))
 
     def forward(x, p, a_steps, bg):
-        f = force(x)
+        f = force(x, a_steps[0], bg.nu)
         counts = []
         for i, paint in enumerate(painters):
             kick0, drift, kick1 = factors(a_steps[i], a_steps[i + 1], bg, x.dtype)
@@ -759,7 +975,7 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
                 x, p, c = jax.lax.optimization_barrier((x, p, paint((blocks(x), blocks(p)), (a_steps[i], a_steps[i + 1], bg))))
                 counts.append(c)
             x = x + drift * p
-            f = force(x)
+            f = force(x, a_steps[i + 1], bg.nu)
             p = p + kick1 * f
         return x, p, tuple(counts), f
 
@@ -792,7 +1008,10 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
         a_bar = jnp.zeros_like(a_steps)
         bg_bar = jax.tree_util.tree_map(jnp.zeros_like, bg)
 
-        f, x_add = _pm_force_and_vjp(x, kick1[-1] * p_bar, n_mesh, box_size)
+        f, x_add, a_add, nu_add = _pm_force_and_vjp(x, kick1[-1] * p_bar, n_mesh, box_size, a_steps[-1], bg.nu)
+        if nu_add is not None:
+            a_bar = a_bar.at[-1].add(a_add)
+            bg_bar = bg_bar._replace(nu=jax.tree_util.tree_map(jnp.add, bg_bar.nu, nu_add))
         factor_bars[-1][2] = factor_bars[-1][2] + dot(p_bar, f)
         x_bar = x_bar + x_add
         p = p - kick1[-1] * f
@@ -809,7 +1028,10 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
                 bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
             kick = kick0[i] + kick1[i - 1] if i > 0 else kick0[i]
-            f, x_add = _pm_force_and_vjp(x, kick * p_bar, n_mesh, box_size)
+            f, x_add, a_add, nu_add = _pm_force_and_vjp(x, kick * p_bar, n_mesh, box_size, a_steps[i], bg.nu)
+            if nu_add is not None:
+                a_bar = a_bar.at[i].add(a_add)
+                bg_bar = bg_bar._replace(nu=jax.tree_util.tree_map(jnp.add, bg_bar.nu, nu_add))
             kick_bar = dot(p_bar, f)
             factor_bars[i][0] = factor_bars[i][0] + kick_bar
             if i > 0:

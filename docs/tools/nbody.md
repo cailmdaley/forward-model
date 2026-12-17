@@ -28,6 +28,8 @@ windows = nbody.shell_windows(cosmo, chi_edges)              # the same shells f
 Run with `jax_enable_x64` on and particle arrays in `float32`.
 For lensing, pass `chi_edges` to [`lensing.born_weights`](lensing.md) so the Born quadrature uses the shells' top-hat edges.
 
+When `cosmo.m_nu > 0` (`neutrinos=True`, default), `pm_particles` and `pm_shells` multiply the Poisson kernel by the SuperEasy linear-response factor $S(k, a) = (1 - f_\nu) / [1 - f_\nu \sum_i w_i k_{{\rm FS}, i}(a)^2 / (k + k_{{\rm FS}, i}(a))^2]$ (Chen, Upadhye & Wong 2021, arXiv:2011.12504; Pierobon et al. 2024, arXiv:2410.05816) and scale the 1LPT initial momentum by $(\sqrt{1 + 24 S(k, a_{\rm init})} - 1)/4$. Set `num_massive_neutrinos` (default `1`) or `mass_fractions` for the mass splitting; particles trace CDM+baryons (initialise from $P_{cb}(k, a_{\rm init}) / D_1(a_{\rm init})^2$), and `cb_to_total_matter_mesh` converts a 3D mesh to total matter.
+
 ## Validation
 
 The reference is the full-sky Gadget-2 lightcone of Takahashi et al. (2017), compared at `nside` 1024 through the same Born weights, for a source plane at $z_s = 1.03$.
@@ -51,6 +53,10 @@ Numbers from `scripts/validate_nbody.py` and `scripts/bench_nbody.py`.
 
 *PM shells recover most of the N-body convergence power and skewness, while lognormal shells with shift 1 and 2LPT carry about half the skewness.*
 
+**Massive neutrinos (SuperEasy).** For three degenerate species ($\sum m_\nu = 0.06, 0.15, 0.315$ eV) at $z \in \{0, 1, 3\}$, `supereasy_factor` matches CAMB $\sqrt{P_{\rm tot}/P_{cb}}$ to max $|S_{\rm SE} - S_{\rm CAMB}| = 0.00034, 0.00071, 0.00132$. On paired $64^3$ boxes ($2\times$ mesh, 16 steps from $a_{\rm init} = 0.05$, $L = 1000$ and $400\,h^{-1}$Mpc), total-matter suppression tracks CAMB HMcode-2020 and linear theory within $\sim 0.3\%$ at $k \le 0.13\,h$/Mpc (max error 0.0066 for 0.15 eV and 0.0182 for 0.315 eV vs 0.060 and 0.118 with `neutrinos=False`; the high-$k$ turn-up is $64^3$ force softening of the nonlinear spoon). Reverse-mode $\partial / \partial m_\nu$ matches central finite differences to $2.89 \times 10^{-8}$ (`pm_particles`) and $3.19 \times 10^{-8}$ (`pm_shells`). On 2 CPU threads ($64^3$, $2\times$ mesh, 10 steps), enabling SuperEasy takes 1.93 s vs 1.71 s (1.13×). Numbers in `results/nbody_neutrinos_validation.json` from `scripts/validate_nbody_neutrinos.py`.
+
+![SuperEasy massive neutrino transfer ratio and paired PM suppression against CAMB](../figures/nbody_neutrinos.png)
+
 ## Limits
 
 - PM forces are softened at the mesh cell: with $512^3$ particles the shells below $z \approx 0.3$ lose 20% to 45% of their power at $\ell \ge 450$; no sub-grid correction is applied.
@@ -58,5 +64,5 @@ Numbers from `scripts/validate_nbody.py` and `scripts/bench_nbody.py`.
 - Bilinear painting smooths like a one-pixel tent filter (power down 9% at $\ell = $ `nside`); paint at twice the `nside` you analyse.
 - Lognormal shells with fitted shifts match the N-body skewness better than PM, but the shifts must come from an N-body run.
 - `pmwd`'s gradient is 1.5 times faster at $256^3$, and DISCO-DJ's BullFrog integrator is more accurate than the FastPM scheme at 10 steps.
-- Collisionless matter only, with $\Omega_m$ and $w_0$ in the background; no baryons, massive neutrinos or redshift-space distortions.
+- $\Omega_m$ and $w_0$ only in the background (no radiation or $w_a$); massive neutrinos enter through SuperEasy linear response (no nonlinear neutrino clustering); no baryons or redshift-space distortions.
 - Reverse-mode differentiation only, on a single device.
