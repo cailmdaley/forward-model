@@ -111,21 +111,42 @@ def _weighted_slope(e: np.ndarray, g: np.ndarray, w: np.ndarray) -> tuple[float,
 
 
 def _paired_arm_response(arms: Mapping[str, Mapping[str, ArrayLike]], step: float) -> dict[str, float]:
-    r_g, r_t, se_g, n_both = [], [], [], 0
+    n = len(np.asarray(arms["1p"]["weight"]))
+    r_g, r_t, n_both = [], [], 0
+    psi_t = np.zeros(n, dtype=np.float64)
+    psi_g = np.zeros(n, dtype=np.float64)
+    all_ri: list[np.ndarray] = []
     for comp, (kp, km) in enumerate((("1p", "1m"), ("2p", "2m"))):
         ep, em = np.asarray(arms[kp]["e"], dtype=np.float64)[:, comp], np.asarray(arms[km]["e"], dtype=np.float64)[:, comp]
         wp, wm = np.asarray(arms[kp]["weight"], dtype=np.float64), np.asarray(arms[km]["weight"], dtype=np.float64)
         ok_p, ok_m = np.isfinite(ep) & (wp > 0.0), np.isfinite(em) & (wm > 0.0)
-        r_t.append((float(np.sum(wp[ok_p] * ep[ok_p]) / wp[ok_p].sum()) - float(np.sum(wm[ok_m] * em[ok_m]) / wm[ok_m].sum())) / (2.0 * step))
+        wp0, wm0 = np.where(ok_p, wp, 0.0), np.where(ok_m, wm, 0.0)
+        ep0, em0 = np.where(ok_p, ep, 0.0), np.where(ok_m, em, 0.0)
+        sp, sm = float(wp0.sum()), float(wm0.sum())
+        mp, mm = float(np.sum(wp0 * ep0) / sp), float(np.sum(wm0 * em0) / sm)
+        r_t.append((mp - mm) / (2.0 * step))
+        psi_t += 0.5 * (wp0 * (ep0 - mp) / sp - wm0 * (em0 - mm) / sm) / (2.0 * step)
         both = ok_p & ok_m
-        wb = 0.5 * (wp[both] + wm[both])
-        ri = (ep[both] - em[both]) / (2.0 * step)
-        rg = float(np.sum(wb * ri) / wb.sum())
+        wb0 = np.where(both, 0.5 * (wp0 + wm0), 0.0)
+        sb = float(wb0.sum())
+        ri = np.where(both, (ep0 - em0) / (2.0 * step), 0.0)
+        rg = float(np.sum(wb0 * ri) / sb)
         r_g.append(rg)
-        se_g.append(float(math.sqrt(np.sum((wb * (ri - rg)) ** 2)) / wb.sum()))
+        psi_g += 0.5 * wb0 * (ri - rg) / sb
+        all_ri.append(ri[both])
         n_both += int(both.sum())
     rg_m, rt_m = 0.5 * (r_g[0] + r_g[1]), 0.5 * (r_t[0] + r_t[1])
-    return {"R_gamma": rg_m, "R_gamma_err": 0.5 * math.hypot(*se_g), "R_total": rt_m, "R_sel": rt_m - rg_m, "n_both": n_both // 2}
+    ri_cat = np.concatenate(all_ri) if all_ri else np.empty(0, dtype=np.float64)
+    return {
+        "R_gamma": rg_m,
+        "R_gamma_err": float(math.sqrt(np.sum(psi_g * psi_g))),
+        "R_total": rt_m,
+        "R_total_err": float(math.sqrt(np.sum(psi_t * psi_t))),
+        "R_sel": rt_m - rg_m,
+        "R_sel_err": float(math.sqrt(np.sum((psi_t - psi_g) ** 2))),
+        "pair_scatter": float(np.std(ri_cat)) if len(ri_cat) > 1 else float("nan"),
+        "n_both": n_both // 2,
+    }
 
 
 def _shear_response(
@@ -139,8 +160,12 @@ def _shear_response(
             "mode": "paired_arms",
             "oracle_R": o["R_gamma"], "oracle_R_err": o["R_gamma_err"],
             "emulated_R": e["R_gamma"], "emulated_R_err": e["R_gamma_err"], "diff": float(e["R_gamma"] - o["R_gamma"]),
-            "oracle_R_total": o["R_total"], "emulated_R_total": e["R_total"],
-            "oracle_R_sel": o["R_sel"], "emulated_R_sel": e["R_sel"], "n_both_oracle": o["n_both"],
+            "oracle_R_total": o["R_total"], "oracle_R_total_err": o["R_total_err"],
+            "emulated_R_total": e["R_total"], "emulated_R_total_err": e["R_total_err"],
+            "oracle_R_sel": o["R_sel"], "oracle_R_sel_err": o["R_sel_err"],
+            "emulated_R_sel": e["R_sel"], "emulated_R_sel_err": e["R_sel_err"],
+            "oracle_pair_scatter": o["pair_scatter"], "emulated_pair_scatter": e["pair_scatter"],
+            "n_both_oracle": o["n_both"],
         }
     if "e" not in oracle or "e" not in emulated or truth is None or "gamma" not in truth:
         return None

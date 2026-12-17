@@ -471,3 +471,73 @@ def test_closure_metrics_and_clustered_power_spectrum():
     assert abs(sr["oracle_R"] - r_true) < 1e-6
     assert abs(sr["emulated_R"] - r_true) < 1e-6
     assert sr["oracle_R_err"] < 1e-6
+    assert sr["oracle_R_total_err"] < 1e-6
+    assert sr["oracle_R_sel_err"] < 1e-6
+    assert sr["oracle_pair_scatter"] < 1e-6
+
+
+def test_autodiff_shear_and_selection_response_moves_with_cut():
+    """Autodiff d<weight*e>/d gamma / <weight> agrees with paired arms and moves with `cond["selection"]`."""
+    base = _synthetic_transfer_model(seed=5)
+    # Give detection a negative ellipticity_slope and response a positive bias (R ~ 0.9).
+    det_sel = transfer.Detection(
+        params=base.detection.params,
+        mean=base.detection.mean,
+        scale=base.detection.scale,
+        calibration=base.detection.calibration,
+        input_names=base.detection.input_names,
+        ellipticity_slope=jnp.array([-4.0, 0.15, -0.1], dtype=jnp.float64),
+    )
+    w_last, b_last = base.response.params[-1]
+    resp_pos = transfer.ShearResponse(
+        params=[*base.response.params[:-1], (w_last * 0.1, b_last + 0.9)],
+        mean=base.response.mean,
+        scale=base.response.scale,
+        selection=base.response.selection,
+        input_names=base.response.input_names,
+    )
+    model = transfer.TransferModel(det_sel, base.measurement, base.shapes, resp_pos)
+    rng = np.random.default_rng(31)
+    n = 400
+    # 90-degree-rotated intrinsic shape pairs for low-variance comparison.
+    e_half = rng.normal(0.0, 0.25, (n // 2, 2))
+    c_base = {
+        "mag": jnp.asarray(np.tile(rng.uniform(20.0, 24.5, n // 2), 2), dtype=jnp.float64),
+        "hlr": jnp.asarray(np.tile(rng.uniform(0.3, 0.8, n // 2), 2), dtype=jnp.float64),
+        "kappa": jnp.zeros(n, dtype=jnp.float64),
+        "gamma": jnp.zeros((n, 2), dtype=jnp.float64),
+        "e_int": jnp.asarray(np.concatenate([e_half, -e_half], axis=0), dtype=jnp.float64),
+    }
+    cond_base = {
+        "transfer": model,
+        "depth": jnp.asarray(24.5, dtype=jnp.float64),
+        "e_psf": jnp.asarray([0.01, -0.01], dtype=jnp.float64),
+    }
+    latents = emulated.draw_latents(jax.random.key(9), cond_base, n, dtype=jnp.float64)
+
+    r_sels = []
+    step = 0.01
+    for selection in (None, {"mag": (None, 23.0)}, {"mag": (None, 21.5)}):
+        cond = cond_base if selection is None else {**cond_base, "selection": selection}
+
+        def mean_e(g_vec):
+            c = {**c_base, "gamma": jnp.broadcast_to(g_vec, (n, 2))}
+            out = emulated.observe(c, cond, latents)
+            w = out["weight"]
+            return jnp.sum(w[:, None] * out["e"], axis=0) / jnp.sum(w)
+
+        check_grads(mean_e, (jnp.zeros(2, dtype=jnp.float64),), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-4)
+        J = np.asarray(jax.jacfwd(mean_e)(jnp.zeros(2, dtype=jnp.float64)))
+        rt_ad = 0.5 * (J[0, 0] + J[1, 1])
+
+        arms = {}
+        for name, gvec in (("1p", [step, 0.0]), ("1m", [-step, 0.0]), ("2p", [0.0, step]), ("2m", [0.0, -step])):
+            c_a = {**c_base, "gamma": jnp.broadcast_to(jnp.asarray(gvec, dtype=jnp.float64), (n, 2))}
+            arms[name] = {k: np.asarray(v) for k, v in emulated.observe(c_a, cond, latents).items()}
+        sr = closure._paired_arm_response(arms, step)
+        assert abs(rt_ad - sr["R_total"]) < 2e-3
+        assert sr["R_sel"] < -0.01
+        r_sels.append(sr["R_sel"])
+
+    # Selection response moves across cuts without refitting.
+    assert r_sels[0] != r_sels[1] and r_sels[1] != r_sels[2]

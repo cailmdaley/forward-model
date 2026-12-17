@@ -92,20 +92,14 @@ def _stable_arm_salt(arm_name: str) -> int:
 
 
 def _draw_poisson_residual(lam: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Draw zero-mean Poisson fluctuations `Poisson(lam) - lam` safely for any `lam >= 0`."""
-    out = np.zeros(lam.shape, dtype=np.float64)
-    pos = lam > 0.0
-    if not np.any(pos):
-        return out
-    lam_pos = lam[pos]
-    large = lam_pos > 1e8
-    draws = np.empty_like(lam_pos)
-    if np.any(~large):
-        draws[~large] = rng.poisson(lam_pos[~large]).astype(np.float64)
-    if np.any(large):
-        draws[large] = lam_pos[large] + rng.normal(0.0, np.sqrt(lam_pos[large]))
-    out[pos] = draws - lam_pos
-    return out
+    """Draw zero-mean source shot-noise fluctuations with per-pixel common random numbers.
+
+    Draws one unit-normal deviate per pixel independent of ``lam`` so paired
+    sheared arms sharing a seed share the exact pixel noise grid, then scales
+    by ``sqrt(lam)`` where ``lam > 0``.
+    """
+    z = rng.standard_normal(size=lam.shape)
+    return np.where(lam > 0.0, z * np.sqrt(np.maximum(lam, 0.0)), 0.0)
 
 
 def _build_gain_map(
