@@ -32,14 +32,14 @@ from narcissus.contracts import (
     SurveyConditions,
     TruthCatalog,
 )
-from narcissus.pixel import (
+from narcissus.images import (
     CoaddSet,
     coadd,
     default_gsparams,
     inject,
     inject_arms,
 )
-from narcissus.surveys.unions_conditions import (
+from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
     OVERSCAN_X,
     PsfExField,
@@ -699,8 +699,8 @@ def test_real_nibi_gate1_injection_off_real_ccd() -> None:
 
 def test_synthetic_real_masks_and_physics_switches() -> None:
     """Verify use_real_masks, shot-noise/variance/saturation/lensing-mu toggles, and multi-chunk streaming."""
-    from narcissus.pixel.coadd import _write_exposure_mefs
-    from narcissus.pixel.inject import PSF_EVAL_CHUNK
+    from narcissus.images.coaddition import _write_exposure_mefs
+    from narcissus.images.injection import PSF_EVAL_CHUNK
 
     cond, wcs = _make_synthetic_conditions(
         nx=128, ny=128, noise_var=100.0, gain=2.0, saturation_adu=500.0

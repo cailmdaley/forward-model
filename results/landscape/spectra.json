@@ -810,7 +810,7 @@
   "problem": "2 Gaussian count bins (z = 0.3, 0.8) with RSD and magnification, ells 2-300, linear P, non-Limber",
   "hardware": "AMD EPYC 7532 32-Core Processor, 1 cores",
   "command": "python scripts/bench_spectra.py --code narcissus-sources",
-  "note": "narcissus.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells",
+  "note": "narcissus.cosmology.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells",
   "metric": "wall_time_data_vector",
   "value": 0.0366976079531014,
   "units": "s"
@@ -822,7 +822,7 @@
   "problem": "2 Gaussian count bins (z = 0.3, 0.8) with RSD and magnification, ells 2-300, linear P, non-Limber",
   "hardware": "AMD EPYC 7532 32-Core Processor, 1 cores",
   "command": "python scripts/bench_spectra.py --code narcissus-sources",
-  "note": "narcissus.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells",
+  "note": "narcissus.cosmology.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells",
   "metric": "max_abs_diff_over_sqrt_auto_vs_camb_boost2",
   "value": 0.016408698757314336,
   "units": "dimensionless"
@@ -834,7 +834,7 @@
   "problem": "2 Gaussian count bins (z = 0.3, 0.8) with RSD and magnification, ells 2-300, linear P, non-Limber",
   "hardware": "AMD EPYC 7532 32-Core Processor, 1 cores",
   "command": "python scripts/bench_spectra.py --code narcissus-sources",
-  "note": "narcissus.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells",
+  "note": "narcissus.cosmology.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells",
   "metric": "peak_rss",
   "value": 455.5,
   "units": "MB"

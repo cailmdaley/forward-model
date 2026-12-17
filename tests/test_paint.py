@@ -10,7 +10,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import catalog, lensing, sht
+from narcissus.fields import lensing, sht
+from narcissus.galaxies import catalog
 
 jax.config.update("jax_enable_x64", True)
 

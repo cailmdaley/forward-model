@@ -11,7 +11,7 @@ Implements:
   `P_ell(k)` for `ell = 0, 2, 4`.
 - Differentiable FFTLog spherical Hankel transform `P_ell(k) -> xi_ell(s)`
   and projected correlation function `w_p(r_p)`.
-- End-to-end differentiable bridge from `narcissus.theory.Cosmology`.
+- End-to-end differentiable bridge from `narcissus.cosmology.theory.Cosmology`.
 
 Units
 -----
@@ -19,7 +19,7 @@ Core EFT functions (`eft_loop_table`, `eft_pk_mu`, `eft_multipoles`,
 `pk_to_xi_multipoles`, `xi_to_wp`) operate in consistent spectroscopic
 clustering units: `k` in `h / Mpc`, `P(k)` in `(Mpc / h)^3`, and `s`, `r_p`,
 `pi_max` in `Mpc / h`. The high-level wrappers (`eft_multipoles_from_cosmology`,
-`eft_xi_from_cosmology`) convert automatically from `narcissus.theory` (`Mpc`).
+`eft_xi_from_cosmology`) convert automatically from `narcissus.cosmology.theory` (`Mpc`).
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.special import gamma as _scipy_gamma
 
-from narcissus.theory import (
+from narcissus.cosmology.spectra import sigma3_sq
+from narcissus.cosmology.theory import (
     Cosmology,
     comoving_distance,
     hubble_e,
@@ -56,7 +57,8 @@ class EFTParams:
     Follows the McDonald & Roy (2009) / Saito et al. (2014) / FOLPS-nu
     (Noriega et al. 2022, arXiv:2208.02791) basis:
 
-    - Bias: `b1`, `b2`, `bs2`, `b3nl`
+    - Bias: `b1`, `b2`, `bs2`, `b3nl` [`b3nl` multiplies `2 b1 sigma_3^2 P_lin` in
+      `P_gg` and `sigma_3^2 P_lin` in `P_g theta`; `sigma_3^2` from `cosmology.spectra.sigma3_sq`]
     - Counterterms: `c0`, `c2`, `c4` [in `(Mpc/h)^2`, multiplying
       `(c0 + c2*mu^2 + c4*mu^4) * k^2 * P_lin(k)`] and NLO counterterm
       `ctilde` [multiplying `ctilde * (mu*k*f0)^4 * (sigma2_w)^2 * P_Kaiser`]
@@ -96,18 +98,6 @@ class EFTParams:
     @classmethod
     def tree_unflatten(cls, aux, children):
         return cls(*children)
-
-
-def coevolution_bias(b1: float | jax.Array) -> tuple[jax.Array, jax.Array]:
-    """Local-in-matter Lagrangian coevolution relations for `(bs2, b3nl)`.
-
-    Returns `bs2 = -4/7 * (b1 - 1)` and `b3nl = 32/315 * (b1 - 1)`
-    (Baldauf et al. 2012; Saito et al. 2014).
-    """
-    b1_arr = jnp.asarray(b1)
-    bs2 = (-4.0 / 7.0) * (b1_arr - 1.0)
-    b3nl = (32.0 / 315.0) * (b1_arr - 1.0)
-    return bs2, b3nl
 
 
 @jax.tree_util.register_pytree_node_class
@@ -437,7 +427,7 @@ def _eft_matrices_np(
     k_min: float = 1e-7,
     k_max: float = 100.0,
     b_nu: float = -0.1,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Precompute cosmology-independent 1-loop FFTLog matrices in float64/complex128.
 
     Implements Eqs. (4.1)-(4.19) and Appendix A of Noriega et al. (2022,
@@ -628,12 +618,7 @@ def _eft_matrices_np(
         axis=0,
     )
 
-    # 1 bias M13 vector (sigma23)
-    tan_b = np.tan(nu_b * np.pi)
-    denom_b = np.pi * (-3.0 + nu_b) * (-2.0 + nu_b) * (-1.0 + nu_b) * nu_b * (1.0 + nu_b)
-    Msigma23 = (45.0 * tan_b) / (128.0 * denom_b)
-
-    return M22_matter, M22_bias, M13_matter, Msigma23, eta_m, eta_b
+    return M22_matter, M22_bias, M13_matter, eta_m, eta_b
 
 
 # ---------------------------------------------------------------------------
@@ -676,13 +661,12 @@ def _compute_single_loop_table(
     dtype = jnp.result_type(k_out, k_in, pk_in, fk_ratio_in)
     cdtype = jnp.complex128 if dtype == jnp.float64 else jnp.complex64
 
-    M22_m_np, M22_b_np, M13_m_np, Msig23_np, eta_m_np, eta_b_np = _eft_matrices_np(
+    M22_m_np, M22_b_np, M13_m_np, eta_m_np, eta_b_np = _eft_matrices_np(
         n_fftlog, k_min, k_max, b_nu
     )
     M22_m = jnp.asarray(M22_m_np, dtype=cdtype)
     M22_b = jnp.asarray(M22_b_np, dtype=cdtype)
     M13_m = jnp.asarray(M13_m_np, dtype=cdtype)
-    Msig23 = jnp.asarray(Msig23_np, dtype=cdtype)
     eta_m = jnp.asarray(eta_m_np, dtype=cdtype)
     eta_b = jnp.asarray(eta_b_np, dtype=cdtype)
 
@@ -779,7 +763,7 @@ def _compute_single_loop_table(
         * fk_ratio_out
         * k2
     )
-    sigma23_o = (k3 * (vec_b @ Msig23)).real
+    sigma23_o = sigma3_sq(k_out, k_in, pk_in)
 
     I1udd_1a = (
         (k3 * (fk_ratio_out * (vec @ M13_m[3]) + (vecf @ M13_m[4]))).real
@@ -1449,12 +1433,12 @@ def xi_to_wp(
 
 
 # ---------------------------------------------------------------------------
-# End-to-end differentiable bridge from narcissus.theory.Cosmology
+# End-to-end differentiable bridge from narcissus.cosmology.theory.Cosmology
 # ---------------------------------------------------------------------------
 
 
 def linear_growth_rate(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth rate `f(z) = d ln D(a) / d ln a` consistent with `narcissus.theory`."""
+    """Linear growth rate `f(z) = d ln D(a) / d ln a` consistent with `narcissus.cosmology.theory`."""
     z_arr = jnp.asarray(z)
     dtype = jnp.result_type(z_arr, jnp.asarray(cosmo.omega_m))
     z_arr = z_arr.astype(dtype)
@@ -1506,7 +1490,7 @@ def eft_multipoles_from_cosmology(
 ) -> jax.Array:
     """End-to-end differentiable `Cosmology` + `EFTParams` -> `P_ell(k_obs)`.
 
-    Converts `narcissus.theory.linear_matter_power` (`Mpc`) to `h / Mpc`
+    Converts `narcissus.cosmology.theory.linear_matter_power` (`Mpc`) to `h / Mpc`
     units, builds the 1-loop EFT table, and projects AP multipoles.
     """
     k_obs = jnp.asarray(k_obs)

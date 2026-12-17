@@ -6,7 +6,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import eft, theory
+from narcissus import eft
+from narcissus.cosmology import theory
 
 jax.config.update("jax_enable_x64", True)
 

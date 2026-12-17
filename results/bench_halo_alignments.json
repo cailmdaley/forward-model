@@ -1,0 +1,46 @@
+{
+  "machine": "lensing, 8 cores shared with four other builds (load average 17-26), 2 threads per process",
+  "command": "OMP_NUM_THREADS=2 XLA_FLAGS=\"--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2\" python scripts/bench_halo_alignments.py --code {gatti,narcissus}, twice each",
+  "runs": [
+    {
+      "code": "narcissus",
+      "n_halo": 1000000,
+      "n_galaxies": 599879,
+      "first_s": 10.933662242023274,
+      "best_s": 0.9286591379786842,
+      "peak_rss_mb": 1073.08984375,
+      "rss_before_mb": 521.15234375,
+      "threads": "2"
+    },
+    {
+      "code": "gatti",
+      "n_halo": 1000000,
+      "n_galaxies": 599508,
+      "first_s": 1.7223146829637699,
+      "best_s": 1.3683095509768464,
+      "peak_rss_mb": 649.03515625,
+      "rss_before_mb": 520.8046875,
+      "threads": "2"
+    },
+    {
+      "code": "narcissus",
+      "n_halo": 1000000,
+      "n_galaxies": 599879,
+      "first_s": 9.754591388977133,
+      "best_s": 1.1064587319851853,
+      "peak_rss_mb": 1167.08984375,
+      "rss_before_mb": 520.8359375,
+      "threads": "2"
+    },
+    {
+      "code": "gatti",
+      "n_halo": 1000000,
+      "n_galaxies": 599508,
+      "first_s": 1.5971038260031492,
+      "best_s": 1.5403774449951015,
+      "peak_rss_mb": 649.08984375,
+      "rss_before_mb": 520.9765625,
+      "threads": "2"
+    }
+  ]
+}

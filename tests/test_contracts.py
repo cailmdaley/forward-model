@@ -13,7 +13,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from narcissus import cmb, sht
+from narcissus.fields import cmb, sht
 
 jax.config.update("jax_enable_x64", True)
 from narcissus.contracts import (
@@ -27,6 +27,7 @@ from narcissus.contracts import (
     ExposureMetadata,
     ExposureTable,
     GridType,
+    HealpixSkyConditions,
     InjectionFlag,
     InjectionMask,
     InstrumentConfig,
@@ -246,6 +247,40 @@ def test_position_shearing_matches_galsim_exact() -> None:
         np.testing.assert_allclose(sheared["dec"][idx], c_s.dec.deg, atol=1e-11)
 
 
+def test_per_row_centres_shear_companions_about_their_primary() -> None:
+    galsim = pytest.importorskip("galsim")
+    cat = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
+    primary = np.flatnonzero(cat["object_type"] == int(ObjectType.GALAXY))[:40]
+    cols = {name: np.repeat(cat[name][primary], 2) for name in cat.column_names}
+    is_companion = np.arange(80) % 2 == 1
+    sky = galsim.CelestialCoord
+    rng = np.random.default_rng(3)
+    offsets = rng.uniform(-3.0, 3.0, (40, 2))  # (West, North) arcsec
+    for i, (u, v) in enumerate(offsets):
+        centre = sky(cols["ra"][2 * i] * galsim.degrees, cols["dec"][2 * i] * galsim.degrees)
+        moved = centre.deproject(u * galsim.arcsec, v * galsim.arcsec)
+        cols["ra"][2 * i + 1], cols["dec"][2 * i + 1] = moved.ra.deg, moved.dec.deg
+    pairs = TruthCatalog.from_arrays(cols, metadata=cat.metadata)
+    centres = (np.repeat(cols["ra"][::2], 2), np.repeat(cols["dec"][::2], 2))
+
+    g = dict(g1=0.03, g2=-0.02)
+    out = pairs.with_added_shear(g["g1"], g["g2"], shear_positions=True, tangent_center=centres)
+    np.testing.assert_allclose(out["ra"][~is_companion], cols["ra"][::2], atol=1e-12, rtol=0)
+    np.testing.assert_allclose(out["dec"][~is_companion], cols["dec"][::2], atol=1e-12, rtol=0)
+    expected = offsets @ galsim.Shear(**g).getMatrix().T
+    for i in range(40):
+        centre = sky(out["ra"][2 * i] * galsim.degrees, out["dec"][2 * i] * galsim.degrees)
+        u, v = centre.project(sky(out["ra"][2 * i + 1] * galsim.degrees, out["dec"][2 * i + 1] * galsim.degrees))
+        np.testing.assert_allclose([u / galsim.arcsec, v / galsim.arcsec], expected[i], atol=1e-6)
+
+    # A companion outside the mask (another redshift) keeps its place and shape.
+    out = pairs.with_added_shear(
+        g["g1"], g["g2"], shear_positions=True, tangent_center=centres, mask=~is_companion
+    )
+    np.testing.assert_array_equal(out["ra"][is_companion], cols["ra"][1::2])
+    np.testing.assert_array_equal(out["gamma1"][is_companion], cols["gamma1"][1::2])
+
+
 def test_truth_catalog_with_magnification() -> None:
     cat = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
     extragal = cat["object_type"] != int(ObjectType.STAR)
@@ -255,7 +290,7 @@ def test_truth_catalog_with_magnification() -> None:
     mag_p = cat.with_magnification(+0.01)
     np.testing.assert_allclose(mag_p["kappa"][extragal] - cat["kappa"][extragal], 0.01, atol=1e-6)
     np.testing.assert_array_equal(mag_p["kappa"][stars], cat["kappa"][stars])
-    # Pre-magnification fluxes and HLR stay untouched so pixel.render applies mu once.
+    # Pre-magnification fluxes and HLR stay untouched so images.rendering applies mu once.
     np.testing.assert_array_equal(mag_p[f"flux_{BAND_R}"], cat[f"flux_{BAND_R}"])
     np.testing.assert_array_equal(mag_p["hlr"], cat["hlr"])
 
@@ -625,7 +660,7 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         nside=nside,
         lmax=3 * nside - 1,
     )
-    # CmbLensingConditions plugs straight into narcissus.cmb.observe_cmb.
+    # CmbLensingConditions plugs straight into narcissus.fields.cmb.observe_cmb.
     obs_map = cmb.observe_cmb(
         jnp.zeros(npix, dtype=jnp.float64),
         key=jax.random.PRNGKey(0),
@@ -733,5 +768,148 @@ def test_sky_fields_pytree_grid_and_pixel_window() -> None:
             lmax=lmax,
             kappa_cmb_alm=jnp.zeros((nalm + 1,), dtype=jnp.complex64),
         )
+
+
+def test_healpix_sky_conditions_query_ring_and_nest_vs_healpy() -> None:
+    import healpy as hp
+
+    nside = 32
+    npix = hp.nside2npix(nside)
+    rng = np.random.default_rng(123)
+    ra = np.concatenate([rng.uniform(0.0, 360.0, 2000), [0.0, 360.0, -15.0, 180.0, 45.0]])
+    dec = np.concatenate([np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, 2000))), [90.0, -90.0, 0.0, 89.999, -89.999]])
+
+    for nest in (False, True):
+        pix_values = np.arange(npix, dtype=np.float64)
+        mask = (pix_values % 3 == 0).astype(np.float32)
+        sky = HealpixSkyConditions(
+            nside=nside,
+            footprint_mask=mask,
+            maps={"pix_id": pix_values, "ebv_dust": rng.uniform(0.0, 0.2, npix).astype(np.float32)},
+            spin2=Spin2Convention.IAU,
+            nest=nest,
+        )
+        assert isinstance(sky, SkyConditions)
+        assert sky.npix == npix
+        assert np.isclose(sky.pixel_area_deg2, hp.nside2pixarea(nside, degrees=True), rtol=1e-14)
+        assert np.isclose(
+            sky.area_deg2, np.sum(mask > 0) * hp.nside2pixarea(nside, degrees=True), rtol=1e-14
+        )
+        assert sky.available_fields == ("footprint_mask", "ebv_dust", "pix_id")
+
+        got = sky.query(ra, dec, ("footprint_mask", "pix_id", "ebv_dust"))
+        expected_pix = hp.ang2pix(nside, np.mod(ra, 360.0), dec, nest=nest, lonlat=True)
+        assert np.array_equal(got["pix_id"].astype(np.int64), expected_pix)
+        assert np.array_equal(got["footprint_mask"], mask[expected_pix])
+
+        # Scalar and empty queries preserve shape
+        sc = sky.query(120.0, 35.0, ("pix_id",))
+        assert sc["pix_id"].shape == ()
+        assert int(sc["pix_id"]) == int(hp.ang2pix(nside, 120.0, 35.0, nest=nest, lonlat=True))
+        empty = sky.query(np.array([]), np.array([]), ("pix_id",))
+        assert empty["pix_id"].shape == (0,)
+
+    with pytest.raises(KeyError, match="Unknown sky condition"):
+        sky.query(ra[:5], dec[:5], ("missing_field",))
+    with pytest.raises(ValueError, match="power of two"):
+        HealpixSkyConditions(nside=30, footprint_mask=np.zeros(12 * 900), maps={})
+    with pytest.raises(ValueError, match="shape"):
+        HealpixSkyConditions(nside=16, footprint_mask=np.zeros(10), maps={})
+    with pytest.raises(ValueError, match="Map 'bad'"):
+        HealpixSkyConditions(nside=16, footprint_mask=np.zeros(12 * 256), maps={"bad": np.zeros(10)})
+
+
+def test_healpix_sky_conditions_jax_maps_and_from_sparse() -> None:
+    nside = 16
+    pix = np.array([5, 100, 1000], dtype=np.int64)
+    vals = np.array([24.1, np.nan, 23.7], dtype=np.float64)
+    sky = HealpixSkyConditions.from_sparse(
+        nside=nside,
+        pixels=pix,
+        maps={"depth_r": vals},
+        fill_value=-1.0,
+        spin2=Spin2Convention.HEALPIX,
+    )
+    assert np.array_equal(sky.footprint_pixels, pix)
+    assert np.isclose(sky.maps["depth_r"][5], 24.1, atol=1e-5)
+    assert np.isclose(sky.maps["depth_r"][100], -1.0)
+    assert np.isclose(sky.maps["depth_r"][0], -1.0)
+
+    # JAX arrays inside maps stay differentiable through query
+    def loss(depth_map: jax.Array) -> jax.Array:
+        s = HealpixSkyConditions(
+            nside=nside,
+            footprint_mask=jnp.ones(12 * nside * nside),
+            maps={"depth": depth_map},
+        )
+        q = s.query(np.array([10.0, 120.0, 250.0]), np.array([-20.0, 15.0, 40.0]), ("depth",))
+        return jnp.sum(q["depth"] ** 2)
+
+    d0 = jnp.full(12 * nside * nside, 24.0)
+    g = jax.grad(loss)(d0)
+    assert np.isclose(float(jnp.sum(g)), 2.0 * 3.0 * 24.0, rtol=1e-12)
+
+
+def test_unions_sky_loaders_roundtrip(tmp_path: Path) -> None:
+    import pyarrow as pa
+
+    from narcissus.survey.surveys import load_unions_maps_npz, load_unions_sky_parquet
+
+    nside = 32
+    pix = np.array([10, 25, 100, 200], dtype=np.int64)
+    w = np.array([2.0, 4.0, 5.0, 1.0], dtype=np.float64)
+    t_psf = np.array([0.18, 0.25, 0.0, -99.0], dtype=np.float64)
+
+    npz_path = tmp_path / "maps_bundle.npz"
+    np.savez(
+        npz_path,
+        nside=nside,
+        pix=pix,
+        N=np.array([10, 20, 25, 5], dtype=np.float64),
+        w=w,
+        w2=np.array([0.4, 0.8, 1.0, 0.2], dtype=np.float64),
+        w2e1e1=np.array([0.04, 0.16, 0.25, 0.01], dtype=np.float64),
+        w2e2e2=np.array([0.04, 0.16, 0.25, 0.01], dtype=np.float64),
+        w_psf_g1=w * np.array([0.01, -0.02, 0.03, 0.0]),
+        w_psf_g2=w * np.array([-0.01, 0.02, -0.01, 0.01]),
+        S_star_T_psf=t_psf,
+        S_star_g1_psf=np.array([0.01, 0.02, 0.01, 0.0]),
+        S_star_g2_psf=np.array([-0.01, 0.01, 0.0, 0.01]),
+        S_star_dg1=np.array([0.002, -0.001, 0.0, 0.0]),
+        S_star_dg2=np.array([-0.001, 0.002, 0.0, 0.0]),
+        S_star_dT=np.array([0.005, -0.004, 0.0, 0.0]),
+        S_dust_sfd98=np.array([0.02, 0.05, -1.6375e30, 0.03]),
+    )
+
+    sky = load_unions_maps_npz(npz_path)
+    assert isinstance(sky, SkyConditions)
+    assert np.array_equal(sky.footprint_pixels, pix)
+    # sig1 = sqrt(0.04) / 2.0 = 0.10 at pix 10
+    assert np.isclose(sky.maps["sigma_shape_pix"][10], 0.10, rtol=1e-6)
+    assert np.isclose(sky.maps["psf_e1"][25], -0.02, rtol=1e-6)
+    # FWHM = 2 sqrt(ln 2 * T) where T > 0, NaN where T <= 0 or missing
+    assert np.isclose(sky.maps["seeing_fwhm"][10], 2.0 * np.sqrt(np.log(2.0) * 0.18), rtol=1e-6)
+    assert np.isnan(sky.maps["seeing_fwhm"][100])
+    assert np.isnan(sky.maps["seeing_fwhm"][200])
+    # HEALPix UNSEEN sentinel in dust map becomes fill (0.0)
+    assert sky.maps["ebv_dust"][100] == 0.0
+    assert np.isclose(sky.maps["ebv_dust"][25], 0.05, rtol=1e-6)
+    # psf_q1 = (star_g1_psf + star_dg1) * star_dT
+    assert np.isclose(sky.maps["psf_q1"][10], (0.01 + 0.002) * 0.005, rtol=1e-6)
+
+    # Parquet loader round-trip
+    pq_path = tmp_path / "sky_props.parquet"
+    tbl = pa.table(
+        {
+            "pix": pa.array(pix, type=pa.int64()),
+            "depth_r": pa.array([24.2, 23.8, 24.5, 24.0], type=pa.float32()),
+            "ebv_dust": pa.array([0.02, 0.04, 0.01, 0.03], type=pa.float32()),
+        }
+    )
+    pq.write_table(tbl, pq_path)
+    sky_pq = load_unions_sky_parquet(pq_path, nside=nside, columns=["depth_r"])
+    assert sky_pq.available_fields == ("footprint_mask", "depth_r")
+    assert np.isclose(sky_pq.maps["depth_r"][100], 24.5, rtol=1e-6)
+
 
 

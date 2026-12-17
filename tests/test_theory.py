@@ -1,4 +1,4 @@
-"""Tests for differentiable shell angular power spectra (`narcissus.theory`)."""
+"""Tests for differentiable shell angular power spectra (`narcissus.cosmology.theory`)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 from scipy.special import spherical_jn
 
-from narcissus import lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -357,3 +358,20 @@ def test_cloelib_jit_and_grad_all_params():
         am = list(dmo_args); am[idx] = dmo_args[idx] - eps
         fd = float((f_dmo(*ap) - f_dmo(*am)) / (2.0 * eps))
         np.testing.assert_allclose(float(dmo_grads[idx]), fd, rtol=1e-4, atol=1e-12)
+
+
+def test_tophat_windows_structure_and_psd():
+    cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
+    zb = theory.distance_grid(cosmo, 0.0, 1.2, num=6)
+    shells = theory.tophat_windows(zb)
+    assert len(shells) == len(zb) - 1
+    for i, sh in enumerate(shells):
+        za = np.asarray(sh.za)
+        wa = np.asarray(sh.wa)
+        assert np.isclose(za[0], zb[i]) and np.isclose(za[-1], zb[i + 1])
+        assert np.all(wa == 1.0)
+        assert np.isclose(sh.zeff, 0.5 * (zb[i] + zb[i + 1]))
+    cls = np.asarray(theory.shell_cls(cosmo, shells, lmax=64, method="hybrid", ell_limber=40, n_k=512))
+    assert cls.shape == (len(shells), len(shells), 65)
+    min_eigs = [np.linalg.eigvalsh(cls[:, :, ell])[0] for ell in range(1, 65)]
+    assert min(min_eigs) >= -1e-12 * np.max(cls)

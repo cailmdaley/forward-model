@@ -1,4 +1,4 @@
-"""Validation suite for `narcissus.blending` and redshift-sliced `narcissus.sampling`.
+"""Validation suite for `narcissus.measure.blending` and redshift-sliced `narcissus.images.sampling`.
 
 Runs four checks and writes `results/blending_validation.json` and
 `docs/figures/blending_validation.png`:
@@ -27,7 +27,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import blending
+from narcissus.measure import blending
 from narcissus.contracts import (
     CatalogMetadata,
     EllipticityType,
@@ -36,12 +36,12 @@ from narcissus.contracts import (
     Reddening,
     Spin2Convention,
 )
-from narcissus.sampling import (
+from narcissus.images.sampling import (
     assign_shear_slices,
     make_zslice_arms,
     sample_tile_balrog,
 )
-from narcissus.surveys.unions_tiles import (
+from narcissus.survey.surveys.unions_tiles import (
     Q_MAX,
     Q_MIN,
     SERSIC_N_MAX,
@@ -306,7 +306,7 @@ def check_sp_validation_parity() -> dict:
         seed=303,
     )
 
-    # Run narcissus.blending on MatchedTables (with uniform weights matching unit_table in sp_validation)
+    # Run narcissus.measure.blending on MatchedTables (with uniform weights matching unit_table in sp_validation)
     t0 = time.perf_counter()
     cal = blending.calibrate_blending(
         arms,

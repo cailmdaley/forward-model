@@ -50,7 +50,7 @@ Staging script: [`stage_data.py`](stage_data.py).
 
 ### Clustering-redshift reference samples (SDSS DR12 BOSS South & DR16 eBOSS SGC)
 
-Staged for downstream `WZ` cross-checks (note `narcissus.redshift` itself covers SOMPZ, 3sDir, and WL-modes; clustering redshifts live in `narcissus.redshift_clustering` on branch `wz`).
+Staged for downstream `WZ` cross-checks (note `narcissus.redshift.calibration` itself covers SOMPZ, 3sDir, and WL-modes; clustering redshifts live in `narcissus.redshift.redshift_clustering` on branch `wz`).
 
 | File | URL | Bytes | SHA-256 |
 |---|---|---:|---|

@@ -1,4 +1,4 @@
-"""Plot the rendering figures of docs/tools/pixel.md from results/render_audit_*.json (and the stamp arrays when present)."""
+"""Plot the rendering figures of docs/tools/images.md from results/render_audit_*.json (and the stamp arrays when present)."""
 
 from __future__ import annotations
 

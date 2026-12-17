@@ -3,7 +3,7 @@
 Implements FAST-PT's `one_loop_dd_bias_b3nl` (McDonald & Roy 2009, arXiv:0902.0991)
 exact FFTLog convolutions in pure JAX (`jax.jit`, `jax.grad`, `jax.vmap` compatible)
 using cosmology-independent precomputed tables bundled in
-`narcissus/data/fastpt_nlbias_tables.npz`.
+`narcissus/galaxies/data/fastpt_nlbias_tables.npz`.
 
 Provides:
   - `EftBiasParams`: JAX pytree holding Eulerian bias and EFT counterterm/stochastic
@@ -38,7 +38,7 @@ import numpy as np
 
 from . import theory
 
-_DEFAULT_TABLES_PATH = Path(__file__).resolve().parent / "data" / "fastpt_nlbias_tables.npz"
+_DEFAULT_TABLES_PATH = Path(__file__).resolve().parent / "galaxies" / "data" / "fastpt_nlbias_tables.npz"
 
 _ONE_LOOP_COEF = np.array(
     [

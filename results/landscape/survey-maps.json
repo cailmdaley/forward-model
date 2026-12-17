@@ -25,7 +25,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps",
+  "code": "narcissus.survey.skymaps",
   "version": "survey-maps",
   "problem": "990 BASS r CCDs touching one nside-8 pixel, maps at nside 32768 over all 21488118 pixels they cover",
   "metric": "wall time",
@@ -37,7 +37,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps",
+  "code": "narcissus.survey.skymaps",
   "version": "survey-maps",
   "problem": "990 BASS r CCDs touching one nside-8 pixel, maps at nside 32768 over all 21488118 pixels they cover",
   "metric": "peak memory",
@@ -73,7 +73,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps",
+  "code": "narcissus.survey.skymaps",
   "version": "survey-maps",
   "problem": "66741 BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; narcissus: coverage fractions rendered at 32768)",
   "metric": "wall time",
@@ -85,7 +85,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps",
+  "code": "narcissus.survey.skymaps",
   "version": "survey-maps",
   "problem": "66741 BASS r CCDs, maps at nside 4096 (decasu: pixel-centre membership at 4096; narcissus: coverage fractions rendered at 32768)",
   "metric": "peak memory",
@@ -97,7 +97,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps vs decasu",
+  "code": "narcissus.survey.skymaps vs decasu",
   "version": "survey-maps",
   "problem": "patch, nside 32768",
   "metric": "max |diff| nexp_sum",
@@ -109,7 +109,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps vs decasu",
+  "code": "narcissus.survey.skymaps vs decasu",
   "version": "survey-maps",
   "problem": "patch, nside 32768",
   "metric": "max |diff| exptime_sum",
@@ -121,7 +121,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps vs decasu",
+  "code": "narcissus.survey.skymaps vs decasu",
   "version": "survey-maps",
   "problem": "patch, nside 32768",
   "metric": "max |diff| maglim_wmean",
@@ -133,7 +133,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps vs decasu",
+  "code": "narcissus.survey.skymaps vs decasu",
   "version": "survey-maps",
   "problem": "patch, nside 32768",
   "metric": "max |diff| fwhm_wmean",
@@ -145,7 +145,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps vs decasu",
+  "code": "narcissus.survey.skymaps vs decasu",
   "version": "survey-maps",
   "problem": "patch, nside 32768",
   "metric": "max |diff| fwhm_min",
@@ -157,7 +157,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps vs decasu",
+  "code": "narcissus.survey.skymaps vs decasu",
   "version": "survey-maps",
   "problem": "patch, nside 32768",
   "metric": "max |diff| fwhm_max",
@@ -169,7 +169,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps",
+  "code": "narcissus.survey.skymaps",
   "version": "survey-maps",
   "problem": "1e7 uniform randoms in a 839 deg2 nside-4096 footprint",
   "metric": "wall time",
@@ -205,7 +205,7 @@
  },
  {
   "stage": "survey-property maps",
-  "code": "narcissus.skymaps",
+  "code": "narcissus.survey.skymaps",
   "version": "survey-maps",
   "problem": "full-sky SFD E(B-V) at nside 1024, mean of 2x2 sub-pixels",
   "metric": "wall time",

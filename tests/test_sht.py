@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import sht
+from narcissus.fields import sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -262,7 +262,7 @@ def test_async_sht_teardown_exits_cleanly():
     """Fresh process exiting with queued async SHT calls must drain cleanly (no SIGABRT)."""
     code = (
         "import jax.numpy as jnp, numpy as np\n"
-        "from narcissus import sht\n"
+        "from narcissus.fields import sht\n"
         "lmax, npts = 512, 200_000\n"
         "rng = np.random.default_rng(0)\n"
         "alm = (rng.standard_normal(sht.nalm(lmax)) + 1j * rng.standard_normal(sht.nalm(lmax))).astype(np.complex64)\n"

@@ -15,7 +15,7 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import lensing, lognormal, sht
+from narcissus.fields import lensing, lognormal, sht
 
 
 def _peak_rss_mb() -> float:

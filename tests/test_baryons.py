@@ -1,4 +1,4 @@
-"""Tests for baryonic feedback (`narcissus.baryons`)."""
+"""Tests for baryonic feedback (`narcissus.fields.baryons`)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import baryons, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import baryons, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -73,3 +74,28 @@ def test_bcemu_limits_units_and_gradient():
     f = lambda t: baryons.bcemu_suppression(emu, FID.at[1].add(t), k_h, z[1:2], h=1.0)[0, 40]
     fd = (f(1e-5) - f(-1e-5)) / 2e-5
     np.testing.assert_allclose(jax.grad(f)(0.0), fd, rtol=1e-5)
+
+
+def test_diffuse_electron_shells_filter():
+    """With b1 = 0 the electrons are the matter through the Lorentzian; b1 adds the advected linear shell."""
+    nside, lmax = 16, 31
+    rng = np.random.default_rng(0)
+    m = rng.standard_normal((2, 12 * nside**2))
+    lin = rng.standard_normal((2, 12 * nside**2))
+    basis = {"1": jnp.asarray(1.0 + m), "delta": jnp.asarray(lin)}
+    edges = [100.0, 300.0, 900.0]
+    cf2 = 400.0
+    out = baryons.diffuse_electron_shells(basis, 0.0, cf2, edges, lmax=lmax)
+    ell = np.arange(lmax + 1)
+    for s in range(2):
+        a_in = sht.map2alm(jnp.asarray(m[s]), lmax)
+        a_out = sht.map2alm(out[s], lmax)
+        ratio = np.asarray(sht.alm2cl(a_out, a_in) / sht.alm2cl(a_in))
+        # the Lorentzian averaged over the shell volume, in closed form
+        a = np.sqrt(cf2) * (ell + 0.5)
+        g = lambda c: c**3 / 3 - a**2 * c + a**3 * np.arctan(c / a)  # noqa: E731
+        expect = (g(edges[s + 1]) - g(edges[s])) / ((edges[s + 1] ** 3 - edges[s] ** 3) / 3)
+        np.testing.assert_allclose(ratio, expect, rtol=1e-4)  # HEALPix quadrature of the second map2alm
+    both = baryons.diffuse_electron_shells(basis, 0.7, cf2, edges, lmax=lmax)
+    band = np.asarray(sht.alm2map(sht.map2alm(jnp.asarray(lin[0]), lmax), nside, lmax=lmax))
+    np.testing.assert_allclose(both[0] - out[0], 0.7 * band, atol=1e-8)

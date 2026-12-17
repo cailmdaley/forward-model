@@ -36,7 +36,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import lognormal
+from narcissus.fields import lognormal
 
 jax.config.update("jax_enable_x64", True)
 

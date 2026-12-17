@@ -1,54 +1,34 @@
-"""Differentiable 3D full-shape redshift-space galaxy clustering tools for `narcissus`.
+"""Full shape: three-dimensional galaxy clustering in redshift space.
 
-Submodules are imported lazily on attribute access so each component (`eft`,
-`window`, `estimators`, `covariance`, `mocks`, `joint`) can be used
-independently without importing optional dependencies.
+- `eft`: one-loop power-spectrum and correlation-function multipoles; its functions are also
+  available from the package itself.
+- `window`: survey window and photometric-redshift smearing.
+- `estimators`: power-spectrum and correlation-function estimators.
+- `covariance`: analytic covariance of the multipoles.
+- `mocks`: redshift-space galaxy mocks.
+- `joint`: joint theory of 3D clustering, projected clustering and lensing.
 """
 
-from __future__ import annotations
+from .._lazy import lazy_exports
 
-import importlib
-
-_SUBMODULES = frozenset(
+__getattr__, __dir__, __all__ = lazy_exports(
+    __name__,
+    ["covariance", "eft", "estimators", "joint", "mocks", "window"],
     {
-        "covariance",
-        "eft",
-        "estimators",
-        "joint",
-        "mocks",
-        "window",
-    }
+        "eft": [
+            "EFTLoopTable",
+            "EFTParams",
+            "ap_parameters",
+            "eft_loop_table",
+            "eft_multipoles",
+            "eft_multipoles_from_cosmology",
+            "eft_pk_mu",
+            "eft_xi_from_cosmology",
+            "eft_xi_multipoles",
+            "linear_growth_rate",
+            "pk_to_xi_multipoles",
+            "split_wiggle_nowiggle",
+            "xi_to_wp",
+        ],
+    },
 )
-
-_EFT_EXPORTS = frozenset(
-    {
-        "EFTLoopTable",
-        "EFTParams",
-        "ap_parameters",
-        "coevolution_bias",
-        "eft_loop_table",
-        "eft_multipoles",
-        "eft_multipoles_from_cosmology",
-        "eft_pk_mu",
-        "eft_xi_from_cosmology",
-        "eft_xi_multipoles",
-        "linear_growth_rate",
-        "pk_to_xi_multipoles",
-        "split_wiggle_nowiggle",
-        "xi_to_wp",
-    }
-)
-
-__all__ = sorted(_SUBMODULES | _EFT_EXPORTS)
-
-
-def __getattr__(name: str):
-    if name in _SUBMODULES:
-        mod = importlib.import_module(f".{name}", __name__)
-        globals()[name] = mod
-        return mod
-    if name in _EFT_EXPORTS:
-        val = getattr(importlib.import_module(".eft", __name__), name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -1,7 +1,7 @@
 """UNIONS (CFIS) exposure-level property maps from public CADC metadata, checked against UNIONS itself.
 
 The exposure list, TAP metadata, MegaCam focal plane, primary headers and
-Maunakea seeing all come through `narcissus.surveys.site_metadata`
+Maunakea seeing all come through `narcissus.survey.surveys.site_metadata`
 (fetched once on a login node by `fetch_site.py`, cached under
 /scratch/cdaley/narcissus-campaign/survey-maps/data/site).
 
@@ -33,9 +33,9 @@ import hpgeom as hpg
 import jax
 import numpy as np
 
-from narcissus import skymaps
-from narcissus.surveys import site_metadata as sm
-from narcissus.surveys.unions_tiles import tile_centers
+from narcissus.survey import skymaps
+from narcissus.survey.surveys import site_metadata as sm
+from narcissus.survey.surveys.unions_tiles import tile_centers
 
 jax.config.update("jax_enable_x64", True)
 
