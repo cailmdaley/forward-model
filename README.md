@@ -7,6 +7,13 @@ We check each tool against an established code, an analytic limit, or survey dat
 
 **[Documentation](https://cailmdaley.github.io/narcissus/)** | **[Benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/)** | **[Design](https://cailmdaley.github.io/narcissus/design/)**
 
+<p align="center"><img src="docs/assets/design.svg" alt="The core design: parameters, field, catalog, and image above a waterline, their observed versions below it, and the operators that join them" width="100%"></p>
+
+We describe every analysis with the same few objects: parameters θ, a field f, a catalog c, a true image or sky map i, and a data vector d.
+An operator maps one object to the next, and you can condition an operator on other objects, such as a PSF, a beam, or a mask.
+A survey records an observed version of each true object, which we mark with a hat.
+To get one, you either observe and measure an image or call a faster emulator that skips the image.
+
 ## Performance
 
 `narcissus` draws a lognormal lightcone and lenses it 6.6 to 8.0 times faster than [GLASS](https://github.com/glass-dev/glass), from a random seed to a full-sky shear map at `nside` 1024 to 4096 on 32 CPU cores, and its maps match GLASS's to floating-point precision.

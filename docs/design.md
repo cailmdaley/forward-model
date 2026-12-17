@@ -21,6 +21,29 @@ Every spherical harmonic transform calls `ducc0` (or, optionally, SHTns on a GPU
 `narcissus` doesn't include angular two-point estimators or cosmological likelihoods for them.
 It does include 3D redshift-space estimators, analytic covariance, and joint 3D×2D forecasts in [`fullshape`](fullshape.md), and clustering-redshift $n(z)$ estimation and likelihoods in [`redshift_clustering`](tools/redshift_clustering.md).
 
+## Objects and operators
+
+![The core design: true objects above a waterline, observed objects below it, and the operators that join them](assets/design.svg)
+
+We describe every analysis with the same few objects.
+The objects above the waterline are true: parameters θ, a field f (matter, shear, convergence, or the CMB), a catalog c of galaxies, and a true image or sky map i.
+The objects below the waterline are the ones that a survey records: an observed image or time stream î, a measured catalog ĉ, a reconstructed field f̂, and a data vector d.
+
+An operator maps one object to the next.
+The solid arrows are operators, and each dashed line joins an operator to an object that you condition it on.
+`observe`, for example, takes a PSF, a beam, a time-stream filter, and a mask.
+A conditioning object can itself come from another chain of operators: the lensing potential φ that `lens` takes is a field.
+
+The operators that cross the waterline turn a true object into an observed one.
+`observe` is the full path through the image.
+`emulate` skips the image and maps a true catalog straight to a measured catalog, and `predict` maps parameters straight to the expected data vector.
+You never have to run the whole chain: CMB lensing skips the catalog, and a theory calculation uses only `predict`.
+
+These names are the vocabulary of this documentation, not classes in the package.
+In code, an operator is a plain function, and an object is an array or one of the [contracts](#the-contracts): `SkyFields` for f, `TruthCatalog` for c, `MeasuredCatalog` for ĉ, and `SurveyConditions` for the conditioning objects.
+
+We generate the diagram from the list of objects and operators in `docs/assets/design.toml` ([development](development.md#figures)).
+
 ## Package layout
 
 `narcissus` has one subpackage per stage of the forward model.

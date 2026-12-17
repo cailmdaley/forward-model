@@ -85,3 +85,14 @@ plt.style.use("docs/assets/narcissus.mplstyle")
 
 Let each series take the style's color order (`C0` to `C5`: teal, orange, indigo, saffron, plum, and green) instead of choosing colors, and don't set fonts or sizes in the script.
 Save figures in `docs/figures/` and the numbers behind them in `results/`, so that you can redraw a figure without rerunning the computation.
+
+Two scripts draw the images in `docs/assets/`:
+
+```bash
+python docs/assets/make_header.py   # header.svg
+python docs/assets/make_design.py   # design.svg, the diagram of objects and operators
+```
+
+`make_design.py` reads the objects, operators, and conditioning objects from `docs/assets/design.toml`, and Graphviz places them, so you never edit a coordinate.
+To change the diagram, edit `design.toml` and run the script again.
+The script needs Graphviz's `dot` on your path (`apt install graphviz` or `brew install graphviz`).
