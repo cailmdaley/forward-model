@@ -41,7 +41,10 @@ __all__ = [
     "fit_predict_poly_ccd",
     "moments_to_et",
     "rho_statistics",
+    "shear_bias_from_rho",
+    "shrinkage_bias",
     "slice_trace",
+    "wiener_bound",
 ]
 
 
@@ -59,12 +62,16 @@ def slice_trace(
     """Subset every per-star entry in a `simulate_star_moments` trace to indices or boolean mask `idx`."""
     n_stars = len(trace["exp_idx"])
     sel = np.asarray(idx)
+    non_star_keys = {
+        "wind_vec_uv",
+        "ccd_centers_arcmin",
+        "exposure_times_s",
+        "drift_state",
+        "ccd_shape_px",
+    }
     out: dict[str, Any] = {}
     for key, val in trace.items():
-        if isinstance(val, np.ndarray) and val.ndim >= 1 and val.shape[0] == n_stars and key not in {
-            "wind_vec_uv",
-            "ccd_centers_arcmin",
-        }:
+        if isinstance(val, np.ndarray) and val.ndim >= 1 and val.shape[0] == n_stars and key not in non_star_keys:
             out[key] = val[sel]
         else:
             out[key] = val
@@ -576,10 +583,329 @@ def angular_power_spectrum(
     }
 
 
+def shrinkage_bias(
+    true_moments: Float[ArrayLike, "n 3"],
+    model_moments: Float[ArrayLike, "n 3"],
+    *,
+    n_bins: int = 5,
+) -> dict[str, Any]:
+    """Measure model-minus-truth ellipticity shrinkage as a function of true PSF ellipticity.
+
+    Fits ``e_model - e_true = intercept + slope * e_true`` (negative slope means the model
+    rounds elongated PSFs) and reports binned radial rounding across quantiles of ``|e_true|``
+    plus the predicted fractional rounding at 1x and 3x the sky RMS ellipticity.
+    """
+    true_et = moments_to_et(true_moments)
+    mod_et = moments_to_et(model_moments)
+    e_true = true_et[:, 1:]
+    e_mod = mod_et[:, 1:]
+    diff = e_mod - e_true
+
+    slopes = np.zeros(2, dtype=np.float64)
+    intercepts = np.zeros(2, dtype=np.float64)
+    for j in range(2):
+        x = e_true[:, j]
+        y = diff[:, j]
+        vx = float(np.var(x))
+        if vx > 1e-18:
+            xm, ym = float(np.mean(x)), float(np.mean(y))
+            slopes[j] = float(np.mean((x - xm) * (y - ym)) / vx)
+            intercepts[j] = ym - slopes[j] * xm
+
+    # Combined spin-2 slope (pooling both components).
+    x_all = e_true.ravel()
+    y_all = diff.ravel()
+    v_all = float(np.var(x_all))
+    if v_all > 1e-18:
+        xm, ym = float(np.mean(x_all)), float(np.mean(y_all))
+        slope_all = float(np.mean((x_all - xm) * (y_all - ym)) / v_all)
+        intercept_all = ym - slope_all * xm
+    else:
+        slope_all = 0.0
+        intercept_all = 0.0
+
+    e_abs = np.hypot(e_true[:, 0], e_true[:, 1])
+    sky_rms_e = float(np.sqrt(np.mean(e_true**2)))
+    rad_dot = diff[:, 0] * e_true[:, 0] + diff[:, 1] * e_true[:, 1]
+    rad_bias = np.where(e_abs > 1e-12, rad_dot / np.where(e_abs > 1e-12, e_abs, 1.0), 0.0)
+    frac_rad = np.where(e_abs > 1e-12, rad_dot / np.where(e_abs > 1e-12, e_abs**2, 1.0), np.nan)
+
+    qs = np.linspace(0.0, 1.0, int(n_bins) + 1)
+    edges = np.quantile(e_abs, qs)
+    bin_e_abs, bin_rad_bias, bin_frac = [], [], []
+    for b in range(int(n_bins)):
+        m = (e_abs >= edges[b]) & (e_abs <= edges[b + 1] if b == n_bins - 1 else e_abs < edges[b + 1])
+        if np.any(m):
+            bin_e_abs.append(float(np.mean(e_abs[m])))
+            bin_rad_bias.append(float(np.mean(rad_bias[m])))
+            fm = frac_rad[m]
+            bin_frac.append(float(np.nanmean(fm)) if np.any(np.isfinite(fm)) else float("nan"))
+        else:
+            bin_e_abs.append(float("nan"))
+            bin_rad_bias.append(float("nan"))
+            bin_frac.append(float("nan"))
+
+    # Predicted radial rounding delta_|e| / |e| at 1x and 3x sky RMS ellipticity.
+    # For a linear shrinkage model e_mod = (1 + slope) * e_true + intercept, the fractional
+    # rounding of |e| at large amplitude approaches slope.
+    rounding_1x = float(slope_all)
+    rounding_3x = float(slope_all)
+    # Also evaluate empirical high-ellipticity tail (top 20% of |e_true|).
+    tail = e_abs >= np.quantile(e_abs, 0.80)
+    ft = frac_rad[tail]
+    high_e_frac = float(np.nanmean(ft)) if np.any(np.isfinite(ft)) else float("nan")
+
+    return {
+        "slope_e1": float(slopes[0]),
+        "slope_e2": float(slopes[1]),
+        "slope_e": slope_all,
+        "intercept_e1": float(intercepts[0]),
+        "intercept_e2": float(intercepts[1]),
+        "intercept_e": intercept_all,
+        "sky_rms_e": sky_rms_e,
+        "rounding_at_1x_rms": rounding_1x,
+        "rounding_at_3x_rms": rounding_3x,
+        "high_e_tail_fractional_rounding": high_e_frac,
+        "bin_e_abs": bin_e_abs,
+        "bin_radial_bias": bin_rad_bias,
+        "bin_fractional_rounding": bin_frac,
+    }
+
+
+def wiener_bound(
+    train_truth: Mapping[str, Any],
+    test_truth: Mapping[str, Any],
+    *,
+    degree: int = 2,
+) -> dict[str, Any]:
+    """Compute the information-theoretic Wiener bound per CCD-exposure at the realised star counts.
+
+    Uses the oracle's true noise-free `(dT/T, e1, e2)` moments to form the empirical prior
+    covariance of degree-`degree` per-CCD polynomial modes (both raw single-exposure and
+    static-focal-plane-subtracted), then evaluates the exact Bayesian/Wiener posterior MSE at
+    each CCD-exposure's realised training star positions and S/N noise variances.
+    """
+    tr_exp = np.asarray(train_truth["exp_idx"], dtype=np.int64)
+    tr_ccd = np.asarray(train_truth["ccd"], dtype=np.int64)
+    tr_u = np.asarray(train_truth["u_arcmin"], dtype=np.float64)
+    tr_v = np.asarray(train_truth["v_arcmin"], dtype=np.float64)
+    tr_tot = np.asarray(train_truth["total"], dtype=np.float64)
+    tr_ns = np.asarray(train_truth["noise_sigma"], dtype=np.float64)
+
+    te_exp = np.asarray(test_truth["exp_idx"], dtype=np.int64)
+    te_ccd = np.asarray(test_truth["ccd"], dtype=np.int64)
+    te_u = np.asarray(test_truth["u_arcmin"], dtype=np.float64)
+    te_v = np.asarray(test_truth["v_arcmin"], dtype=np.float64)
+    te_tot = np.asarray(test_truth["total"], dtype=np.float64)
+
+    n_exp = max(int(tr_exp.max()) if tr_exp.size else -1, int(te_exp.max()) if te_exp.size else -1) + 1
+    n_ccd = max(int(tr_ccd.max()) if tr_ccd.size else -1, int(te_ccd.max()) if te_ccd.size else -1) + 1
+    p = (int(degree) + 1) * (int(degree) + 2) // 2
+
+    # Chip normalization boxes.
+    u_mid = np.zeros(n_ccd, dtype=np.float64)
+    v_mid = np.zeros(n_ccd, dtype=np.float64)
+    u_half = np.ones(n_ccd, dtype=np.float64)
+    v_half = np.ones(n_ccd, dtype=np.float64)
+    all_ccd = np.concatenate([tr_ccd, te_ccd])
+    all_u = np.concatenate([tr_u, te_u])
+    all_v = np.concatenate([tr_v, te_v])
+    for c in range(n_ccd):
+        mc = all_ccd == c
+        if np.any(mc):
+            u_mid[c] = 0.5 * (all_u[mc].min() + all_u[mc].max())
+            v_mid[c] = 0.5 * (all_v[mc].min() + all_v[mc].max())
+            u_half[c] = max(0.5 * (all_u[mc].max() - all_u[mc].min()), 1e-3)
+            v_half[c] = max(0.5 * (all_v[mc].max() - all_v[mc].min()), 1e-3)
+
+    tr_et = moments_to_et(tr_tot)
+    te_et = moments_to_et(te_tot)
+    t_ref = float(np.mean(tr_tot[:, 0])) if tr_tot.size else 1.0
+    tr_y = np.column_stack([(tr_et[:, 0] - t_ref) / t_ref, tr_et[:, 1], tr_et[:, 2]])
+    te_y = np.column_stack([(te_et[:, 0] - t_ref) / t_ref, te_et[:, 1], te_et[:, 2]])
+    tr_var = np.column_stack(
+        [(tr_ns[:, 0] / tr_tot[:, 0]) ** 2, (tr_ns[:, 1] / tr_tot[:, 0]) ** 2, (tr_ns[:, 2] / tr_tot[:, 0]) ** 2]
+    )
+
+    # Extract true noise-free polynomial mode coefficients per (e, c) to form prior covariances.
+    coefs = np.full((n_exp, n_ccd, p, 3), np.nan, dtype=np.float64)
+    unmod_var = np.zeros((n_exp, n_ccd, 3), dtype=np.float64)
+    ccd_exp_items: list[tuple[int, int, np.ndarray, np.ndarray, np.ndarray]] = []
+
+    for e in range(n_exp):
+        for c in range(n_ccd):
+            m_tr = (tr_exp == e) & (tr_ccd == c)
+            m_te = (te_exp == e) & (te_ccd == c)
+            if int(m_tr.sum()) < 2 or int(m_te.sum()) < 1:
+                continue
+            a_tr = _poly_basis_2d((tr_u[m_tr] - u_mid[c]) / u_half[c], (tr_v[m_tr] - v_mid[c]) / v_half[c], degree)
+            a_te = _poly_basis_2d((te_u[m_te] - u_mid[c]) / u_half[c], (te_v[m_te] - v_mid[c]) / v_half[c], degree)
+            a_all = np.vstack([a_tr, a_te])
+            y_all = np.vstack([tr_y[m_tr], te_y[m_te]])
+            if a_all.shape[0] >= p:
+                coef_ec, _, _, _ = np.linalg.lstsq(a_all, y_all, rcond=None)
+                coefs[e, c] = coef_ec
+                unmod_var[e, c] = np.mean((te_y[m_te] - a_te @ coef_ec) ** 2, axis=0)
+            ccd_exp_items.append((e, c, a_tr, a_te, tr_var[m_tr]))
+
+    valid = np.all(np.isfinite(coefs), axis=(2, 3))
+    n_valid = int(valid.sum())
+    if n_valid == 0:
+        return {
+            "n_ccd_exp": 0,
+            "mean_train_stars_per_ccd": 0.0,
+            "mean_rms_T": float("nan"),
+            "mean_rms_e": float("nan"),
+            "median_rms_e": float("nan"),
+            "mean_rms_T_static_prior": float("nan"),
+            "mean_rms_e_static_prior": float("nan"),
+            "per_ccd_exp_rms_e": [],
+        }
+
+    # Static per-CCD mean across exposures for the static-subtracted Wiener bound.
+    static_mean = np.nanmean(coefs, axis=0, keepdims=True)
+    coefs_dyn = coefs - static_mean
+
+    def _prior_cov(arr: np.ndarray) -> np.ndarray:
+        out_cov = np.zeros((3, p, p), dtype=np.float64)
+        for j in range(3):
+            rows = arr[valid, :, j]  # (K, p)
+            if rows.shape[0] >= 2:
+                cov = np.cov(rows, rowvar=False, ddof=1)
+                if np.ndim(cov) == 0:
+                    cov = np.array([[float(cov)]])
+            else:
+                cov = np.diag(np.maximum(rows[0] ** 2, 1e-12))
+            # Ensure positive definiteness with a tiny floor.
+            eigvals, eigvecs = np.linalg.eigh(cov)
+            eigvals = np.maximum(eigvals, 1e-12)
+            out_cov[j] = (eigvecs * eigvals) @ eigvecs.T
+        return out_cov
+
+    cov_single = _prior_cov(coefs)
+    cov_dyn = _prior_cov(coefs_dyn)
+    inv_single = np.array([np.linalg.inv(cov_single[j]) for j in range(3)])
+    inv_dyn = np.array([np.linalg.inv(cov_dyn[j]) for j in range(3)])
+
+    mse_single_list, mse_dyn_list, n_tr_list = [], [], []
+    for e, c, a_tr, a_te, var_tr in ccd_exp_items:
+        n_tr_list.append(a_tr.shape[0])
+        mse_s = np.zeros(3, dtype=np.float64)
+        mse_d = np.zeros(3, dtype=np.float64)
+        n_te_ec = a_te.shape[0]
+        for j in range(3):
+            w = 1.0 / np.maximum(var_tr[:, j], 1e-30)
+            info = a_tr.T @ (w[:, None] * a_tr)
+            post_s = np.linalg.inv(inv_single[j] + info)
+            post_d = np.linalg.inv(inv_dyn[j] + info)
+            mse_s[j] = float(np.einsum("ni,ij,nj->", a_te, post_s, a_te)) / n_te_ec + float(unmod_var[e, c, j])
+            mse_d[j] = float(np.einsum("ni,ij,nj->", a_te, post_d, a_te)) / n_te_ec + float(unmod_var[e, c, j])
+        mse_single_list.append(mse_s)
+        mse_dyn_list.append(mse_d)
+
+    ms = np.asarray(mse_single_list, dtype=np.float64)
+    md = np.asarray(mse_dyn_list, dtype=np.float64)
+    per_e_rms = np.sqrt(0.5 * (ms[:, 1] + ms[:, 2]))
+    return {
+        "n_ccd_exp": len(ccd_exp_items),
+        "degree": int(degree),
+        "mean_train_stars_per_ccd": float(np.mean(n_tr_list)),
+        "mean_var_T": float(np.mean(ms[:, 0])),
+        "mean_var_e": float(0.5 * np.mean(ms[:, 1] + ms[:, 2])),
+        "mean_rms_T": float(np.sqrt(np.mean(ms[:, 0]))),
+        "mean_rms_e": float(np.sqrt(0.5 * np.mean(ms[:, 1] + ms[:, 2]))),
+        "median_rms_e": float(np.median(per_e_rms)),
+        "mean_rms_T_static_prior": float(np.sqrt(np.mean(md[:, 0]))),
+        "mean_rms_e_static_prior": float(np.sqrt(0.5 * np.mean(md[:, 1] + md[:, 2]))),
+        "per_ccd_exp_rms_e": per_e_rms.tolist(),
+    }
+
+
+def shear_bias_from_rho(
+    truth: Mapping[str, Any],
+    model_moments: Float[ArrayLike, "n 3"],
+    rho: Mapping[str, Any] | None,
+    *,
+    r_gal: float = 0.75,
+    alpha_psf: float = 0.03,
+    scale_range_arcmin: tuple[float, float] = (1.0, 10.0),
+) -> dict[str, Any]:
+    """Propagate PSF residuals and ``rho1``..``rho5`` to cosmic-shear additive and multiplicative bias.
+
+    Uses the Paulin-Henriksson (2008) / Jarvis et al. (2016) propagation for a UNIONS-like
+    galaxy sample with mean PSF-to-galaxy size ratio ``r_gal = <T_PSF / T_gal>`` (default 0.75)
+    and residual PSF-ellipticity leakage ``alpha_psf`` (default 0.03):
+
+    - Multiplicative bias: ``m = r_gal * mean(dT / T)``, with RMS ``sigma_m = r_gal * rms(dT / T)``.
+    - Additive 2pt contamination:
+      ``delta_xi_plus = beta^2 rho1 + 2 alpha beta rho2 + eta^2 rho3 + 2 beta eta rho4 + 2 alpha eta rho5``
+      with ``beta = eta = r_gal``.
+    - Coherent additive shear bias amplitude across ``scale_range_arcmin``:
+      ``additive_shear_rms = sqrt(mean(|delta_xi_plus|))``.
+    """
+    true_et = moments_to_et(truth["total"])
+    mod_et = moments_to_et(model_moments)
+    dt_over_t = (true_et[:, 0] - mod_et[:, 0]) / true_et[:, 0]
+    m_bias = float(r_gal * np.mean(dt_over_t))
+    m_rms = float(r_gal * np.sqrt(np.mean(dt_over_t**2)))
+
+    beta = float(r_gal)
+    eta = float(r_gal)
+    alpha = float(alpha_psf)
+
+    if rho is None:
+        de1 = true_et[:, 1] - mod_et[:, 1]
+        de2 = true_et[:, 2] - mod_et[:, 2]
+        var_e = float(0.5 * np.mean(de1**2 + de2**2))
+        return {
+            "r_gal": float(r_gal),
+            "alpha_psf": float(alpha_psf),
+            "multiplicative_bias": m_bias,
+            "multiplicative_rms": m_rms,
+            "delta_xi_plus_1_10_arcmin": float(beta * beta * 2.0 * var_e),
+            "additive_shear_rms": float(beta * np.sqrt(2.0 * var_e)),
+            "theta_arcmin": [],
+            "delta_xi_plus": [],
+        }
+
+    theta = np.asarray(rho["theta_arcmin"], dtype=np.float64)
+    r1 = np.asarray(rho["rho1"], dtype=np.float64)
+    r2 = np.asarray(rho["rho2"], dtype=np.float64)
+    r3 = np.asarray(rho["rho3"], dtype=np.float64)
+    r4 = np.asarray(rho["rho4"], dtype=np.float64)
+    r5 = np.asarray(rho["rho5"], dtype=np.float64)
+    dxi = (
+        (beta**2) * r1
+        + 2.0 * alpha * beta * r2
+        + (eta**2) * r3
+        + 2.0 * beta * eta * r4
+        + 2.0 * alpha * eta * r5
+    )
+
+    lo, hi = float(scale_range_arcmin[0]), float(scale_range_arcmin[1])
+    in_band = np.isfinite(theta) & np.isfinite(dxi) & (theta >= lo) & (theta <= hi)
+    if not np.any(in_band):
+        in_band = np.isfinite(dxi)
+    mean_abs_dxi = float(np.mean(np.abs(dxi[in_band]))) if np.any(in_band) else float("nan")
+    add_shear_rms = float(np.sqrt(mean_abs_dxi)) if np.isfinite(mean_abs_dxi) else float("nan")
+    return {
+        "r_gal": float(r_gal),
+        "alpha_psf": float(alpha_psf),
+        "scale_range_arcmin": [lo, hi],
+        "multiplicative_bias": m_bias,
+        "multiplicative_rms": m_rms,
+        "delta_xi_plus_1_10_arcmin": mean_abs_dxi,
+        "additive_shear_rms": add_shear_rms,
+        "theta_arcmin": theta.tolist(),
+        "delta_xi_plus": dxi.tolist(),
+    }
+
+
 def closure(
     truth: Mapping[str, Any],
     model_moments: Float[ArrayLike, "n 3"],
     *,
+    train_truth: Mapping[str, Any] | None = None,
     cell_nx: int = 2,
     cell_ny: int = 4,
     sep_edges_arcmin: Float[ArrayLike, "b"] | None = None,
@@ -590,6 +916,8 @@ def closure(
     rho_max_sep_arcmin: float = 45.0,
     rho_nbins: int = 10,
     train_star_density_per_arcmin2: float | None = None,
+    r_gal: float = 0.75,
+    alpha_psf: float = 0.03,
 ) -> dict[str, Any]:
     """Score a PSF model's predicted moments against a physical component trace, split by frame.
 
@@ -659,12 +987,11 @@ def closure(
         else None
     )
     true_opt_m = None
-    if "optics" in truth or "ccd_terms" in truth:
+    if any(k in truth for k in ("optics", "ccd_terms", "chip_flatness")):
         true_opt_m = np.zeros_like(tot)
-        if "optics" in truth:
-            true_opt_m = true_opt_m + np.asarray(truth["optics"], dtype=np.float64)
-        if "ccd_terms" in truth:
-            true_opt_m = true_opt_m + np.asarray(truth["ccd_terms"], dtype=np.float64)
+        for k in ("optics", "ccd_terms", "chip_flatness"):
+            if k in truth:
+                true_opt_m = true_opt_m + np.asarray(truth[k], dtype=np.float64)
     true_opt_e = (
         np.column_stack([true_opt_m[:, 0] / t_true, true_opt_m[:, 1] / t_true, true_opt_m[:, 2] / t_true])
         if true_opt_m is not None
@@ -790,12 +1117,29 @@ def closure(
         "theta_cross_e_arcmin": theta_cross_e,
     }
 
+    shrink = shrinkage_bias(tot, mod)
+    shear = shear_bias_from_rho(truth, mod, rho, r_gal=r_gal, alpha_psf=alpha_psf)
+    wiener = None
+    if train_truth is not None:
+        wiener = wiener_bound(train_truth, truth)
+        w_var_e = wiener.get("mean_var_e", float("nan"))
+        m_var_e = 0.5 * (frames_et["total"]["variance"][1] + frames_et["total"]["variance"][2])
+        wiener["model_to_wiener_var_ratio_e"] = (
+            float(m_var_e / w_var_e) if np.isfinite(w_var_e) and w_var_e > 0.0 else float("nan")
+        )
+        wiener["model_to_wiener_rms_ratio_e"] = (
+            float(np.sqrt(m_var_e / w_var_e)) if np.isfinite(w_var_e) and w_var_e > 0.0 else float("nan")
+        )
+
     return {
         "n_stars": int(len(exp_idx)),
         "n_exposures": int(n_exp),
         "frames": frames_et,
         "frames_moments": frames_mom,
         "rho": rho,
+        "shrinkage_bias": shrink,
+        "wiener_bound": wiener,
+        "shear_bias": shear,
         "power_spectrum": power_summary,
     }
 
@@ -886,7 +1230,7 @@ def fit_predict_fp6_gp8(
     train: Mapping[str, Any],
     test: Mapping[str, Any],
     *,
-    ccd_centers_arcmin: Float[ArrayLike, "n_ccd 2"],
+    ccd_centers_arcmin: Float[ArrayLike, "n_ccd 2"] | None = None,
     nx_sub: int = 2,
     ny_sub: int = 4,
     static_shrinkage: float = 5.0,
@@ -913,7 +1257,17 @@ def fit_predict_fp6_gp8(
     te_ccd = np.asarray(test["ccd"], dtype=np.int64)
     te_uv = np.column_stack([test["u_arcmin"], test["v_arcmin"]]).astype(np.float64)
 
-    centers = np.asarray(ccd_centers_arcmin, dtype=np.float64)
+    if ccd_centers_arcmin is None:
+        if "ccd_centers_arcmin" in train:
+            centers = np.asarray(train["ccd_centers_arcmin"], dtype=np.float64)
+        else:
+            nc = max(int(tr_ccd.max()), int(te_ccd.max())) + 1
+            centers = np.array(
+                [tr_uv[tr_ccd == c].mean(axis=0) if np.any(tr_ccd == c) else [0.0, 0.0] for c in range(nc)],
+                dtype=np.float64,
+            )
+    else:
+        centers = np.asarray(ccd_centers_arcmin, dtype=np.float64)
     n_ccd = centers.shape[0]
     n_exp = max(int(tr_exp.max()) if tr_exp.size else -1, int(te_exp.max()) if te_exp.size else -1) + 1
     n_fine = n_ccd * int(nx_sub) * int(ny_sub)

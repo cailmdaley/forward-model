@@ -35,21 +35,33 @@ from narcissus.contracts import PsfStamp, RenderMode, StampOrigin
 __all__ = [
     "AtmosphereConfig",
     "AtmosphereLayer",
+    "ChromaticConfig",
+    "DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2",
     "DEFAULT_JITTER_SIGMA_ANISO_ARCSEC",
     "DEFAULT_JITTER_SIGMA_ISO_ARCSEC",
+    "DriftConfig",
+    "FreshSpatialConfig",
     "GriddedPsfField",
     "JitterKernel",
     "OpticsConfig",
     "PhysicalPsfConfig",
     "PhysicalPsfField",
     "SiteConfig",
+    "StarContaminationConfig",
     "anisotropic_zenith_stretch",
+    "binary_moments_from_latents",
+    "brighter_fatter_moments",
     "build_atmosphere_layers",
     "bufton_wind",
     "ccd_pathologies_from_latents",
+    "chip_flatness_delta_t",
+    "chip_flatness_from_latents",
+    "chromatic_size_factor",
     "cn2_from_seeing",
     "draw_psf_latents",
     "enu_sky_basis",
+    "fresh_spatial_from_latents",
+    "instrument_drift_from_latents",
     "jitter_from_latents",
     "megacam_layout",
     "noll_zernikes",
@@ -67,6 +79,8 @@ __all__ = [
 # per-exposure ellipticity RMS from 0.0151 to the real UNIONS value of 0.0264.
 DEFAULT_JITTER_SIGMA_ANISO_ARCSEC: float = 0.0857
 DEFAULT_JITTER_SIGMA_ISO_ARCSEC: float = 0.030
+# Chip-scale non-flatness peak-to-trough depth along the 4612-px axis (0.5% of T ~ 0.30 arcsec^2).
+DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2: float = 0.0015
 
 # Els et al. (2009) Maunakea 13N median free-atmosphere MASS profile.
 DEFAULT_FREE_ALT_KM: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
@@ -308,6 +322,205 @@ def jitter_from_latents(
 
 
 @dataclass(frozen=True)
+class DriftConfig:
+    """Two-timescale camera-fixed instrument-state drift across exposures.
+
+    Default weights and timescales match measured MegaCam per-CCD temporal correlations:
+    0.77 at 3 min (0.71–0.80 under 4 min), 0.40 at 1.5 h, and 0.20 at 24 h (next night).
+    """
+
+    w_fast: float = 0.47
+    tau_fast_s: float = 3060.0
+    w_slow: float = 0.33
+    tau_slow_s: float = 172_800.0
+    w_fresh: float = 0.20
+    sigma_night_state_waves: tuple[float, float, float] = (0.06, 0.05, 0.05)
+    sigma_ccd_defocus_waves: float = 0.06
+
+
+def instrument_drift_from_latents(
+    z_drift: Float[ArrayLike, "n_exp 3 d"],
+    exposure_times_s: Float[ArrayLike, "n_exp"],
+    *,
+    config: DriftConfig = DriftConfig(),
+) -> Float[np.ndarray, "n_exp d"]:
+    """Generate unit-variance correlated camera-state trajectories `(n_exp, d)` from latents.
+
+    Uses exact continuous-time Ornstein-Uhlenbeck updates for the fast and slow camera modes
+    plus an independent fresh component, giving autocorrelation
+    ``w_fast * exp(-dt / tau_fast) + w_slow * exp(-dt / tau_slow)`` for ``dt > 0``.
+    """
+    z = np.asarray(z_drift, dtype=np.float64)
+    times = np.asarray(exposure_times_s, dtype=np.float64)
+    n_exp, _, d = z.shape
+    x_fast = np.zeros((n_exp, d), dtype=np.float64)
+    x_slow = np.zeros((n_exp, d), dtype=np.float64)
+    if n_exp > 0:
+        x_fast[0] = z[0, 0]
+        x_slow[0] = z[0, 1]
+    for e in range(1, n_exp):
+        dt = max(float(times[e] - times[e - 1]), 0.0)
+        af = float(np.exp(-dt / float(config.tau_fast_s)))
+        as_ = float(np.exp(-dt / float(config.tau_slow_s)))
+        x_fast[e] = af * x_fast[e - 1] + np.sqrt(max(1.0 - af * af, 0.0)) * z[e, 0]
+        x_slow[e] = as_ * x_slow[e - 1] + np.sqrt(max(1.0 - as_ * as_, 0.0)) * z[e, 1]
+    return (
+        np.sqrt(float(config.w_fast)) * x_fast
+        + np.sqrt(float(config.w_slow)) * x_slow
+        + np.sqrt(float(config.w_fresh)) * z[:, 2]
+    )
+
+
+@dataclass(frozen=True)
+class ChromaticConfig:
+    """Empirical chromatic PSF size law with a focal-plane colour-slope wedge.
+
+    Default ``size_alpha = -0.73`` matches MegaCam quasar measurements (pure Kolmogorov is
+    ``-0.40``), and ``focal_plane_slope`` tilts the exponent linearly across ``(u, v) / R_f``.
+    """
+
+    size_alpha: float = -0.73
+    focal_plane_slope: tuple[float, float] = (0.25, -0.15)
+
+
+def chromatic_size_factor(
+    gi_color: float | Float[ArrayLike, "n"],
+    u_arcsec: float | Float[ArrayLike, "n"],
+    v_arcsec: float | Float[ArrayLike, "n"],
+    *,
+    config: ChromaticConfig = ChromaticConfig(),
+    site: SiteConfig = SiteConfig(),
+    field_radius_arcsec: float = 0.6 * 3600.0,
+) -> np.ndarray | float:
+    """Multiplicative PSF size ratio ``T(lambda, u, v) / T(lambda0, u, v)``."""
+    scalar = np.ndim(gi_color) == 0 and np.ndim(u_arcsec) == 0 and np.ndim(v_arcsec) == 0
+    gi = np.atleast_1d(np.asarray(gi_color, dtype=np.float64))
+    u = np.atleast_1d(np.asarray(u_arcsec, dtype=np.float64))
+    v = np.atleast_1d(np.asarray(v_arcsec, dtype=np.float64))
+    beta = np.atleast_1d(np.asarray(sed_beta_from_gi(gi), dtype=np.float64))
+    lam_eff = np.array(
+        [powerlaw_lam_eff(float(b), band_nm=site.band_nm, lam0_nm=site.lam0_nm) for b in beta],
+        dtype=np.float64,
+    )
+    su, sv = config.focal_plane_slope
+    alpha = float(config.size_alpha) + float(su) * (u / float(field_radius_arcsec)) + float(sv) * (
+        v / float(field_radius_arcsec)
+    )
+    ratio = (lam_eff / float(site.lam0_nm)) ** alpha
+    return float(ratio[0]) if scalar else ratio
+
+
+@dataclass(frozen=True)
+class FreshSpatialConfig:
+    """Seeing-independent per-exposure spatially correlated residual field.
+
+    Models fresh per-exposure focal-plane variation (e.g. dome or mirror turbulence) whose
+    ellipticity and fractional-size amplitude do not scale with atmospheric seeing.
+    """
+
+    e_rms: float = 0.005
+    t_rel_rms: float = 0.006
+    corr_arcmin: float = 8.0
+    n_modes: int = 24
+
+
+def fresh_spatial_from_latents(
+    z_fresh: Float[ArrayLike, "n_exp 3 n_modes"],
+    u_arcmin: Float[ArrayLike, "n"],
+    v_arcmin: Float[ArrayLike, "n"],
+    exp_idx: Int[ArrayLike, "n"],
+    *,
+    config: FreshSpatialConfig = FreshSpatialConfig(),
+    k_uv_inv_arcmin: Float[ArrayLike, "n_modes 2"] | None = None,
+) -> Float[np.ndarray, "n 3"]:
+    """Evaluate a seeing-independent per-exposure smooth field ``[dT/T, dg1, dg2]`` at stars."""
+    z = np.asarray(z_fresh, dtype=np.float64)
+    u = np.asarray(u_arcmin, dtype=np.float64)
+    v = np.asarray(v_arcmin, dtype=np.float64)
+    exp = np.asarray(exp_idx, dtype=np.int64)
+    n_exp, _, n_modes = z.shape
+    if k_uv_inv_arcmin is None:
+        # Deterministic quasi-isotropic 2D wavevectors scaled to 1 / corr_arcmin.
+        ang = np.linspace(0.0, np.pi, n_modes, endpoint=False)
+        rad = np.sqrt(np.linspace(0.25, 2.25, n_modes)) / max(float(config.corr_arcmin), 1e-3)
+        k_uv = np.column_stack([rad * np.cos(ang), rad * np.sin(ang)])
+    else:
+        k_uv = np.asarray(k_uv_inv_arcmin, dtype=np.float64)
+
+    out = np.zeros((len(exp), 3), dtype=np.float64)
+    scales = np.array([config.t_rel_rms, config.e_rms, config.e_rms], dtype=np.float64)
+    norm = np.sqrt(2.0 / max(n_modes, 1))
+    for e in range(n_exp):
+        m = exp == e
+        if not np.any(m):
+            continue
+        arg = u[m, None] * k_uv[None, :, 0] + v[m, None] * k_uv[None, :, 1]
+        # Pair cosine and sine modes using adjacent latent entries for zero-mean stationarity.
+        half = n_modes // 2
+        c_basis = np.cos(arg[:, :half])
+        s_basis = np.sin(arg[:, :half])
+        for comp in range(3):
+            field = norm * (c_basis @ z[e, comp, :half] + s_basis @ z[e, comp, half : 2 * half])
+            out[m, comp] = scales[comp] * field
+    return out
+
+
+@dataclass(frozen=True)
+class StarContaminationConfig:
+    """Training-star systematics biasing observed star moments relative to the true galaxy PSF.
+
+    - Unresolved Gaia binaries add exact unweighted second moments ``q / (1 + q)^2 * d d^T``.
+    - Brighter-fatter broadens bright stars as ``bf_t_at_ref_arcsec2 * (snr / snr_ref)^2``
+      (capped at ``bf_max_t_arcsec2``), with optional pixel-axis ellipticity anisotropy.
+    """
+
+    binary_fraction: float = 0.06
+    binary_sep_range_arcsec: tuple[float, float] = (0.08, 0.35)
+    binary_flux_ratio_range: tuple[float, float] = (0.15, 1.0)
+    bf_t_at_ref_arcsec2: float = 0.004
+    bf_snr_ref: float = 250.0
+    bf_max_t_arcsec2: float = 0.010
+    bf_e1_fraction: float = 0.10
+
+
+def binary_moments_from_latents(
+    u_binary: Float[ArrayLike, "n 4"],
+    *,
+    config: StarContaminationConfig = StarContaminationConfig(),
+) -> tuple[Float[np.ndarray, "n 3"], np.ndarray]:
+    """Map uniform ``[0, 1)`` latents `(n, 4)` to unresolved-binary additive moments and mask."""
+    u = np.asarray(u_binary, dtype=np.float64)
+    is_bin = u[:, 0] < float(config.binary_fraction)
+    s0, s1 = config.binary_sep_range_arcsec
+    q0, q1 = config.binary_flux_ratio_range
+    sep = float(s0) + (float(s1) - float(s0)) * u[:, 1]
+    q = float(q0) + (float(q1) - float(q0)) * u[:, 2]
+    pa = 2.0 * np.pi * u[:, 3]
+    dx = sep * np.cos(pa)
+    dy = sep * np.sin(pa)
+    w = np.where(is_bin, q / (1.0 + q) ** 2, 0.0)
+    d_t = w * (dx * dx + dy * dy)
+    d_m1 = w * 0.5 * (dx * dx - dy * dy)
+    d_m2 = w * (dx * dy)
+    return np.column_stack([d_t, d_m1, d_m2]), is_bin
+
+
+def brighter_fatter_moments(
+    snr: Float[ArrayLike, "n"],
+    *,
+    config: StarContaminationConfig = StarContaminationConfig(),
+) -> Float[np.ndarray, "n 3"]:
+    """Additive brighter-fatter moments `[dT, dM1, dM2]` [arcsec^2] as a function of star S/N."""
+    s = np.maximum(np.asarray(snr, dtype=np.float64), 0.0)
+    dt = np.minimum(
+        float(config.bf_t_at_ref_arcsec2) * (s / float(config.bf_snr_ref)) ** 2,
+        float(config.bf_max_t_arcsec2),
+    )
+    dm1 = float(config.bf_e1_fraction) * dt
+    return np.column_stack([dt, dm1, np.zeros_like(dt)])
+
+
+@dataclass(frozen=True)
 class OpticsConfig:
     """Field-dependent Noll Zernike aberration model (waves at `lam0_nm`)."""
 
@@ -318,12 +531,51 @@ class OpticsConfig:
     astig_rot: float = 0.0
     coma_field: float = 0.12
     night_state: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    astig_mult_shear: float = 0.0
     ccd_defocus: Mapping[int, float] = field(default_factory=dict)
     ccd_height: Mapping[int, float] = field(default_factory=dict)
     ccd_tilt: Mapping[int, tuple[float, float]] = field(default_factory=dict)
     ccd_centers_arcsec: Mapping[int, tuple[float, float]] = field(default_factory=dict)
     ccd_half_size_arcsec: tuple[float, float] = (0.5 * 2048.0 * 0.187, 0.5 * 4612.0 * 0.187)
     ccd_extra_T: Mapping[int, float] = field(default_factory=dict)
+    ccd_flatness_amp_arcsec2: Mapping[int, float] = field(default_factory=dict)
+    ccd_flatness_phase: Mapping[int, float] = field(default_factory=dict)
+
+
+def chip_flatness_from_latents(
+    u_phase: Float[ArrayLike, "n_ccd"],
+    ccd_ids: Sequence[int],
+    *,
+    amp_arcsec2: float = DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
+) -> tuple[dict[int, float], dict[int, float]]:
+    """Map uniform ``[0, 1)`` latents to per-CCD chip-non-flatness amplitudes and phases."""
+    up = np.asarray(u_phase, dtype=np.float64)
+    amps = {int(c): float(amp_arcsec2) for c in ccd_ids}
+    phases = {int(c): float(2.0 * np.pi * up[i]) for i, c in enumerate(ccd_ids)}
+    return amps, phases
+
+
+def chip_flatness_delta_t(
+    v_arcsec: float,
+    *,
+    optics: OpticsConfig,
+    ccd_id: int | None,
+) -> float:
+    """Additive size pattern ``dT`` [arcsec^2] along the 4612-pixel chip axis (non-negative)."""
+    if ccd_id is None or ccd_id not in optics.ccd_flatness_amp_arcsec2:
+        return 0.0
+    amp = float(optics.ccd_flatness_amp_arcsec2[ccd_id])
+    if amp <= 0.0:
+        return 0.0
+    _, vc = optics.ccd_centers_arcsec.get(ccd_id, (0.0, 0.0))
+    hv = float(optics.ccd_half_size_arcsec[1])
+    eta = (float(v_arcsec) - float(vc)) / max(hv, 1e-6)
+    phi = float(optics.ccd_flatness_phase.get(ccd_id, 0.0))
+    # Exact extrema of cos(t) + 0.35 * cos(2t): max = 1.35 at t=0, min = -0.70714286 at cos(t) = -1/1.4.
+    raw = np.cos(2.0 * np.pi * eta + phi) + 0.35 * np.cos(4.0 * np.pi * eta + 2.0 * phi)
+    w_min = -0.35 - 1.0 / (8.0 * 0.35)
+    w_max = 1.35
+    return float(amp * np.clip((raw - w_min) / (w_max - w_min), 0.0, 1.0))
 
 
 def ccd_pathologies_from_latents(
@@ -469,6 +721,7 @@ class PhysicalPsfConfig:
     optics: OpticsConfig = field(default_factory=OpticsConfig)
     j_dome: float = 0.0
     jitter: JitterKernel = field(default_factory=JitterKernel)
+    chromatic: ChromaticConfig = field(default_factory=ChromaticConfig)
     exposure_ellipticity: tuple[float, float] = (0.0, 0.0)
     n_photons: int = 200_000
     stamp_size: int = 33
@@ -476,7 +729,9 @@ class PhysicalPsfConfig:
     include_atmosphere: bool = True
     include_optics: bool = True
     include_ccd: bool = True
+    include_chip_flatness: bool = True
     include_jitter: bool = True
+    include_chromatic: bool = False
     include_dcr: bool = True
     include_diffusion: bool = True
     default_gi_color: float = 0.8
@@ -660,9 +915,13 @@ class PhysicalPsfField:
         include_atmosphere: bool | None = None,
         include_optics: bool | None = None,
         include_ccd: bool | None = None,
+        include_chip_flatness: bool | None = None,
         include_jitter: bool | None = None,
+        include_chromatic: bool | None = None,
         include_diffusion: bool | None = None,
         include_dcr: bool | None = None,
+        extra_shear: tuple[float, float] = (0.0, 0.0),
+        extra_dilation: float = 1.0,
         method: str = "phot",
         seed_key: Any | None = None,
     ) -> PsfStamp:
@@ -674,7 +933,11 @@ class PhysicalPsfField:
         inc_atm = cfg.include_atmosphere if include_atmosphere is None else bool(include_atmosphere)
         inc_opt = cfg.include_optics if include_optics is None else bool(include_optics)
         inc_ccd = cfg.include_ccd if include_ccd is None else bool(include_ccd)
+        inc_flat = (
+            cfg.include_chip_flatness if include_chip_flatness is None else bool(include_chip_flatness)
+        )
         inc_jit = cfg.include_jitter if include_jitter is None else bool(include_jitter)
+        inc_chrom = cfg.include_chromatic if include_chromatic is None else bool(include_chromatic)
         inc_diff = cfg.include_diffusion if include_diffusion is None else bool(include_diffusion)
         inc_dcr = cfg.include_dcr if include_dcr is None else bool(include_dcr)
 
@@ -734,13 +997,35 @@ class PhysicalPsfField:
                 aberrations=None if zern is None else zern.tolist(),
             )
 
-        sig2_iso = (site.charge_diffusion_arcsec**2 if inc_diff else 0.0) + (
-            0.5 * float(cfg.optics.ccd_extra_T.get(ccd_id, 0.0)) if inc_ccd else 0.0
+        sig2_iso = (
+            (site.charge_diffusion_arcsec**2 if inc_diff else 0.0)
+            + (0.5 * float(cfg.optics.ccd_extra_T.get(ccd_id, 0.0)) if inc_ccd else 0.0)
+            + (0.5 * chip_flatness_delta_t(v_arcsec, optics=cfg.optics, ccd_id=ccd_id) if inc_flat else 0.0)
         )
         qxx = sig2_iso + (cfg.jitter.qxx if inc_jit else 0.0)
         qyy = sig2_iso + (cfg.jitter.qyy if inc_jit else 0.0)
         qxy = cfg.jitter.qxy if inc_jit else 0.0
         obj = galsim.Convolve(psf, _gaussian_from_cov(qxx, qyy, qxy)) if (qxx + qyy) > 0.0 else psf
+        if inc_opt and cfg.optics.astig_mult_shear != 0.0 and zern is not None:
+            g1_m = float(cfg.optics.astig_mult_shear) * float(zern[6])
+            g2_m = float(cfg.optics.astig_mult_shear) * float(zern[5])
+            obj = obj.shear(g1=g1_m, g2=g2_m)
+        if inc_chrom:
+            r_chrom = float(
+                chromatic_size_factor(
+                    gi,
+                    u_arcsec,
+                    v_arcsec,
+                    config=cfg.chromatic,
+                    site=site,
+                    field_radius_arcsec=cfg.optics.field_radius_arcsec,
+                )
+            )
+            obj = obj.dilate(float(np.sqrt(max(r_chrom, 0.25))))
+        if extra_dilation != 1.0:
+            obj = obj.dilate(float(extra_dilation))
+        if extra_shear != (0.0, 0.0):
+            obj = obj.shear(g1=float(extra_shear[0]), g2=float(extra_shear[1]))
         if cfg.exposure_ellipticity != (0.0, 0.0):
             obj = obj.shear(g1=cfg.exposure_ellipticity[0], g2=cfg.exposure_ellipticity[1])
 
@@ -1084,18 +1369,26 @@ def draw_psf_latents(
     n_stars: int,
     *,
     n_ccd: int = 0,
+    n_fresh_modes: int = 24,
 ) -> dict[str, np.ndarray]:
-    """Draw explicit unit-normal latents for jitter, star noise, and optional CCD pathologies.
+    """Draw explicit unit-normal and uniform latents for all physical PSF components.
 
-    Also draws positive integer seeds in ``atmosphere_seeds`` for GalSim's external
-    ``AtmosphericScreen`` RNG (outside the differentiable path).
+    Draws unit-normal arrays for ``jitter``, ``noise``, ``fresh_spatial``, and (when
+    ``n_ccd > 0``) ``ccd`` pathologies and temporal ``drift``; draws uniform ``[0, 1)``
+    arrays for ``binary`` companions and ``flatness`` chip phases. Also draws positive
+    integer seeds in ``atmosphere_seeds`` for GalSim's external ``AtmosphericScreen`` RNG
+    (outside the differentiable path).
     """
     import jax
 
-    k_jit, k_noise, k_ccd, k_atm = jax.random.split(key, 4)
+    k_jit, k_noise, k_ccd, k_atm, k_bin, k_fresh, k_flat, k_drift = jax.random.split(key, 8)
     out: dict[str, np.ndarray] = {
         "jitter": np.asarray(jax.random.normal(k_jit, (int(n_exp), 2)), dtype=np.float64),
         "noise": np.asarray(jax.random.normal(k_noise, (int(n_stars), 3)), dtype=np.float64),
+        "binary": np.asarray(jax.random.uniform(k_bin, (int(n_stars), 4)), dtype=np.float64),
+        "fresh_spatial": np.asarray(
+            jax.random.normal(k_fresh, (int(n_exp), 3, int(n_fresh_modes))), dtype=np.float64
+        ),
         "atmosphere_seeds": np.asarray(
             jax.random.randint(k_atm, (int(n_exp),), 1, 2**31 - 1, dtype=jax.numpy.int32),
             dtype=np.int64,
@@ -1103,6 +1396,10 @@ def draw_psf_latents(
     }
     if n_ccd > 0:
         out["ccd"] = np.asarray(jax.random.normal(k_ccd, (int(n_ccd), 3)), dtype=np.float64)
+        out["flatness"] = np.asarray(jax.random.uniform(k_flat, (int(n_ccd),)), dtype=np.float64)
+        out["drift"] = np.asarray(
+            jax.random.normal(k_drift, (int(n_exp), 3, 3 + int(n_ccd))), dtype=np.float64
+        )
     return out
 
 
@@ -1126,9 +1423,21 @@ def simulate_star_moments(
     include_atmosphere: bool = True,
     include_optics: bool = True,
     include_ccd: bool = True,
+    include_chip_flatness: bool = True,
+    include_drift: bool = False,
+    include_fresh_spatial: bool = False,
     include_jitter: bool = True,
+    include_chromatic: bool = False,
     include_diffusion: bool = True,
     include_dcr: bool = False,
+    include_binaries: bool = False,
+    include_brighter_fatter: bool = False,
+    drift_config: DriftConfig | None = None,
+    exposure_times_s: Float[ArrayLike, "n_exp"] | None = None,
+    fresh_spatial_config: FreshSpatialConfig | None = None,
+    chromatic_config: ChromaticConfig | None = None,
+    gi_color: Float[ArrayLike, "n"] | None = None,
+    contamination_config: StarContaminationConfig | None = None,
     ra0_deg: float = 150.0,
     dec0_deg: float = 30.0,
     band: str = "cfis_megacam_r",
@@ -1137,17 +1446,21 @@ def simulate_star_moments(
 ) -> dict[str, Any]:
     """Simulate true per-component, total, and noisy measured PSF moments across exposures.
 
-    All exposures share one focal-plane `optics` state (smooth field Zernikes plus optional
-    per-CCD height offset, tilt, defocus, and extra size) while each exposure draws its own
-    atmospheric phase screens and anisotropic Gaussian jitter from `latents`.
+    All exposures share one baseline focal-plane `optics` state (smooth field Zernikes plus
+    optional per-CCD height offset, tilt, defocus, extra size, and chip non-flatness along
+    the 4612-pixel axis) with optional two-timescale temporal instrument-state drift across
+    exposures (`include_drift`), per-exposure frozen-flow von Kármán atmospheric screens,
+    optional seeing-independent fresh per-exposure variation (`include_fresh_spatial`),
+    anisotropic Gaussian jitter, empirical chromatic size scaling (`include_chromatic`), and
+    detector charge diffusion. Observed star moments (`measured`) add S/N-scaled measurement
+    noise plus optional unresolved Gaia binaries (`include_binaries`) and brighter-fatter
+    broadening (`include_brighter_fatter`).
 
     Moments are unweighted second moments ``[T, M1, M2]`` [arcsec^2] with ``M1 = (Qxx - Qyy)/2``
-    and ``M2 = Qxy``, which add linearly under convolution. Per-star measurement noise uses the
-    matched-filter Gaussian Cramér-Rao scaling ``sigma_T = sqrt(2) * T / snr`` and
-    ``sigma_{M1,M2} = T / snr`` (multiplied by `noise_scale`), driven by `latents["noise"]`.
-
-    Not differentiable: wraps GalSim photon-shooting phase screens.
+    and ``M2 = Qxy``, which add linearly under convolution. Not differentiable: wraps GalSim.
     """
+    from dataclasses import replace
+
     exp = np.asarray(exp_idx, dtype=np.int64)
     cc = np.asarray(ccd, dtype=np.int64)
     u_am = np.asarray(u_arcmin, dtype=np.float64)
@@ -1155,10 +1468,21 @@ def simulate_star_moments(
     snr_arr = np.asarray(snr, dtype=np.float64)
     n_stars = int(exp.shape[0])
     n_exp = int(exp.max()) + 1 if n_stars > 0 else 0
+    n_ccd = int(cc.max()) + 1 if n_stars > 0 else 0
 
     z_jit = np.asarray(latents["jitter"], dtype=np.float64)
     z_noise = np.asarray(latents["noise"], dtype=np.float64)
     atm_seeds = np.asarray(latents["atmosphere_seeds"], dtype=np.int64)
+    times_s = (
+        np.arange(n_exp, dtype=np.float64) * 240.0
+        if exposure_times_s is None
+        else np.asarray(exposure_times_s, dtype=np.float64)
+    )
+    gi_arr = (
+        np.full(n_stars, 0.8, dtype=np.float64)
+        if gi_color is None
+        else np.asarray(gi_color, dtype=np.float64)
+    )
 
     atm_list = (
         [atmosphere] * n_exp
@@ -1182,19 +1506,62 @@ def simulate_star_moments(
         for e in range(n_exp)
     ]
 
+    # Per-exposure drifting optics states (fixed to the camera, correlated in time).
+    d_cfg = DriftConfig() if drift_config is None else drift_config
+    optics_per_exp: list[OpticsConfig] = [optics] * n_exp
+    drift_traj: np.ndarray | None = None
+    if include_drift and n_exp > 0:
+        z_dr = np.asarray(latents["drift"], dtype=np.float64)
+        drift_traj = instrument_drift_from_latents(z_dr, times_s, config=d_cfg)
+        optics_per_exp = []
+        p0, tx0, ty0 = optics.night_state
+        sp, stx, sty = d_cfg.sigma_night_state_waves
+        for e in range(n_exp):
+            ns_e = (
+                p0 + sp * float(drift_traj[e, 0]),
+                tx0 + stx * float(drift_traj[e, 1]),
+                ty0 + sty * float(drift_traj[e, 2]),
+            )
+            ccd_def_e = dict(optics.ccd_defocus)
+            for c in range(min(n_ccd, drift_traj.shape[1] - 3)):
+                ccd_def_e[c] = float(ccd_def_e.get(c, 0.0)) + float(
+                    d_cfg.sigma_ccd_defocus_waves * drift_traj[e, 3 + c]
+                )
+            optics_per_exp.append(replace(optics, night_state=ns_e, ccd_defocus=ccd_def_e))
+
+    # Optional seeing-independent fresh per-exposure spatial field [dT/T, dg1, dg2].
+    fs_cfg = FreshSpatialConfig() if fresh_spatial_config is None else fresh_spatial_config
+    fresh_et = (
+        fresh_spatial_from_latents(latents["fresh_spatial"], u_am, v_am, exp, config=fs_cfg)
+        if (include_fresh_spatial and n_stars > 0)
+        else np.zeros((n_stars, 3), dtype=np.float64)
+    )
+    chrom_cfg = ChromaticConfig() if chromatic_config is None else chromatic_config
+
     optics_mom = np.zeros((n_stars, 3), dtype=np.float64)
     ccd_mom = np.zeros((n_stars, 3), dtype=np.float64)
+    flat_mom = np.zeros((n_stars, 3), dtype=np.float64)
+    drift_mom = np.zeros((n_stars, 3), dtype=np.float64)
     atm_mom = np.zeros((n_stars, 3), dtype=np.float64)
+    fresh_mom = np.zeros((n_stars, 3), dtype=np.float64)
     jit_mom = np.zeros((n_stars, 3), dtype=np.float64)
     diff_mom = np.zeros((n_stars, 3), dtype=np.float64)
+    chrom_mom = np.zeros((n_stars, 3), dtype=np.float64)
     tot_mom = np.zeros((n_stars, 3), dtype=np.float64)
     wind_vec_uv = np.zeros((n_exp, 2), dtype=np.float64)
 
     if include_diffusion:
         diff_mom[:, 0] = 2.0 * float(site.charge_diffusion_arcsec) ** 2
 
+    if include_chip_flatness and optics.ccd_flatness_amp_arcsec2:
+        for i in range(n_stars):
+            flat_mom[i, 0] = chip_flatness_delta_t(
+                float(v_am[i] * 60.0), optics=optics, ccd_id=int(cc[i])
+            )
+
     # Focal-plane optical and per-CCD components (deterministic FFT, independent of atmosphere).
-    if n_stars > 0 and (include_optics or include_ccd):
+    m_base_opt = np.zeros((n_stars, 3), dtype=np.float64)
+    if n_stars > 0 and (include_optics or include_ccd or include_drift):
         opt_field = PhysicalPsfField(
             PhysicalPsfConfig(
                 ra0_deg=ra0_deg,
@@ -1206,7 +1573,9 @@ def simulate_star_moments(
                 include_atmosphere=False,
                 include_optics=include_optics,
                 include_ccd=include_ccd,
+                include_chip_flatness=False,
                 include_jitter=False,
+                include_chromatic=False,
                 include_diffusion=False,
                 include_dcr=False,
             )
@@ -1221,7 +1590,9 @@ def simulate_star_moments(
                 include_atmosphere=False,
                 include_optics=False,
                 include_ccd=False,
+                include_chip_flatness=False,
                 include_jitter=False,
+                include_chromatic=False,
                 include_diffusion=False,
                 include_dcr=False,
                 method="auto",
@@ -1242,7 +1613,9 @@ def simulate_star_moments(
                     include_atmosphere=False,
                     include_optics=True,
                     include_ccd=False,
+                    include_chip_flatness=False,
                     include_jitter=False,
+                    include_chromatic=False,
                     include_diffusion=False,
                     include_dcr=False,
                     method="auto",
@@ -1261,12 +1634,18 @@ def simulate_star_moments(
                     include_atmosphere=False,
                     include_optics=include_optics,
                     include_ccd=True,
+                    include_chip_flatness=False,
                     include_jitter=False,
+                    include_chromatic=False,
                     include_diffusion=False,
                     include_dcr=False,
                     method="auto",
                 )
-                ccd_mom[i] = unweighted_moments(st_ccd.image, site.pixel_scale_arcsec) - m_opt_raw
+                m_ccd_raw = unweighted_moments(st_ccd.image, site.pixel_scale_arcsec)
+                ccd_mom[i] = m_ccd_raw - m_opt_raw
+                m_base_opt[i] = m_ccd_raw
+            else:
+                m_base_opt[i] = m_opt_raw
 
     # Per-exposure atmosphere + full total PSF sharing one screen build and common random numbers.
     eval_method = "phot" if include_atmosphere else "auto"
@@ -1279,16 +1658,19 @@ def simulate_star_moments(
             dec0_deg=dec0_deg,
             site=site,
             atmosphere=atm_list[e],
-            optics=optics,
+            optics=optics_per_exp[e],
             j_dome=dome_list[e],
             jitter=jitter_kernels[e],
+            chromatic=chrom_cfg,
             n_photons=n_photons,
             stamp_size=stamp_size,
             seed=int(atm_seeds[e]),
             include_atmosphere=include_atmosphere,
             include_optics=include_optics,
             include_ccd=include_ccd,
+            include_chip_flatness=include_chip_flatness,
             include_jitter=include_jitter,
+            include_chromatic=include_chromatic,
             include_diffusion=include_diffusion,
             include_dcr=include_dcr,
         )
@@ -1301,49 +1683,120 @@ def simulate_star_moments(
             v_as = float(v_am[i] * 60.0)
             cid = int(cc[i])
             skey = (int(atm_seeds[e]), e, int(i))
+            if include_drift and (include_optics or include_ccd):
+                st_dr = field.eval_with_switches(
+                    u_as,
+                    v_as,
+                    exp_id=e,
+                    ccd_id=cid,
+                    band=band,
+                    include_atmosphere=False,
+                    include_optics=include_optics,
+                    include_ccd=include_ccd,
+                    include_chip_flatness=False,
+                    include_jitter=False,
+                    include_chromatic=False,
+                    include_diffusion=False,
+                    include_dcr=False,
+                    method="auto",
+                )
+                drift_mom[i] = unweighted_moments(st_dr.image, site.pixel_scale_arcsec) - m_base_opt[i]
             st_atm = field.eval_with_switches(
                 u_as,
                 v_as,
                 exp_id=e,
                 ccd_id=cid,
                 band=band,
+                color=float(gi_arr[i]),
                 render_mode=RenderMode.CENTRED,
                 include_atmosphere=include_atmosphere,
                 include_optics=False,
                 include_ccd=False,
+                include_chip_flatness=False,
                 include_jitter=False,
+                include_chromatic=False,
                 include_diffusion=False,
                 include_dcr=False,
                 method=eval_method,
                 seed_key=skey,
             )
             atm_mom[i] = unweighted_moments(st_atm.image, site.pixel_scale_arcsec)
+
+            extra_dil = float(np.sqrt(max(1.0 + fresh_et[i, 0], 0.25))) if include_fresh_spatial else 1.0
+            extra_sh = (float(fresh_et[i, 1]), float(fresh_et[i, 2])) if include_fresh_spatial else (0.0, 0.0)
+
             st_tot = field.eval_with_switches(
                 u_as,
                 v_as,
                 exp_id=e,
                 ccd_id=cid,
                 band=band,
+                color=float(gi_arr[i]),
                 render_mode=RenderMode.CENTRED,
                 include_atmosphere=include_atmosphere,
                 include_optics=include_optics,
                 include_ccd=include_ccd,
+                include_chip_flatness=include_chip_flatness,
                 include_jitter=include_jitter,
+                include_chromatic=include_chromatic,
                 include_diffusion=include_diffusion,
                 include_dcr=include_dcr,
+                extra_shear=extra_sh,
+                extra_dilation=extra_dil,
                 method=eval_method,
                 seed_key=skey,
             )
             tot_mom[i] = unweighted_moments(st_tot.image, site.pixel_scale_arcsec)
 
-    comp_sum = optics_mom + ccd_mom + atm_mom + jit_mom + diff_mom
+            base_i = optics_mom[i] + ccd_mom[i] + flat_mom[i] + drift_mom[i] + atm_mom[i] + jit_mom[i] + diff_mom[i]
+            if include_fresh_spatial:
+                fresh_mom[i] = np.array(
+                    [fresh_et[i, 0] * base_i[0], fresh_et[i, 1] * base_i[0], fresh_et[i, 2] * base_i[0]],
+                    dtype=np.float64,
+                )
+            if include_chromatic:
+                r_c = float(
+                    chromatic_size_factor(
+                        float(gi_arr[i]),
+                        u_as,
+                        v_as,
+                        config=chrom_cfg,
+                        site=site,
+                        field_radius_arcsec=optics.field_radius_arcsec,
+                    )
+                )
+                chrom_mom[i] = (r_c - 1.0) * (base_i + fresh_mom[i])
+
+    comp_sum = (
+        optics_mom
+        + ccd_mom
+        + flat_mom
+        + drift_mom
+        + atm_mom
+        + fresh_mom
+        + jit_mom
+        + diff_mom
+        + chrom_mom
+    )
     additivity_resid = tot_mom - comp_sum
 
     t_true = tot_mom[:, 0]
     inv_snr = float(noise_scale) / snr_arr
     noise_sigma = np.column_stack([np.sqrt(2.0) * t_true * inv_snr, t_true * inv_snr, t_true * inv_snr])
     noise = noise_sigma * z_noise
-    measured = tot_mom + noise
+
+    contam_cfg = StarContaminationConfig() if contamination_config is None else contamination_config
+    if include_binaries and n_stars > 0:
+        bin_mom, is_bin = binary_moments_from_latents(latents["binary"], config=contam_cfg)
+    else:
+        bin_mom = np.zeros((n_stars, 3), dtype=np.float64)
+        is_bin = np.zeros(n_stars, dtype=bool)
+    if include_brighter_fatter and n_stars > 0:
+        bf_mom = brighter_fatter_moments(snr_arr, config=contam_cfg)
+    else:
+        bf_mom = np.zeros((n_stars, 3), dtype=np.float64)
+
+    measured = tot_mom + noise + bin_mom + bf_mom
 
     trace: dict[str, Any] = {
         "exp_idx": exp,
@@ -1351,20 +1804,31 @@ def simulate_star_moments(
         "u_arcmin": u_am,
         "v_arcmin": v_am,
         "snr": snr_arr,
+        "gi_color": gi_arr,
+        "exposure_times_s": times_s,
         "wind_vec_uv": wind_vec_uv,
         "jitter_kernels": jitter_kernels,
         "optics": optics_mom,
         "ccd_terms": ccd_mom,
+        "chip_flatness": flat_mom,
+        "drift": drift_mom,
         "atmosphere": atm_mom,
+        "fresh_spatial": fresh_mom,
         "jitter": jit_mom,
+        "chromatic": chrom_mom,
         "diffusion": diff_mom,
         "total": tot_mom,
         "component_sum": comp_sum,
         "additivity_residual": additivity_resid,
         "noise_sigma": noise_sigma,
         "noise": noise,
+        "binary_contamination": bin_mom,
+        "is_binary": is_bin,
+        "brighter_fatter": bf_mom,
         "measured": measured,
     }
+    if drift_traj is not None:
+        trace["drift_state"] = drift_traj
     if ccd_centers_arcmin is not None:
         trace["ccd_centers_arcmin"] = np.asarray(ccd_centers_arcmin, dtype=np.float64)
     if fine_cell is not None:

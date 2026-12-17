@@ -9,26 +9,46 @@ import pytest
 from narcissus.contracts import RenderMode
 from narcissus.images import psf
 from narcissus.images.psf import (
+    BENCHMARK_LEVELS,
+    DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
     DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
     DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
+    HELDOUT_LEVEL,
     AtmosphereConfig,
+    ChromaticConfig,
+    DriftConfig,
+    FreshSpatialConfig,
     JitterKernel,
     OpticsConfig,
     PhysicalPsfConfig,
     PhysicalPsfField,
     SiteConfig,
+    StarContaminationConfig,
     angular_power_spectrum,
+    binary_moments_from_latents,
+    brighter_fatter_moments,
     ccd_pathologies_from_latents,
+    chip_flatness_delta_t,
+    chip_flatness_from_latents,
+    chromatic_size_factor,
     draw_psf_latents,
     fit_predict_fp6_gp8,
     fit_predict_poly_ccd,
+    fresh_spatial_from_latents,
+    generate_benchmark_case,
+    instrument_drift_from_latents,
     jitter_from_latents,
     megacam_layout,
     noll_zernikes,
+    powerlaw_lam_eff,
     rho_statistics,
+    sed_beta_from_gi,
+    shear_bias_from_rho,
+    shrinkage_bias,
     simulate_star_moments,
     slice_trace,
     unweighted_moments,
+    wiener_bound,
 )
 
 
@@ -484,3 +504,298 @@ def test_end_to_end_psf_closure_poly_vs_fp6_gp8():
     assert score_fp6["frames"]["total"]["rms_e"] < score_poly["frames"]["total"]["rms_e"]
     assert np.isfinite(score_fp6["power_spectrum"]["P_noise_e"])
     assert score_fp6["power_spectrum"]["P_noise_e"] > 0.0
+
+
+def test_instrument_drift_matches_megacam_autocorrelation():
+    rng = np.random.default_rng(100)
+    # Four timestamps probing 3 min, 1.5 h, and 24 h (next night) lags from t=0.
+    times_s = np.array([0.0, 180.0, 5400.0, 86_400.0])
+    z = rng.normal(size=(4, 3, 4000))
+    traj = instrument_drift_from_latents(z, times_s, config=DriftConfig())
+    assert traj.shape == (4, 4000)
+
+    r_3min = float(np.corrcoef(traj[0], traj[1])[0, 1])
+    r_1p5h = float(np.corrcoef(traj[0], traj[2])[0, 1])
+    r_24h = float(np.corrcoef(traj[0], traj[3])[0, 1])
+    assert 0.71 <= r_3min <= 0.80
+    assert 0.35 <= r_1p5h <= 0.45
+    assert 0.15 <= r_24h <= 0.25
+
+
+def test_chip_non_flatness_additive_4612px_pattern():
+    pytest.importorskip("galsim")
+    layout, centers_as = megacam_layout(nx_ccd=1, ny_ccd=1)
+    amps, phases = chip_flatness_from_latents(
+        np.array([0.0]), [0], amp_arcsec2=DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2
+    )
+    optics = OpticsConfig(
+        ccd_centers_arcsec=centers_as,
+        ccd_flatness_amp_arcsec2=amps,
+        ccd_flatness_phase=phases,
+    )
+    hv = optics.ccd_half_size_arcsec[1]
+    vs = np.linspace(-hv, hv, 200)
+    dts = np.array([chip_flatness_delta_t(float(v), optics=optics, ccd_id=0) for v in vs])
+    assert dts.min() >= -1e-12
+    # Peak-to-trough depth is ~0.0015 arcsec^2 (0.5% of T ~ 0.30 arcsec^2).
+    assert abs((dts.max() - dts.min()) - DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2) < 2e-4
+
+    # Verify additive in arcsec^2 in PhysicalPsfField across two different seeing levels.
+    v_peak = float(vs[int(np.argmax(dts))])
+    v_trough = float(vs[int(np.argmin(dts))])
+    diffs = []
+    for sig_see in (0.28, 0.42):
+        site = SiteConfig(charge_diffusion_arcsec=sig_see)
+        cfg = PhysicalPsfConfig(
+            ra0_deg=150.0,
+            dec0_deg=30.0,
+            site=site,
+            optics=optics,
+            stamp_size=45,
+            include_atmosphere=False,
+            include_optics=False,
+            include_ccd=False,
+            include_chip_flatness=True,
+            include_jitter=False,
+            include_diffusion=True,
+            include_dcr=False,
+        )
+        f = PhysicalPsfField(cfg)
+        m_hi = unweighted_moments(
+            f.eval_with_switches(0.0, v_peak, exp_id=0, ccd_id=0, band="r", method="auto").image,
+            site.pixel_scale_arcsec,
+        )
+        m_lo = unweighted_moments(
+            f.eval_with_switches(0.0, v_trough, exp_id=0, ccd_id=0, band="r", method="auto").image,
+            site.pixel_scale_arcsec,
+        )
+        diffs.append(m_hi[0] - m_lo[0])
+    np.testing.assert_allclose(diffs[0], DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2, atol=2e-4)
+    np.testing.assert_allclose(diffs[0], diffs[1], atol=1e-4)
+
+
+def test_sub_unity_seeing_scaling_and_fresh_spatial_independence():
+    pytest.importorskip("galsim")
+    # 1. Fixed optical pattern scales as T^-0.80 (within Calum's [-0.86, -0.72]) with astig_mult_shear=0.008.
+    optics = OpticsConfig(night_state=(0.05, 0.06, -0.04), astig_mult_shear=0.008)
+    ts, es = [], []
+    for sig_see in (0.28, 0.36, 0.48):
+        site = SiteConfig(charge_diffusion_arcsec=sig_see)
+        cfg = PhysicalPsfConfig(
+            ra0_deg=150.0,
+            dec0_deg=30.0,
+            site=site,
+            optics=optics,
+            stamp_size=49,
+            include_atmosphere=False,
+            include_optics=True,
+            include_ccd=False,
+            include_jitter=False,
+            include_diffusion=True,
+            include_dcr=False,
+        )
+        st = PhysicalPsfField(cfg).eval_with_switches(
+            1200.0, 600.0, exp_id=0, ccd_id=0, band="r", method="auto"
+        )
+        m = unweighted_moments(st.image, site.pixel_scale_arcsec)
+        ts.append(m[0])
+        es.append(np.hypot(m[1], m[2]) / m[0])
+    slope = float(np.polyfit(np.log(ts), np.log(es), 1)[0])
+    assert -0.86 <= slope <= -0.72
+
+    # 2. Seeing-independent fresh per-exposure spatial field keeps ellipticity RMS fixed across seeing.
+    rng = np.random.default_rng(7)
+    z_f = rng.normal(size=(20, 3, 24))
+    u = rng.uniform(-15.0, 15.0, size=20 * 50)
+    v = rng.uniform(-15.0, 15.0, size=20 * 50)
+    exp = np.repeat(np.arange(20), 50)
+    fresh = fresh_spatial_from_latents(z_f, u, v, exp, config=FreshSpatialConfig(e_rms=0.006))
+    rms_e = float(np.sqrt(0.5 * (fresh[:, 1].var() + fresh[:, 2].var())))
+    assert abs(rms_e - 0.006) < 0.0015
+
+
+def test_chromatic_lambda_minus_073_and_focal_plane_wedge():
+    pytest.importorskip("galsim")
+    site = SiteConfig(charge_diffusion_arcsec=0.32)
+    chrom_cfg = ChromaticConfig(size_alpha=-0.73, focal_plane_slope=(0.25, -0.15))
+    optics = OpticsConfig()
+    gis = np.array([0.0, 0.6, 1.2, 1.8, 2.4])
+    lams = np.array(
+        [powerlaw_lam_eff(float(sed_beta_from_gi(g)), band_nm=site.band_nm, lam0_nm=site.lam0_nm) for g in gis]
+    )
+
+    # Check PhysicalPsfField stamps at focal-plane center and +u edge.
+    cfg = PhysicalPsfConfig(
+        ra0_deg=150.0,
+        dec0_deg=30.0,
+        site=site,
+        optics=optics,
+        chromatic=chrom_cfg,
+        stamp_size=49,
+        include_atmosphere=False,
+        include_optics=False,
+        include_ccd=False,
+        include_jitter=False,
+        include_chromatic=True,
+        include_diffusion=True,
+        include_dcr=False,
+    )
+    field = PhysicalPsfField(cfg)
+    for u_as, expected_alpha in ((0.0, -0.73), (optics.field_radius_arcsec, -0.73 + 0.25)):
+        ts = []
+        for g in gis:
+            st = field.eval_with_switches(
+                float(u_as), 0.0, exp_id=0, ccd_id=0, band="r", color=float(g), method="auto"
+            )
+            ts.append(unweighted_moments(st.image, site.pixel_scale_arcsec)[0])
+        measured_alpha = float(np.polyfit(np.log(lams / site.lam0_nm), np.log(ts), 1)[0])
+        assert abs(measured_alpha - expected_alpha) < 0.05
+
+
+def test_binaries_and_brighter_fatter_contaminate_measured_not_truth():
+    pytest.importorskip("galsim")
+    # Exact binary second-moment check for q=1, sep=0.3" along x (pa=0): dT = 0.25 * 0.09 = 0.0225.
+    u_bin = np.array([[0.01, 1.0, 1.0, 0.0], [0.99, 1.0, 1.0, 0.0]])
+    cfg = StarContaminationConfig(
+        binary_fraction=0.1, binary_sep_range_arcsec=(0.1, 0.3), binary_flux_ratio_range=(0.2, 1.0)
+    )
+    bm, is_bin = binary_moments_from_latents(u_bin, config=cfg)
+    assert bool(is_bin[0]) and not bool(is_bin[1])
+    np.testing.assert_allclose(bm[0], [0.0225, 0.01125, 0.0], atol=1e-12)
+    np.testing.assert_allclose(bm[1], [0.0, 0.0, 0.0], atol=1e-12)
+
+    bf = brighter_fatter_moments(np.array([50.0, 250.0]), config=cfg)
+    assert bf[1, 0] > bf[0, 0] > 0.0
+    assert np.isclose(bf[1, 0], cfg.bf_t_at_ref_arcsec2, atol=1e-12)
+
+    # In simulate_star_moments, binaries and BF enter measured but NOT total.
+    layout, centers_as = megacam_layout(nx_ccd=1, ny_ccd=1)
+    n_stars = 20
+    latents = draw_psf_latents(jax.random.key(5), 1, n_stars, n_ccd=1)
+    trace = simulate_star_moments(
+        np.zeros(n_stars, dtype=np.int64),
+        np.zeros(n_stars, dtype=np.int64),
+        np.linspace(-2.0, 2.0, n_stars),
+        np.linspace(-4.0, 4.0, n_stars),
+        np.linspace(50.0, 260.0, n_stars),
+        optics=OpticsConfig(ccd_centers_arcsec=centers_as),
+        atmosphere=AtmosphereConfig(),
+        latents=latents,
+        include_atmosphere=False,
+        include_optics=True,
+        include_ccd=False,
+        include_jitter=False,
+        include_binaries=True,
+        include_brighter_fatter=True,
+        contamination_config=StarContaminationConfig(binary_fraction=0.25),
+        stamp_size=33,
+    )
+    assert int(trace["is_binary"].sum()) >= 1
+    np.testing.assert_allclose(
+        trace["measured"] - trace["total"],
+        trace["noise"] + trace["binary_contamination"] + trace["brighter_fatter"],
+        atol=1e-14,
+    )
+
+
+def test_wiener_bound_shrinkage_bias_and_shear_propagation():
+    trace, rng = _synthetic_trace(n_exp=6, stars_per_exp=200, seed=31)
+    tot = trace["total"].copy()
+    t0 = tot[:, 0]
+    # Add true focal-plane + per-exposure ellipticity signal so shrinkage and Wiener bound are non-trivial.
+    e1_true = 0.025 * np.sin(trace["u_arcmin"] / 8.0) + rng.normal(0.0, 0.015, size=6)[trace["exp_idx"]]
+    e2_true = 0.025 * np.cos(trace["v_arcmin"] / 10.0) + rng.normal(0.0, 0.015, size=6)[trace["exp_idx"]]
+    tot[:, 1] = e1_true * t0
+    tot[:, 2] = e2_true * t0
+    trace["total"] = tot
+
+    # Shrinkage bias: model that rounds PSF ellipticity by 1% and biases T by -1%.
+    mod = np.column_stack([tot[:, 0] * 0.99, tot[:, 1] * 0.99 * 0.99, tot[:, 2] * 0.99 * 0.99])
+    sh = shrinkage_bias(tot, mod)
+    assert abs(sh["slope_e"] - (-0.01)) < 1e-10
+    assert abs(sh["rounding_at_3x_rms"] - (-0.01)) < 1e-10
+
+    # Shear propagation: dT/T = +0.01 -> m = r_gal * 0.01 = 0.0075.
+    rho = rho_statistics(trace, mod)
+    sb = shear_bias_from_rho(trace, mod, rho, r_gal=0.75, alpha_psf=0.03)
+    assert abs(sb["multiplicative_bias"] - 0.0075) < 1e-10
+    assert sb["additive_shear_rms"] > 0.0
+
+    # Wiener bound decreases when star count doubles.
+    n = len(t0)
+    is_te = np.arange(n) % 4 == 0
+    tr_full = slice_trace(trace, ~is_te)
+    te = slice_trace(trace, is_te)
+    tr_half = slice_trace(tr_full, np.arange(len(tr_full["exp_idx"])) % 2 == 0)
+    wb_full = wiener_bound(tr_full, te)
+    wb_half = wiener_bound(tr_half, te)
+    assert 0.0 < wb_full["mean_rms_e"] < wb_half["mean_rms_e"]
+
+
+def test_benchmark_callable_ladder_and_heldout_isolation():
+    pytest.importorskip("galsim")
+    assert callable(psf.benchmark)
+    assert len(BENCHMARK_LEVELS) == 6
+    assert HELDOUT_LEVEL == "heldout"
+
+    # Fast optics-only level + heldout pathology level.
+    seen_keys: dict[str, set[str]] = {}
+
+    def _spy_poly(train_stars, test_positions):
+        seen_keys["train"] = set(train_stars.keys())
+        seen_keys["test"] = set(test_positions.keys())
+        return fit_predict_poly_ccd(train_stars, test_positions, degree=2)
+
+    res_opt = psf.benchmark(
+        _spy_poly,
+        jax.random.key(10),
+        level="optics",
+        n_exp=2,
+        nx_ccd=2,
+        ny_ccd=1,
+        test_per_ccd=10,
+        stamp_size=33,
+    )
+    # Zero truth leakage into fit_predict inputs.
+    for forbidden in ("total", "optics", "atmosphere", "jitter", "noise", "is_binary"):
+        assert forbidden not in seen_keys["train"]
+        assert forbidden not in seen_keys["test"]
+    assert "measured" not in seen_keys["test"]
+
+    for hk in (
+        "additive_shear_rms",
+        "multiplicative_bias",
+        "rms_e",
+        "wiener_rms_e",
+        "ratio_to_wiener_rms_e",
+        "shrinkage_slope_e",
+    ):
+        assert np.isfinite(res_opt["headline"][hk])
+
+    # Held-out seed family produces distinct conditions from dev family for the same key.
+    c_dev = generate_benchmark_case(
+        jax.random.key(10), level="optics", heldout_seed=False, n_exp=1, nx_ccd=1, ny_ccd=1, test_per_ccd=4, stamp_size=33
+    )
+    c_ho = generate_benchmark_case(
+        jax.random.key(10), level="optics", heldout_seed=True, n_exp=1, nx_ccd=1, ny_ccd=1, test_per_ccd=4, stamp_size=33
+    )
+    assert c_dev["conditions"]["dimm_seeing_arcsec"] != c_ho["conditions"]["dimm_seeing_arcsec"]
+
+    # Held-out pathology level runs end-to-end with binaries, brighter-fatter, chromatic, and drift.
+    res_ho = psf.benchmark(
+        fit_predict_poly_ccd,
+        jax.random.key(12),
+        level=HELDOUT_LEVEL,
+        n_exp=2,
+        nx_ccd=2,
+        ny_ccd=1,
+        test_per_ccd=10,
+        exptime_s=20.0,
+        n_photons=20_000,
+        stamp_size=33,
+        max_screen_size_m=256.0,
+    )
+    assert res_ho["heldout_seed"] is True
+    assert np.isfinite(res_ho["headline"]["additive_shear_rms"])
+    assert np.isfinite(res_ho["headline"]["multiplicative_bias"])
+
