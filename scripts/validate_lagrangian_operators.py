@@ -150,6 +150,8 @@ def cmd_reference():
     box = np.load(WORK / "box.npz")
     k = box["k"]
     emu = NNHEFTEmulator()
+    if sys.argv[2:] == ["lightcone"]:
+        return reference_lightcone(emu)
     k_nn, spec = emu.predict(np.atleast_2d(EMU_COSMO + [Z_BOX]))
     spec = np.squeeze(spec)
     emu_k = np.geomspace(max(k_nn.min(), k.min()), min(k_nn.max(), 1.0), 200)
@@ -166,14 +168,45 @@ def cmd_reference():
     tab[8] /= 2
     np.savez(WORK / "reference.npz", emu_k=emu_k, emu=emu_spec, lpt_k=tab[0], lpt=tab[1:11])
     print("wrote", WORK / "reference.npz")
+    if (WORK / "lightcone.npz").exists():
+        reference_lightcone(emu)
+
+
+def reference_lightcone(emu):
+    """Basis spectra at the redshifts `Z_NODES` for the Limber prediction of the lightcone shells.
+
+    Aemulus-nu for the scalars crossed with the matter, and `spinosaurus` (one-loop LPT
+    for shapes, Chen & Kokron 2023) for the tensors crossed with the matter: its
+    density-shape table, `<O_ab delta> = (3/2)(khat_a khat_b - delta_ab/3) P_gI`, columns
+    (1, s), (1, delta s), (1, s s) and (1, TF L2), plus the counterterm column.
+    """
+    from scipy.interpolate import interp1d
+    from spinosaurus.density_shape_correlators_fftw import DensityShapeCorrelators
+
+    lc = np.load(WORK / "lightcone.npz")
+    k_lin = lc["k_lin"]
+    kk = np.geomspace(0.005, 1.0, 120)
+    emu_out, gd_out = [], []
+    for z, plin in zip(Z_NODES, lc["plin_nodes"]):
+        k_nn, spec = emu.predict(np.atleast_2d(EMU_COSMO + [float(z)]))
+        emu_out.append(interp1d(np.log(k_nn), np.squeeze(spec), axis=-1, bounds_error=False, fill_value="extrapolate")(np.log(kk)))
+        sel = (k_lin > 1e-4) & (k_lin < 20.0)
+        t0 = time.time()
+        dsc = DensityShapeCorrelators(k_lin[sel], plin[sel], kIR=0.2, one_loop=True, N=2000, jn=15)
+        tab = dsc.make_gdtable(kmin=kk[0], kmax=kk[-1], nk=kk.size)
+        gd_out.append(tab[:, 1:].T)
+        print(f"z = {z:.2f}: spinosaurus {time.time() - t0:.0f} s", flush=True)
+    np.savez(WORK / "reference_lightcone.npz", k=kk, z=Z_NODES, emu=np.array(emu_out), gd=np.array(gd_out))
+    print("wrote", WORK / "reference_lightcone.npz")
 
 
 # ----------------------------------------------------------------------------- lightcone
 
 NSIDE, LMAX = 256, 511
-N_LC, L_LC = 192, 600.0  # particles per side, Mpc/h
+N_LC, L_LC = 128, 600.0  # particles per side, Mpc/h (4.7 Mpc/h spacing, to fit 4 GB)
 CHI_EDGES_H = np.arange(0, 1300.1, 100.0)  # Mpc/h; 13 shells to z ~ 0.47
-OPS = ("1", "delta", "delta2", "s2", "nabla2delta", "s", "delta_s", "s_s")
+OPS = ("1", "delta", "delta2", "s2", "nabla2delta", "s", "delta_s", "s_s", "t", "nabla2s")
+Z_NODES = np.linspace(0.0, 0.5, 11)  # redshifts of the lightcone reference spectra
 if os.environ.get("LAGOPS_QUICK"):  # a smoke run of the whole pipeline
     NSIDE, LMAX, N_LC = 32, 63, 32
 
@@ -192,7 +225,7 @@ def _lightcone_setup():
     k, pk = jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3)
     lat = jax.random.normal(jax.random.key(7), (N_LC,) * 3, dtype=jnp.float32)
     delta = nbody.linear_field(lat, L_LC / H, k, pk)
-    kw = dict(box_size=L_LC / H, chi_edges=CHI_EDGES_H / H, nside=NSIDE, n_steps_init=4, n_blocks=8, chunk_particles=2**21)
+    kw = dict(box_size=L_LC / H, chi_edges=CHI_EDGES_H / H, nside=NSIDE, n_steps_init=4, n_blocks=8, chunk_particles=2**19)
     return cosmo, delta, kw, (k_h, p0_h)
 
 
@@ -318,7 +351,9 @@ def cmd_lightcone():
         cl[f"tatt_{name}__E"] = np.stack([np.asarray(sht.alm2cl(t_alm[s, 0])) for s in range(S)])
     skew["matter"] = np.array([_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(alm["1"][s], LMAX, lmax_s)), nside_s,
                                                               lmax=lmax_s, nthreads=2))) for s in range(S)])
-    np.savez(WORK / "lightcone.npz", ell=ell, zeff=zeff, cl_lin=np.stack([cl_lin[s, s] for s in range(S)]),
+    lin = camb_results().get_matter_power_interpolator(nonlinear=False, var1="delta_nonu", var2="delta_nonu",
+                                                        hubble_units=True, k_hunit=True)
+    np.savez(WORK / "lightcone.npz", ell=ell, zeff=zeff, k_lin=k_h, plin_nodes=lin.P(Z_NODES, k_h), cl_lin=np.stack([cl_lin[s, s] for s in range(S)]),
              cl_gg=np.stack([cl_gg[s, s] for s in range(S)]), cl_gm=np.stack([cl_gm[s, S + s] for s in range(S)]),
              cl_mm=np.stack([cl_mm[s, s] for s in range(S)]),
              **cl, **{f"skew__{k_}": v for k_, v in skew.items()})
@@ -520,5 +555,107 @@ def cmd_plot():
     print(json.dumps(summary, indent=1))
 
 
+# Lightcone basis crossed with the painted matter, against Limber projections of the reference spectra.
+# Each entry: painted key in lightcone.npz, reference ("emu", index) or ("gd", column), factor of k^2 (Mpc^-2) or not.
+LIMBER = {
+    "1": ("1__1", ("emu", 2), 1.0, False),
+    "delta": ("1__delta", ("emu", 4), 1.0, False),
+    "delta2": ("1__delta2", ("emu", 7), 1.0, False),
+    "s2": ("1__s2", ("emu", 11), 1.0, False),
+    "nabla2delta": ("1__nabla2delta", ("emu", 4), -1.0, True),
+    "s": ("1__s__E", ("gd", 0), 1.5, False),
+    "delta_s": ("1__delta_s__E", ("gd", 1), 1.5, False),
+    "s_s": ("1__s_s__E", ("gd", 2), 1.5, False),
+    "t": ("1__t__E", ("gd", 3), 1.5 * 4.0 / 3.0, False),
+    "nabla2s": ("1__nabla2s__E", ("gd", 0), -1.5, True),
+}
+TENSORS = ("s", "delta_s", "s_s", "t", "nabla2s")
+K_BAND = (0.03, 0.25)  # h/Mpc: above the box's fundamental modes, below the lattice and PM resolution
+
+
+def _limber(ell, spec, kk, z_nodes, chi1, chi2, z_of_chi):
+    """Limber C_ell of a top-hat shell [chi1, chi2] (Mpc/h) from spectra `spec[z_node, k]` in (Mpc/h)^3."""
+    chi = np.linspace(max(chi1, 1.0), chi2, 200)
+    z = z_of_chi(chi)
+    w = chi**2 / np.trapezoid(chi**2, chi)
+    out = np.zeros((chi.size, ell.size))
+    for i, (c, zz) in enumerate(zip(chi, z)):
+        j = min(np.searchsorted(z_nodes, zz) - 1, len(z_nodes) - 2)
+        t = (zz - z_nodes[j]) / (z_nodes[j + 1] - z_nodes[j])
+        x = (1 - t) * spec[j] + t * spec[j + 1]
+        out[i] = w[i] ** 2 / c**2 * np.interp(np.log((ell + 0.5) / c), np.log(kk), x, left=np.nan, right=np.nan)
+    return np.trapezoid(out, chi, axis=0)
+
+
+def cmd_limber():
+    """Lightcone basis x matter against Limber projections of Aemulus-nu and spinosaurus: figure and JSON."""
+    import matplotlib.pyplot as plt
+
+    plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
+    lc, ref = np.load(WORK / "lightcone.npz"), np.load(WORK / "reference_lightcone.npz")
+    ell, zeff, kk = lc["ell"], lc["zeff"], ref["k"]
+    res = camb_results()
+    z_of_chi = lambda chi: res.redshift_at_comoving_radial_distance(chi / H)  # noqa: E731
+    k_lin, p_lin, _, _ = camb_linear_cb()
+    growth = np.sqrt(lc["plin_nodes"][:, 0] / lc["plin_nodes"][0, 0])
+    d_eff = np.interp(zeff, Z_NODES, growth)
+    S = len(zeff)
+    ratio, band = {}, {}
+    for name, (key, (src, col), factor, k2) in LIMBER.items():
+        spec = (ref["emu"][:, col] if src == "emu" else ref["gd"][:, col]) * factor
+        if k2:
+            spec = spec * (kk * H) ** 2
+        r = []
+        for s in range(1, S):
+            th = _limber(ell, spec, kk, Z_NODES, CHI_EDGES_H[s], CHI_EDGES_H[s + 1], z_of_chi)
+            if name in TENSORS:
+                th = th * _transverse_fraction(ell, CHI_EDGES_H[s], CHI_EDGES_H[s + 1], k_lin, p_lin)
+            r.append(lc[key][s][2:] / th)
+        ratio[name] = np.array(r)
+    chi_mid = 0.5 * (CHI_EDGES_H[1:] + CHI_EDGES_H[:-1])[1:]
+    for name, r in ratio.items():
+        vals = []
+        for s, c in enumerate(chi_mid):
+            sel = ((ell + 0.5) / c > K_BAND[0]) & ((ell + 0.5) / c < K_BAND[1])
+            w = 2 * ell[sel] + 1
+            vals.append(np.sum(w * r[s][sel]) / np.sum(w))
+        band[name] = np.array(vals)
+    # growth power: ln(painted / theory) against ln D over the shells; a wrong D power n shows as slope n
+    slope = {name: np.polyfit(np.log(d_eff[1:]), np.log(np.abs(v)), 1)[0] for name, v in band.items()}
+    summary = {"k_band_h_per_mpc": K_BAND, "zeff": zeff[1:].tolist(),
+               "painted_over_limber": {n: v.tolist() for n, v in band.items()},
+               "dln_ratio_dln_D": {n: float(v) for n, v in slope.items()}}
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
+    s_show = int(np.argmin(np.abs(zeff[1:] - 0.3)))
+    sel = ((ell + 0.5) / chi_mid[s_show] > 0.01) & ((ell + 0.5) / chi_mid[s_show] < 0.4)
+    edges = np.unique(np.geomspace(ell[sel][0], ell[sel][-1], 16).astype(int))
+    eb = np.sqrt(edges[1:] * edges[:-1])
+    for ax, names, title in ((axes[0], ("1", "delta", "delta2", "s2", "nabla2delta"), "(a) scalars x matter / Aemulus-nu"),
+                             (axes[1], TENSORS, "(b) tensor E modes x matter / spinosaurus")):
+        for name in names:
+            ax.semilogx(eb, _binned(ell, ratio[name][s_show], edges), label=name)
+        for kb in K_BAND:
+            ax.axvline(kb * chi_mid[s_show], color="0.7", lw=0.8, ls="--")
+        ax.axhline(1, color="k", lw=0.5)
+        ax.set(ylim=(0.5, 1.5), xlabel=r"$\ell$", ylabel="painted / Limber", title=f"{title}, z = {zeff[1:][s_show]:.2f}")
+        ax.legend(fontsize=7, ncol=2)
+    ax = axes[2]
+    for name, v in band.items():
+        ax.plot(zeff[1:], v, "o-" if name not in TENSORS else "s--", ms=3, label=f"{name} ({slope[name]:+.2f})")
+    ax.axhline(1, color="k", lw=0.5)
+    ax.set(ylim=(0.5, 1.5), xlabel="shell redshift", ylabel=f"painted / Limber, {K_BAND[0]} < k < {K_BAND[1]} h/Mpc",
+           title=r"(c) every shell; legend: $d\ln$ ratio $/ d\ln D$")
+    ax.legend(fontsize=6, ncol=2)
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "lagrangian_operators_limber.png", dpi=130)
+    out = ROOT / "results" / "lagrangian_operators.json"
+    full = json.loads(out.read_text()) if out.exists() else {}
+    full["limber"] = summary
+    out.write_text(json.dumps(full, indent=1))
+    print(json.dumps(summary, indent=1))
+
+
 if __name__ == "__main__":
-    {"box": cmd_box, "reference": cmd_reference, "lightcone": cmd_lightcone, "bench": cmd_bench, "plot": cmd_plot}[sys.argv[1]]()
+    {"box": cmd_box, "reference": cmd_reference, "lightcone": cmd_lightcone, "bench": cmd_bench, "plot": cmd_plot,
+     "limber": cmd_limber}[sys.argv[1]]()

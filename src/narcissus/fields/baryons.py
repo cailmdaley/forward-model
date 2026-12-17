@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
@@ -282,7 +282,7 @@ def diffuse_electron_shells(
     basis: dict,
     b1: jax.Array | float,
     cf2: jax.Array | float,
-    chi: jax.Array,
+    chi_edges: Sequence[float],
     *,
     lmax: int,
     nthreads: int = 1,
@@ -290,15 +290,26 @@ def diffuse_electron_shells(
     """Diffuse electron overdensity of particle shells, in the hybrid EFT of Raikman et al. (2026).
 
     $\\delta_e(\\mathbf{k}) = \\delta_m(\\mathbf{k}) / (1 + c_f^2 k^2) + b_1\\,[\\delta_L]^{\\rm ad}(\\mathbf{k})$
-    (their Eq. 8): the matter is smoothed below the gas pressure scale $c_f$, and the
-    advected linear field $[\\delta_L]^{\\rm ad}$ (particles weighted by
-    $D(a)\\,\\delta_L(\\mathbf{q})$, the `"delta"` basis shell of `nbody.pm_shells`) carries
-    the linear Lagrangian bias of the gas, $b_{1,d}^L$. On each shell the filter is
-    applied in harmonic space with $k = (\\ell + 1/2)/\\chi$ (Limber), so the power is
-    $P_{mm}/(1 + c_f^2 k^2)^2 + 2 b_1 P_{m,\\delta} + b_1^2 P_{\\delta\\delta}$ projected.
-    Raikman et al. fit FLAMINGO's diffuse gas to 1% up to $k = 1\\,h$/Mpc at $z = 0.5$
-    and $1.5\\,h$/Mpc at $z = 1$ with these two parameters per redshift.
-    Linear in `b1`, differentiable in every input.
+    (their Eq. 8): the matter is smoothed below the scale $c_f$ of feedback displacements,
+    and the advected linear field $[\\delta_L]^{\\rm ad}$ (particles weighted by
+    $D(a)\\,\\delta_L(\\mathbf{q})$, the `"delta"` basis shell of `nbody.pm_shells`)
+    carries the linear Lagrangian bias of the gas, $b_{1,d}^L$, unfiltered. The power is
+    then $P_{mm}/(1 + c_f^2 k^2)^2 + 2 b_1 P_{m\\delta}/(1 + c_f^2 k^2) + b_1^2 P_{\\delta\\delta}$;
+    Raikman et al. keep only the terms to first order in $b_1$ and drop the filter on
+    the cross term, which is of the same order. They fit FLAMINGO's diffuse gas to 1% up
+    to $k = 1\\,h$/Mpc at $z = 0.5$ and $1.5\\,h$/Mpc at $z = 1$ with these two
+    parameters per redshift, quoting $k$ in $h$/Mpc, so their $c_f$ is in Mpc/$h$.
+
+    A shell mixes distances, and each multipole $\\ell$ of it holds wavenumbers
+    $(\\ell + 1/2)/\\chi$ across its thickness, so the filter of each shell is the
+    Lorentzian averaged over the shell's volume, $\\int \\chi^2 F\\,d\\chi / \\int \\chi^2 d\\chi$
+    (16-point Gauss-Legendre). In the Limber approximation this underestimates the
+    filtered auto-power where the filter changes across the shell, by 9% at
+    $\\ell = 300$ and 20% at $\\ell = 1000$ for a shell at 100-200 Mpc/$h$ with
+    $c_f = 0.5$ Mpc/$h$, and by less than 1% for shells beyond 800 Mpc/$h$ at
+    $\\ell \\le 3000$; paint thinner nearby shells where that matters
+    (`docs/studies/lagrangian-operators.md`). Linear in `b1`, differentiable in every
+    input.
 
     Parameters
     ----------
@@ -307,9 +318,10 @@ def diffuse_electron_shells(
     b1
         Linear Lagrangian bias of the diffuse gas, scalar or per shell `(S,)`.
     cf2
-        Squared smoothing length $c_f^2$ in Mpc^2, scalar or per shell `(S,)`.
-    chi
-        Comoving distance of each shell in Mpc, `(S,)` (e.g. the mid-distances).
+        Squared smoothing length $c_f^2$ in Mpc^2 (Raikman et al.'s value in
+        (Mpc/h)^2 divided by h^2), scalar or per shell `(S,)`.
+    chi_edges
+        `(S + 1,)` comoving shell edges in Mpc, those the basis was painted with.
     lmax
         Band limit of the filter.
     nthreads
@@ -326,11 +338,15 @@ def diffuse_electron_shells(
     ell = jnp.asarray(sht.alm_ell_m(lmax)[0], dtype=matter.dtype)
     b1 = jnp.broadcast_to(jnp.asarray(b1, dtype=matter.dtype), (n_shells,))
     cf2 = jnp.broadcast_to(jnp.asarray(cf2, dtype=matter.dtype), (n_shells,))
-    chi = jnp.asarray(chi, dtype=matter.dtype)
+    edges = np.asarray(chi_edges, dtype=np.float64)
+    x, w = np.polynomial.legendre.leggauss(16)
+    chi = 0.5 * (edges[:-1, None] + edges[1:, None]) + 0.5 * (edges[1:, None] - edges[:-1, None]) * x  # (S, 16)
+    w = w * chi**2 / np.sum(w * chi**2, axis=1, keepdims=True)
     out = []
     for s in range(n_shells):
-        k = (ell + 0.5) / chi[s]
-        alm = sht.map2alm(matter[s], lmax, nthreads=nthreads) / (1.0 + cf2[s] * k * k)
+        k2 = ((ell[:, None] + 0.5) / jnp.asarray(chi[s], dtype=matter.dtype)) ** 2
+        filt = jnp.sum(jnp.asarray(w[s], dtype=matter.dtype) / (1.0 + cf2[s] * k2), axis=1)
+        alm = sht.map2alm(matter[s], lmax, nthreads=nthreads) * filt
         alm = alm + b1[s] * sht.map2alm(linear[s], lmax, nthreads=nthreads)
         out.append(sht.alm2map(alm, nside, lmax=lmax, nthreads=nthreads))
     return jnp.stack(out)
