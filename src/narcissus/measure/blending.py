@@ -241,7 +241,7 @@ def accumulate_arm(
     *,
     tile_id: str | Sequence | np.ndarray | None = None,
     tomo_bin: str | np.ndarray | Mapping[Any, np.ndarray] | None = None,
-    bin_ids: Sequence[int] | None = None,
+    bin_ids: Sequence[int] | np.ndarray | None = None,
     selection: np.ndarray | Mapping[Any, np.ndarray] | None = None,
     weight: str | np.ndarray | Mapping[Any, np.ndarray] | None = None,
     use_inj_weight: bool = False,
@@ -571,7 +571,7 @@ def photometric_nz(
     z_grid: np.ndarray,
     *,
     tomo_bin: str | np.ndarray | Mapping[Any, np.ndarray] | None = None,
-    bin_ids: Sequence[int] | None = None,
+    bin_ids: Sequence[int] | np.ndarray | None = None,
     selection: np.ndarray | Mapping[Any, np.ndarray] | None = None,
     weight: str | np.ndarray | Mapping[Any, np.ndarray] | None = None,
     use_inj_weight: bool = False,
@@ -658,7 +658,7 @@ def _fit_smooth_phi(z: np.ndarray, nz: np.ndarray) -> tuple[float, float, float]
     z_mean = float(np.trapezoid(z * y, z))
     pos = z > 0.0
 
-    def model(params: Sequence[float]) -> np.ndarray:
+    def model(params: Sequence[float] | np.ndarray) -> np.ndarray:
         a, log_b, log_c = params
         b, c = np.exp(log_b), np.exp(log_c)
         f = np.zeros_like(z)
@@ -670,7 +670,7 @@ def _fit_smooth_phi(z: np.ndarray, nz: np.ndarray) -> tuple[float, float, float]
         area = float(np.trapezoid(f, z))
         return f / area if area > 0.0 else f
 
-    def loss(params: Sequence[float]) -> float:
+    def loss(params: Sequence[float] | np.ndarray) -> float:
         a, log_b, log_c = params
         if not (-0.5 < a < 20.0 and -4.0 < log_b < 2.0 and -1.5 < log_c < 2.5):
             return 1e30
@@ -836,7 +836,7 @@ def apply_blending_kernel(
     kernel: np.ndarray,
     *,
     additive: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray | np.floating, np.ndarray | np.floating]:
     """Apply blending kernel `(F(z), g_0 G(z))` to one or an ensemble of photometric `n(z)`.
 
     Returns `(nz_eff, m, dz)` where `nz_gamma = (1 + kernel) * nz_phot + additive`,
@@ -897,7 +897,7 @@ def calibrate_blending(
     background: Literal["minus", "zero", "noshear"] = "minus",
     components: Sequence[int] = (1, 2),
     noshear_key: str = "noshear",
-    bin_ids: Sequence[int] | None = None,
+    bin_ids: Sequence[int] | np.ndarray | None = None,
     tomo_bin: str | np.ndarray | Mapping[Any, np.ndarray] | None = None,
     tile_id: str | Sequence | np.ndarray | None = None,
     selection: np.ndarray | Mapping[Any, np.ndarray] | None = None,

@@ -1,4 +1,4 @@
-"""Benchmark `narcissus.survey.selection` against the codes the field uses for the same steps.
+"""Benchmark `narcissus.observe.selection` against the codes the field uses for the same steps.
 
 Cases (each run in a fresh process so peak memory is clean):
 
@@ -44,7 +44,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.galaxies import clustering
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from validate_selection import RESULTS, _galaxy_cl, dr9_conditions, dr9_south, dr9_templates, population  # noqa: E402
@@ -101,9 +101,9 @@ def case_cls(nside: int, code: str, nshell: int) -> list[dict]:
         f = lambda: np.asarray(selection.expected_cls(jnp.asarray(cls), w, lmax=lmax, offset_a=c, window_lmax=lw, nthreads=NCPU))
         dt, out = _steady(f, repeat=2)
         np.save(Path(os.environ["SLURM_TMPDIR"] if "SLURM_TMPDIR" in os.environ else "/tmp") / f"cls_{nside}_{nshell}.npy", out)
-        rows += [_row("expected pseudo-spectrum", "narcissus.survey.selection.expected_cls", "branch selection", problem,
+        rows += [_row("expected pseudo-spectrum", "narcissus.observe.selection.expected_cls", "branch selection", problem,
                       "wall time", dt, "s", cmd, "steady state, jit-free numpy/ducc0 path"),
-                 _row("expected pseudo-spectrum", "narcissus.survey.selection.expected_cls", "branch selection", problem,
+                 _row("expected pseudo-spectrum", "narcissus.observe.selection.expected_cls", "branch selection", problem,
                       "peak memory", _peak_mb(), "MB", cmd)]
     else:
         import pymaster as nmt
@@ -194,7 +194,7 @@ def case_photometry() -> list[dict]:
     sig = psf / 2.3548
     auto = np.sqrt((sig**2 + (2.5 * 0.45) ** 2) / sig**2)
     gaap = np.sqrt((sig**2 + (0.45 / 0.6745) ** 2 + (0.7 / 2.3548) ** 2) / sig**2)
-    for code, model in [("narcissus.survey.selection.flux_error", ours), ("photerr extendedType=auto", auto),
+    for code, model in [("narcissus.observe.selection.flux_error", ours), ("photerr extendedType=auto", auto),
                         ("photerr extendedType=gaap", gaap)]:
         r = model / data
         rows.append(_row("photometric noise", code, _version("photerr") if "photerr" in code else "branch selection",
@@ -206,10 +206,11 @@ def case_photometry() -> list[dict]:
     mag = rng.uniform(20, 25, (n, 3))
     depth = geo["depth"][:, pix].T[rng.integers(0, pix.size, n)]
     hlr = rng.uniform(0.1, 1.0, n)
-    obs = jax.jit(lambda k, m, d, s: selection.observe_fluxes(k, m, depth=d, size=s, psf_fwhm=jnp.full(n, 1.2)))
-    dt, _ = _steady(lambda: jax.block_until_ready(obs(jax.random.key(0), jnp.asarray(mag), jnp.asarray(depth), jnp.asarray(hlr))))
+    z_flux = jax.random.normal(jax.random.key(0), mag.shape)
+    obs = jax.jit(lambda m, z, d, s: selection.observe_fluxes(m, z, depth=d, size=s, psf_fwhm=jnp.full(n, 1.2)))
+    dt, _ = _steady(lambda: jax.block_until_ready(obs(jnp.asarray(mag), z_flux, jnp.asarray(depth), jnp.asarray(hlr))))
     prob = f"{n} galaxies, 3 bands, per-object depth, extended sources"
-    rows.append(_row("photometric noise", "narcissus.survey.selection.observe_fluxes", "branch selection", prob, "wall time", dt, "s", cmd))
+    rows.append(_row("photometric noise", "narcissus.observe.selection.observe_fluxes", "branch selection", prob, "wall time", dt, "s", cmd))
     df = pd.DataFrame({"g": mag[:, 0], "r": mag[:, 1], "z": mag[:, 2], "major": hlr, "minor": hlr,
                        "m5_g": depth[:, 0], "m5_r": depth[:, 1], "m5_z": depth[:, 2]})
     em = photerr.LsstErrorModel(nYrObs=1, nVisYr={b: 1 for b in "grz"}, m5={b: 24.0 for b in "grz"},
@@ -233,14 +234,15 @@ def case_throughput(device: str) -> list[dict]:
     def cut(m):
         return jax.nn.sigmoid((m["flux"][..., 1] - 0.4) / 0.02) * jax.nn.sigmoid((m["resolution"] - 0.3) / 0.03)
 
+    lat = jax.random.normal(jax.random.key(0), (draws, n, pop["mag"].shape[1]))
     f = lambda: jax.block_until_ready(selection.selection_function(
         cut, {"mag": jnp.asarray(pop["mag"][idx]), "size": jnp.asarray(pop["hlr"][idx])}, jnp.asarray(pop["z"][idx]),
-        jax.random.key(0), z_edges=jnp.linspace(0, 2, 41), conditions=dr9_conditions(geo, pix), n_draws=draws,
+        lat, z_edges=jnp.linspace(0, 2, 41), conditions=dr9_conditions(geo, pix),
         batch_size=64 if device == "gpu" else 8))
     dt, _ = _steady(f, repeat=2)
     rate = pix.size * n * draws / dt
     cmd = f"python scripts/bench_selection.py case throughput {device}"
-    return [_row("physical selection", "narcissus.survey.selection.selection_function", "branch selection",
+    return [_row("physical selection", "narcissus.observe.selection.selection_function", "branch selection",
                  f"{n} galaxies x {pix.size} pixels x {draws} noise draws, 3 bands, smooth cut",
                  "throughput", rate, "galaxy-pixel-draws per s", cmd, f"{dt:.2f} s per call, device {jax.devices()[0]}")]
 
@@ -253,7 +255,7 @@ OUT = RESULTS / "landscape" / "selection.json"
 
 # What each code can do, from running it here (marked "measured") or from its documentation and source.
 CAPABILITIES = [
-    ("narcissus.survey.selection", "measured", "template (linear, exponential, quadratic, product), stellar obscuration and contamination; "
+    ("narcissus.observe.selection", "measured", "template (linear, exponential, quadratic, product), stellar obscuration and contamination; "
      "physical selection from extinction, depth and seeing through any cut; per-pixel n(z); exact expected pseudo-spectra "
      "for clustering, galaxy-galaxy lensing and convergence; truth and organised randoms; differentiable throughout except sampling"),
     ("NaMaster 3.0.1", "measured", "mode-coupling matrices and template deprojection; computes the coupling of any window "
@@ -305,7 +307,7 @@ def derived_rows() -> list[dict]:
         cmd = "python scripts/validate_selection.py cardiac"
         diff = np.abs(np.asarray(d["narcissus_delta_over_c"]) - np.asarray(d["cardiac_delta_over_c"]))
         rows += [_row("variable n(z) spectrum", "CARDiAC", "1.1.6", prob, "wall time", d["time_cardiac_s"], "s", cmd),
-                 _row("variable n(z) spectrum", "narcissus.survey.selection.expected_cls", "branch selection", prob, "wall time",
+                 _row("variable n(z) spectrum", "narcissus.observe.selection.expected_cls", "branch selection", prob, "wall time",
                       d["time_narcissus_s"], "s", cmd, f"{d['n_shells']} shells, includes window transforms"),
                  _row("variable n(z) spectrum", "narcissus vs CARDiAC", "", prob, "max |Delta C/C difference|",
                       float(diff.max()), "", cmd)]

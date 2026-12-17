@@ -47,6 +47,7 @@ from typing import Callable, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
@@ -164,15 +165,15 @@ class NumberCounts:
         Include linear redshift-space distortions.
     """
 
-    z: jax.Array
-    nz: jax.Array
-    bias: jax.Array | float = 1.0
-    b2: jax.Array | float | None = None
-    bs: jax.Array | float | None = None
-    b3nl: jax.Array | float | None = None
-    bk2: jax.Array | float | None = None
-    p_shot: jax.Array | float | None = None
-    magnification_slope: jax.Array | float | None = None
+    z: ArrayLike
+    nz: ArrayLike
+    bias: ArrayLike = 1.0
+    b2: ArrayLike | None = None
+    bs: ArrayLike | None = None
+    b3nl: ArrayLike | None = None
+    bk2: ArrayLike | None = None
+    p_shot: ArrayLike | None = None
+    magnification_slope: ArrayLike | None = None
     rsd: bool = field(default=False, metadata=dict(static=True))
 
     def _kernels(self, bg: _Background) -> dict[str, jax.Array]:
@@ -236,14 +237,14 @@ class WeakLensing:
         Pivot redshift of the redshift dependence.
     """
 
-    z: jax.Array
-    nz: jax.Array
-    a1: jax.Array | float | None = None
-    a1delta: jax.Array | float | None = None
-    a2: jax.Array | float | None = None
-    eta1: jax.Array | float = 0.0
-    eta2: jax.Array | float = 0.0
-    z_pivot: jax.Array | float = 0.62
+    z: ArrayLike
+    nz: ArrayLike
+    a1: ArrayLike | None = None
+    a1delta: ArrayLike | None = None
+    a2: ArrayLike | None = None
+    eta1: ArrayLike = 0.0
+    eta2: ArrayLike = 0.0
+    z_pivot: ArrayLike = 0.62
 
     def _kernels(self, bg: _Background) -> dict[str, jax.Array]:
         n = _nz_on_grid(self.z, self.nz, bg.z)
@@ -343,7 +344,7 @@ def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
     return 0.5 * (np.concatenate([dx, [0.0]]) + np.concatenate([[0.0], dx]))
 
 
-def _interp_cubic(x: jax.Array, xp: jax.Array, fp: jax.Array) -> jax.Array:
+def _interp_cubic(x: ArrayLike, xp: ArrayLike, fp: ArrayLike) -> jax.Array:
     """Cubic Hermite interpolation of `fp(xp)` at `x` with three-point slopes; zero outside `xp`.
 
     Third-order accurate where linear interpolation is second-order (which biases the
@@ -365,13 +366,13 @@ def _interp_cubic(x: jax.Array, xp: jax.Array, fp: jax.Array) -> jax.Array:
     return jnp.where((x >= xp[0]) & (x <= xp[-1]), y, 0.0)
 
 
-def _nz_on_grid(z: jax.Array, nz: jax.Array, z_grid: np.ndarray) -> jax.Array:
+def _nz_on_grid(z: ArrayLike, nz: ArrayLike, z_grid: np.ndarray) -> jax.Array:
     """Interpolate `(n_bins, n_z)` distributions onto `z_grid` and normalise each to unit integral."""
     n = jax.vmap(lambda row: _interp_cubic(z_grid, z, row))(jnp.atleast_2d(nz))
     return n / (n @ _trapezoid_weights(z_grid))[:, None]
 
 
-def _on_grid(value, z: jax.Array, z_grid: np.ndarray, shape: tuple[int, int]) -> jax.Array:
+def _on_grid(value, z: ArrayLike, z_grid: np.ndarray, shape: tuple[int, int]) -> jax.Array:
     """Broadcast a scalar, per-bin `(n_bins,)` or on-`z` `(n_bins, n_z)` parameter to `shape`."""
     value = jnp.asarray(value)
     if value.ndim == 2:
@@ -815,7 +816,7 @@ _PT_LOW_K = {"d2d2": 2.0, "d2s2": 4 / 3, "s2s2": 8 / 9}
 
 
 def one_loop_pk(
-    k: np.ndarray, pk_lin: jax.Array, names: Sequence[str] = (*_PT_TEMPLATES, "sigma3")
+    k: ArrayLike, pk_lin: ArrayLike, names: Sequence[str] = (*_PT_TEMPLATES, "sigma3")
 ) -> dict[str, jax.Array]:
     """One-loop perturbation-theory templates at `z = 0`, by the FAST-PT algorithm in JAX.
 
@@ -881,7 +882,7 @@ def one_loop_pk(
     return out
 
 
-def sigma3_sq(k: jax.Array, k_in: jax.Array, pk_in: jax.Array) -> jax.Array:
+def sigma3_sq(k: ArrayLike, k_in: ArrayLike, pk_in: ArrayLike) -> jax.Array:
     """Kernel `sigma_3^2(k)` of the third-order nonlocal bias term `b3nl`.
 
     McDonald & Roy (2009, arXiv:0902.0991) Eqs. 17, 18 and 22; Saito et al.
@@ -941,7 +942,7 @@ def sigma3_sq(k: jax.Array, k_in: jax.Array, pk_in: jax.Array) -> jax.Array:
     return kernel @ (delta2 * (grid[1] - grid[0]))  # the integrand vanishes at both ends
 
 
-def coevolution_bias(b1: jax.Array | float) -> tuple[jax.Array, jax.Array]:
+def coevolution_bias(b1: ArrayLike) -> tuple[jax.Array, jax.Array]:
     """Tidal and third-order bias `(bs, b3nl)` of galaxies whose Lagrangian bias is local in the matter density.
 
     `bs = -4/7 (b1 - 1)` (Baldauf et al. 2012) and `b3nl = 32/315 (b1 - 1)` (Saito et al.
@@ -1170,11 +1171,11 @@ def _apply(interp: np.ndarray | None, values: jax.Array) -> jax.Array:
 
 
 def shift_stretch_nz(
-    z: jax.Array,
-    nz: jax.Array,
+    z: ArrayLike,
+    nz: ArrayLike,
     *,
-    shift: jax.Array | float = 0.0,
-    stretch: jax.Array | float = 1.0,
+    shift: ArrayLike = 0.0,
+    stretch: ArrayLike = 1.0,
 ) -> jax.Array:
     """Shift and stretch redshift distributions about their means.
 
@@ -1212,7 +1213,7 @@ def shift_stretch_nz(
 _SPINS = {"w": (0, 0), "gamma_t": (2, 0), "xi_plus": (2, 2), "xi_minus": (2, -2)}
 
 
-def correlation(cl: jax.Array, theta_edges: np.ndarray, kind: str) -> jax.Array:
+def correlation(cl: ArrayLike, theta_edges: ArrayLike, kind: str) -> jax.Array:
     """Bin-averaged real-space correlation functions on the curved sky.
 
     `xi(theta) = sum_ell (2 ell + 1) / (4 pi) C_ell d^ell_{m1 m2}(theta)`, averaged over each
@@ -1280,7 +1281,7 @@ def _correlation_matrix(theta_edges: tuple[float, ...], lmax: int, kind: str) ->
     return out
 
 
-def bandpower_windows(ell_edges: np.ndarray, lmax: int) -> np.ndarray:
+def bandpower_windows(ell_edges: ArrayLike, lmax: int) -> np.ndarray:
     """Top-hat band-power windows with equal weight per multipole, shape `(n_bands, lmax + 1)`.
 
     Band `b` averages `C_ell` over `ell_edges[b] <= ell < ell_edges[b + 1]`, as NaMaster's

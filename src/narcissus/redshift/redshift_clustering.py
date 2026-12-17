@@ -19,6 +19,7 @@ from typing import Literal
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import j1
@@ -1062,8 +1063,8 @@ def _linear_gaussian_marginal_loglik(
 
 def _adaptive_1d_log_marginal(
     log_lik_fn,
-    prior_mean: float,
-    prior_std: float,
+    prior_mean: ArrayLike,
+    prior_std: ArrayLike,
     n_quad: int = 21,
 ) -> jax.Array:
     """Integrate `exp(log_lik(x)) * N(x | prior_mean, prior_std^2)` over 1D `x`.
@@ -1116,22 +1117,22 @@ def _adaptive_1d_log_marginal(
 
 
 def wz_log_likelihood_nz(
-    nz_u: jax.Array,
-    data: jax.Array,
-    cov: jax.Array,
+    nz_u: ArrayLike,
+    data: ArrayLike,
+    cov: ArrayLike,
     ops: WZForwardOperators,
     *,
-    b_r: jax.Array | None = None,
+    b_r: ArrayLike | None = None,
     observable: Literal["nz_bias", "w_ur"] = "nz_bias",
     bias_model: BiasModelType = "powerlaw",
-    z_pivot: float | None = None,
-    b0_prior: tuple[float, float] = (1.5, 5.0),
-    alpha_prior: tuple[float, float] = (1.0, 1.0),
+    z_pivot: ArrayLike | None = None,
+    b0_prior: tuple[ArrayLike, ArrayLike] = (1.5, 5.0),
+    alpha_prior: tuple[ArrayLike, ArrayLike] = (1.0, 1.0),
     poly_order: int = 2,
     poly_prior_stds: tuple[float, ...] | None = None,
     include_magnification: bool = True,
-    c_mag_u_prior: tuple[float, float] = (0.0, 3.0),
-    c_mag_r: float | jax.Array = 0.0,
+    c_mag_u_prior: tuple[ArrayLike, ArrayLike] = (0.0, 3.0),
+    c_mag_r: ArrayLike = 0.0,
     n_quad: int = 15,
     _use_alpha_quad: bool | None = None,
     _use_c_mag_u_marg: bool | None = None,

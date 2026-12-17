@@ -29,6 +29,7 @@ from typing import Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.special import eval_legendre
@@ -201,9 +202,9 @@ def _asinh_dsq_block(
 
 
 def asinh_distance_sq(
-    cells: jax.Array,
-    fluxes: jax.Array,
-    errors: jax.Array,
+    cells: ArrayLike,
+    fluxes: ArrayLike,
+    errors: ArrayLike,
     *,
     min_error: float = 0.0,
     ln_scale_sigma: float = 0.4,
@@ -270,9 +271,9 @@ def asinh_distance_sq(
 
 
 def fuzzy_prob(
-    cells: jax.Array,
-    fluxes: jax.Array,
-    errors: jax.Array,
+    cells: ArrayLike,
+    fluxes: ArrayLike,
+    errors: ArrayLike,
     *,
     min_error: float = 0.0,
     ln_scale_sigma: float = 0.4,
@@ -353,7 +354,7 @@ def _asinh_hard_chunk(
     s: jax.Array,
     ln_s: jax.Array,
     s_penalty: jax.Array,
-    min_error: float,
+    min_error: ArrayLike,
 ):
     ee = jnp.maximum(errors, jnp.abs(fluxes) * min_error)
     dsq = _asinh_dsq_block(code, fluxes, ee, s, ln_s, s_penalty, marginalize_scale=False)
@@ -525,10 +526,10 @@ def assign_som(
 
 def soft_cell_weights(
     som: SOM,
-    features: jax.Array,
-    weights: jax.Array | None = None,
+    features: ArrayLike,
+    weights: ArrayLike | None = None,
     *,
-    errors: jax.Array | None = None,
+    errors: ArrayLike | None = None,
     temperature: float = 1.0,
     min_error: float = 0.0,
     ln_scale_sigma: float = 0.4,
@@ -837,7 +838,7 @@ def gold_selection(
     return (cw > 0) & ((sw == 0) | (jnp.abs(spec_mean - phot_mean) <= threshold))
 
 
-def deposit_nz(z: jax.Array, weights: jax.Array, z_grid: jax.Array) -> jax.Array:
+def deposit_nz(z: ArrayLike, weights: ArrayLike, z_grid: ArrayLike) -> jax.Array:
     """Linearly deposit weighted redshifts onto ``z_grid``, conserving trapezoid mass and mean.
 
     Matches ``sp_validation.nz.calibration.deposit`` to machine precision and is
@@ -943,20 +944,20 @@ class DirectCalibrationResult(NamedTuple):
 
 
 def direct_calibrate(
-    source_groups: jax.Array,
-    source_bins: jax.Array,
-    source_weights: jax.Array,
-    cal_z: jax.Array,
-    cal_groups: jax.Array,
+    source_groups: ArrayLike,
+    source_bins: ArrayLike,
+    source_weights: ArrayLike,
+    cal_z: ArrayLike,
+    cal_groups: ArrayLike,
     n_bins: int,
     n_groups: int,
-    z_grid: jax.Array,
+    z_grid: ArrayLike,
     *,
-    source_photoz: jax.Array | None = None,
-    cal_bins: jax.Array | None = None,
-    cal_weights: jax.Array | None = None,
-    cal_photoz: jax.Array | None = None,
-    gold: jax.Array | None = None,
+    source_photoz: ArrayLike | None = None,
+    cal_bins: ArrayLike | None = None,
+    cal_weights: ArrayLike | None = None,
+    cal_photoz: ArrayLike | None = None,
+    gold: ArrayLike | None = None,
     threshold: float | None = None,
     floor: float = 0.4,
     nmad_factor: float = 5.0,
@@ -1031,12 +1032,12 @@ def direct_calibrate(
 
 
 def transfer_matrix(
-    deep_cells: jax.Array,
-    wide_cells: jax.Array,
+    deep_cells: ArrayLike,
+    wide_cells: ArrayLike,
     n_deep: int,
     n_wide: int,
     *,
-    weights: jax.Array | None = None,
+    weights: ArrayLike | None = None,
     normalize: str = "wide",
 ) -> jax.Array:
     """Deep-to-wide transfer matrix from paired objects (hard indices or soft probs).
@@ -1085,14 +1086,14 @@ def transfer_matrix(
 
 
 def deep_cell_nz(
-    deep_z: jax.Array | None,
-    deep_cells: jax.Array,
+    deep_z: ArrayLike | None,
+    deep_cells: ArrayLike,
     n_deep: int,
     *,
-    z_grid: jax.Array | None = None,
-    z_edges: jax.Array | None = None,
-    weights: jax.Array | None = None,
-    full_pz: jax.Array | None = None,
+    z_grid: ArrayLike | None = None,
+    z_edges: ArrayLike | None = None,
+    weights: ArrayLike | None = None,
+    full_pz: ArrayLike | None = None,
 ) -> jax.Array:
     """Build per-deep-cell redshift distributions ``p(z | c)`` of shape ``(n_deep, n_z)``.
 
@@ -1154,12 +1155,12 @@ def deep_cell_nz(
 
 
 def twosom_nz(
-    wide_cell_weights: jax.Array,
-    pcchat: jax.Array,
-    deep_nz: jax.Array,
+    wide_cell_weights: ArrayLike,
+    pcchat: ArrayLike,
+    deep_nz: ArrayLike,
     *,
-    z_grid: jax.Array | None = None,
-    z_edges: jax.Array | None = None,
+    z_grid: ArrayLike | None = None,
+    z_edges: ArrayLike | None = None,
 ) -> jax.Array:
     """Tomographic ``n(z)`` from wide-cell weights, transfer matrix ``p(c|c_hat)``, and ``p(z|c)``.
 
@@ -1218,23 +1219,23 @@ class TwoSOMResult(NamedTuple):
 
 
 def twosom_calibrate(
-    wide_cells: jax.Array,
-    wide_bins: jax.Array,
-    pair_deep_cells: jax.Array,
-    pair_wide_cells: jax.Array,
-    deep_cells: jax.Array,
-    deep_z: jax.Array | None,
+    wide_cells: ArrayLike,
+    wide_bins: ArrayLike,
+    pair_deep_cells: ArrayLike,
+    pair_wide_cells: ArrayLike,
+    deep_cells: ArrayLike,
+    deep_z: ArrayLike | None,
     n_deep: int,
     n_wide: int,
     n_bins: int,
     *,
-    wide_weights: jax.Array | None = None,
-    pair_weights: jax.Array | None = None,
-    deep_weights: jax.Array | None = None,
-    deep_full_pz: jax.Array | None = None,
-    deep_wide_bins: jax.Array | None = None,
-    z_grid: jax.Array | None = None,
-    z_edges: jax.Array | None = None,
+    wide_weights: ArrayLike | None = None,
+    pair_weights: ArrayLike | None = None,
+    deep_weights: ArrayLike | None = None,
+    deep_full_pz: ArrayLike | None = None,
+    deep_wide_bins: ArrayLike | None = None,
+    z_grid: ArrayLike | None = None,
+    z_edges: ArrayLike | None = None,
 ) -> TwoSOMResult:
     """End-to-end two-SOM tomographic calibration (DES SOMPZ / Euclid).
 
@@ -1444,10 +1445,10 @@ def _sample_3sdir_core(
 
 
 def _prepare_3sdir_inputs(
-    counts_cz: jax.Array,
-    superphenotypes: jax.Array,
-    lambda_z: jax.Array,
-    deep_counts_T: jax.Array | None,
+    counts_cz: ArrayLike,
+    superphenotypes: ArrayLike,
+    lambda_z: ArrayLike,
+    deep_counts_T: ArrayLike | None,
     lambda_bar: float | None,
 ):
     m_cz = jnp.asarray(counts_cz)
@@ -1484,13 +1485,13 @@ def _prepare_3sdir_inputs(
 
 
 def sample_3sdir(
-    counts_cz: jax.Array,
-    superphenotypes: jax.Array,
-    lambda_z: jax.Array,
+    counts_cz: ArrayLike,
+    superphenotypes: ArrayLike,
+    lambda_z: ArrayLike,
     key: jax.Array,
     *,
     n_draws: int = 1000,
-    deep_counts_T: jax.Array | None = None,
+    deep_counts_T: ArrayLike | None = None,
     lambda_bar: float | None = None,
 ) -> jax.Array:
     """Three-step Dirichlet (3sDir) sampling of joint ``p(c, z)`` realisations.
@@ -1532,11 +1533,11 @@ def sample_3sdir(
 
 
 def twosom_nz_from_fcz(
-    f_cz: jax.Array,
-    p_c_given_b: jax.Array,
+    f_cz: ArrayLike,
+    p_c_given_b: ArrayLike,
     *,
-    z_grid: jax.Array | None = None,
-    z_edges: jax.Array | None = None,
+    z_grid: ArrayLike | None = None,
+    z_edges: ArrayLike | None = None,
 ) -> jax.Array:
     """Map 3sDir ``f_cz`` draws ``(n_draws, n_deep, n_z)`` to tomographic ``n(z)`` ``(n_draws, n_bins, n_z)``."""
     f_cz = jnp.asarray(f_cz)
@@ -1557,17 +1558,17 @@ def twosom_nz_from_fcz(
 
 
 def sample_3sdir_nz(
-    counts_cz: jax.Array,
-    superphenotypes: jax.Array,
-    lambda_z: jax.Array,
-    p_c_given_b: jax.Array,
+    counts_cz: ArrayLike,
+    superphenotypes: ArrayLike,
+    lambda_z: ArrayLike,
+    p_c_given_b: ArrayLike,
     key: jax.Array,
     *,
     n_draws: int = 1000,
-    deep_counts_T: jax.Array | None = None,
+    deep_counts_T: ArrayLike | None = None,
     lambda_bar: float | None = None,
-    z_grid: jax.Array | None = None,
-    z_edges: jax.Array | None = None,
+    z_grid: ArrayLike | None = None,
+    z_edges: ArrayLike | None = None,
     batch_size: int = 250,
 ) -> jax.Array:
     """Stream 3sDir draws straight to tomographic ``n(z)`` ``(n_draws, n_bins, n_z)`` in bounded memory.
@@ -1631,11 +1632,11 @@ class NzModes:
         tail = jnp.cumsum(self.eigenvalues[::-1])[::-1]
         return jnp.concatenate([tail, jnp.zeros((1,), dtype=tail.dtype)])
 
-    def decode(self, u: jax.Array) -> jax.Array:
+    def decode(self, u: ArrayLike) -> jax.Array:
         """Evaluate ``n(z)`` at mode amplitudes ``u`` of shape ``(..., n_modes)``."""
         return self.mean + jnp.tensordot(jnp.asarray(u), self.decoder, axes=1)
 
-    def encode(self, nz: jax.Array) -> jax.Array:
+    def encode(self, nz: ArrayLike) -> jax.Array:
         """Project ``nz`` of shape ``(..., n_bin, n_z)`` onto mode amplitudes."""
         delta = jnp.asarray(nz) - self.mean
         return jnp.tensordot(delta, self.encoder, axes=([-2, -1], [1, 2]))
@@ -1649,8 +1650,8 @@ class NzModes:
 
 
 def fit_nz_modes(
-    z: jax.Array,
-    realisations: jax.Array,
+    z: ArrayLike,
+    realisations: ArrayLike,
     metric: Callable[[jax.Array, jax.Array], jax.Array],
     *,
     threshold: float = 0.01,
@@ -1714,7 +1715,7 @@ def fit_nz_modes(
     )
 
 
-def fisher_metric(fisher: jax.Array) -> Callable[[jax.Array, jax.Array], jax.Array]:
+def fisher_metric(fisher: ArrayLike) -> Callable[[jax.Array, jax.Array], jax.Array]:
     """Metric ``A^T F A`` from a precomputed Fisher matrix over flattened ``(n_bin, n_z)``."""
     f_mat = jnp.asarray(fisher, dtype=jnp.float64)
 
@@ -1727,7 +1728,7 @@ def fisher_metric(fisher: jax.Array) -> Callable[[jax.Array, jax.Array], jax.Arr
 
 def observable_metric(
     theory_fn: Callable[[jax.Array], jax.Array],
-    cov: jax.Array,
+    cov: ArrayLike,
     *,
     batch_size: int | None = None,
 ) -> Callable[[jax.Array, jax.Array], jax.Array]:
@@ -1812,8 +1813,8 @@ def _cosmic_shear_from_precomp(
 
 def _precompute_shear_kernel(
     cosmo: theory.Cosmology,
-    z: jax.Array,
-    ell: jax.Array,
+    z: ArrayLike,
+    ell: ArrayLike,
     *,
     pk_fn: Callable | None = None,
     matter_type: str = "total",
@@ -1848,13 +1849,13 @@ def _precompute_shear_kernel(
 
 def cosmic_shear_cls(
     cosmo: theory.Cosmology,
-    z: jax.Array,
-    nz: jax.Array,
-    ell: jax.Array,
+    z: ArrayLike,
+    nz: ArrayLike,
+    ell: ArrayLike,
     *,
     pk_fn: Callable | None = None,
     matter_type: str = "total",
-    a_ia: float | jax.Array = 0.0,
+    a_ia: ArrayLike = 0.0,
     ell_prefactor: bool = True,
 ) -> jax.Array:
     """Limber cosmic-shear angular power spectra ``C_ell^{ij}`` of shape ``(n_bin, n_bin, n_ell)``.
@@ -1876,13 +1877,13 @@ def cosmic_shear_cls(
 
 def cosmic_shear_metric(
     cosmo: theory.Cosmology,
-    z: jax.Array,
-    ell: jax.Array,
-    cov: jax.Array,
+    z: ArrayLike,
+    ell: ArrayLike,
+    cov: ArrayLike,
     *,
     pk_fn: Callable | None = None,
     matter_type: str = "total",
-    a_ia: float | jax.Array = 0.0,
+    a_ia: ArrayLike = 0.0,
     ell_prefactor: bool = True,
 ) -> Callable[[jax.Array, jax.Array], jax.Array]:
     """WL-modes observable metric for tomographic cosmic shear ``C_ell^{ij}`` (``i <= j``).
@@ -1907,13 +1908,13 @@ def cosmic_shear_metric(
 
 
 def gaussian_shear_covariance(
-    cls: jax.Array,
-    ell: jax.Array,
+    cls: ArrayLike,
+    ell: ArrayLike,
     f_sky: float,
-    n_gal_arcmin2: jax.Array | np.ndarray,
+    n_gal_arcmin2: ArrayLike,
     *,
     sigma_e: float = 0.26,
-    delta_ell: jax.Array | np.ndarray | None = None,
+    delta_ell: ArrayLike | None = None,
 ) -> jax.Array:
     """Gaussian (Knox) covariance for upper-triangular tomographic shear spectra ``C_ell^{ij}``.
 

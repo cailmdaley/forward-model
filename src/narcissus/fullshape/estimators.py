@@ -22,6 +22,7 @@ from typing import Literal, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -219,7 +220,7 @@ def _as_los_vector(los: str | Sequence[float]) -> tuple[float, float, float]:
     return (float(v[0] / norm), float(v[1] / norm), float(v[2] / norm))
 
 
-def _legendre(ell: int, mu: jax.Array) -> jax.Array:
+def _legendre(ell: int, mu: ArrayLike) -> jax.Array | np.ndarray:
     if ell == 0:
         return jnp.ones_like(mu)
     if ell == 2:
@@ -230,7 +231,7 @@ def _legendre(ell: int, mu: jax.Array) -> jax.Array:
     raise ValueError(f"Unsupported multipole ell={ell}; supported are (0, 2, 4)")
 
 
-def _real_ylm_basis(ell: int, x: jax.Array, y: jax.Array, z: jax.Array) -> list[jax.Array]:
+def _real_ylm_basis(ell: int, x: ArrayLike, y: ArrayLike, z: ArrayLike) -> list[jax.Array | np.ndarray]:
     """Real spherical harmonics normalized so sum_m R_{lm}(k_hat) R_{lm}(r_hat) = L_l(k_hat . r_hat).
 
     Uses unit-vector components `(x, y, z)` with `x^2 + y^2 + z^2 = 1`.
@@ -494,16 +495,16 @@ def _auto_cutsky_box(
 
 
 def power_spectrum_multipoles(
-    positions: jax.Array,
+    positions: ArrayLike,
     *,
-    k_edges: jax.Array | Sequence[float],
+    k_edges: ArrayLike | Sequence[float],
     nmesh: int | Sequence[int] = 128,
     boxsize: float | Sequence[float] | None = None,
     boxcenter: float | Sequence[float] | None = None,
-    weights: jax.Array | None = None,
-    randoms_positions: jax.Array | None = None,
-    randoms_weights: jax.Array | None = None,
-    randoms_nbar: jax.Array | None = None,
+    weights: ArrayLike | None = None,
+    randoms_positions: ArrayLike | None = None,
+    randoms_weights: ArrayLike | None = None,
+    randoms_nbar: ArrayLike | None = None,
     ells: Sequence[int] = (0, 2, 4),
     los: str | Sequence[float] = "z",
     resampler: Resampler = "tsc",
@@ -1099,12 +1100,12 @@ def _pair_counts_rppi_scipy(
 
 
 def _pair_counts_smu_jax(
-    pos1: jax.Array,
-    pos2: jax.Array | None,
-    w1: jax.Array,
-    w2: jax.Array | None,
-    s_edges: jax.Array,
-    mu_edges: jax.Array,
+    pos1: ArrayLike,
+    pos2: ArrayLike | None,
+    w1: ArrayLike,
+    w2: ArrayLike | None,
+    s_edges: ArrayLike,
+    mu_edges: ArrayLike,
     boxsize: tuple[float, float, float] | None,
     los: str | Sequence[float],
     autocorr: bool,
@@ -1269,13 +1270,13 @@ def _pair_counts_rppi_corrfunc(
 
 
 def pair_counts_smu(
-    pos1: np.ndarray | jax.Array,
-    s_edges: Sequence[float],
-    mu_edges: Sequence[float],
+    pos1: ArrayLike,
+    s_edges: ArrayLike | Sequence[float],
+    mu_edges: ArrayLike | Sequence[float],
     *,
-    pos2: np.ndarray | jax.Array | None = None,
-    w1: np.ndarray | jax.Array | None = None,
-    w2: np.ndarray | jax.Array | None = None,
+    pos2: ArrayLike | None = None,
+    w1: ArrayLike | None = None,
+    w2: ArrayLike | None = None,
     boxsize: float | Sequence[float] | None = None,
     los: str | Sequence[float] = "z",
     backend: Backend = "auto",
@@ -1312,13 +1313,13 @@ def pair_counts_smu(
 
 
 def pair_counts_rppi(
-    pos1: np.ndarray | jax.Array,
-    rp_edges: Sequence[float],
-    pi_edges: Sequence[float],
+    pos1: ArrayLike,
+    rp_edges: ArrayLike | Sequence[float],
+    pi_edges: ArrayLike | Sequence[float],
     *,
-    pos2: np.ndarray | jax.Array | None = None,
-    w1: np.ndarray | jax.Array | None = None,
-    w2: np.ndarray | jax.Array | None = None,
+    pos2: ArrayLike | None = None,
+    w1: ArrayLike | None = None,
+    w2: ArrayLike | None = None,
     boxsize: float | Sequence[float] | None = None,
     los: str | Sequence[float] = "z",
     backend: Backend = "auto",
@@ -1427,14 +1428,14 @@ def _integrated_legendre_weights(ell: int, mu_edges: np.ndarray) -> np.ndarray:
 
 
 def correlation_multipoles(
-    positions: np.ndarray | jax.Array,
+    positions: ArrayLike,
     *,
-    s_edges: Sequence[float],
+    s_edges: ArrayLike | Sequence[float],
     n_mu: int = 120,
-    mu_edges: Sequence[float] | None = None,
-    weights: np.ndarray | jax.Array | None = None,
-    randoms_positions: np.ndarray | jax.Array | None = None,
-    randoms_weights: np.ndarray | jax.Array | None = None,
+    mu_edges: ArrayLike | Sequence[float] | None = None,
+    weights: ArrayLike | None = None,
+    randoms_positions: ArrayLike | None = None,
+    randoms_weights: ArrayLike | None = None,
     boxsize: float | Sequence[float] | None = None,
     ells: Sequence[int] = (0, 2, 4),
     los: str | Sequence[float] = "z",
@@ -1518,15 +1519,15 @@ def correlation_multipoles(
 
 
 def projected_correlation(
-    positions: np.ndarray | jax.Array,
+    positions: ArrayLike,
     *,
-    rp_edges: Sequence[float],
+    rp_edges: ArrayLike | Sequence[float],
     pi_max: float = 40.0,
     n_pi: int | None = None,
-    pi_edges: Sequence[float] | None = None,
-    weights: np.ndarray | jax.Array | None = None,
-    randoms_positions: np.ndarray | jax.Array | None = None,
-    randoms_weights: np.ndarray | jax.Array | None = None,
+    pi_edges: ArrayLike | Sequence[float] | None = None,
+    weights: ArrayLike | None = None,
+    randoms_positions: ArrayLike | None = None,
+    randoms_weights: ArrayLike | None = None,
     boxsize: float | Sequence[float] | None = None,
     los: str | Sequence[float] = "z",
     backend: Backend = "auto",

@@ -48,6 +48,7 @@ from jax.interpreters import mlir as _mlir
 import jax.numpy as jnp
 from jaxbind import get_linear_call, load_kwargs
 import jaxbind.jaxbind as _jb
+from jaxtyping import ArrayLike
 import numpy as np
 
 __all__ = [
@@ -320,18 +321,18 @@ def _hpx_sht_info(nside: int) -> dict[str, np.ndarray]:
 def _real_dtype(dtype) -> jnp.dtype:
     dtype = jnp.dtype(dtype)
     if dtype == jnp.complex64:
-        return jnp.float32
+        return jnp.dtype(jnp.float32)
     if dtype == jnp.complex128:
-        return jnp.float64
+        return jnp.dtype(jnp.float64)
     return dtype
 
 
 def _complex_dtype(dtype) -> jnp.dtype:
     dtype = jnp.dtype(dtype)
     if dtype == jnp.float32:
-        return jnp.complex64
+        return jnp.dtype(jnp.complex64)
     if dtype == jnp.float64:
-        return jnp.complex128
+        return jnp.dtype(jnp.complex128)
     return dtype
 
 
@@ -373,7 +374,7 @@ def alm_inner_product(a: jax.Array, b: jax.Array, lmax: int | None = None) -> ja
     return m0 + jnp.asarray(2.0, dtype=m0.dtype) * mp
 
 
-def almxfl(alm: jax.Array, fl: jax.Array, lmax: int | None = None) -> jax.Array:
+def almxfl(alm: ArrayLike, fl: ArrayLike, lmax: int | None = None) -> jax.Array:
     """Multiply HEALPix `alm` by an `ell`-dependent filter `fl`, preserving `alm.dtype`."""
     alm = jnp.asarray(alm)
     if lmax is None:
@@ -387,10 +388,10 @@ def almxfl(alm: jax.Array, fl: jax.Array, lmax: int | None = None) -> jax.Array:
 
 
 def cosine_taper(
-    alm: jax.Array,
+    alm: ArrayLike,
     l_min: int,
-    l_cut: float | jax.Array,
-    l_width: float | jax.Array,
+    l_cut: int | float | ArrayLike,
+    l_width: int | float | ArrayLike,
     *,
     lmax: int | None = None,
 ) -> jax.Array:
@@ -1383,7 +1384,7 @@ _general_sht_T_prim = get_linear_call(
 )
 
 
-def _ra_dec_to_loc(ra: jax.Array, dec: jax.Array) -> jax.Array:
+def _ra_dec_to_loc(ra: ArrayLike, dec: ArrayLike) -> jax.Array:
     """Convert ICRS `(ra, dec)` in degrees to `(N, 2)` `(colatitude, longitude)` in radians."""
     dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
     ra = jnp.asarray(ra, dtype=dtype)
@@ -1404,9 +1405,9 @@ def _default_epsilon(dtype, epsilon: float | None) -> float:
 
 
 def synthesis_points(
-    alm: jax.Array,
-    ra: jax.Array,
-    dec: jax.Array,
+    alm: ArrayLike,
+    ra: ArrayLike,
+    dec: ArrayLike,
     lmax: int | None = None,
     *,
     spin: int = 0,
@@ -1451,9 +1452,9 @@ def synthesis_points(
 
 
 def adjoint_synthesis_points(
-    values: jax.Array,
-    ra: jax.Array,
-    dec: jax.Array,
+    values: ArrayLike,
+    ra: ArrayLike,
+    dec: ArrayLike,
     lmax: int,
     *,
     spin: int = 0,
