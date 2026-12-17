@@ -39,7 +39,7 @@ Numbers from `scripts/validate_baryons.py`.
 
 ## Limits
 
-- Feedback enters through the power spectrum, which is exact for two-point statistics but approximate beyond; lognormal shells have no haloes to move matter around, as field-level codes such as BaryonForge do.
+- Feedback enters through the power spectrum, which is exact for two-point statistics but approximate beyond; lognormal shells have no haloes to move matter around, as [`baryonify`](baryonify.md) does for N-body shells.
 - BCemu was trained for $0.034 < k < 12.5\,h\,{\rm Mpc}^{-1}$, $z \leq 3.04$ and one cosmology; outside that range values are held or ramped, not modelled.
 - Fits at one redshift do not fix the evolution: two equally good BCemu fits to FLAMINGO at $z = 0$ give convergence suppressions differing by 1.5% at $\ell = 2000$.
 - $A_{\rm mod}$ misses the scale dependence of every simulation tested at the few-percent level above $k \approx 1\,h\,{\rm Mpc}^{-1}$.
