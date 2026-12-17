@@ -44,6 +44,7 @@ Matter shells on the lightcone, and the lensing, alignment and CMB-lensing field
 |---|---|---|---|
 | [`sht`](docs/tools/sht.md) | Spherical harmonic transforms via `ducc0` (and optional GPU SHTns), wrapped as JAX primitives with exact adjoints | yes | healpy, SHTns, `s2fft` |
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells on HEALPix or Gauss-Legendre grids | yes | GLASS, FLASK |
+| [`extend`](docs/tools/extend.md) | Conditional high-redshift lognormal extension of simulated matter shells to last scattering | yes | `glass.ext.extend`, `condition_hr`, CAMB Born theory |
 | [`nbody`](docs/tools/nbody.md) | Matter shells from 2LPT or particle-mesh lightcones in a tiled periodic box | yes | Takahashi et al. (2017) lightcones, `pmwd`, DISCO-DJ, `jax-fli` |
 | [`condition`](docs/tools/condition.md) | Matter realisations constrained to agree with observed maps | yes | analytic Gaussian posterior |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB, including streamed shells | yes | GLASS, CAMB |

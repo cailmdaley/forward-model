@@ -2,6 +2,7 @@
 
 - `sht`: spherical harmonic transforms on HEALPix maps, Gauss-Legendre grids and arbitrary points.
 - `lognormal`: correlated lognormal matter shells.
+- `extend`: conditional high-redshift lognormal extension of simulated matter shells.
 - `nbody`: matter shells from Lagrangian perturbation theory and particle-mesh gravity.
 - `condition`: matter realisations constrained by observed maps.
 - `lensing`: Born convergence and shear.
@@ -15,5 +16,5 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["sht", "lognormal", "nbody", "condition", "lensing", "raytrace", "alignments", "baryons", "cmb"],
+    ["sht", "lognormal", "extend", "nbody", "condition", "lensing", "raytrace", "alignments", "baryons", "cmb"],
 )

@@ -88,6 +88,7 @@ nav:
       - Fields:
           - sht: tools/sht.md
           - lognormal: tools/lognormal.md
+          - extend: tools/extend.md
           - nbody: tools/nbody.md
           - condition: tools/condition.md
           - lensing: tools/lensing.md
