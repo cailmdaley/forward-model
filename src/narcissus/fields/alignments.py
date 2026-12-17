@@ -527,6 +527,8 @@ def lagrangian_intrinsic_shear_alm(
     c_s: jax.Array | float,
     c_delta_s: jax.Array | float = 0.0,
     c_ss: jax.Array | float = 0.0,
+    c_t: jax.Array | float = 0.0,
+    c_nabla2s: jax.Array | float = 0.0,
     *,
     lmax: int,
     weights: jax.Array | None = None,
@@ -534,13 +536,17 @@ def lagrangian_intrinsic_shear_alm(
 ) -> jax.Array:
     """Lagrangian intrinsic shear from painted tensor-operator shells, as spin-2 `[E, B]` coefficients.
 
-    $\\gamma^I = c_s\\,\\Gamma_s + c_{\\delta s}\\,\\Gamma_{\\delta s} + c_{ss}\\,\\Gamma_{ss}$, where
+    $\\gamma^I = c_s\\,\\Gamma_s + c_{\\delta s}\\,\\Gamma_{\\delta s} + c_{ss}\\,\\Gamma_{ss}
+    + c_t\\,\\Gamma_t + c_{\\nabla^2 s}\\,\\Gamma_{\\nabla^2 s}$, where
     each $\\Gamma$ is the shell painted with particles carrying that tensor of the linear
     field at their Lagrangian position (times $D(a)$ or $D(a)^2$ at their crossing),
     projected on the sky in the HEALPix convention as
     $(O_{\\phi\\phi} - O_{\\theta\\theta}, -2 O_{\\theta\\phi})$
-    (`nbody.pm_shells(..., operators=("s", "delta_s", "s_s"))`). The painted fields are
-    particle (density) weighted, as a galaxy-averaged shape field is.
+    (`nbody.pm_shells(..., operators=("s", "delta_s", "s_s", "t", "nabla2s"))`). These
+    are the operators of Chen & Kokron (2023) through second order, $t_{ij}$ being the
+    velocity shear, plus the one-loop counterterm $\\nabla^2 s_{ij}$ (Mpc$^2$
+    coefficient). The painted fields are particle (density) weighted, as a
+    galaxy-averaged shape field is.
 
     In this projection the linear term is NLA: with $c_s$ equal to
     `nla_amplitude` it reproduces `intrinsic_shear_alm` on scales where the matter is
@@ -553,10 +559,11 @@ def lagrangian_intrinsic_shear_alm(
     Parameters
     ----------
     basis
-        Dict with `(S, 2, npix)` HEALPix shells `"s"` and those of the nonzero terms.
-    c_s, c_delta_s, c_ss
+        Dict with the `(S, 2, npix)` HEALPix shells of the nonzero terms; a nonzero
+        (or traced) coefficient whose shell is missing raises.
+    c_s, c_delta_s, c_ss, c_t, c_nabla2s
         Coefficients, scalars or per-shell `(S,)` arrays (e.g. `nla_amplitude` and
-        `tatt_amplitudes` at the shells' effective redshifts).
+        `tatt_amplitudes` at the shells' effective redshifts); `c_nabla2s` in Mpc^2.
     lmax
         Band limit of the output.
     weights
@@ -570,10 +577,13 @@ def lagrangian_intrinsic_shear_alm(
     `(S, 2, nalm)`, or `(B, 2, nalm)` with `weights`.
     """
     gamma = 0.0
-    for name, c in (("s", c_s), ("delta_s", c_delta_s), ("s_s", c_ss)):
-        if name in basis:
-            c = jnp.asarray(c)
-            gamma = gamma + (c[:, None, None] if c.ndim else c) * basis[name]
+    for name, c in (("s", c_s), ("delta_s", c_delta_s), ("s_s", c_ss), ("t", c_t), ("nabla2s", c_nabla2s)):
+        if name not in basis:
+            if isinstance(c, jax.core.Tracer) or np.any(np.asarray(c)):
+                raise ValueError(f"the {name!r} coefficient is nonzero but basis has no {name!r} shell; paint it with operators")
+            continue
+        c = jnp.asarray(c)
+        gamma = gamma + (c[:, None, None] if c.ndim else c) * basis[name]
     if weights is not None:
         gamma = jnp.tensordot(jnp.asarray(weights, dtype=gamma.dtype), gamma, axes=(1, 0))
     return jnp.stack([sht.map2alm(g, lmax, spin=2, nthreads=nthreads) for g in gamma])

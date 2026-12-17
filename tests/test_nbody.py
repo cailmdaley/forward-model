@@ -142,11 +142,13 @@ def test_shells_mass_and_gradients(steps):
     loss = lambda lat, om: jnp.sum(weights * shells(lat, om))  # noqa: E731
     g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
     direction = jax.random.normal(jax.random.key(5), latents.shape)
-    eps = 1e-4
+    # Steps of 1e-4 move particles across pixel boundaries and finite differences fail;
+    # at 1e-6 they converge to the adjoint.
+    eps = 1e-6
     fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
-    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=2e-2)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-3)
     fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
-    np.testing.assert_allclose(g_om, fd_om, rtol=2e-2)
+    np.testing.assert_allclose(g_om, fd_om, rtol=1e-3)
 
 
 def test_pm_particles_gradient():
@@ -184,21 +186,54 @@ def test_pm_force_adjoint():
     np.testing.assert_allclose(jnp.vdot(g, d), fd, rtol=1e-6)
 
 
-def test_lagrangian_fields_plane_wave():
-    """Tidal tensor, its square and the Laplacian of one plane wave, against the analytic values."""
+def test_lagrangian_fields_plane_waves():
+    """Every column for one and for two crossed plane waves, against the analytic values."""
     n, box = 16, 100.0
     k = 2 * 2 * np.pi / box
     g = np.arange(n) * box / n
-    xx = np.meshgrid(g, g, g, indexing="ij")[0]
-    delta = 0.1 * np.cos(k * xx)
+    x, y, _ = np.meshgrid(g, g, g, indexing="ij")
+    delta = 0.1 * np.cos(k * x)
     f = np.asarray(nbody.lagrangian_fields(jnp.asarray(delta), box))
+    assert f.shape[-1] == 19
     np.testing.assert_allclose(f[..., 0], delta, atol=1e-12)
-    np.testing.assert_allclose(f[..., 3], -k**2 * delta, atol=1e-12)
-    np.testing.assert_allclose(f[..., 4], 2 / 3 * delta, atol=1e-12)  # s_xx
-    np.testing.assert_allclose(f[..., 5], -1 / 3 * delta, atol=1e-12)  # s_yy
-    np.testing.assert_allclose(f[..., 6:], 0.0, atol=1e-12)
+    np.testing.assert_allclose(f[..., 1], delta**2 - (delta**2).mean(), atol=1e-12)
     s2 = (4 / 9 + 1 / 9 + 1 / 9) * delta**2
     np.testing.assert_allclose(f[..., 2], s2 - s2.mean(), atol=1e-12)
+    np.testing.assert_allclose(f[..., 3], -k**2 * delta, atol=1e-12)
+    s = np.stack([2 / 3 * delta, -1 / 3 * delta, 0 * delta, 0 * delta, 0 * delta], axis=-1)
+    np.testing.assert_allclose(f[..., 4:9], s, atol=1e-12)
+    np.testing.assert_allclose(f[..., 9:14], 0.0, atol=1e-12)  # G_2 vanishes for one plane wave
+    np.testing.assert_allclose(f[..., 14:19], -k**2 * s, atol=1e-12)
+    # G_2 = -2 a b for a = A cos kx, b = B cos ky, so t_xx = t_yy = -(2/21) a b and t_xy = (2/7) A B sin kx sin ky
+    A, B = 0.1, 0.05
+    delta = A * np.cos(k * x) + B * np.cos(k * y)
+    t = np.asarray(nbody.lagrangian_fields(jnp.asarray(delta), box, ("t",)))
+    cc, ss = A * B * np.cos(k * x) * np.cos(k * y), A * B * np.sin(k * x) * np.sin(k * y)
+    np.testing.assert_allclose(t, np.stack([-2 / 21 * cc, -2 / 21 * cc, 2 / 7 * ss, 0 * cc, 0 * cc], axis=-1), atol=1e-12)
+    assert nbody.lagrangian_fields(jnp.asarray(delta), box, ("1", "delta_s")).shape[-1] == 6
+
+
+def test_operator_channels_growth_and_projection():
+    """Each channel is its operator times D1(a)^order at the crossing; tensors project as the shear of their density."""
+    bg = nbody.background(COSMO)
+    ops = nbody.SCALAR_OPERATORS + nbody.SPIN2_OPERATORS
+    rng = np.random.default_rng(1)
+    lag = jnp.asarray(rng.normal(size=(5, 19)))
+    a = jnp.asarray([0.3, 0.5, 0.7, 0.9, 1.0])
+    r = jnp.asarray([[0.0, 0.0, 500.0]] * 5)  # on the z axis: e_theta = x, e_phi = y
+    w = np.asarray(nbody._operator_channels(ops, lambda p: p)(lag, bg, r, a))
+    d = np.asarray(bg.at(bg.d1, a))
+    lag = np.asarray(lag)
+    np.testing.assert_allclose(w[:, 0], 1.0)
+    for j, (col, order) in enumerate([(0, 1), (1, 2), (2, 2), (3, 1)]):
+        np.testing.assert_allclose(w[:, 1 + j], d**order * lag[:, col], rtol=1e-12)
+    # spin-2 pair (O_yy - O_xx, -2 O_xy) on the z axis
+    for i, (col, order) in enumerate([(4, 1), (9, 2), (14, 1)]):
+        xx, yy, xy = lag[:, col], lag[:, col + 1], lag[:, col + 2]
+        c = 5 + 2 * [0, 3, 4][i]
+        np.testing.assert_allclose(w[:, c], d**order * (yy - xx), rtol=1e-12)
+        np.testing.assert_allclose(w[:, c + 1], d**order * (-2 * xy), rtol=1e-12)
+    np.testing.assert_allclose(w[:, 7], d**2 * lag[:, 0] * (lag[:, 5] - lag[:, 4]), rtol=1e-12)  # delta_s
 
 
 @pytest.mark.parametrize("steps", [None, 2])
@@ -225,8 +260,26 @@ def test_operator_shells_and_gradients(steps):
     loss = lambda lat, om: sum(jnp.sum(weights[o] * v) for o, v in shells(lat, om, ops).items())  # noqa: E731
     g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
     direction = jax.random.normal(jax.random.key(5), latents.shape)
-    eps = 1e-4
+    # Steps of 1e-4 move particles across pixel boundaries and finite differences fail;
+    # at 1e-6 they converge to the adjoint.
+    eps = 1e-6
     fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
-    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=2e-2)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-3)
     fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
-    np.testing.assert_allclose(g_om, fd_om, rtol=2e-2)
+    np.testing.assert_allclose(g_om, fd_om, rtol=1e-3)
+
+
+def test_combinations_need_their_operators():
+    """A nonzero coefficient of an operator that was not painted raises instead of dropping the term."""
+    from narcissus.fields import alignments
+    from narcissus.galaxies import clustering
+
+    basis = {"1": jnp.ones((2, 12)), "delta": jnp.zeros((2, 12)), "s": jnp.zeros((2, 2, 12 * 4**2))}
+    clustering.hybrid_bias(basis, b1=1.0, b2=0.0, bs=np.zeros(2))
+    with pytest.raises(ValueError, match="s2"):
+        clustering.hybrid_bias(basis, b1=1.0, bs=-0.3)
+    with pytest.raises(ValueError, match="delta2"):
+        jax.jit(lambda b2: clustering.hybrid_bias(basis, b2=b2))(0.0)
+    alignments.lagrangian_intrinsic_shear_alm(basis, 1.0, lmax=7)
+    with pytest.raises(ValueError, match="'t'"):
+        alignments.lagrangian_intrinsic_shear_alm(basis, 1.0, c_t=0.5, lmax=7)
