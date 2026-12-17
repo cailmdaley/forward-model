@@ -235,6 +235,11 @@ def cmd_lightcone():
                         for s in range(S)])
     cl["nla__s__E"] = np.stack([np.asarray(sht.alm2cl(nla_alm[s, 0], alm["s"][s, 0])) for s in range(S)])
     cl["nla__nla__E"] = np.stack([np.asarray(sht.alm2cl(nla_alm[s, 0], nla_alm[s, 0])) for s in range(S)])
+    # the same with the painted linear operator, whose tidal field differs only by the shell's line-of-sight modes
+    nla_l = np.stack([np.asarray(alignments.intrinsic_shear_alm(jnp.asarray(alm["delta"][s : s + 1]), jnp.ones(1), lmax=LMAX)[0])
+                      for s in range(S)])
+    cl["nlaL__s__E"] = np.stack([np.asarray(sht.alm2cl(nla_l[s, 0], alm["s"][s, 0])) for s in range(S)])
+    cl["nlaL__nlaL__E"] = np.stack([np.asarray(sht.alm2cl(nla_l[s, 0], nla_l[s, 0])) for s in range(S)])
     # theory: linear and nonlinear shell spectra
     k_tab = jnp.asarray(k_h * H)
     p_tab = jnp.asarray(p0_h / H**3)
@@ -301,6 +306,15 @@ def cmd_lightcone():
                                                                jax.random.key(11)))
         skew[name + "__tatt"] = np.array([_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(t_alm[s, 0], LMAX, lmax_s)), nside_s,
                                                                          lmax=lmax_s, nthreads=2))) for s in range(S)])
+        # residual after removing the part linear in the shell's own matter density, a(l) delta_m
+        for tag, field in ((name, alm[name][:, 0]), (name + "__tatt", t_alm[:, 0])):
+            res = []
+            for s in range(S):
+                m = alm["1"][s]
+                ratio = np.asarray(sht.alm2cl(jnp.asarray(field[s]), jnp.asarray(m))) / np.maximum(np.asarray(sht.alm2cl(jnp.asarray(m))), 1e-300)
+                r = np.asarray(field[s]) - np.asarray(sht.almxfl(jnp.asarray(m), jnp.asarray(ratio)))
+                res.append(_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(r, LMAX, lmax_s)), nside_s, lmax=lmax_s, nthreads=2))))
+            skew[tag + "__resid"] = np.array(res)
         cl[f"tatt_{name}__E"] = np.stack([np.asarray(sht.alm2cl(t_alm[s, 0])) for s in range(S)])
     skew["matter"] = np.array([_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(alm["1"][s], LMAX, lmax_s)), nside_s,
                                                               lmax=lmax_s, nthreads=2))) for s in range(S)])
@@ -366,6 +380,15 @@ AUTO = {"1": ("1", "1"), "delta": ("delta", "delta"), "delta2": ("delta2", "delt
 LABEL = {"1": "1", "delta": r"\delta", "delta2": r"\delta^2", "s2": r"s^2"}
 
 
+def _transverse_fraction(ell, chi1, chi2, k, p):
+    """<k_perp^2/k^2> over the modes of a top-hat shell [chi1, chi2] (Mpc/h) at multipole ell, weighted by P(k)."""
+    kpar = np.linspace(0.0, 40.0 / (chi2 - chi1) * 2 * np.pi, 4000)[None, :]
+    kperp = ((ell + 0.5) / (0.5 * (chi1 + chi2)))[:, None]
+    kk = np.sqrt(kperp**2 + kpar**2)
+    w = np.sinc(kpar * (chi2 - chi1) / (2 * np.pi)) ** 2 * np.exp(np.interp(np.log(kk), np.log(k), np.log(p)))
+    return np.sum(w * kperp**2 / kk**2, axis=1) / np.sum(w, axis=1)
+
+
 def _binned(ell, cl, edges):
     i = np.digitize(ell, edges) - 1
     w = 2 * ell + 1
@@ -393,18 +416,18 @@ def cmd_plot():
     # (a) basis spectra
     ax = axes[0, 0]
     for pair in [("1", "1"), ("delta", "1"), ("delta2", "1"), ("s2", "1"), ("delta2", "delta2"), ("s2", "s2")]:
-        line, = ax.loglog(k[sel], np.abs(measured(*pair))[sel], label=rf"${LABEL[pair[0]]}\times{LABEL[pair[1]]}$")
+        line, = ax.loglog(k[sel], np.abs(measured(*pair))[sel], label=rf"${LABEL[pair[0]]}\times {LABEL[pair[1]]}$")
         ax.loglog(k[sel], np.abs(emu[pair])[sel], "--", color=line.get_color(), lw=1)
         ax.loglog(k[sel], np.abs(lpt[pair])[sel], ":", color=line.get_color(), lw=1)
     ax.set(xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$", ylabel=r"$|P_{ij}|\,[(h^{-1}{\rm Mpc})^3]$",
-           title=f"(a) basis spectra, box at z = {Z_BOX}: PM (solid), Aemulus-nu (dashed), LPT (dotted)")
+           title=f"(a) box at z = {Z_BOX}: PM, Aemulus-nu (--), LPT (:)")
     ax.legend(fontsize=7, ncol=2)
     # (b) difference against the emulator in units of the auto-spectra
     ax = axes[0, 1]
     for pair in EMU_INDEX:
         norm = np.sqrt(emu[AUTO[pair[0]]] * emu[AUTO[pair[1]]])
         d = (measured(*pair) - emu[pair]) / norm
-        ax.plot(k[sel], d[sel], lw=1, label=rf"${LABEL[pair[0]]}\times{LABEL[pair[1]]}$")
+        ax.plot(k[sel], d[sel], lw=1, label=rf"${LABEL[pair[0]]}\times {LABEL[pair[1]]}$")
         summary["box"]["_".join(pair)] = {
             f"k<{kmax}": float(np.sqrt(np.mean(d[(k > 0.02) & (k < kmax)] ** 2))) for kmax in (0.3, 0.6, 1.0)
         }
@@ -413,7 +436,7 @@ def cmd_plot():
     ax.axhline(0, color="k", lw=0.5)
     ax.set(xscale="log", ylim=(-0.25, 0.25), xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$",
            ylabel=r"$(P^{\rm PM}_{ij} - P^{\rm emu}_{ij}) / \sqrt{P^{\rm emu}_{ii} P^{\rm emu}_{jj}}$",
-           title="(b) against Aemulus-nu, 2 Mpc/h particle spacing")
+           title="(b) PM against Aemulus-nu")
     ax.legend(fontsize=6, ncol=2)
     # (c) lightcone: linear operator against linear theory
     ell = lc["ell"]
@@ -425,56 +448,62 @@ def cmd_plot():
     for s in shells:
         lin = lc["cl_lin"][s]
         r1 = _binned(ell, lc["delta__delta"][s][2:] / lin, edges)
-        r2 = _binned(ell, lc["1__delta"][s][2:] / lin, edges)
-        line, = ax.semilogx(eb, r1, label=rf"$\delta_L\times\delta_L$, z = {zeff[s]:.2f}")
-        ax.semilogx(eb, r2, "--", color=line.get_color(), label=rf"$1\times\delta_L$")
+        r2 = _binned(ell, lc["1__delta"][s][2:] / lc["delta__delta"][s][2:], edges)
+        line, = ax.semilogx(eb, r2, label=rf"$C^{{1\delta_L}} / C^{{\delta_L\delta_L}}$, z = {zeff[s]:.2f}")
+        ax.semilogx(eb, r1, ":", color=line.get_color(), lw=1, label=r"$C^{\delta_L\delta_L} / C^{\rm lin}$")
         low = (ell >= 10) & (ell <= 60)
         summary["lightcone"][f"delta_delta_over_linear_l10-60_z{zeff[s]:.2f}"] = float(np.mean((lc["delta__delta"][s][2:] / lin)[low]))
         summary["lightcone"][f"one_delta_over_linear_l10-60_z{zeff[s]:.2f}"] = float(np.mean((lc["1__delta"][s][2:] / lin)[low]))
     ax.axhline(1, color="k", lw=0.5)
-    ax.set(ylim=(0.6, 1.4), xlabel=r"$\ell$", ylabel=r"$C_\ell / C_\ell^{\rm lin}$",
-           title="(c) lightcone shells: linear operator vs linear theory")
+    ax.set(ylim=(0.6, 1.4), xlabel=r"$\ell$", ylabel="ratio",
+           title="(c) lightcone: linear operator")
     ax.legend(fontsize=7)
     # (d) hybrid bias vs one-loop Eulerian
     ax = axes[1, 0]
     for s in shells:
         rg = _binned(ell, lc["g__g"][s][2:] / lc["cl_gg"][s], edges)
         rm = _binned(ell, lc["1__1"][s][2:] / lc["cl_mm"][s], edges)
-        line, = ax.semilogx(eb, rg, label=rf"$C^{{gg}}$, z = {zeff[s]:.2f}")
-        ax.semilogx(eb, rm, ":", color=line.get_color(), label=r"$C^{mm}$")
+        line, = ax.semilogx(eb, rg / rm, label=rf"$C^{{gg}}$ ratio / $C^{{mm}}$ ratio, z = {zeff[s]:.2f}")
+        ax.semilogx(eb, rg, ":", color=line.get_color(), lw=1, label=r"$C^{gg}$ painted / one-loop")
+        summary["lightcone"][f"gg_ratio_over_mm_ratio_l10-100_z{zeff[s]:.2f}"] = float(np.mean(
+            (lc["g__g"][s][2:] / lc["cl_gg"][s] / (lc["1__1"][s][2:] / lc["cl_mm"][s]))[(ell >= 10) & (ell <= 100)]))
         low = (ell >= 10) & (ell <= 100)
         summary["lightcone"][f"gg_over_oneloop_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["g__g"][s][2:] / lc["cl_gg"][s])[low]))
         summary["lightcone"][f"mm_over_hmcode_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["1__1"][s][2:] / lc["cl_mm"][s])[low]))
     ax.axhline(1, color="k", lw=0.5)
     ax.set(ylim=(0.6, 1.4), xlabel=r"$\ell$", ylabel="painted / theory",
-           title=r"(d) hybrid bias $(b_1, b_2, b_s) = (1, 0.5, -0.3)$ vs one-loop Eulerian")
+           title=r"(d) hybrid bias $(1, 0.5, -0.3)$ vs one-loop")
     ax.legend(fontsize=7)
-    # (e) Lagrangian NLA term vs the NLA of the painted matter
+    # (e) Lagrangian tidal term: amplitude against the tidal field of its own shell, correlation with NLA of the matter
     ax = axes[1, 1]
+    k_lin, p_lin, _, _ = camb_linear_cb()
+    low = (ell >= 10) & (ell <= 100)
     for s in shells:
-        amp = _binned(ell, lc["nla__s__E"][s][2:] / lc["nla__nla__E"][s][2:], edges)
-        corr = _binned(ell, lc["nla__s__E"][s][2:] / np.sqrt(lc["nla__nla__E"][s][2:] * lc["s__s__E"][s][2:]), edges)
-        bmode = _binned(ell, lc["s__s__B"][s][2:] / lc["s__s__E"][s][2:], edges)
-        line, = ax.semilogx(eb, amp, label=rf"amplitude NLA$\times s$ / NLA$\times$NLA, z = {zeff[s]:.2f}")
-        ax.semilogx(eb, corr, "--", color=line.get_color(), label="correlation")
-        ax.semilogx(eb, bmode, ":", color=line.get_color(), label=r"$B/E$ of $s$")
-        low = (ell >= 10) & (ell <= 100)
-        summary["lightcone"][f"s_vs_nla_amplitude_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["nla__s__E"][s][2:] / lc["nla__nla__E"][s][2:])[low]))
-        summary["lightcone"][f"s_B_over_E_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["s__s__B"][s][2:] / lc["s__s__E"][s][2:])[low]))
+        amp = lc["nlaL__s__E"][s][2:] / lc["nlaL__nlaL__E"][s][2:]
+        pred = _transverse_fraction(ell, CHI_EDGES_H[s], CHI_EDGES_H[s + 1], k_lin, p_lin)
+        corr = lc["nla__s__E"][s][2:] / np.sqrt(lc["nla__nla__E"][s][2:] * lc["s__s__E"][s][2:])
+        bmode = lc["s__s__B"][s][2:] / lc["s__s__E"][s][2:]
+        line, = ax.semilogx(eb, _binned(ell, amp, edges), label=rf"$C^{{s\gamma[\delta_L]}}/C^{{\gamma[\delta_L]\gamma[\delta_L]}}$, z = {zeff[s]:.2f}")
+        ax.semilogx(eb, _binned(ell, pred, edges), "-.", color=line.get_color(), lw=1, label=r"expected $\langle k_\perp^2/k^2\rangle$")
+        ax.semilogx(eb, _binned(ell, corr, edges), "--", color=line.get_color(), label="correlation with NLA of matter")
+        ax.semilogx(eb, _binned(ell, bmode, edges), ":", color=line.get_color(), label=r"$B/E$ of $s$")
+        for tag, v in (("amplitude_over_expected", amp / pred), ("nla_correlation", corr), ("B_over_E", bmode)):
+            summary["lightcone"][f"s_{tag}_l10-100_z{zeff[s]:.2f}"] = float(np.mean(v[low]))
     ax.axhline(1, color="k", lw=0.5)
-    ax.set(ylim=(-0.05, 1.3), xlabel=r"$\ell$", title="(e) Lagrangian tidal term vs NLA of the same shells (E modes)")
+    ax.set(ylim=(-0.05, 1.3), xlabel=r"$\ell$", title="(e) tidal term $s$ (E modes)")
     ax.legend(fontsize=6, ncol=2)
     # (f) skewness of the E maps of the quadratic terms
     ax = axes[1, 2]
     for name, marker in (("delta_s", "o"), ("s_s", "s")):
-        ax.plot(zeff, lc[f"skew__{name}"], marker, label=f"painted {name}")
-        ax.plot(zeff, lc[f"skew__{name}__tatt"], marker, mfc="none", label=f"Gaussian TATT, same term")
+        line, = ax.plot(zeff, lc[f"skew__{name}__resid"], marker, label=f"painted {name}, part uncorrelated with matter")
+        ax.plot(zeff, lc[f"skew__{name}__tatt__resid"], marker, mfc="none", color=line.get_color(), label=f"TATT {name}, same")
+        summary["lightcone"][f"skewness_{name}_resid"] = lc[f"skew__{name}__resid"].tolist()
+        summary["lightcone"][f"skewness_{name}_tatt_resid"] = lc[f"skew__{name}__tatt__resid"].tolist()
         summary["lightcone"][f"skewness_{name}"] = lc[f"skew__{name}"].tolist()
         summary["lightcone"][f"skewness_{name}_tatt"] = lc[f"skew__{name}__tatt"].tolist()
-    ax.plot(zeff, lc["skew__matter"], "k.", label="matter")
     ax.axhline(0, color="k", lw=0.5)
     ax.set(xlabel="shell redshift", ylabel="skewness of the E-mode map",
-           title=f"(f) one-point skewness at nside {NSIDE // 2}")
+           title=f"(f) E-map skewness, nside {NSIDE // 2}")
     ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "lagrangian_operators.png", dpi=130)
