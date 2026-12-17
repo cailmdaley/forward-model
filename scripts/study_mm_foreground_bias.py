@@ -155,6 +155,7 @@ def foregrounds(S, deltas, key, vis):
                 fg["radio"] += np.bincount(eg.point_pixels(NSIDE, rs.theta, rs.phi), np.where(f < S_CUT, f, 0), 12 * NSIDE**2)
                 n_rad += rs.theta.size
             del rs
+            jax.clear_caches()  # each block has its own array sizes; cached executables would pile up
         big = M > 8e12  # M_200m; M_200c > 1e13 is selected below
         if big.any():
             Mc = m200m_to_m200c(M[big], z[big])
