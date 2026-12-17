@@ -38,7 +38,7 @@ from narcissus.fields import cmb, extragalactic as eg, lensing, lognormal, sht
 from narcissus.galaxies import clustering
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_extragalactic import m200m_to_m200c  # noqa: E402
+from validate_extragalactic import halo_table_by_z, m200m_to_m200c, paint_bucketed  # noqa: E402
 
 DATA = Path(os.environ.get("DATA", "/mnt/cail/tmp/narcissus-builds/mm-foregrounds")) / "bias"
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,7 @@ NOISE_UK_ARCMIN, FWHM_ARCMIN = 6.0, 1.4
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.81, A_s=None, m_nu=0.0)
 LOG10_M = np.arange(12.05, 15.6, 0.1)  # halo mass bins (M_200m), Websky's lower limit
 Z_MAX = 4.0
-CHUNK = 1_000_000  # halos per block of CIB and radio draws
+CHUNK = 500_000  # halos per block of CIB and radio draws (about 2.5e6 CIB sources)
 
 
 def camb_spectra(lmax):
@@ -127,8 +127,9 @@ def foregrounds(S, deltas, key, vis):
     """CIB, radio and tSZ temperature (uK) at 150 GHz from halos drawn shell by shell in the cap."""
     fg = {k: np.zeros(12 * NSIDE**2) for k in ("cib", "radio", "tsz")}
     zg = np.expm1(np.linspace(0.0, math.log1p(Z_MAX + 0.2), 10))
-    table = bfy.halo_table(bfy.S19_PARAMS, COSMO, jnp.asarray(zg), jnp.asarray(np.geomspace(5e12, 5e15, 14)),
-                           jnp.asarray([1.5, 2.5, 3.5, 4.5, 6.0]), proj_cutoff=20.0)
+    table = halo_table_by_z(zg, np.geomspace(5e12, 5e15, 14), np.array([1.5, 2.5, 3.5, 4.5, 6.0]))
+    z_tab = np.linspace(0.0, Z_MAX + 0.5, 2001)
+    chi_tab = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z_tab)))
     hod = dict(log10_m_min=-10.0, sigma_log10_m=1.0, log10_m0=30.0, log10_m1=31.0, alpha_sat=1.0)
     n_halo = 0
     rng = np.random.default_rng(int(jax.random.randint(key, (), 0, 2**31 - 1)))
@@ -144,34 +145,32 @@ def foregrounds(S, deltas, key, vis):
         for c, lo in enumerate(range(0, M.size, CHUNK)):
             k_c = jax.random.fold_in(k_s, c)
             sl = slice(lo, lo + CHUNK)
-            src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl])
-            f = np.asarray(eg.cib_flux(eg.CIB_PARAMS, src, NU))
-            fg["cib"] += np.bincount(eg.point_pixels(NSIDE, src.theta, src.phi), np.where(f < S_CUT, f, 0), 12 * NSIDE**2)
+            chi = np.interp(z[sl], z_tab, chi_tab)
+            src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
+            fg["cib"] += paint_bucketed(NSIDE, lambda q: eg.cib_flux(eg.CIB_PARAMS, q, NU), src,
+                                        eg.point_pixels(NSIDE, src.theta, src.phi), S_CUT)
             n_sat += src.theta.size - src.n_cen
-            del src, f
-            rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl])
+            del src
+            rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
             if rs.theta.size:
-                f = np.asarray(eg.radio_flux(eg.RADIO_PARAMS, rs, NU))
-                fg["radio"] += np.bincount(eg.point_pixels(NSIDE, rs.theta, rs.phi), np.where(f < S_CUT, f, 0), 12 * NSIDE**2)
+                fg["radio"] += paint_bucketed(NSIDE, lambda q: eg.radio_flux(eg.RADIO_PARAMS, q, NU), rs,
+                                              eg.point_pixels(NSIDE, rs.theta, rs.phi), S_CUT)
                 n_rad += rs.theta.size
             del rs
-            jax.clear_caches()  # each block has its own array sizes; cached executables would pile up
         big = M > 8e12  # M_200m; M_200c > 1e13 is selected below
         if big.any():
             Mc = m200m_to_m200c(M[big], z[big])
             keep = Mc > 1e13
             tb, pb, zb, Mc = theta[big][keep], phi[big][keep], z[big][keep], Mc[keep]
             c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(zb), float(COSMO.h)))
-            for lo in range(0, Mc.size, CHUNK // 4):
-                sl = slice(lo, lo + CHUNK // 4)
+            for lo in range(0, Mc.size, CHUNK // 10):
+                sl = slice(lo, lo + CHUNK // 10)
                 pairs = bfy.halo_pairs(COSMO, NSIDE, tb[sl], pb[sl], zb[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
                 fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(zb[sl]), jnp.asarray(Mc[sl]),
                                                         jnp.asarray(c[sl]), field="y"))
                 del pairs
+                jax.clear_caches()  # each block has its own array sizes; cached executables would pile up
         print(f"  shell {s}: {M.size} halos, {n_sat} CIB satellites, {n_rad} radio", flush=True)
-    npix = 12 * NSIDE**2
-    fg["cib"] *= npix / (4 * math.pi)  # Jy per pixel to Jy/sr
-    fg["radio"] *= npix / (4 * math.pi)
     fg["cib"] = np.asarray(eg.intensity_to_temperature(fg["cib"], NU)) * 1e6
     fg["radio"] = np.asarray(eg.intensity_to_temperature(fg["radio"], NU)) * 1e6
     fg["tsz"] = np.asarray(eg.y_to_temperature(fg["tsz"], NU)) * 1e6
