@@ -46,14 +46,15 @@ sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=00:45:00 \
 Both launchers load `python/3.12.4 arrow`, activate `VENV` (default `.venv`), put `src/` on `PYTHONPATH`, match the thread counts to the allocation, and log to `logs/`.
 Override with `--export=ALL,VENV=<path>,HEALPY_DATAPATH=<path>`; for a GPU, add `--gpus=a100_1g.5gb:1` and `MODULES="python/3.12.4 cuda/12.6"` with a GPU virtual environment.
 Tests that need real UNIONS data or SWarp skip where those are absent.
-[`scripts/README.md`](https://github.com/cailmdaley/narcissus/blob/main/scripts/README.md) lists every validation and benchmark script and the page it feeds; each page gives the `sbatch` command and resources that produced its numbers.
+[`scripts/README.md`](https://github.com/cailmdaley/narcissus/blob/main/scripts/README.md) lists every validation and benchmark script and the page it feeds.
 
 ## Add a tool
 
 A tool is a plain function with explicit inputs (including random keys or latent arrays) and outputs; skip configuration layers and defensive code.
 It lives in a module of the subpackage for its stage of the forward model ([package layout](design.md#package-layout)); add the module to that subpackage's `__init__.py`, which loads it on first use so its dependencies stay optional.
-Before anyone relies on it, check it against something real (an established code, an analytic result or data), put the script that does so in `scripts/` as `validate_<tool>.py`, and write its page in `docs/tools/` with the four parts every tool page has: what it does, use it, checked against, limits.
-Then add it to its stage in the tool tables of `README.md`, the list in [`docs/index.md`](index.md) and the navigation in `mkdocs.yml`; the API reference picks it up from its docstrings.
+Before anyone relies on it, check it against something real (an established code, an analytic result or data), put the script that does so in `scripts/` as `validate_<tool>.py`, and write its page in `docs/tools/` with the four parts every tool page has: what it does, usage, validation, limits.
+Keep the page to 300 to 600 words and at most one figure.
+Then add it to the list in [`docs/index.md`](index.md) and the navigation in `mkdocs.yml`; the API reference picks it up from its docstrings.
 Tests are welcome but never block a push.
 
 ## Build the documentation

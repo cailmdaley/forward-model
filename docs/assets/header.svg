@@ -416,5 +416,4 @@
 <line x1="715" y1="343" x2="849" y2="343" stroke="#2f7f86" stroke-width="1" opacity="0.33"/>
 <line x1="1277" y1="316" x2="1354" y2="316" stroke="#2f7f86" stroke-width="1" opacity="0.32"/>
 <text x="88" y="194" font-family="'Iowan Old Style','Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif" font-size="92" font-style="italic" letter-spacing="1" fill="#f2ead6">narcissus</text>
-<text x="92" y="260" font-family="'Iowan Old Style','Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif" font-size="21" letter-spacing="0.6" fill="#f2ead6" opacity="0.72">a differentiable forward model of the sky conditioned on the image</text>
 </svg>

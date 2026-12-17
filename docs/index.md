@@ -2,20 +2,16 @@
 
 # narcissus
 
-`narcissus` is a differentiable JAX toolbox for forward-modelling galaxy surveys, from cosmological parameters and matter shells on the lightcone to lensed galaxies, observing systematics, synthetic-source injection, and measured catalogues.
-Built for UNIONS 3×2pt and Euclid × CMB lensing analyses, every module is a composable function validated against an established code, an analytic limit, or survey data.
+`narcissus` is a differentiable forward model of the sky, conditioned on the image.
+It is a JAX toolbox that takes cosmological parameters to matter shells on the lightcone, lensed galaxies, observing systematics, injected survey images and measured catalogues, with gradients through every stage that admits them.
+Each tool is a plain function with explicit inputs and outputs, checked against an established code, an analytic limit or survey data.
 
-- **GLASS parity:** float64 map-for-map agreement ($10^{-14}$ to $10^{-11}$ relative RMS) with exact reverse-mode gradients through 1.3 million latent modes ([against GLASS](validation/glass.md)).
-- **Speed and memory:** 6.6× to 8.0× faster than GLASS from seed to full-sky HEALPix shear maps at `nside` 1024 to 4096 on 32 cores, and 11.6× to 14.3× faster in `float32` harmonic mode using 26% to 46% of GLASS's peak memory when streamed ([speed](validation/speed.md)).
-- **Non-Limber spectra:** $\Delta\chi^2 = 0.54$ on the LSST DESC N5K benchmark in 43 ms on one core and 4.3 ms on an NVIDIA A100 slice ([angular spectra](validation/landscape/spectra.md)).
-- **Field benchmarks:** ten head-to-head stage comparisons covering accuracy, speed, and memory against GLASS, FLASK, CCL, NaMaster, Dorian, `pmwd`, `jax-fli`, `decasu`, GalSBI (`edelweiss`), SkyPy, and `diffsky` ([against the field](validation/landscape.md)).
+On the core task of drawing a lognormal lightcone and lensing it, `narcissus` reproduces GLASS maps to floating-point precision and runs 6.6 to 8.0 times faster, from a random seed to a full-sky shear map at `nside` 1024 to 4096 on 32 CPU cores.
+Streaming the shells in single precision, it runs 11 to 14 times faster in 26% to 46% of GLASS's peak memory.
+[Benchmarks and references](benchmarks.md) gives the conditions under which these numbers hold.
 
-Start with the design, then open the page of the tool you need.
-Every tool page follows the same four parts: what it does, how to call it, what it was checked against, and its limits.
-
-## Design
-
-- [Design](design.md): the toolbox architecture, the data contracts between tools, and the role of differentiability.
+Start with the [design](design.md), then open the page of the tool you need.
+Every tool page has the same four parts: what it does, how to call it, what it was checked against, and its limits.
 
 ## Tools
 
@@ -34,6 +30,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 
 - [`sht`](tools/sht.md): spherical harmonic transforms on HEALPix maps, Gauss-Legendre grids and arbitrary points.
 - [`lognormal`](tools/lognormal.md): matter shells.
+- [`extend`](tools/extend.md): conditional high-redshift extension of matter shells to last scattering.
 - [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
 - [`condition`](tools/condition.md): realisations constrained by data.
 - [`lensing`](tools/lensing.md): convergence and shear.
@@ -81,19 +78,18 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 
 The [API reference](api/contracts.md) holds the docstrings of the public functions and classes, one page per subpackage.
 
-## Validation
+## Studies
 
-- [Against the field](validation/landscape.md): each stage measured against the established codes for accuracy, wall time, memory, and capability.
-- [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
-- [Speed](validation/speed.md) and [scaling](validation/scaling.md): from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; wall time and memory up to `nside = 8192`.
-- [Gradients](validation/gradients.md): every differentiable function against finite differences.
-- [3×2pt closure to cosmology](validation/closure.md): 64 UNIONS-scale mock catalogues measured with NaMaster and fitted with `spectra` return all seven parameters within $0.13\sigma$; $S_8$ intervals undercover (56%/84%) because the Gaussian covariance misses the lognormal correlations between shear multipoles, and omitting magnification or the depth-weighted mask makes the fit fail.
-- [Born against ray tracing](validation/raytrace.md): where the Born approximation holds (two-point statistics) and where it does not (skewness and PDF at $z = 2$, and painting positions).
-- [Massive neutrinos](validation/neutrinos.md): total-matter lensing shells and the cost of approximating them with cold dark matter and baryons alone.
-- [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.
-- [Selection on the DESI Legacy Imaging footprint](validation/selection.md): expected spectra against contaminated mocks, the physical selection against DESI ELG density trends, randoms, and closure with the field's mitigation codes.
-- [UNIONS photometry and HATS spec-z](validation/unions-photometry.md): real-sky SOM direct calibration, zero-point gradients, WL-modes, and SDSS/DESI clustering redshifts on 199 deg² of UNIONS DR6.
+Worked analyses that use several tools together.
+
+- [3×2pt closure to cosmology](studies/closure.md): 64 UNIONS-scale mock catalogues, measured and fitted end to end.
+- [DES Y6 source redshifts](studies/des-y6.md): redshift calibration on public DES Y6 data.
+- [UNIONS photometry and spectroscopic redshifts](studies/unions-photometry.md): redshift calibration on 199 deg² of UNIONS DR6.
+- [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.
+- [Born approximation against ray tracing](studies/born-vs-raytrace.md): where the Born approximation holds and where it does not.
+- [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
+- [Gradients](studies/gradients.md): every differentiable function against finite differences.
 
 ## Development
 
-- [Development](development.md): environment setup, running tests and validation on a cluster, and adding a tool.
+- [Development](development.md): environment setup, running tests and benchmarks on a cluster, and adding a tool.

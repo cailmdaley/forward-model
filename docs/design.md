@@ -10,7 +10,7 @@ Each tool is a plain function with explicit inputs, including its random numbers
 A covariance mock uses `theory`, `lognormal`, `lensing`, and `catalog`; a Balrog-style injection run uses `images` (`sampling`, `injection`, `coaddition`) and `measure`; a constrained realisation uses `lognormal`, `lensing`, and `condition`.
 
 The lightcone engine is written from scratch in JAX rather than wrapped around GLASS, so that gradients flow through it.
-GLASS serves as the test oracle for every lightcone tool ([validation](validation/glass.md)).
+GLASS serves as the test oracle for every lightcone tool ([benchmarks](benchmarks.md)).
 All spherical harmonic transforms go through `ducc0` (with optional GPU SHTns), wrapped as JAX primitives with exact adjoints ([`sht`](tools/sht.md)).
 Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the non-Limber projection onto thin shells is implemented in [`theory`](tools/theory.md), and the tomographic 3×2pt and 6×2pt theory data vector lives in [`spectra`](tools/spectra.md).
 Angular 2D two-point estimators and cosmological parameter-inference likelihoods stay outside the package, while [`fullshape`](fullshape.md) provides 3D redshift-space estimators, analytic covariance, and joint 3D×2D forecasts, and [`redshift_clustering`](tools/redshift_clustering.md) provides clustering-redshift $n(z)$ estimation and likelihoods.
@@ -88,34 +88,10 @@ Injection reads it; it never reads survey files itself.
 
 Downstream, **`MeasuredCatalog`** is what a measurement code returned and **`MatchedTable`** joins it to the truth, one row per truth object whether detected or not.
 
-## Module coverage
+## Images
 
-Built and validated:
-
-- **Cosmology:** [`theory`](tools/theory.md) and [`spectra`](tools/spectra.md).
-- **Fields:** [`sht`](tools/sht.md), [`lognormal`](tools/lognormal.md), [`extend`](tools/extend.md) (conditional high-redshift shell extension), [`nbody`](tools/nbody.md) (2LPT and particle-mesh shells), [`condition`](tools/condition.md), [`lensing`](tools/lensing.md), [`raytrace`](tools/raytrace.md) (multi-plane ray tracing), [`alignments`](tools/alignments.md) (NLA and TATT), [`baryons`](tools/baryons.md) (`BCemu2025`, $A_{\rm mod}$, HMcode-2020), and [`cmb`](tools/cmb.md) (tail, observation model, lensed CMB maps, and full-sky quadratic estimator).
-- **Galaxies:** [`clustering`](tools/clustering.md) (clustered positions, bias, HOD, RSD, and per-galaxy lensing), [`population`](tools/population.md) (multi-band galaxy, star, and quasar populations), [`sources`](tools/sources.md) (reduced shear, magnification bias, source clustering, density-dependent shear bias), and [`catalog`](tools/catalog.md) (off-grid shear painting).
-- **Survey:** [`skymaps`](tools/skymaps.md) (depth, seeing, exposure, extinction, footprints, and randoms), [`selection`](tools/selection.md) (clustering systematics from observing conditions), [`transfer`](tools/transfer.md) (catalogue-level emulator fitted on DES Y6 Balrog), and [`surveys`](tools/surveys.md) (UNIONS tiles, exposures, and CADC/Maunakea site metadata).
-- **Images:** [`sampling`](tools/sampling.md), [`psf`](tools/psf.md) (focal-plane, atmospheric, Piff/PSFEx wrappers, and physical phase-screen simulation), and [rendering, single-exposure injection, and SWarp coaddition](tools/images.md).
-- **Measure:** [`measure`](tools/measure.md) (SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, plus truth matching), [`neighbours`](tools/neighbours.md) (neighbour masks and undeblended companions), [`response`](tools/response.md) (shear and selection response) and [`blending`](tools/blending.md) (joint $m$ and $n(z)$ calibration).
-- **Redshift:** [`calibration`](tools/calibration.md) (SOMs, 3sDir, WL-modes), [`redshift_clustering`](tools/redshift_clustering.md) (clustering redshifts), and [`frostz`](tools/frostz.md) (differentiable template-fitting photo-$z$).
-- **Full shape:** [`fullshape`](fullshape.md) (`eft`, `window`, `estimators`, `covariance`, `mocks`, and `joint` 3D×2D lensing).
-- **Contracts:** [`contracts`](tools/contracts.md).
-
-Planned additions:
-
-- **An AnaCal measurement adapter.**
-- **A Euclid conditions loader.**
-
-## Scope of the pixel work
-
-Injection into UNIONS images targets 3×2pt and catalogue understanding: detection, blending, selection, and their coupling to the real sky.
-It is never used for the production calibration of the cosmic-shear redshift distribution $n(z)$.
-
-The first target of the pixel path is to reproduce the multiplicative shear bias $m$ measured with the UNIONS multi-band image simulations.
-Once `images` and `measure` reproduce it end to end on real tiles, the simulations can be extended to richer survey systematics.
-
-Injection is into single exposures only, never into coadds: coadd-level injection misses the per-exposure WCS, PSF variation, and resampling that the real pipeline sees.
+Synthetic sources are injected into single exposures, never into coadds: coadd-level injection misses the per-exposure astrometry, PSF variation and resampling that the real pipeline sees.
+The injected exposures then pass through the survey's own coaddition and measurement codes ([`images`](tools/images.md), [`measure`](tools/measure.md)).
 
 ## Role of differentiability
 
