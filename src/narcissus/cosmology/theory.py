@@ -20,10 +20,11 @@ CAMB's `delta_nonu`; CAMB's `counts_density` shells are CDM alone):
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 import math
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 import jax
 import jax.numpy as jnp
@@ -112,6 +113,37 @@ class Cosmology:
         for name, val in zip(present, children, strict=True):
             kwargs[name] = val
         return cls(**kwargs, T_cmb=T_cmb, N_eff=N_eff, k_pivot=k_pivot)
+
+
+_COSMO_FIELDS = (
+    "omega_m",
+    "omega_b",
+    "h",
+    "n_s",
+    "sigma_8",
+    "A_s",
+    "w0",
+    "m_nu",
+    "log10_T_AGN",
+)
+
+
+def cosmology_from_theta(
+    theta: Mapping[str, ArrayLike],
+    fixed: Mapping[str, Any] | None = None,
+) -> Cosmology:
+    """Build a `Cosmology` from a parameter dict `theta` and optional fixed defaults.
+
+    Copies `fixed` (if given), overlays any cosmology keys present in `theta`,
+    and sets `A_s = None` when `sigma_8` is provided without an explicit `A_s`.
+    """
+    params: dict[str, Any] = {} if fixed is None else dict(fixed)
+    for name in _COSMO_FIELDS:
+        if name in theta:
+            params[name] = theta[name]
+    if "sigma_8" in params and "A_s" not in theta:
+        params.setdefault("A_s", None)
+    return Cosmology(**params)
 
 
 def _validate_matter_type(matter_type: str) -> str:
