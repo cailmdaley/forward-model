@@ -354,9 +354,10 @@ def hybrid_bias(basis: dict, b1=0.0, b2=0.0, bs=0.0, bnabla=0.0) -> jax.Array:
     `1 + b1 delta_L + (b2 / 2)(delta_L^2 - sigma^2) + bs (s^2 - <s^2>) + bnabla laplacian delta_L`.
     These are Lagrangian biases in the convention of `anzu` and `aemulus_heft`;
     on large scales the Eulerian ones of `spectra.NumberCounts` are `1 + b1`,
-    `b2 + 8/21 b1`, `2 bs - 4/7 b1` and `bk2 = bnabla`. Operators missing from `basis`
-    must have zero coefficient. Linear in the coefficients, which may be scalars or
-    per-shell `(S,)` arrays, and differentiable.
+    `b2 + 8/21 b1`, `2 bs - 4/7 b1` and `bk2 = -bnabla` (the `bnabla` term is
+    `-bnabla k^2 delta_L` in Fourier space). A nonzero coefficient whose operator is
+    missing from `basis` raises; a traced coefficient counts as nonzero. Linear in the
+    coefficients, which may be scalars or per-shell `(S,)` arrays, and differentiable.
 
     Parameters
     ----------
@@ -372,10 +373,13 @@ def hybrid_bias(basis: dict, b1=0.0, b2=0.0, bs=0.0, bnabla=0.0) -> jax.Array:
         bias of one, which clips `1 + delta_g` at zero.
     """
     out = basis["1"] - 1.0
-    for name, c in (("delta", b1), ("delta2", 0.5 * jnp.asarray(b2)), ("s2", bs), ("nabla2delta", bnabla)):
-        if name in basis:
-            c = jnp.asarray(c)
-            out = out + (c[:, None] if c.ndim else c) * basis[name]
+    for name, c in (("delta", b1), ("delta2", b2), ("s2", bs), ("nabla2delta", bnabla)):
+        if name not in basis:
+            if isinstance(c, jax.core.Tracer) or np.any(np.asarray(c)):
+                raise ValueError(f"the {name!r} coefficient is nonzero but basis has no {name!r} shell; paint it with operators")
+            continue
+        c = jnp.asarray(c) * (0.5 if name == "delta2" else 1.0)
+        out = out + (c[:, None] if c.ndim else c) * basis[name]
     return out
 
 

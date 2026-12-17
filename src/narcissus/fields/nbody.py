@@ -508,20 +508,39 @@ def shell_windows(cosmo: Cosmology, chi_edges: Sequence[float], *, n_nodes: int 
 #   "s"           s_ab                       order 1
 #   "delta_s"     delta_L s_ab               order 2
 #   "s_s"         s_ac s_cb                  order 2 (its trace drops out of the projection)
-# with s_ab(k) = (k_a k_b / k^2 - delta_ab / 3) delta_L(k).
+#   "t"           (2/7) D_ab G_2             order 2, G_2 = s^2 - (2/3) delta_L^2
+#   "nabla2s"     laplacian s_ab             order 1, Mpc^-2
+# with D_ab(k) = k_a k_b / k^2 - delta_ab / 3 and s_ab = D_ab delta_L. `t` is the
+# trace-free second-order displacement gradient, (4/3) TF[d_a Psi^(2)_b], the velocity
+# shear of Chen & Kokron (2023) and Kokron, Ivanov & Sullivan (2026).
 SCALAR_OPERATORS = ("1", "delta", "delta2", "s2", "nabla2delta")
-SPIN2_OPERATORS = ("s", "delta_s", "s_s")
-_ORDER = {"1": 0, "delta": 1, "delta2": 2, "s2": 2, "nabla2delta": 1, "s": 1, "delta_s": 2, "s_s": 2}
+SPIN2_OPERATORS = ("s", "delta_s", "s_s", "t", "nabla2s")
+_ORDER = {"1": 0, "delta": 1, "delta2": 2, "s2": 2, "nabla2delta": 1, "s": 1, "delta_s": 2, "s_s": 2, "t": 2, "nabla2s": 1}
+# The `lagrangian_fields` columns each operator reads; a tensor column holds the five
+# independent components (xx, yy, xy, xz, yz).
+_WIDTH = {"delta": 1, "delta2": 1, "s2": 1, "nabla2delta": 1, "s": 5, "t": 5, "nabla2s": 5}
+_READS = {"1": (), "delta": ("delta",), "delta2": ("delta2",), "s2": ("s2",), "nabla2delta": ("nabla2delta",),
+          "s": ("s",), "delta_s": ("delta", "s"), "s_s": ("s",), "t": ("t",), "nabla2s": ("nabla2s",)}
+_PAIRS = ((0, 0), (1, 1), (0, 1), (0, 2), (1, 2))
 
 
-def lagrangian_fields(delta: jax.Array, box_size: float) -> jax.Array:
-    """The linear-field operators every particle carries from its lattice site `q`.
+def _columns(operators: Sequence[str]) -> dict[str, int]:
+    """First `lagrangian_fields` column of each field the operators read, in `_WIDTH` order."""
+    for o in operators:
+        if o not in _ORDER:
+            raise ValueError(f"unknown operator {o!r}; choose from {SCALAR_OPERATORS + SPIN2_OPERATORS}")
+    names = [c for c in _WIDTH if any(c in _READS[o] for o in operators)]
+    return dict(zip(names, np.cumsum([0] + [_WIDTH[c] for c in names])[:-1].tolist()))
 
-    Returns, per lattice site, `delta_L`, `delta_L^2 - <delta_L^2>`, `s^2 - <s^2>`,
-    `laplacian delta_L` (Mpc^-2) and the five independent components
-    `(s_xx, s_yy, s_xy, s_xz, s_yz)` of the traceless tidal tensor
-    `s_ab(k) = (k_a k_b / k^2 - delta_ab / 3) delta_L(k)` (`s_zz = -s_xx - s_yy`), with
-    means taken over the box and exact spectral derivatives. The quadratic tensors
+
+def lagrangian_fields(delta: jax.Array, box_size: float, operators: Sequence[str] = SCALAR_OPERATORS + SPIN2_OPERATORS) -> jax.Array:
+    """The linear-field columns every particle carries from its lattice site `q`.
+
+    The columns are those the `operators` read, in this order: `delta_L`,
+    `delta_L^2 - <delta_L^2>`, `s^2 - <s^2>`, `laplacian delta_L` (Mpc^-2), then the five
+    independent components `(xx, yy, xy, xz, yz)` of each traceless tensor `s_ab`, `t_ab`
+    and `laplacian s_ab` (Mpc^-2), with `zz = -xx - yy`. Means are over the box and
+    derivatives are exact spectral ones; `D_ab` has no `k = 0` mode. The products
     `delta_L s_ab` and `s_ac s_cb` are formed from these at painting time.
 
     Differentiable with respect to `delta`.
@@ -532,26 +551,47 @@ def lagrangian_fields(delta: jax.Array, box_size: float) -> jax.Array:
         `(n, n, n)` linear density contrast at `z = 0` (`linear_field`).
     box_size
         Comoving box side in Mpc.
+    operators
+        Names from `SCALAR_OPERATORS` and `SPIN2_OPERATORS` (static); all by default.
 
     Returns
     -------
     fields
-        `(n, n, n, 9)` in the dtype of `delta`.
+        `(n, n, n, C)` in the dtype of `delta`, from 1 column (`"delta"`) to 19 (all).
     """
+    cols = _columns(operators)
     n = delta.shape[0]
     kvec = _wavevectors(n, box_size, delta.dtype)
     k2 = sum(k**2 for k in kvec)
     inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
+
+    def tidal(field_k, factor=1.0):
+        """`factor * D_ab field` as the five independent components."""
+        return [jnp.fft.irfftn(factor * jnp.where(k2 > 0, kvec[a] * kvec[b] * inv_k2 - (a == b) / 3.0, 0.0) * field_k, s=delta.shape)
+                for a, b in _PAIRS]
+
+    def square(t):
+        zz = -t[0] - t[1]
+        return t[0] ** 2 + t[1] ** 2 + zz**2 + 2.0 * (t[2] ** 2 + t[3] ** 2 + t[4] ** 2)
+
     delta_k = jnp.fft.rfftn(delta)
-
-    def real(kernel):
-        return jnp.fft.irfftn(kernel * delta_k, s=delta.shape)
-
-    s = [real(kvec[a] * kvec[b] * inv_k2 - (1.0 / 3.0 if a == b else 0.0)) for a, b in ((0, 0), (1, 1), (0, 1), (0, 2), (1, 2))]
-    s_zz = -s[0] - s[1]
-    s2 = s[0] ** 2 + s[1] ** 2 + s_zz**2 + 2.0 * (s[2] ** 2 + s[3] ** 2 + s[4] ** 2)
-    d2 = delta * delta
-    return jnp.stack([delta, d2 - jnp.mean(d2), s2 - jnp.mean(s2), real(-k2)] + s, axis=-1)
+    s = tidal(delta_k) if {"s", "s2", "t"} & cols.keys() else None
+    out = []
+    if "delta" in cols:
+        out.append(delta)
+    if "delta2" in cols:
+        out.append(delta**2 - jnp.mean(delta**2))
+    if "s2" in cols:
+        out.append(square(s) - jnp.mean(square(s)))
+    if "nabla2delta" in cols:
+        out.append(jnp.fft.irfftn(-k2 * delta_k, s=delta.shape))
+    if "s" in cols:
+        out.extend(s)
+    if "t" in cols:
+        out.extend(tidal(jnp.fft.rfftn(square(s) - (2.0 / 3.0) * delta**2), 2.0 / 7.0))
+    if "nabla2s" in cols:
+        out.extend(tidal(delta_k, -k2))
+    return jnp.stack(out, axis=-1)
 
 
 def _n_channels(operators: Sequence[str]) -> int:
@@ -561,31 +601,30 @@ def _n_channels(operators: Sequence[str]) -> int:
 def _operator_channels(operators: Sequence[str], background_of: Callable):
     """`channels(lag, params, r, a) -> (m, K)`: each particle's basis weights at its crossing.
 
-    `lag` holds `lagrangian_fields` of the particles `(m, 9)`, `r` their crossing positions
-    relative to the observer `(m, 3)` and `a` the scale factor there `(m,)`. A tensor `O`
-    projects on the sky basis `(e_theta, e_phi)` at `r` as the HEALPix spin-2 pair
-    `(O_phi phi - O_theta theta, -2 O_theta phi)`: the sign and normalisation in which
-    the tidal tensor of a shell gives the shear of a convergence equal to its density
-    (`lensing.kappa_alm_to_shear_alm`), in the Limber limit.
+    `lag` holds the `lagrangian_fields(..., operators)` columns of the particles `(m, C)`,
+    `r` their crossing positions relative to the observer `(m, 3)` and `a` the scale
+    factor there `(m,)`. A tensor `O` projects on the sky basis `(e_theta, e_phi)` at `r`
+    as the HEALPix spin-2 pair `(O_phi phi - O_theta theta, -2 O_theta phi)`: the sign and
+    normalisation in which the tidal tensor of a shell gives the shear of a convergence
+    equal to its density (`lensing.kappa_alm_to_shear_alm`), in the Limber limit.
     """
-    for o in operators:
-        if o not in _ORDER:
-            raise ValueError(f"unknown operator {o!r}; choose from {SCALAR_OPERATORS + SPIN2_OPERATORS}")
+    cols = _columns(operators)
+
+    def tensor_columns(name, lag):
+        xx, yy, xy, xz, yz = (lag[:, cols[name] + i] for i in range(5))
+        return (xx, yy, -xx - yy, xy, xz, yz)
 
     def channels(lag, params, r, a):
         bg = background_of(params)
         d1 = bg.at(bg.d1, a).astype(lag.dtype)
-        delta, xx, yy, xy, xz, yz = lag[:, 0], lag[:, 4], lag[:, 5], lag[:, 6], lag[:, 7], lag[:, 8]
-        zz = -xx - yy
-        s = (xx, yy, zz, xy, xz, yz)
-        spin = [n for n in operators if n in SPIN2_OPERATORS]
-        if spin:
+        if any(o in SPIN2_OPERATORS for o in operators):
             rho2 = r[:, 0] ** 2 + r[:, 1] ** 2
-            rho = jnp.sqrt(jnp.where(rho2 > 0, rho2, 1.0))
+            on_axis = rho2 == 0
+            rho = jnp.sqrt(jnp.where(on_axis, 1.0, rho2))
             chi = jnp.sqrt(rho2 + r[:, 2] ** 2)
-            cos_t, sin_t = r[:, 2] / chi, rho / chi
-            cos_p = jnp.where(rho2 > 0, r[:, 0] / rho, 1.0)
-            sin_p = jnp.where(rho2 > 0, r[:, 1] / rho, 0.0)
+            cos_t, sin_t = r[:, 2] / chi, jnp.where(on_axis, 0.0, rho / chi)
+            cos_p = jnp.where(on_axis, 1.0, r[:, 0] / rho)
+            sin_p = jnp.where(on_axis, 0.0, r[:, 1] / rho)
             e_t = (cos_t * cos_p, cos_t * sin_p, -sin_t)
             e_p = (-sin_p, cos_p, jnp.zeros_like(cos_p))
 
@@ -601,10 +640,11 @@ def _operator_channels(operators: Sequence[str], background_of: Callable):
             return [quad(e_p, e_p) - quad(e_t, e_t), -2.0 * quad(e_t, e_p)]
 
         def tensor(name):
-            if name == "s":
-                return s
+            if name in ("s", "t", "nabla2s"):
+                return tensor_columns(name, lag)
+            s = tensor_columns("s", lag)
             if name == "delta_s":
-                return tuple(delta * c for c in s)
+                return tuple(lag[:, cols["delta"]] * c for c in s)
             sxx, syy, szz, sxy, sxz, syz = s
             return (
                 sxx * sxx + sxy * sxy + sxz * sxz,
@@ -615,11 +655,13 @@ def _operator_channels(operators: Sequence[str], background_of: Callable):
                 sxy * sxz + syy * syz + syz * szz,
             )
 
-        scalar = {"1": jnp.ones_like(delta), "delta": delta, "delta2": lag[:, 1], "s2": lag[:, 2], "nabla2delta": lag[:, 3]}
         out = []
         for name in operators:
             growth = d1 ** _ORDER[name]
-            out.extend([growth * c for c in project(tensor(name))] if name in SPIN2_OPERATORS else [growth * scalar[name]])
+            if name in SPIN2_OPERATORS:
+                out.extend(growth * c for c in project(tensor(name)))
+            else:
+                out.append(growth * (jnp.ones_like(d1) if name == "1" else lag[:, cols[name]]))
         return jnp.stack(out, axis=-1)
 
     channels.n = _n_channels(operators)
@@ -675,12 +717,15 @@ def lpt_shells(
     margin
         Largest particle displacement, in Mpc, assumed when skipping blocks.
     chunk_particles
-        Particle images processed together on the device.
+        Particle images processed together on the device without `operators`; with `K`
+        painted channels (one per scalar, two per tensor) the chunk shrinks by
+        `6 / (6 + K)`, which keeps the painter's memory near that of the matter alone.
     operators
         Names from `SCALAR_OPERATORS` and `SPIN2_OPERATORS` (static). Each particle then
-        carries those operators of the linear field at its lattice site
-        (`lagrangian_fields`), times `D1(a)^order` at its crossing, and the shells are
-        their painted sums.
+        carries the linear-field columns those operators read at its lattice site
+        (`lagrangian_fields`, 1 to 19 floats), and is painted with each operator times
+        `D1(a)^order` at its crossing; the shells are their painted sums. The reverse-mode
+        adjoint holds those columns and their cotangents for every particle.
 
     Returns
     -------
@@ -693,7 +738,7 @@ def lpt_shells(
     """
     n = delta.shape[0]
     edges = np.asarray(chi_edges, dtype=np.float64)
-    chunk = _chunk(n, n_blocks, chunk_particles)
+    chunk = _chunk(n, n_blocks, chunk_particles, 0 if operators is None else _n_channels(operators))
     bg = background(cosmo)
     psi1, psi2 = lpt(delta, box_size)
     side = box_size / n_blocks
@@ -717,10 +762,10 @@ def lpt_shells(
     fields = (_to_blocks(psi1, n_blocks), _to_blocks(psi2, n_blocks))
     channels = None
     if operators is not None:
-        fields = fields + (_to_blocks(lagrangian_fields(delta, box_size), n_blocks),)
+        fields = fields + (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
         channels = _operator_channels(operators, lambda params: params)
     tiling = _tiling(edges[0], edges[-1], box_size, n_blocks, margin, chunk)
-    counts = _painter(crossing, tiling, edges, nside, chunk, channels)(fields, bg)
+    counts = _painter(crossing, tiling, edges, nside, channels)(fields, bg)
     if operators is None:
         return _counts_to_delta(counts, edges, n**3, box_size)
     return _basis(counts, operators, edges, n**3, box_size)
@@ -795,7 +840,7 @@ def pm_shells(
     """
     n = delta.shape[0]
     edges = np.asarray(chi_edges, dtype=np.float64)
-    chunk = _chunk(n, n_blocks, chunk_particles)
+    chunk = _chunk(n, n_blocks, chunk_particles, 0 if operators is None else _n_channels(operators))
     n_shells = len(edges) - 1
     bg = background(cosmo)
     nu = _resolve_nu(cosmo, neutrinos, num_massive_neutrinos, mass_fractions, bg.ln_a.dtype)
@@ -831,10 +876,10 @@ def pm_shells(
 
     extra, channels = (), None
     if operators is not None:
-        extra = (_to_blocks(lagrangian_fields(delta, box_size), n_blocks),)
+        extra = (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
         channels = _operator_channels(operators, lambda params: params[2])
     painters = (None,) * n_steps_init + tuple(
-        _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, chunk, channels)
+        _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, channels)
         for lo, hi in groups
     )
     psi1_v = _to_blocks(_scale_psi1_for_nu(psi1, box_size, a_steps[0], nu), n_blocks).reshape(-1, 3) if nu is not None else psi1_b
@@ -1242,13 +1287,19 @@ class _Tiling(NamedTuple):
 
     block: np.ndarray
     offset: np.ndarray
+    chunk: int
 
 
-def _chunk(n: int, n_blocks: int, chunk_particles: int) -> int:
-    """Block-replica pairs per device chunk."""
+def _chunk(n: int, n_blocks: int, chunk_particles: int, n_channels: int = 0) -> int:
+    """Block-replica pairs per device chunk.
+
+    An image costs about 75 floats in the painter's adjoint plus 12 per weight channel
+    (measured on the `pm_shells` gradient), so `K` channels shrink the chunk by
+    `6 / (6 + K)` to keep its memory near that of the matter alone.
+    """
     if n % n_blocks:
         raise ValueError(f"n_blocks={n_blocks} must divide the lattice size n={n}")
-    return max(1, chunk_particles // (n // n_blocks) ** 3)
+    return max(1, chunk_particles * 6 // ((6 + n_channels) * (n // n_blocks) ** 3))
 
 
 def _tiling(chi_lo: float, chi_hi: float, box_size: float, n_blocks: int, margin: float, chunk: int) -> _Tiling:
@@ -1256,7 +1307,8 @@ def _tiling(chi_lo: float, chi_hi: float, box_size: float, n_blocks: int, margin
 
     Block `b` holds the particles whose lattice sites fill one of `n_blocks^3` sub-cubes;
     their positions stay within `margin` Mpc of it. Pairs are padded to a multiple of
-    `chunk` with a replica far beyond the lightcone.
+    the chunk, `chunk` or the number of pairs if smaller, with a replica far beyond the
+    lightcone.
     """
     side = box_size / n_blocks
     reach = int(math.ceil((chi_hi + margin) / box_size)) + 1
@@ -1272,13 +1324,14 @@ def _tiling(chi_lo: float, chi_hi: float, box_size: float, n_blocks: int, margin
     rep_idx, blk_idx = np.divmod(keep, n_blocks)
     block = (blk_idx[:, 0] * n_blocks + blk_idx[:, 1]) * n_blocks + blk_idx[:, 2]
     offset = rep[rep_idx] * box_size
+    chunk = max(1, min(chunk, len(block)))
     pad = (-len(block)) % chunk
     block = np.concatenate([block, np.zeros(pad, dtype=block.dtype)]).astype(np.int32)
     offset = np.concatenate([offset, np.full((pad, 3), 1e3 * (chi_hi + box_size))])
-    return _Tiling(block=block, offset=offset)
+    return _Tiling(block=block, offset=offset, chunk=chunk)
 
 
-def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: int, chunk: int, channels: Callable | None = None):
+def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: int, channels: Callable | None = None):
     """Paint the lightcone crossings of block-replica pairs onto HEALPix shells.
 
     Returns `paint(fields, params) -> counts`, with `counts` of shape `(S, npix)` for the
@@ -1293,8 +1346,8 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
     """
     n_shells = len(chi_edges) - 1
     npix = 12 * nside * nside
-    blocks = jnp.asarray(tiling.block.reshape(-1, chunk))
-    offsets_np = tiling.offset.reshape(-1, chunk, 3)
+    blocks = jnp.asarray(tiling.block.reshape(-1, tiling.chunk))
+    offsets_np = tiling.offset.reshape(-1, tiling.chunk, 3)
 
     def chunk_weights(gathered, params, block, offset):
         r, a = jax.vmap(crossing, in_axes=(0, None, 0, 0))(gathered, params, block, offset)
