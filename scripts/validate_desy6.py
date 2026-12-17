@@ -1,6 +1,6 @@
 """Stage 2 of DES Y6 redshift validation: SOMPZ calibration, ablations, 3sDir, ZPU, RU, and WL-modes.
 
-Uses `narcissus.redshift` and `narcissus.theory` on the staged DES Y6 inputs and
+Uses `narcissus.redshift.calibration` and `narcissus.cosmology.theory` on the staged DES Y6 inputs and
 SOM assignments produced by `scripts/run_desy6_som.py`. Writes numerical results
 to `results/desy6_validation.json` and four comparison figures under `docs/figures/`
 using `docs/assets/narcissus.mplstyle`.
@@ -24,8 +24,8 @@ from scipy.stats import norm
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import redshift as rz
-from narcissus import theory
+from narcissus.cosmology import theory
+from narcissus.redshift import calibration as rz
 
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
@@ -111,7 +111,7 @@ def compute_twosom_bin_conditioned(
     bin_conditioned: bool = True,
     fill_empty_cells: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Run two-SOM calibration via `narcissus.redshift.{transfer_matrix,deep_cell_nz,twosom_nz}`.
+    """Run two-SOM calibration via `narcissus.redshift.calibration.{transfer_matrix,deep_cell_nz,twosom_nz}`.
 
     Aggregates Balrog weights per unique redshift-sample deep object (overall and per wide
     tomographic bin) so `deep_cell_nz` evaluates exact DES bin-conditioned `p(z | c, b)`
@@ -525,7 +525,7 @@ def main():
     _run_abl("Y6 deep griz + Y3 uJHKs", dc=dc_y6)
 
     # ------------------------------------------------------------------
-    # 5. Uncertainty model using narcissus.redshift (3sDir + ZPU + RU)
+    # 5. Uncertainty model using narcissus.redshift.calibration (3sDir + ZPU + RU)
     # ------------------------------------------------------------------
     print("\n=== Uncertainty model (3sDir SN/SVSN + ZPU + RU) ===", flush=True)
     # 5a. Three-step Dirichlet (SN and SVSN) on dz = 0.05 grid (60 bins, matching Sánchez+20 / Yin+25 §5.3)
@@ -547,7 +547,7 @@ def main():
     deep_counts_c = np.bincount(dc_s0, minlength=4096).astype(np.float64)
     deep_counts_T = np.bincount(sup, weights=deep_counts_c, minlength=10).astype(np.float64)
 
-    # Theoretical sample variance via narcissus.redshift.sample_variance_lambda
+    # Theoretical sample variance via narcissus.redshift.calibration.sample_variance_lambda
     # Call in 3 chunks of 20 shells at lmax=800 (F_l^2 < 1e-3 above ell=600 for 1.38 deg^2)
     # because sample_variance_lambda calls theory.shell_cls(..., method="hybrid", ell_limber=400)
     # for all S x S pairs before taking the diagonal.
@@ -612,7 +612,7 @@ def main():
     lam_bar_D_b1 = float(np.sum(lam_D_b1 * counts_z_D) / np.sum(counts_z_D))
     lam_bar_D_bz = float(np.sum(lam_D_bz * counts_z_D) / np.sum(counts_z_D))
 
-    # Draw 2000 realisations directly via narcissus.redshift.sample_3sdir_nz (jitted & streaming)
+    # Draw 2000 realisations directly via narcissus.redshift.calibration.sample_3sdir_nz (jitted & streaming)
     def _sample_3sdir_nz(c_cz_in, lam_z, lam_bar, seed, n_draws=2000):
         # Zero sub-1e-6 COSMOS2020 p(z) numerical tails so sparse 3sDir path activates cleanly
         c_clean = np.where(c_cz_in >= 1e-6, c_cz_in, 0.0).astype(np.float32)
@@ -786,9 +786,9 @@ def main():
     print(f"  Total SOMPZ (per-cell RU):    {np.round(sig_tot_cell, 4)}  (DES T2: {DES_T2['sompz']['sigma']})", flush=True)
 
     # ------------------------------------------------------------------
-    # 6. WL-modes compression via narcissus.redshift.{fit_nz_modes,cosmic_shear_metric}
+    # 6. WL-modes compression via narcissus.redshift.calibration.{fit_nz_modes,cosmic_shear_metric}
     # ------------------------------------------------------------------
-    print("\n=== WL-modes compression via narcissus.redshift.fit_nz_modes ===", flush=True)
+    print("\n=== WL-modes compression via narcissus.redshift.calibration.fit_nz_modes ===", flush=True)
     ell = np.geomspace(30.0, 2000.0, 25)
     f_sky = 4031.0 / 41252.96
     # Effective galaxy number density per bin (Yin+25 §3.1: total ~8.22 arcmin^-2, roughly equal per bin)

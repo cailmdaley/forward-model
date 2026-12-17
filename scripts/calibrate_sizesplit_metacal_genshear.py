@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """River 1 Wave 2 Pillar 2: Size-Split Metacal Selection-Response & Blending Calibration
-in realistic UNIONS r-band image simulations (narcissus.population + ngmix + genshear).
+in realistic UNIONS r-band image simulations (narcissus.galaxies.population + ngmix + genshear).
 
 HARD BLINDING WALL: Strictly mock-based image simulations! Zero real galaxy data.
 """
@@ -23,7 +23,7 @@ from genshear.api import Config as GsConfig, measure as gs_measure
 from genshear.interface import StampBatch
 from genshear.selection import Selection as GsSelection
 
-import narcissus.population as pop
+import narcissus.galaxies.population as pop
 from narcissus.measure import (
     calibrate_paired_size_split,
     compute_metacal_response,
@@ -67,7 +67,7 @@ def angular_diameter_distance_mpc_h(z: np.ndarray, omega_m: float = 0.315) -> np
 
 
 def sample_unions_population(n_pairs: int, seed: int) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """Sample realistic UNIONS DR6 r-band target galaxies and r<26.5 neighbour pool from narcissus.population."""
+    """Sample realistic UNIONS DR6 r-band target galaxies and r<26.5 neighbour pool from narcissus.galaxies.population."""
     params = pop.default_params()
     tables = pop.sed_tables(("cfht_megacam-r",))
     key = jax.random.PRNGKey(seed)
@@ -483,7 +483,7 @@ def evaluate_metacal_splits(
 
 def main() -> None:
     t0 = time.perf_counter()
-    log(f"Sampling {N_PAIRS} 90-deg pairs ({2*N_PAIRS} galaxies) from narcissus.population (UNIONS DR6 r-band)...")
+    log(f"Sampling {N_PAIRS} 90-deg pairs ({2*N_PAIRS} galaxies) from narcissus.galaxies.population (UNIONS DR6 r-band)...")
     targets, nbr_pool = sample_unions_population(N_PAIRS, SEED)
     log(f"Target pool: median r={22.5 - 2.5*np.log10(np.median(targets['flux'])):.2f}, median hlr={np.median(targets['hlr']):.3f}\", blue frac={np.mean(targets['pop']==0):.3f}")
 
@@ -533,7 +533,7 @@ def main() -> None:
         )
 
     out = {
-        "blinding_statement": "STRICTLY MOCK-BASED: narcissus.population UNIONS DR6 r-band image simulations only. Zero real galaxy data.",
+        "blinding_statement": "STRICTLY MOCK-BASED: narcissus.galaxies.population UNIONS DR6 r-band image simulations only. Zero real galaxy data.",
         "config": {
             "n_pairs": N_PAIRS,
             "n_galaxies_per_shear_arm": 2 * N_PAIRS,

@@ -1,4 +1,4 @@
-"""Tests for tomographic angular power spectra and their real-space transforms (`narcissus.spectra`)."""
+"""Tests for tomographic angular power spectra and their real-space transforms (`narcissus.cosmology.spectra`)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 from scipy.special import eval_jacobi, eval_legendre, lpmv, spherical_jn
 
-from narcissus import spectra, theory
+from narcissus.cosmology import spectra, theory
+from narcissus.fullshape import joint
 
 jax.config.update("jax_enable_x64", True)
 
@@ -146,7 +147,11 @@ def test_tatt_without_quadratic_terms_is_nla():
 
 
 def test_one_loop_bias_templates_match_direct_integration():
-    """P_X(k) = 2 int d^3q / (2 pi)^3 P(q) P(|k - q|) K_X, by quadrature over (|q|, |k - q|)."""
+    """P_X(k) = 2 int d^3q / (2 pi)^3 P(q) P(|k - q|) K_X, by quadrature over (|q|, |k - q|).
+
+    The auto-spectra of delta^2 and s^2 are less their k -> 0 limits 2 <K_X> sigma^4, where
+    K_X at q_2 = -q_1 is 1, 2/3 and 4/9.
+    """
     def p_lin(x):
         return np.asarray(_pk_lin(COSMO, jnp.ravel(jnp.asarray(x)), 0.0)).reshape(np.shape(x))
 
@@ -154,6 +159,8 @@ def test_one_loop_bias_templates_match_direct_integration():
     ours = spectra.one_loop_pk(k, jnp.asarray(p_lin(k)), ("d1d2", "d2d2", "d1s2", "d2s2", "s2s2"))
     gx, gw = np.polynomial.legendre.leggauss(200)
     q = np.geomspace(1e-4, 1e2, 3001)
+    sigma4 = np.trapezoid(q**3 * p_lin(q) ** 2, np.log(q)) / (2 * np.pi**2)
+    low_k = {"d1d2": 0.0, "d2d2": 2 * sigma4, "d1s2": 0.0, "d2s2": 4 / 3 * sigma4, "s2s2": 8 / 9 * sigma4}
     for kk in k[[40, 60, 80]]:  # 0.01, 0.1 and 1 Mpc^-1
         lo, hi = np.log(np.maximum(np.abs(kk - q), 1e-6)), np.log(kk + q)
         q1, q2 = q[:, None], np.exp(0.5 * (hi - lo)[:, None] * gx + 0.5 * (hi + lo)[:, None])
@@ -164,21 +171,78 @@ def test_one_loop_bias_templates_match_direct_integration():
         for name, kernel in [("d1d2", f2), ("d2d2", 1.0), ("d1s2", f2 * s), ("d2s2", s), ("s2s2", s**2)]:
             ref = 2 * np.trapezoid(np.sum(base * kernel, axis=1), np.log(q)) / (4 * np.pi**2 * kk)
             value = np.asarray(ours[name])[k == kk][0]
-            assert abs(value / ref - 1) < 1.5e-2, (name, kk, value / ref - 1)
+            assert abs(value + low_k[name] - ref) < 1.5e-2 * abs(ref), (name, kk, (value + low_k[name]) / ref - 1)
+
+
+def test_quadratic_bias_templates_vanish_on_large_scales():
+    k = np.logspace(-4, 2, 120)
+    templates = spectra.one_loop_pk(k, _pk_lin(COSMO, jnp.asarray(k), 0.0), ("d2d2", "d2s2", "s2s2"))
+    for name, t in templates.items():
+        assert abs(t[0]) < 1e-3 * np.max(np.abs(t)), name
+
+
+def test_bias_terms_match_fullshape_joint():
+    """Bias terms of C^gg and C^g gamma against `fullshape.joint`, which takes the same templates at each
+    redshift instead of scaling them by D(z)^4, and has its own Limber projection.
+
+    `joint` has the counterterm `c_gm = -bk2` in C^g gamma alone.
+    """
+    ells = np.array([50, 200, 600])
+    z = np.linspace(0.01, 2.0, 400)
+    lens, src = (np.exp(-0.5 * ((z - m) / s) ** 2) for m, s in ((0.5, 0.05), (1.0, 0.2)))
+    f_ell = np.sqrt((ells + 2.0) * (ells + 1) * ells * (ells - 1)) / (ells + 0.5) ** 2  # shear over convergence
+
+    def ours(**bias):
+        tracers = [spectra.NumberCounts(z, lens[None], bias=1.5, **bias), spectra.WeakLensing(z, src[None])]
+        cl = spectra.angular_cls(COSMO, tracers, ells, _pk_nl, pk_lin_fn=_pk_lin, ell_limber=-1)
+        return np.asarray(cl[0, 0]), np.asarray(cl[0, 1]) / f_ell
+
+    def reference(**bias):
+        params = joint.JointParams(cosmo=COSMO, bias=joint.GalaxyBiasParams(b1=1.5, **bias))
+        cl = joint.cl_3x2pt(params, ells, z, lens, src, include_ia=False)
+        return np.asarray(cl["gg"]), np.asarray(cl["gk"])
+
+    base, base_ref = ours(), reference()
+    np.testing.assert_allclose(base, base_ref, rtol=5e-3)
+    for name, name_ref, value, sign, probes in [
+        ("b2", "b2", 0.8, 1, (0, 1)), ("bs", "bs2", -0.4, 1, (0, 1)), ("b3nl", "b3nl", 0.1, 1, (0, 1)), ("bk2", "c_gm", -4.0, -1, (1,)),
+    ]:
+        term, term_ref = ours(**{name: value}), reference(**{name_ref: sign * value})
+        for i in probes:
+            np.testing.assert_allclose(term[i] - base[i], term_ref[i] - base_ref[i], rtol=3e-2, err_msg=f"{name} {i}")
+
+
+def test_residual_shot_noise_of_a_poisson_sample_is_one_over_n():
+    """P = 1 / n_3D, with n_3D = N n(z) H / (c chi^2) for N galaxies per steradian, projects to 1 / N at every ell."""
+    z = np.linspace(0.2, 1.2, 501)
+    nz = np.stack([1.0 + 0.5 * np.sin(3 * z), np.exp(-0.5 * ((z - 0.7) / 0.3) ** 2)])
+    chi = np.asarray(theory.comoving_distance(COSMO, z))
+    h_over_c = np.asarray(theory.hubble_e(COSMO, z)) * 100 * COSMO.h / theory.C_KMS
+    n = nz / np.trapezoid(nz, z, axis=-1)[:, None]
+    per_sr = np.array([1e6, 4e6])
+    p_shot = chi**2 / (per_sr[:, None] * n * h_over_c)
+    ells = np.array([2, 30, 1000])
+    kw = dict(z_max=1.5, n_z=1501)
+    without = spectra.angular_cls(COSMO, [spectra.NumberCounts(z, nz)], ells, _pk_nl, **kw)
+    shot = np.asarray(spectra.angular_cls(COSMO, [spectra.NumberCounts(z, nz, p_shot=p_shot)], ells, _pk_nl, **kw) - without)
+    np.testing.assert_allclose(shot[[0, 1], [0, 1]], np.repeat(1 / per_sr[:, None], 3, axis=1), rtol=3e-3)
+    np.testing.assert_allclose(shot[0, 1], np.mean(1 / per_sr), rtol=3e-3)  # int n_a n_b (1/n_a N_a + 1/n_b N_b) / 2
+    two = [spectra.NumberCounts(z, nz[:1], p_shot=100.0), spectra.NumberCounts(z, nz[1:], p_shot=100.0)]
+    np.testing.assert_allclose(spectra.angular_cls(COSMO, two, ells, _pk_nl, **kw)[0, 1], without[0, 1], rtol=1e-12)
 
 
 def test_one_loop_gradients_match_finite_differences():
     ells = np.array([20, 200, 1000])
 
-    def model(om, a1, a1delta, a2, eta1, b2, bs):
+    def model(om, a1, a1delta, a2, eta1, b2, bs, b3nl, bk2, p_shot):
         cosmo = theory.Cosmology(omega_m=om, m_nu=0.0)
         tracers = [
-            spectra.NumberCounts(Z, NZ_LENS, bias=1.5, b2=b2, bs=bs),
+            spectra.NumberCounts(Z, NZ_LENS, bias=1.5, b2=b2, bs=bs, b3nl=b3nl, bk2=bk2, p_shot=p_shot),
             spectra.WeakLensing(Z, NZ_SRC, a1=a1, a1delta=a1delta, a2=a2, eta1=eta1),
         ]
         return spectra.angular_cls(cosmo, tracers, ells, _pk_nl, pk_lin_fn=_pk_lin, ell_limber=0)
 
-    args = (0.31, 0.8, 0.6, -1.2, 0.5, 0.4, -0.3)
+    args = (0.31, 0.8, 0.6, -1.2, 0.5, 0.4, -0.3, 0.05, -3.0, 500.0)
     reference = model(*args)
 
     def total(*a):

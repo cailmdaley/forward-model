@@ -50,7 +50,7 @@ import ngmix
 import ngmix.metacal
 import numpy as np
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     RealSkyBalrogSummary,
     build_default_megacam_dither,
     build_uberseg_mask,

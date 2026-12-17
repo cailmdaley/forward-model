@@ -1,4 +1,4 @@
-"""Tests for intrinsic alignments on shells (`narcissus.alignments`) and their painting."""
+"""Tests for intrinsic alignments on shells (`narcissus.fields.alignments`) and their painting."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import alignments, catalog, lensing, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import alignments, lensing, sht
+from narcissus.galaxies import catalog
 
 jax.config.update("jax_enable_x64", True)
 

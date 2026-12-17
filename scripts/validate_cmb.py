@@ -38,7 +38,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import born_lensing, cmb, lensing, lognormal, observe_cmb, sht
+from narcissus.fields import cmb, lensing, lognormal, sht
+from narcissus.fields.cmb import observe_cmb
+from narcissus.fields.lensing import born_lensing
 
 jax.config.update("jax_enable_x64", True)
 

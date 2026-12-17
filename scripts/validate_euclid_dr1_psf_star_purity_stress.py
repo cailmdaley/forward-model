@@ -41,7 +41,7 @@ import treecorr
 from astropy.io import fits
 from scipy.spatial import cKDTree
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     StaticOpticalTemplate,
     build_default_megacam_dither,
     ccd_edge_fraction,

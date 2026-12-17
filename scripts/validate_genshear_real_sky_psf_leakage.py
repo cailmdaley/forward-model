@@ -55,7 +55,7 @@ import ngmix.metacal
 import numpy as np
 import treecorr
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     PsfLeakageSummary,
     build_default_megacam_dither,
     build_uberseg_mask,

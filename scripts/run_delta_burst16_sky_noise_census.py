@@ -24,7 +24,7 @@ import numpy as np
 from astropy.io import fits
 from scipy import stats
 
-from narcissus.psf.coadd_correlated_noise_forensics import (
+from narcissus.images.psf.coadd_correlated_noise_forensics import (
     compute_effective_noise_variance_ratio,
     compute_wcs_tangent_jacobian_shear,
     extract_empty_sky_patches,

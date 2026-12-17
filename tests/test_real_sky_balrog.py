@@ -1,11 +1,11 @@
-"""Unit tests for multi-tile real-sky Balrog calibration utilities (`narcissus.psf.real_sky_balrog`)."""
+"""Unit tests for multi-tile real-sky Balrog calibration utilities (`narcissus.images.psf.real_sky_balrog`)."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     BalrogArmDelta,
     CentroidResult,
     ChromaticPsfShiftSpec,

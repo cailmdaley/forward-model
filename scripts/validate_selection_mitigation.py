@@ -38,7 +38,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import lognormal, selection, sht
+from narcissus.fields import lognormal, sht
+from narcissus.survey import selection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from validate_selection import (  # noqa: E402

@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     ccd_edge_fraction,
     compute_rowe_stats_and_bmodes,
     eval_static_optical_template,

@@ -1,4 +1,4 @@
-"""GPU draw of narcissus.galaxies (skipped without a GPU)."""
+"""GPU draw of narcissus.galaxies.clustering (skipped without a GPU)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import jax
 import numpy as np
 import pytest
 
-from narcissus import galaxies, theory
+from narcissus.cosmology import theory
+from narcissus.galaxies import clustering
 
 jax.config.update("jax_enable_x64", True)
 
@@ -22,8 +23,8 @@ def test_gpu_draw_follows_expected_counts():
     deltas = rng.gamma(4.0, 0.25, size=(len(shells), npix)) - 1.0
     z = np.linspace(0.0, 1.3, 120)
     nz = np.exp(-0.5 * ((z - 0.6) / 0.25) ** 2)
-    cat = galaxies.sample_galaxies(deltas, shells, z, nz, 0.3, jax.random.key(2), bias=1.4, device=jax.devices("gpu")[0])
-    lam = np.asarray(galaxies.expected_counts(deltas, shells, z, nz, 0.3, bias=1.4))
+    cat = clustering.sample_galaxies(deltas, shells, z, nz, 0.3, jax.random.key(2), bias=1.4, device=jax.devices("gpu")[0])
+    lam = np.asarray(clustering.expected_counts(deltas, shells, z, nz, 0.3, bias=1.4))
     assert np.all(np.abs(cat.shell_counts - lam.sum(1)) < 5 * np.sqrt(lam.sum(1)))
     pix = ducc0.healpix.Healpix_Base(nside, "RING").ang2pix(np.column_stack([np.radians(90.0 - cat.dec), np.radians(cat.ra)]))
     counts = np.bincount(pix + cat.shell * npix, minlength=lam.size)

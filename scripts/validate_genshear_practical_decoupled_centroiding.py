@@ -37,7 +37,7 @@ import ngmix
 import ngmix.metacal
 import numpy as np
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     PsfLeakageSummary,
     RealSkyBalrogSummary,
     build_default_megacam_dither,

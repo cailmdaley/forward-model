@@ -2,7 +2,7 @@
 """River 1 Wave 3 Pillar 1: genshear smooth Stein size-split calibration across realistic
 UNIONS SNR, seeing, blending, and injected MegaCam PSF-size residual strata.
 
-HARD BLINDING WALL: Strictly mock-based image simulations (narcissus.population + GalSim
+HARD BLINDING WALL: Strictly mock-based image simulations (narcissus.galaxies.population + GalSim
 + genshear). Reserve-star catalogue is used ONLY to measure the empirical MegaCam PSFEx
 dT/T residual distribution; zero real galaxy data or cosmology.
 """
@@ -24,12 +24,12 @@ from genshear.api import Config as GsConfig, measure as gs_measure
 from genshear.interface import StampBatch
 from genshear.selection import Selection as GsSelection
 
-import narcissus.population as pop
+import narcissus.galaxies.population as pop
 from narcissus.measure import (
     SmoothSizeSplitSpec,
     calibrate_genshear_paired_size_split,
 )
-from narcissus.psf import apply_size_only_template, lono_static_ccd_template
+from narcissus.images.psf import apply_size_only_template, lono_static_ccd_template
 
 STARS_PATH = Path("/project/6001537/cmurray/psf_leakage_nongauss/out/stars_flat.npz")
 META_PATH = Path("/project/6001537/cmurray/psf_atmosphere/out/expmeta.npz")
@@ -326,7 +326,7 @@ def main() -> None:
         f"static-corr mean={psf_stats['static_corr_mean_dT']:+.5f} (edge={psf_stats['static_corr_coherent_edge_dT']:.4f})"
     )
 
-    log(f"Sampling {N_PAIRS} 90-deg pairs ({2 * N_PAIRS} galaxies/arm) from narcissus.population...")
+    log(f"Sampling {N_PAIRS} 90-deg pairs ({2 * N_PAIRS} galaxies/arm) from narcissus.galaxies.population...")
     targets, nbr_pool = sample_unions_population(N_PAIRS, SEED)
     pair_id = targets["pair_id"]
     n_obj = len(pair_id)

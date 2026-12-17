@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     StaticOpticalTemplate,
     ccd_edge_fraction,
     compute_rowe_stats_and_bmodes,

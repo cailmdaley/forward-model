@@ -12,7 +12,7 @@ sparse-star fields reproduces a 3-4' B-mode peak and by what factor static-templ
 interpolation crushes it.
 
 Part B: Propagates the resulting sparse-star vs dense-star coadd PSF residuals (de, dT/T)
-through 5-exposure dithered narcissus.population + genshear smooth Stein size-split mocks
+through 5-exposure dithered narcissus.galaxies.population + genshear smooth Stein size-split mocks
 (1,500 90-deg pairs = 3,000 galaxies/arm with common random numbers) to measure coadd
 size-split residual delta(Delta m) suppression.
 
@@ -40,9 +40,9 @@ from genshear.api import Config as GsConfig, measure as gs_measure
 from genshear.interface import StampBatch
 from genshear.selection import Selection as GsSelection
 
-import narcissus.population as pop
+import narcissus.galaxies.population as pop
 from narcissus.measure import SmoothSizeSplitSpec, calibrate_genshear_paired_size_split
-from narcissus.psf import (
+from narcissus.images.psf import (
     StaticOpticalTemplate,
     build_default_megacam_dither,
     eval_static_optical_template,

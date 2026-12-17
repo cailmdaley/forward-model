@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     CoaddMetacalSummary,
     ShapePipeTemplateMetadata,
     StaticOpticalTemplate,
@@ -68,7 +68,7 @@ def test_shapepipe_export_roundtrip_and_standalone_parity(tmp_path: Path) -> Non
         np.testing.assert_allclose(loaded.counts, tpl.counts, rtol=0.0, atol=1e-15)
         assert lmeta["n_exposures"] == 16872
 
-    # Exact (< 1e-12) parity between standalone pure-NumPy evaluator and narcissus.psf
+    # Exact (< 1e-12) parity between standalone pure-NumPy evaluator and narcissus.images.psf
     parity = verify_standalone_evaluator_parity(tmp_path, rng_seed=99, n_test_points=250)
     assert parity["overall_max_abs_diff"] < 1e-12
 

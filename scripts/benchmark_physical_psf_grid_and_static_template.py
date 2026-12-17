@@ -22,7 +22,7 @@ from astropy.io import fits
 from astropy.wcs import FITSFixedWarning
 
 from narcissus.contracts import RenderMode
-from narcissus.psf import (
+from narcissus.images.psf import (
     AtmosphereConfig,
     GriddedPsfField,
     OpticsConfig,
@@ -36,7 +36,7 @@ from narcissus.psf import (
     render_physical_psf_grid,
     rowe_to_xi_plus_bias,
 )
-from narcissus.surveys import load_tile_conditions
+from narcissus.survey.surveys import load_tile_conditions
 
 STARS_PATH = Path("/project/6001537/cmurray/psf_leakage_nongauss/out/stars_flat.npz")
 META_PATH = Path("/project/6001537/cmurray/psf_atmosphere/out/expmeta.npz")
@@ -521,7 +521,7 @@ def benchmark_static_template_and_mock_s8(gridded_bench: dict) -> dict:
     dT = dT[good]
     Tp = Tp[good]
 
-    log("Part C: Fitting exact LONO 40x8x16 EB-shrunk static template via narcissus.psf.lono_static_ccd_template...")
+    log("Part C: Fitting exact LONO 40x8x16 EB-shrunk static template via narcissus.images.psf.lono_static_ccd_template...")
     t0 = time.perf_counter()
     Y = np.column_stack([q1, q2, dT])
     pred_lono, _ = lono_static_ccd_template(

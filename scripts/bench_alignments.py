@@ -53,7 +53,8 @@ def bench_narcissus():
 
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
-    from narcissus import alignments, lensing, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import alignments, lensing
 
     p = _weights()
     cosmo = theory.Cosmology(omega_m=0.311, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.811, A_s=None)
@@ -160,7 +161,7 @@ def bench_stream_marginal():
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
     import numpy as np
-    from narcissus import lensing, sht
+    from narcissus.fields import lensing, sht
 
     rng = np.random.default_rng(1)
     lmax = LMAX
@@ -185,7 +186,7 @@ def bench_tatt():
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
     import numpy as np
-    from narcissus import alignments, sht
+    from narcissus.fields import alignments, sht
 
     rng = np.random.default_rng(2)
     lmax = LMAX

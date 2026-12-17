@@ -1,7 +1,13 @@
 # `psf`: PSF models and physical PSF simulation
 
-## What it does
+`narcissus.images.psf` keeps two point-spread functions (PSFs) apart: the true PSF of an exposure (`psf_true`) and the PSF model that a survey fits to its stars (`psf_model`).
+Both implement the [`PsfField`](contracts.md) protocol and return unit-sum postage stamps.
+For `psf_true`, `PhysicalPsfField` uses GalSim to simulate a ground-based exposure from frozen-flow von Kármán phase screens, optics, differential chromatic refraction (DCR), and charge diffusion.
+`ResidualPsfExField` instead perturbs a real PSFEx model by the residual error of PSFEx on real stars, so that a refit makes a realistic model error.
+For `psf_model`, `psf` wraps Piff and PSFEx and adds two corrections fitted in focal-plane moment space: `fp6`, a hierarchical per-exposure size correction, and `gp8`, a Gaussian-process interpolation of atmospheric residuals.
+`psf.chromatic` returns the PSF averaged over an object's spectrum as an ordinary GalSim profile.
 
+<<<<<<< HEAD
 `narcissus.psf` separates the true physical PSF that enters a telescope (`psf_true`) from the fitted PSF model a survey measures from stars (`psf_model`), both conforming to the [`PsfField`](contracts.md) protocol and returning unit-sum [`PsfStamp`](contracts.md) postage stamps centered at `StampOrigin.TRUE_CENTER`.
 
 It has four parts.
@@ -22,64 +28,54 @@ It has four parts.
 - **Sparse-star & sharp-seeing static-template-residual PSF interpolation** (`psf.sparse_interp`): `StaticOpticalTemplate`, `fit_static_optical_template`, `eval_static_optical_template`, `fit_ccd_poly_psf`, `predict_ccd_poly_psf`, `fit_static_template_residual_psf`, `predict_static_template_residual_psf`, `ccd_edge_fraction`, and `compute_rowe_stats_and_bmodes` subtract the Empirical-Bayes 40-CCD static optical template `(dT_static, de1_static, de2_static)` before fitting low-order per-CCD polynomial or Matérn-3/2 RBF residuals, eliminating Runge edge overshoot when `N_stars < 20/CCD` or seeing `< 0.55"`. Checked on all 16,872 real UNIONS MegaCam exposures (`2,521,109` strictly held-out reserve stars across `433` nights, 5-fold night-grouped CV, `scripts/benchmark_sparse_star_psf_interp_real.py`): in `Q1` sparsest fields, static-template-residual interpolation cuts `σ_MAD(δe)` `2.07×–2.31×`, `p95(|δe|)` `7.9×–9.3×`, CCD-edge overshoot from `3.23×–6.85×` down to `1.01×–1.10×`, Rowe `ρ₁(<5')` `33×–40×`, `ρ₃(<5')` `60×–97×`, and real reserve-star `< 5'` pure B-mode `⟨M_×²(4')⟩` of `δe` `54×–65×`. Propagated through 48 5-exposure dithered 40-CCD MegaCam coadd mocks (`scripts/validate_coadd_sparse_psf_bmode_mock.py`), sparse-star per-CCD degree-3 PSFEx reproduces a `4.0'` B-mode peak (`2.88×10⁻⁴` at `12`/CCD; `6.32×10⁻⁶` at `18`/CCD, `17.5×` above `Q4` `80`/CCD), which static-template-residual RBF crushes `405×` (`12`/CCD) and `10.1×` (`18`/CCD) while cutting CRN `genshear` coadd `m_all` bias `49.8×` (`static_res_deg1` vs `deg3`) and `δ(Δm)` `56.0×` (vs `deg2`).
 
 ## Use it
+=======
+## Usage
+>>>>>>> origin/main
 
 ```python
-from narcissus.psf import (
-    AtmosphereConfig,
-    OpticsConfig,
-    PhysicalPsfConfig,
-    PhysicalPsfField,
-    SiteConfig,
-    fit_fp6_exposure,
-    predict_fp6_moments,
-)
+from narcissus.images.psf import (AtmosphereConfig, OpticsConfig, PhysicalPsfConfig,
+                                  PhysicalPsfField, SiteConfig)
 
 cfg = PhysicalPsfConfig(
-    ra0_deg=150.0,
-    dec0_deg=30.0,
-    site=SiteConfig(),
+    ra0_deg=150.0, dec0_deg=30.0, site=SiteConfig(),
     atmosphere=AtmosphereConfig(airmass=1.15, dimm_seeing_arcsec=0.65, mass_seeing_arcsec=0.32),
     optics=OpticsConfig(night_state=(0.05, 0.1, -0.05)),
-    n_photons=200_000,
-    seed=42,
+    n_photons=200_000, seed=42,
 )
 psf_true = PhysicalPsfField(cfg)
 stamp = psf_true.eval(150.05, 30.02, exp_id=2074309, ccd_id=12, band="cfis_megacam_r", color=1.1)
 ```
 
-For moment-space `fp6` corrections or `gp8` interpolation, pass star and model moments `[T, e1*T, e2*T]` (or focal-plane `(u, v)` and S/N) directly to `fit_fp6_exposure` / `predict_fp6_moments` or `fit_gp8_hyperparams` / `predict_gp8`.
+`render_physical_psf_grid` pre-renders an exposure onto per-CCD stamp grids, so that [`images`](images.md) injection runs fast.
+`fit_fp6_exposure` and `predict_gp8` take star and model moments $(T, e_1 T, e_2 T)$ directly; `sed_weighted_psf` and `chromatic_psf_moments` take a spectrum and a bandpass.
+The [API reference](../api/images.md) lists the options.
 
-## Checked against
+## Validation
 
-Unit tests in `tests/test_psf.py` verify the invariants and synthetic recoveries:
+- **Chromatic PSF** against `galsim.ChromaticAtmosphere` for 8 Pickles stars and 5 galaxy templates at $z = 0, 0.5, 1$, 40° from the zenith: size within $5.3\times10^{-5}$ (MegaCam $r$) and $2.8\times10^{-4}$ (LSST $g$), ellipticity within $2.2\times10^{-5}$ and $1.2\times10^{-4}$, centroid within 0.02 mas.
+- **`PhysicalPsfField` size** against GalSim's analytic von Kármán PSF for the same turbulence, 300 s exposures: $T$ is 0.9% to 1.1% too small, from no dome seeing to 0.6″ of it, at the default 0.5 m screen pixels.
+- **`fp6` on real UNIONS stars**, 200 exposures with 40,869 held-out reserve stars, against ShapePipe v2 PSFEx: `fp6` cuts the mean $\delta T/T$ bias 13× ($-0.712\% \to -0.055\%$) with no ellipticity leakage ($\delta e_{1,2}$ RMS $0.00980/0.00971$ against $0.00975/0.00968$).
+- **Piff** on real MegaCam exposure `2086786`, 90 held-out stars, against ShapePipe's PSFEx: star-by-star parity $r(g_1) = 0.9972$, $r(T) = 0.9946$.
+- **`ResidualPsfExField`** on six exposures, in-sample: real stars measured against it lose the PSFEx size pattern (δT/T cell-map rms 1.02% → 0.56%, the noise floor).
 
-| What | Reference | Agreement |
-|---|---|---|
-| `FocalPlaneLayout.rotate_ellipticity` | forward + inverse round trip | within $10^{-12}$ |
-| `fp6_design_matrix` size dilation | ellipticity `M_{1,2} / T` before vs after pure size shift | unchanged to $10^{-12}$ |
-| `learn_fp6_prior` + `fit_fp6_exposure` | synthetic 6-exposure +3% size-dilation dataset | residual RMS reduced by $>4\times$ |
-| `gp8_kernel` + `fit_gp8_hyperparams` + `predict_gp8` | smooth focal-plane field + magnitude size curve | symmetry to $10^{-12}$, PSD, recovers field and bright-star size offset |
-| `cn2_from_seeing` / `r0_from_cn2` | analytic Kolmogorov relation | exact inverse to $10^{-12}$ |
-| `sed_beta_from_gi` + `powerlaw_lam_eff` | chromatic sign convention | redder $g - i$ gives larger $\beta$ and longer $\lambda_{\mathrm{eff}}$ |
-| `PhysicalPsfField.eval` | GalSim phase-screen photon shooting | satisfies `PsfField` protocol, unit-sum stamp |
-| `GriddedPsfField` + `render_physical_psf_grid` | exact corner/midpoint bilinear weights + CCD WCS round-trip | unit-sum to $10^{-5}$, corner/midpoint match to $10^{-12}$ |
+The unit tests are in `tests/test_psf.py`; we computed the numbers with `scripts/validate_psf_chromatic.py`, `scripts/validate_psf_physical.py`, and `scripts/validate_psf_real_unions.py`.
 
-`measure_ccd` on exposure 2362093 (40 CCDs, 2,351 isolated point-like UNIONS stars, run-1 PSFEx models) against ShapePipe's own reserve-star HSM residuals for the same exposure (275 matched stars, ShapePipe's PSFEx refit): δe₁ correlation 0.976. `apply_moment_residual` on a real PSFEx stamp asked for (δe₁, δe₂, δT/T) = (0.01, −0.005, 0.03) returns (0.0095, −0.0049, 0.028) in HSM moments, and exactly zero for a null correction.
+![PSF size against effective wavelength for stars and galaxies, and convergence with the number of wavelengths](../figures/psf_chromatic_validation.png)
 
-Real-UNIONS star validation (`scripts/validate_psf_real_unions.py`, output in `results/psf_real_unions_validation.json`):
+*Galaxies with spectral breaks or lines deviate from the stellar size–wavelength relation by up to 0.3% (left), and the error against GalSim falls as $n_\lambda^{-2}$ with the spectrum averaged within each wavelength bin (right).*
+
+### Extended UNIONS MegaCam PSF validation (`images.psf`)
 
 | What | Real UNIONS reference | Agreement |
 |---|---|---|
-| `FocalPlaneLayout` + `fp6` (`S+c+scale`) on 200 exposures (177,130 stars; 100-exp prior -> 40,869 held-out reserve stars, 1,261 fine cells) | ShapePipe v2 PSFEx (`stars_flat.npz`) | Cuts mean $\delta T/T$ bias 13× ($-0.712\% \to -0.055\%$), focal-plane cell-to-cell size RMS $0.671\% \to 0.563\%$, overall $\delta T/T$ RMS $2.825\% \to 2.690\%$, with zero ellipticity leakage ($\delta e_{1,2}$ RMS $0.00980/0.00971$ vs $0.00975/0.00968$); affine layout median astrometric residual $4.71\arcsec$ across the $1^\circ$ focal plane |
-| `gp8` on 20 real exposures (10,299 held-out stars, 50/50 split) | ShapePipe v2 PSFEx (`stars_flat.npz`) | Direct `gp8` reaches $\delta e_{1,2}$ RMS $0.00963/0.00949$ (vs PSFEx $0.00944/0.00929$) and cuts mean $\delta T/T$ bias $-0.711\% \to -0.312\%$; `gp8` on PSFEx residuals cuts $\delta T/T$ RMS $2.759\% \to 2.675\%$ and mean bias to $-0.269\%$ ($l_{\mathrm{spatial}} \approx 50$–$60\arcmin$) |
-| `fit_piff_ccd` + `PiffPsfField` on real MegaCam exposure `2086786` (8 CCDs, 350 `R1_TRAIN` -> 90 held-out `R1_RESERVE` stars) | ShapePipe `PsfExModel` on the same 90 `R1_RESERVE` stars (`measure_ccd`) | Star-by-star model parity $r(g_1) = 0.9972$, $r(T) = 0.9946$, median $\Delta T/T = -0.45\%$; `PiffPsfField` slightly improves held-out residuals over PSFEx ($\langle\delta T/T\rangle$ $-1.20\%$ vs $-1.65\%$, RMS $3.52\%$ vs $3.71\%$, $\delta e_1$ RMS $0.01100$ vs $0.01117$) |
-| `PhysicalPsfField` driven by real CADC headers + Maunakea DIMM/MASS seeing (5 exposures `2075089`–`2075093`, `airmass` 1.32–1.33, `DIMM` 0.64–0.66″) | Real MegaCam stars in `stars_flat.npz` (273–363 stars/exp) | Atmosphere-only `PhysicalPsfField` (`night_state=0`, no dome seeing) yields median $T = 0.135$–$0.145\ \mathrm{arcsec}^2$ (matching the Tokovinin von Kármán $L_0 = 25\ \mathrm{m}$ expectation) vs real $0.258$–$0.341\ \mathrm{arcsec}^2$ (ratio $0.48$, quantifying the dome/optics/guiding quadrature floor) and $|e| \approx 0.006$–$0.011$ vs real $0.024$–$0.096$ |
 | `epoch_template` (`EpochTemplateBank`, `fit_rolling_window_template`, `stack_real_sky_coadd_residuals`, `compute_coadd_bmode_budget`) on all 16,872 real UNIONS exposures (2017–2025, 433 nights, 2.81M held-out reserve stars) | Strict 5-fold night-grouped CV & real-sky seeing-weighted coadd stacking (`scripts/benchmark_megacam_epoch_psf_template_and_real_coadd.py`) | MegaCam 40-CCD optical template stays highly correlated across 9 years ($r(\delta e_1) = 0.949$–$0.992$, quadrature physical drift $0.0014$–$0.0067$); a single survey-wide static template matches or slightly outperforms yearly, seasonal, and $\pm 180\,\mathrm{d}$ rolling templates across all strata (`all`: $\sigma_{\mathrm{MAD}}(\delta e) = 0.00790$ vs $0.00794$; `Q1 sparse`: $0.00894$ vs $0.00898$) |
-| `shapepipe_export` & `coadd_metacal` (`export_shapepipe_static_template`, `verify_standalone_evaluator_parity`, `calibrate_coupled_coadd_metacal`, `compute_psf_morphology_interaction`) | Standalone zero-dependency ShapePipe evaluator vs `narcissus.psf` on 82,262 strictly night-disjoint Euclid DR1 Wide North clean stars (`184 deg²`, zero Q1) & 5-exp dithered coadd CRN `genshear` Metacal mocks (`S1–S4`) | Exact `0.000e+00` (`< 1e-12`) parity on synthetic FITS/NPZ round-trips and all 82,262 real DR1 clean stars; standalone `static_res_rbf` cuts `rms_de` from `0.653–4.156` (`psfex_deg3`) to `0.0158–0.0174` (`edge/int = 1.02–1.16×`). In coupled 5-exp coadd mocks, raw `psfex_deg3` induces a `+0.84%` to `+1.62%` (`1.9σ–2.9σ`) non-linear PSF×DR1-morphology interaction, whereas `static_res_deg1` and `static_res_rbf` eliminate both main PSF bias (`|Δm_psf| <= 0.10%`) and non-linear coupling (`|Δm_int| <= 0.07%`, `< 1.4σ`) |
+| `shapepipe_export` & `coadd_metacal` (`export_shapepipe_static_template`, `verify_standalone_evaluator_parity`, `calibrate_coupled_coadd_metacal`, `compute_psf_morphology_interaction`) | Standalone zero-dependency ShapePipe evaluator vs `narcissus.images.psf` on 82,262 strictly night-disjoint Euclid DR1 Wide North clean stars (`184 deg²`, zero Q1) & 5-exp dithered coadd CRN `genshear` Metacal mocks (`S1–S4`) | Exact `0.000e+00` (`< 1e-12`) parity on synthetic FITS/NPZ round-trips and all 82,262 real DR1 clean stars; standalone `static_res_rbf` cuts `rms_de` from `0.653–4.156` (`psfex_deg3`) to `0.0158–0.0174` (`edge/int = 1.02–1.16×`). In coupled 5-exp coadd mocks, raw `psfex_deg3` induces a `+0.84%` to `+1.62%` (`1.9σ–2.9σ`) non-linear PSF×DR1-morphology interaction, whereas `static_res_deg1` and `static_res_rbf` eliminate both main PSF bias (`|Δm_psf| <= 0.10%`) and non-linear coupling (`|Δm_int| <= 0.07%`, `< 1.4σ`) |
 | `real_sky_balrog` (`build_uberseg_mask`, `calibrate_genshear_real_sky`, `calibrate_metacal_real_sky`, `compute_balrog_arm_delta`) | 20 diverse real UNIONS CFIS tiles (`4,800` 90°-CRN pairs = `9,600` injected Euclid DR1-morphology `S1–S4` galaxies/arm, `scripts/validate_real_sky_balrog_genshear_vs_metacal.py`) | Zero-oracle correlated-noise uberseg + DES Y3/Y6 noise replacement recovers `97.2%` completeness for `gs_0.4_smooth` (vs `66.4%` with hard masks). On `real_uberseg__static_res_rbf`, `gs_0.4_smooth` achieves `m = -2.18% ± 0.50%` (matching Euclid DR1 unrecognized-blend bias), `Δm_size = +1.73% ± 0.98%`, `+5.9% ± 3.1%` FoM gain over `mcal_0.707` (`+17.4% ± 6.0%` unmasked; `+10.4% ± 2.7%` synthetic), `3.3×` tighter `m` stability, and `+0.01% ± 0.02%` PSF residual bias vs `exact_psf` |
 
-## Limits
+## Limitations
 
-- Not differentiable: the physical renderer uses GalSim photon shooting, `fp6` uses NumPy linear algebra, and `gp8` uses SciPy Cholesky / L-BFGS-B.
-- `PhysicalPsfField` requires `galsim` (and `fit_piff_ccd` requires `piff` and `galsim`); the pure physics helpers, `fp6`, and `gp8` run with NumPy and SciPy alone.
-- `PhysicalPsfField` uses a power-law SED in a top-hat bandpass by default; measured filter throughput curves and stellar/galaxy template libraries can be swapped in via custom photon operators.
+- Not differentiable: `PhysicalPsfField` uses GalSim photon shooting, and `fp6` and `gp8` use NumPy and SciPy.
+- You supply dome seeing and per-exposure ellipticity from guiding as inputs; `psf` doesn't predict them from telemetry. With real Maunakea seeing and atmosphere only, `PhysicalPsfField` gives a PSF about half the size of real UNIONS stars (ratio 0.48, with 0.5 m screens and `kcrit=0.2`).
+- When PSF anisotropy matters, use screen pixels of 0.35 m or finer (twice the memory): at the default 0.5 m, the PSF ellipticity scatter is about 20% low.
+- By default, `PhysicalPsfField` uses a power-law spectral energy distribution (SED) in a top-hat bandpass.
+- `psf.chromatic` computes unweighted moments; adaptive (HSM) moments respond less to the wings of a Moffat profile.

@@ -1,36 +1,22 @@
 # `contracts`: the formats tools exchange
 
-## What it does
+`narcissus.contracts` defines the tables and fields that pass between tools, so one tool can read a catalog that another wrote without guessing at its conventions.
+`SkyFields` defines the continuous fields upstream of any catalog: shell redshifts, lensing weights, and the harmonic coefficients of matter, convergence, shear, and CMB lensing.
+`SkyFields` is a JAX pytree, so it passes through `jit` and `grad`.
+The other types define the catalogs and observing conditions:
 
-`narcissus.contracts` defines the tables and fields that pass between tools, so a catalogue written by one tool can be read by another without guessing at its conventions.
-There are five of them:
+- `TruthCatalog` has one row per object that enters the observing layer.
+- `ExposureTable` and `HealpixSkyConditions` define the observing conditions.
+- `MeasuredCatalog` defines the columns that a measurement code returns.
+- `MatchedTable` outer-joins truth with measurements, one row per truth object whether detected or not.
 
-- `SkyFields`: the continuous fields upstream of any catalogue (shell redshifts, lensing weights, harmonic coefficients of matter, convergence, shear and CMB lensing). It is a JAX pytree, so it passes through `jit` and `grad`.
-- `TruthCatalog`: the objects that enter the observing layer (galaxies, stars, quasars), with their positions, redshifts, intrinsic shapes, fluxes, morphology and the lensing applied to them.
-- `ExposureTable` and the `SurveyConditions` protocol: the observing conditions, one row per exposure, CCD and band (WCS, zeropoint, gain, sky noise, saturation, image paths), plus the true and modelled PSF and the noise model.
-- `MeasuredCatalog`: what a measurement code returned.
-- `MatchedTable`: truth outer-joined with measurements, one row per truth object whether detected or not, with match and blend flags.
+In memory the catalogs are Apache Arrow tables, and on disk they're Parquet files.
+Each file stores its conventions as JSON, and every reader refuses a file whose conventions are missing, malformed, or of the wrong catalog type.
 
-The catalogues are Apache Arrow tables in memory and Parquet files on disk.
-Each file embeds its conventions (spin-2 sign, ellipticity definition, reddening, band names, seeds) as JSON under the key `narcissus.conventions`, and every reader refuses a file whose conventions are missing, malformed or of the wrong catalogue type.
-Differentiable tools take only the numeric columns they need, as JAX arrays, through `.to_jax(columns)`.
-
-The conventions that matter most:
-
-- **Spin-2 sign.** `Spin2Convention.IAU` (GalSim, ShapePipe, metadetect, TreeCorr) has $\epsilon_2 = -\gamma_{2,\rm HEALPix}$; `Spin2Convention.HEALPIX` is native to `ducc0`, healpy and GLASS.
-- **Ellipticity.** `EllipticityType.SHEAR` is the reduced-shear ellipticity $|\epsilon| = (1-q)/(1+q)$ with $\langle\epsilon\rangle = g$; `DISTORTION` is $|\chi| = (1-q^2)/(1+q^2)$.
-- **Units.** Coordinates are ICRS degrees stored as `float64`; fluxes are linear AB nanomaggies in one `flux_<band>` column per band ($m_{\rm AB} = 22.5 - 2.5\log_{10}F$); radii are circularised $\sqrt{ab}$ in arcsec.
-- **Lensing is applied once.** `e1_int`, `e2_int`, fluxes and radii in a `TruthCatalog` are pre-lensing; [`pixel`](pixel.md) applies shear and magnification from the `gamma1`, `gamma2`, `kappa` columns.
-- **Tangent frame.** Positions are sheared in the gnomonic `(West, North)` tangent plane, the frame of GalSim's `CelestialCoord.project` and FITS WCS.
-
-The column lists, dtypes and flag bits live in the `*_FIELDS` constants and enums of `src/narcissus/contracts/truth.py` and `conditions.py`.
-
-A `MatchedTable` is what [`transfer`](transfer.md) is fitted on; the fitted emulator is a tool, not a contract, and its model file is its own (arrays plus JSON).
-
-## Use it
+## Usage
 
 ```python
-from narcissus.contracts import (TruthCatalog, ExposureTable, CatalogMetadata,
+from narcissus.contracts import (TruthCatalog, CatalogMetadata, HealpixSkyConditions,
                                  Spin2Convention, EllipticityType, Reddening)
 
 meta = CatalogMetadata(spin2=Spin2Convention.IAU, ellipticity_type=EllipticityType.SHEAR,
@@ -43,28 +29,43 @@ arrays = truth.to_jax(["gamma1", "gamma2"])            # dict of jax arrays
 
 # a sheared arm for shear-response measurements; stars are left untouched
 plus = truth.with_added_shear(0.02, 0.0, shear_positions=True, tangent_center=(253.25, 24.85))
-mu = truth.magnification()                             # [(1 - kappa)^2 - |gamma|^2]^-1
 
-exposures = ExposureTable.read_parquet("exposures.parquet")
-hits = exposures.query(ra, dec, band="cfis_megacam_r") # exposures whose footprint covers (ra, dec)
+sky = HealpixSkyConditions.from_sparse(nside=1024, pixels=fp_pix, maps={"depth_r": depth_r})
+vals = sky.query(ra, dec, ("footprint_mask", "depth_r"))  # dict of arrays
 ```
 
-`with_magnification(dkappa, magnify_positions=..., tangent_center=...)` is the magnification counterpart of `with_added_shear`.
-`MeasuredCatalog` and `MatchedTable` have the same `from_arrays`, `write_parquet`, `read_parquet` and `to_jax`; both also accept extra flat columns, listed by `.extra_columns`.
+To feed a differentiable tool, call `.to_jax(columns)` with only the numeric columns it needs.
+`with_magnification` is the magnification counterpart of `with_added_shear`.
+`ExposureTable.query(ra, dec, band=...)` returns the exposures whose footprint covers a position.
+These are the conventions that matter most:
 
-## Checked against
+- **Spin-2 sign.** `Spin2Convention.IAU` (GalSim, ShapePipe, metadetect, TreeCorr) has $\epsilon_2 = -\gamma_{2,\rm HEALPix}$; `Spin2Convention.HEALPIX` is native to `ducc0`, healpy, and GLASS.
+- **Ellipticity.** `EllipticityType.SHEAR` is $|\epsilon| = (1-q)/(1+q)$, with $\langle\epsilon\rangle = g$; `DISTORTION` is $|\chi| = (1-q^2)/(1+q^2)$.
+- **Units.** Coordinates are ICRS degrees in `float64`; fluxes are linear AB nanomaggies, one `flux_<band>` column per band ($m_{\rm AB} = 22.5 - 2.5\log_{10}F$); radii are circularized $\sqrt{ab}$ in arcsec.
+- **Lensing is applied once.** Shapes, fluxes, and radii in a `TruthCatalog` are pre-lensing; [`images`](images.md) applies shear and magnification from the `gamma1`, `gamma2`, and `kappa` columns.
+- **Tangent frame.** `with_added_shear` shears positions in the gnomonic `(West, North)` tangent plane, the frame of GalSim's `CelestialCoord.project` and FITS WCS.
+
+For column lists, dtypes, and flag bits, see the [`contracts` API reference](../api/contracts.md).
+
+## Validation
 
 | What | Reference | Agreement |
 |---|---|---|
 | Gnomonic position shearing in `with_added_shear` | GalSim `CelestialCoord.project` and `deproject` with `Shear.getMatrix()` | within $10^{-11}$ deg in RA and Dec, 25 objects |
-| Parquet round trip of truth, measured, matched and exposure tables | the tables before writing | exact; missing, malformed or wrong-type metadata is refused |
-| `ExposureTable.query` across RA = 0/360 | a hand-built wrapping footprint | the right exposures are returned |
+| Image of a pair with sheared shapes and offset, 50 pairs | the whole pair sheared as one GalSim object | within $10^{-7}$ of the peak |
+| Parquet round trip of truth, measured, matched, and exposure tables | the tables before writing | exact; readers refuse missing, malformed, or wrong-type metadata |
+| `HealpixSkyConditions.query` (`nside` 64–1024, RING and NEST) | `healpy.ang2pix` over 100,007 positions, including poles and RA seams | 0 mismatches |
+| `HealpixSkyConditions.area_deg2` on a 3,730 deg² footprint | Monte Carlo solid-angle draws ($10^4$ to $10^6$) | within $1.3\sigma$ at every number of draws (0.18% at $10^6$) |
 
-All three are unit tests in `tests/test_contracts.py`, run on the synthetic one-tile fixture (`tests/fixtures/one_tile/generate.py`): 500 objects around UNIONS tile 253.246 (450 galaxies including 20 ring-clone pairs, 45 stars, 5 quasars) and 3 MegaCam-like `cfis_megacam_r` CCDs.
-No figure: there is nothing continuous to plot.
+We run the remaining checks as unit tests in `tests/test_contracts.py`, on a synthetic 500-object UNIONS tile with three MegaCam-like CCDs.
 
-## Limits
+![HEALPix sky-conditions footprint query and area convergence against healpy](../figures/sky_conditions_validation.png)
 
-- Not differentiable: these are tables. Only `SkyFields` is a JAX pytree.
-- The schemas cover what the current tools need. Extensions such as colour gradients, postage-stamp morphologies or weather telemetry are not required columns; `ExposureTable`, `MeasuredCatalog` and `MatchedTable` accept extra columns for them.
-- `PsfField`, `SkyConditions` and `SurveyConditions` are protocols. The UNIONS implementations are in [`surveys`](surveys.md); there is no Euclid implementation.
+*A synthetic footprint queried through `HealpixSkyConditions` (left) and its area converging on the exact `area_deg2` (right).*
+
+## Limitations
+
+- The Arrow tables aren't differentiable, but `SkyFields` is, and so is `HealpixSkyConditions.query` with respect to maps stored as `jax.Array`.
+- The schemas cover what the current tools need; for anything else, `ExposureTable`, `MeasuredCatalog`, and `MatchedTable` accept extra columns.
+- `HealpixSkyConditions` stores dense full-sky maps, which suits `nside` up to 4096; above that, use HealSparse.
+- `PsfField` and `SurveyConditions` are protocols; the UNIONS loaders are in [`surveys`](surveys.md).

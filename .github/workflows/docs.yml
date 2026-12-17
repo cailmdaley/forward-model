@@ -23,8 +23,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install MkDocs Material
-        run: pip install "mkdocs<2" mkdocs-material pymdown-extensions
+      - name: Install the documentation tools
+        run: pip install "mkdocs<2" mkdocs-material pymdown-extensions "mkdocstrings[python]" ruff
       - name: Build site
         env:
           NO_MKDOCS_2_WARNING: "1"

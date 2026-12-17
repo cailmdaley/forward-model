@@ -1,4 +1,4 @@
-"""Unit tests for `narcissus.psf.dome_seeing` and smooth `genshear` size-split calibration."""
+"""Unit tests for `narcissus.images.psf.dome_seeing` and smooth `genshear` size-split calibration."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from narcissus.measure import (
     evaluate_smooth_size_split_weights,
     smooth_window_weight,
 )
-from narcissus.psf import (
+from narcissus.images.psf import (
     DomeSeeingModel,
     PhysicalPsfConfig,
     build_conditioned_physical_psf_config,

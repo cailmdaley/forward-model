@@ -6,7 +6,7 @@ import galsim
 import numpy as np
 import pytest
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     MegaCamDitherPattern,
     PsfEllipticityModel,
     apply_ellipticity_shear_to_stamp,

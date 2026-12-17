@@ -1,0 +1,115 @@
+# The core design: the objects that flow through an analysis, the operators that map one
+# object to the next, and the objects that condition an operator.
+# `make_design.py` reads this file and draws `design.svg`.
+#
+# An object with `hat_of` is the observed version of a true object. Every other object is
+# true unless it sets `side = "survey"`.
+
+[objects.theta]
+symbol = "θ"
+name = "parameters"
+
+[objects.f]
+symbol = "f"
+name = "field"
+
+[objects.c]
+symbol = "c"
+name = "catalog"
+
+[objects.i]
+symbol = "i"
+name = "true image or sky map"
+
+[objects.i_hat]
+hat_of = "i"
+name = "observed image or time streams"
+
+[objects.c_hat]
+hat_of = "c"
+name = "measured catalog"
+
+[objects.f_hat]
+hat_of = "f"
+name = "reconstructed field"
+
+[objects.d]
+symbol = "d"
+name = "data vector"
+side = "survey"
+
+# An object that conditions an operator. `is` names the kind of object it is, when another
+# chain of operators produces it.
+
+[conditions.phi]
+name = "lensing potential φ"
+is = "f"
+
+[conditions.psf]
+name = "PSF"
+
+[conditions.beam]
+name = "beam"
+
+[conditions.filter]
+name = "time-stream filter"
+
+[conditions.mask]
+name = "mask"
+
+[[operators]]
+name = "draw"
+from = "theta"
+to = "f"
+
+[[operators]]
+name = "paint"
+from = "f"
+to = "c"
+
+[[operators]]
+name = "render"
+from = "c"
+to = "i"
+
+[[operators]]
+name = "lens"
+from = "f"
+to = "i"
+conditioned_on = ["phi"]
+
+[[operators]]
+name = "observe"
+from = "i"
+to = "i_hat"
+conditioned_on = ["psf", "beam", "filter", "mask"]
+
+[[operators]]
+name = "emulate"
+from = "c"
+to = "c_hat"
+
+[[operators]]
+name = "measure"
+from = "i_hat"
+to = "c_hat"
+
+[[operators]]
+name = "reconstruct"
+from = "i_hat"
+to = "f_hat"
+
+[[operators]]
+name = "map"
+from = "c_hat"
+to = "f_hat"
+
+[[operators]]
+name = "summarize"
+from = ["c_hat", "f_hat"]
+to = "d"
+
+[[operators]]
+name = "predict"
+from = "theta"
+to = "d"

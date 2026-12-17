@@ -49,7 +49,7 @@ import ngmix
 import ngmix.metacal
 import numpy as np
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     ChromaticPsfShiftSpec,
     RealSkyBalrogSummary,
     apply_chromatic_psf_size_shift,

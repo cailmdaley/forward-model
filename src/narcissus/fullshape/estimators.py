@@ -33,6 +33,8 @@ __all__ = [
     "paint_mesh",
     "window_compensation",
     "power_spectrum_multipoles",
+    "WindowMultipoles",
+    "window_multipoles",
     "pair_counts_smu",
     "pair_counts_rppi",
     "correlation_multipoles",
@@ -77,6 +79,35 @@ class PowerSpectrumMultipoles(NamedTuple):
     n_modes: jax.Array
     shot_noise: jax.Array
     norm: jax.Array
+
+
+class WindowMultipoles(NamedTuple):
+    """Configuration-space survey-window multipoles `Q_l(s)` measured from randoms.
+
+    Attributes
+    ----------
+    s
+        `(n_s,)` mean separation of the mesh points in each bin (`nan` in empty bins).
+    s_edges
+        `(n_s + 1,)` separation bin edges.
+    ells
+        Multipole orders computed.
+    poles
+        `(len(ells), n_s)` window multipoles `Q_l(s)`, divided by `norm`.
+    norm
+        Normalisation the multipoles were divided by; pass the same value to
+        `power_spectrum_multipoles` so `Q_0(s -> 0)` measures how far that normalisation
+        is from the window's own.
+    cellsize
+        Mesh cell size; bins below about three cells carry the mesh's own smoothing.
+    """
+
+    s: np.ndarray
+    s_edges: np.ndarray
+    ells: tuple[int, ...]
+    poles: np.ndarray
+    norm: float
+    cellsize: float
 
 
 class CorrelationMultipoles(NamedTuple):
@@ -710,6 +741,150 @@ def power_spectrum_multipoles(
         n_modes=n_modes,
         shot_noise=p_shot,
         norm=I_norm,
+    )
+
+
+def window_multipoles(
+    randoms_positions: np.ndarray,
+    *,
+    s_edges: np.ndarray | Sequence[float],
+    norm: float,
+    randoms_weights: np.ndarray | None = None,
+    alpha: float = 1.0,
+    nmesh: int = 512,
+    boxsize: float | None = None,
+    boxcenter: Sequence[float] | None = None,
+    ells: Sequence[int] = (0, 2, 4),
+    resampler: Resampler = "cic",
+    los_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    pair_cells: float = 25.0,
+    pair_budget: float = 2e8,
+    seed: int = 0,
+    slab: int = 32,
+) -> WindowMultipoles:
+    """Window multipoles `Q_l(s)` of a cut-sky survey from its randoms, by FFT on a mesh.
+
+    `Q_l(s) = (2l + 1) < int d^3x W(x) W(x + s) L_l(s_hat . x_hat) >_shell / norm`, with
+    `W = alpha * sum_r w_r delta_D(x - x_r)` and the line of sight `x_hat` at one end of the
+    pair, matching the Yamamoto estimator in `power_spectrum_multipoles`. These are the
+    multipoles `window.build_window_matrix` and `window.convolve_pk_multipoles` take
+    (Wilson et al. 2017 convention). Each multipole needs `2l + 1` FFT pairs, using the
+    same real spherical-harmonic factorisation as the estimator.
+
+    Shells wholly beyond `pair_cells` mesh cells come from the mesh; the default box is
+    twice the catalogue's extent, so the periodic mesh never wraps a pair onto a shorter
+    separation. A shell closer in holds too few mesh points to average `L_l` over directions
+    (at 3 to 20 cells, mesh shells miss an analytic slab window by up to 0.07), so those shells are counted
+    directly from pairs of a random subsample, sized so about `pair_budget` pairs fall
+    within `pair_cells` cells. Runs in NumPy (single precision on the mesh) because the
+    window is a fixed input, not something to differentiate; peak memory is about
+    `6 * 4 * nmesh^3` bytes plus `50 * pair_budget` bytes.
+    """
+    import scipy.fft
+
+    ells_t = tuple(int(e) for e in ells)
+    pos = np.asarray(randoms_positions, dtype=np.float64)
+    w = np.ones(pos.shape[0]) if randoms_weights is None else np.asarray(randoms_weights, dtype=np.float64)
+    w = alpha * w
+    if boxsize is None:
+        (L, _, _), center = _auto_cutsky_box(jnp.asarray(pos), None, pad_fraction=0.5)
+    else:
+        L = float(boxsize)
+        center = tuple(float(c) for c in (boxcenter if boxcenter is not None else 0.5 * (pos.min(0) + pos.max(0))))
+    N = int(nmesh)
+    cell = L / N
+    dV = cell**3
+
+    rvec = pos - np.asarray(los_origin, dtype=np.float64)[None, :]
+    rhat = rvec / np.linalg.norm(rvec, axis=1)[:, None]
+
+    def paint(weights: np.ndarray) -> np.ndarray:
+        m = paint_mesh(jnp.asarray(pos), L, N, weights=jnp.asarray(weights), boxcenter=center, resampler=resampler)
+        return np.asarray(m, dtype=np.float32)
+
+    w_k = np.conj(scipy.fft.rfftn(paint(w), workers=-1))
+
+    edges = np.asarray(s_edges, dtype=np.float64)
+    n_s = edges.size - 1
+    off = (np.fft.fftfreq(N, d=1.0 / N) * cell).astype(np.float32)  # signed separations per axis
+    sy, sz = np.meshgrid(off, off, indexing="ij")
+
+    # Shell index of every mesh separation (int16), with the mean separation per shell.
+    shell = np.empty((N, N, N), dtype=np.int16)
+    counts = np.zeros(n_s + 1)
+    s_sum = np.zeros(n_s + 1)
+    for i0 in range(0, N, slab):
+        smag = np.sqrt(off[i0 : i0 + slab][:, None, None] ** 2 + sy[None] ** 2 + sz[None] ** 2)
+        idx = np.searchsorted(edges, smag, side="right") - 1
+        idx = np.where((idx >= 0) & (idx < n_s), idx, n_s)
+        shell[i0 : i0 + slab] = idx
+        counts += np.bincount(idx.ravel(), minlength=n_s + 1)
+        s_sum += np.bincount(idx.ravel(), weights=smag.ravel().astype(np.float64), minlength=n_s + 1)
+    counts, s_sum = counts[:n_s], s_sum[:n_s]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s_mean = s_sum / counts
+
+    def shells(field: np.ndarray, ell: int, m: int) -> np.ndarray:
+        """Shell sums of `field * R_lm(s_hat)`, slab by slab along x."""
+        acc = np.zeros(n_s + 1)
+        for i0 in range(0, N, slab):
+            val = field[i0 : i0 + slab]
+            if ell > 0:
+                sx = off[i0 : i0 + slab][:, None, None]
+                smag = np.sqrt(sx * sx + sy[None] ** 2 + sz[None] ** 2)
+                safe = np.where(smag > 0, smag, 1.0)
+                val = val * np.asarray(_real_ylm_basis(ell, sx / safe, sy[None] / safe, sz[None] / safe)[m])
+            acc += np.bincount(
+                shell[i0 : i0 + slab].ravel(), weights=val.ravel().astype(np.float64), minlength=n_s + 1
+            )
+        return acc[:n_s]
+
+    use_mesh = edges[:-1] >= pair_cells * cell
+    poles = np.full((len(ells_t), n_s), np.nan)
+    for i, ell in enumerate(ells_t):
+        total = np.zeros(n_s)
+        rx, ry, rz = rhat[:, 0], rhat[:, 1], rhat[:, 2]
+        for m, y_r in enumerate(_real_ylm_basis(ell, jnp.asarray(rx), jnp.asarray(ry), jnp.asarray(rz))):
+            a_k = scipy.fft.rfftn(paint(w * np.asarray(y_r)), workers=-1)
+            corr = scipy.fft.irfftn(w_k * a_k, s=(N, N, N), workers=-1)  # sum_x W Y(x_hat)(x) W(x + s)
+            del a_k
+            total += shells(corr, ell, m)
+            del corr
+        with np.errstate(invalid="ignore", divide="ignore"):
+            poles[i, use_mesh] = ((2 * ell + 1) * total / counts / dV / norm)[use_mesh]
+    del shell, w_k
+
+    near = ~use_mesh
+    if near.any():
+        s_max = float(edges[1:][near].max())
+        volume = np.count_nonzero(paint(np.ones(pos.shape[0])) > 0) * dV
+        n_sub = int(min(pos.shape[0], np.sqrt(2.0 * pair_budget * volume / (4.0 / 3.0 * np.pi * s_max**3))))
+        pick = np.random.default_rng(seed).choice(pos.shape[0], n_sub, replace=False)
+        p_sub, w_sub, r_sub = pos[pick], w[pick], rhat[pick]
+        scale = (w.sum() / w_sub.sum()) ** 2
+        pairs = cKDTree(p_sub).query_pairs(s_max, output_type="ndarray")
+        sums = np.zeros((len(ells_t), n_s + 1))
+        for c0 in range(0, len(pairs), 20_000_000):
+            i, j = pairs[c0 : c0 + 20_000_000].T
+            d = p_sub[j] - p_sub[i]
+            sep = np.linalg.norm(d, axis=1)
+            idx = np.searchsorted(edges, sep, side="right") - 1
+            idx = np.where((idx >= 0) & (idx < n_s), idx, n_s)
+            ww = w_sub[i] * w_sub[j]
+            mu_i = np.einsum("ij,ij->i", d, r_sub[i]) / sep  # line of sight at either end
+            mu_j = np.einsum("ij,ij->i", d, r_sub[j]) / sep
+            for k_ell, ell in enumerate(ells_t):
+                val = ww * (_legendre(ell, mu_i) + _legendre(ell, mu_j))
+                sums[k_ell] += np.bincount(idx, weights=np.asarray(val), minlength=n_s + 1)
+        shell_vol = 4.0 / 3.0 * np.pi * (edges[1:] ** 3 - edges[:-1] ** 3)
+        for k_ell, ell in enumerate(ells_t):
+            q = (2 * ell + 1) * scale * sums[k_ell, :n_s] / shell_vol / norm
+            poles[k_ell, near] = q[near]
+        mid = np.sqrt(edges[:-1] * edges[1:])
+        s_mean = np.where(near, mid, s_mean)
+
+    return WindowMultipoles(
+        s=s_mean, s_edges=edges, ells=ells_t, poles=poles, norm=float(norm), cellsize=cell
     )
 
 

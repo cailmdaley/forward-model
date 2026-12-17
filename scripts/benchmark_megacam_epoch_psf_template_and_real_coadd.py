@@ -41,7 +41,7 @@ import numpy as np
 import treecorr
 from astropy.time import Time
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     EpochTemplateBank,
     StaticOpticalTemplate,
     ccd_edge_fraction,

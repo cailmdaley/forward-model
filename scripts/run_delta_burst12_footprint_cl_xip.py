@@ -23,8 +23,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.megacam_chromatic_psf import compute_spatial_chromatic_cl_and_xip_bias
-from narcissus.spectra import WeakLensing, angular_cls
-from narcissus.theory import Cosmology, nonlinear_matter_power
+from narcissus.cosmology.spectra import WeakLensing, angular_cls
+from narcissus.cosmology.theory import Cosmology, nonlinear_matter_power
 
 BURST11_S1_NPZ = Path("/project/6001537/cmurray/holiday_watershed/delta/burst11_star_gal_samples.npz")
 BURST12_S1_JSON = Path("/project/6001537/cmurray/holiday_watershed/delta/burst12_bfe_and_chromaticity.json")

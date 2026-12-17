@@ -10,7 +10,7 @@ from narcissus.measure import (
     compute_metacal_response,
     decompose_size_split_selection_response,
 )
-from narcissus.psf import (
+from narcissus.images.psf import (
     apply_size_only_template,
     eval_static_ccd_template,
     fisher_s8_bias_from_xi,

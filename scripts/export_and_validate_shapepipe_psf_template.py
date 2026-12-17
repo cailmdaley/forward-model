@@ -2,7 +2,7 @@
 """River 1 Wave 7 Pillar 1:
 Export the survey-wide 40-CCD MegaCam static optical template (2017-2025, all 16,872
 UNIONS exposures) as a self-contained, versioned ShapePipe-ready artifact, verify exact
-(< 1e-12) parity between the standalone pure-NumPy/SciPy evaluator and `narcissus.psf`,
+(< 1e-12) parity between the standalone pure-NumPy/SciPy evaluator and `narcissus.images.psf`,
 and run strictly night-disjoint held-out validation on real UNIONS exposures overlapping
 Euclid DR1 Wide North (184 deg^2, STRICTLY DR1 - ZERO Q1!) clean isolated stars.
 
@@ -26,7 +26,7 @@ from astropy.io import fits
 from astropy.time import Time
 from scipy.spatial import cKDTree
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     ShapePipeTemplateMetadata,
     ccd_edge_fraction,
     export_shapepipe_static_template,
@@ -191,9 +191,9 @@ def main() -> None:
     schema_loaded = json.loads((SHARED_EXPORT_DIR / "schema.json").read_text())
     log(f"Exported ShapePipe artifact to {SHARED_EXPORT_DIR} (sha256={schema_loaded['template_sha256'][:16]}...)")
 
-    # 4. Verify exact (< 1e-12) parity between standalone evaluator and narcissus.psf
+    # 4. Verify exact (< 1e-12) parity between standalone evaluator and narcissus.images.psf
     parity = verify_standalone_evaluator_parity(SHARED_EXPORT_DIR, rng_seed=202612157, n_test_points=1000)
-    log(f"Standalone vs narcissus.psf synthetic parity max_abs_diff = {parity['overall_max_abs_diff']:.3e}")
+    log(f"Standalone vs narcissus.images.psf synthetic parity max_abs_diff = {parity['overall_max_abs_diff']:.3e}")
     assert parity["overall_max_abs_diff"] < 1e-12, f"Parity failed: {parity}"
 
     # 5. Held-out validation on real UNIONS exposures overlapping Euclid DR1 Wide North (184 deg^2, ZERO Q1!)
@@ -340,7 +340,7 @@ def main() -> None:
             preds["psfex_deg3"][1].append(pr_p3[:, 1])
             preds["psfex_deg3"][2].append(pr_p3[:, 2])
 
-            # 2. Standalone ShapePipe static_res_deg1 + parity check vs narcissus.psf
+            # 2. Standalone ShapePipe static_res_deg1 + parity check vs narcissus.images.psf
             f_sp1 = sp_interp_deg1.fit_ccd(c_id, x_tr, y_tr, T_tr, e1_tr, e2_tr)
             p1_T, p1_e1, p1_e2 = sp_interp_deg1.predict_ccd(f_sp1, x_te, y_te)
             preds["static_res_deg1"][0].append(p1_T)
@@ -358,7 +358,7 @@ def main() -> None:
                 float(np.max(np.abs(p1_e2 - n1_e2))),
             )
 
-            # 3. Standalone ShapePipe static_res_rbf + parity check vs narcissus.psf
+            # 3. Standalone ShapePipe static_res_rbf + parity check vs narcissus.images.psf
             f_spr = sp_interp_rbf.fit_ccd(c_id, x_tr, y_tr, T_tr, e1_tr, e2_tr)
             pr_T, pr_e1, pr_e2 = sp_interp_rbf.predict_ccd(f_spr, x_te, y_te)
             preds["static_res_rbf"][0].append(pr_T)

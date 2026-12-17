@@ -1,14 +1,14 @@
-"""Validate `narcissus.nbody` lightcone shells against the Takahashi et al. (2017) N-body lightcones.
+"""Validate `narcissus.fields.nbody` lightcone shells against the Takahashi et al. (2017) N-body lightcones.
 
 The reference is the full-sky Gadget-2 ray-tracing suite of Takahashi et al. (2017,
 ApJ 850, 24): WMAP9 cosmology, 42 lens shells 150 Mpc/h thick, HEALPix `nside` 4096.
 Every model is run on the same shells, in the same cosmology, from the same linear
 power spectrum, and compared on the same pixelisation (`nside` 1024):
 
-* `lognormal`: `narcissus.lognormal` fed the shell spectra measured on the reference,
+* `lognormal`: `narcissus.fields.lognormal` fed the shell spectra measured on the reference,
   so it reproduces their two-point statistics by construction;
-* `lpt`: `narcissus.nbody.lpt_shells` (2LPT);
-* `pm-<N>`: `narcissus.nbody.pm_shells` with `N` particle-mesh steps.
+* `lpt`: `narcissus.fields.nbody.lpt_shells` (2LPT);
+* `pm-<N>`: `narcissus.fields.nbody.pm_shells` with `N` particle-mesh steps.
 
 Stages (run in this order; each reads what the previous wrote under the working
 directory named by the environment variable `NBODY_WORK`):
@@ -97,7 +97,8 @@ def stage_simulate(args) -> None:
 
     # jax-fli runs in its default single precision; narcissus keeps float64 background tables.
     jax.config.update("jax_enable_x64", args.model != "jaxfli")
-    from narcissus import nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
 
     cosmo = theory.Cosmology(**COSMO_KW)
     k, pk = linear_pk()
@@ -238,7 +239,7 @@ def stage_lognormal(args) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lognormal, sht
+    from narcissus.fields import lognormal, sht
 
     cls = np.load(WORK / "truth" / f"takahashi_r000_cls_nside{NSIDE}.npy")
     cls[:, :, :2] = 0.0
@@ -303,7 +304,8 @@ def _born_weights(chi_sources: np.ndarray) -> np.ndarray:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing, nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import lensing, nbody
 
     bg = nbody.background(theory.Cosmology(**COSMO_KW))
     d_h = 299792.458 / 100.0 / H
@@ -465,7 +467,7 @@ def stage_window(args) -> None:
     import jax.numpy as jnp
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import nbody
+    from narcissus.fields import nbody
 
     rng = np.random.default_rng(1)
     n_points = 10**8
@@ -545,7 +547,8 @@ def stage_lowell(args) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing, nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import lensing, nbody
 
     lmax = 400
     cosmo = theory.Cosmology(**COSMO_KW)

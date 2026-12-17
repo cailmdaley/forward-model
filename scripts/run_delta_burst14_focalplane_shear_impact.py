@@ -31,8 +31,8 @@ from narcissus.megacam_chromatic_psf import (
     evaluate_focal_plane_chromatic_shear_impact,
     megacam_ccd_grid_position,
 )
-from narcissus.spectra import WeakLensing, angular_cls
-from narcissus.theory import Cosmology, nonlinear_matter_power
+from narcissus.cosmology.spectra import WeakLensing, angular_cls
+from narcissus.cosmology.theory import Cosmology, nonlinear_matter_power
 
 STAGE1_JSON = Path("/project/6001537/cmurray/holiday_watershed/delta/burst14_40ccd_chromatic_optics.json")
 BURST11_S1_NPZ = Path("/project/6001537/cmurray/holiday_watershed/delta/burst11_star_gal_samples.npz")

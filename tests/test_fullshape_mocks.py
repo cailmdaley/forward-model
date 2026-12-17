@@ -7,7 +7,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import nbody, theory
+from narcissus.cosmology import theory
+from narcissus.fields import nbody
 from narcissus.fullshape import mocks
 
 jax.config.update("jax_enable_x64", True)

@@ -183,7 +183,7 @@ def _born_last_plane_weights(data: dict) -> np.ndarray:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing
+    from narcissus.fields import lensing
 
     w = lensing.born_weights_matrix(
         data["z_eff"], data["w_lens"], data["chi"], data["h_over_h0"], data["omega_m0"]
@@ -580,7 +580,7 @@ def run_narcissus(
 
     jax.config.update("jax_enable_x64", True)
 
-    from narcissus import lensing, lognormal, sht
+    from narcissus.fields import lensing, lognormal, sht
 
     data = _load_or_build_inputs(nside, lmax)
     cls_mat = jnp.asarray(data["cls_mat"], dtype=jnp.float64)

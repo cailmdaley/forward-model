@@ -38,7 +38,7 @@ from genshear.interface import StampBatch
 from genshear.selection import Selection as GsSelection
 
 from narcissus.measure import SmoothSizeSplitSpec
-from narcissus.psf import (
+from narcissus.images.psf import (
     CoaddMetacalSummary,
     EpochTemplateBank,
     build_default_megacam_dither,

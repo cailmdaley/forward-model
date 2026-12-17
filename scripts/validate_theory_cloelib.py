@@ -1,4 +1,4 @@
-"""Validate cloelib@cmbx P(k,z) source plugged into narcissus.theory.shell_cls_from_pk.
+"""Validate cloelib@cmbx P(k,z) source plugged into narcissus.cosmology.theory.shell_cls_from_pk.
 
 Compares cloelib@cmbx (CosmoPower-JAX wCDM + HMcode-2020 feedback response) against
 CAMB (mead2020 and mead2020_feedback) and our fiducial-calibrated hybrid route on:
@@ -29,7 +29,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import theory
+from narcissus.cosmology import theory
 
 jax.config.update("jax_enable_x64", True)
 

@@ -8,7 +8,7 @@ backend alone; the reference transforms run after the memory reading.
 Backends and the grids they support:
 
 - `ducc0`: `ducc0.sht` called directly from NumPy (HEALPix, Gauss-Legendre).
-- `narcissus`: `narcissus.sht`, the JAX wrapper around `ducc0` (HEALPix, Gauss-Legendre).
+- `narcissus`: `narcissus.fields.sht`, the JAX wrapper around `ducc0` (HEALPix, Gauss-Legendre).
 - `healpy`: `healpy.alm2map` / `map2alm` (libsharp; HEALPix only).
 - `jax_healpy`: `jax_healpy` (`ducc0` on CPU; HEALPix only).
 - `s2fft`: `s2fft.inverse` / `forward` with `method="jax"` (CPU or GPU) or `"jax_cuda"` (GPU).
@@ -69,7 +69,7 @@ def _random_alm(lmax: int, ncomp: int, rng: np.random.Generator) -> np.ndarray:
 def _grid_shape(grid: str, lmax: int, nside: int | None, backend: str = "ducc0") -> tuple:
     """Map shape: HEALPix pixels, or `(ntheta, nphi)` Gauss-Legendre rings.
 
-    s2fft fixes `(lmax + 1, 2 lmax + 1)`. The others use `narcissus.sht.gl_shape`'s grid:
+    s2fft fixes `(lmax + 1, 2 lmax + 1)`. The others use `narcissus.fields.sht.gl_shape`'s grid:
     a multiple of four rings and an even FFT-friendly `nphi`. SHTns needs both: an odd ring
     count sends it down a slow single-threaded path (0.62 s against 0.035 s at `lmax = 2048`,
     32 threads), and its GPU transforms are wrong unless the count is a multiple of four or
@@ -170,7 +170,7 @@ class Narcissus(_Backend):
 
         jax.config.update("jax_enable_x64", True)
         import jax.numpy as jnp
-        from narcissus import sht
+        from narcissus.fields import sht
 
         self.jnp = jnp
         self.cdtype = jnp.complex64 if dtype == "float32" else jnp.complex128

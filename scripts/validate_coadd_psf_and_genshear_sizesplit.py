@@ -2,7 +2,7 @@
 """River 1 Wave 4 Pillar 1b & 2a: Multi-exposure (5-exp) dithered MegaCam coadd PSF propagation,
 CCD-edge B-mode source test, and genshear smooth Stein size-split calibration on coadd mocks.
 
-HARD BLINDING WALL: Strictly mock-based image simulations (narcissus.population + GalSim +
+HARD BLINDING WALL: Strictly mock-based image simulations (narcissus.galaxies.population + GalSim +
 genshear). Zero real galaxy data or cosmology.
 """
 
@@ -25,12 +25,12 @@ from genshear.api import Config as GsConfig, measure as gs_measure
 from genshear.interface import StampBatch
 from genshear.selection import Selection as GsSelection
 
-import narcissus.population as pop
+import narcissus.galaxies.population as pop
 from narcissus.measure import (
     SmoothSizeSplitSpec,
     calibrate_genshear_paired_size_split,
 )
-from narcissus.psf import (
+from narcissus.images.psf import (
     build_default_megacam_dither,
     coadd_coverage_mask,
     stack_coadd_galaxy_stamps,

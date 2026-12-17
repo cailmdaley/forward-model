@@ -28,7 +28,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus.psf.coadd_boundary_forensics import MEGAMCAM_PIXEL_SCALE_ARCSEC
+from narcissus.images.psf.coadd_boundary_forensics import MEGAMCAM_PIXEL_SCALE_ARCSEC
 
 DELTA_DIR = Path("/project/6001537/cmurray/holiday_watershed/delta")
 FIG_DIR = Path("/project/6001537/cmurray/holiday_watershed/figures")

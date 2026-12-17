@@ -1,4 +1,4 @@
-"""Unit tests for `narcissus.psf.coadd_correlated_noise_forensics`."""
+"""Unit tests for `narcissus.images.psf.coadd_correlated_noise_forensics`."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pytest
 from astropy.io import fits
 from scipy import ndimage
 
-from narcissus.psf.coadd_correlated_noise_forensics import (
+from narcissus.images.psf.coadd_correlated_noise_forensics import (
     compute_effective_noise_variance_ratio,
     compute_paired_diff_and_fom,
     compute_wcs_tangent_jacobian_shear,

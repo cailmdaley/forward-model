@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from narcissus.psf import (
+from narcissus.images.psf import (
     compute_coadd_bmode_budget,
     compute_template_drift_metrics,
     fit_epoch_template_bank,

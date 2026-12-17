@@ -1,4 +1,4 @@
-"""Tune and validate narcissus.population against UNIONS DR6 photometry and its spectroscopic subsample.
+"""Tune and validate narcissus.galaxies.population against UNIONS DR6 photometry and its spectroscopic subsample.
 
 Stages (``--part``):
   - prep   : extract a compact UNIONS DR6 table (five-band GAaP photometry, errors,
@@ -292,7 +292,7 @@ def data_histograms() -> list[np.ndarray]:
 
 
 def _noise_model(sky: np.ndarray, model: dict):
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     return pop.NoiseModel(
         sky_noise=sky,
@@ -319,7 +319,7 @@ def simulate_draws(params, tables, key, area: float = SIM_AREA) -> dict[str, np.
     """Draw a proposal population at broadened ``params``, observe it, and keep what the histograms need."""
     import jax
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     model = json.loads((WORK / "noise_model.json").read_text())
     sky_pool = np.load(WORK / "sky_noise_samples.npy")
@@ -362,7 +362,7 @@ def simulate_draws(params, tables, key, area: float = SIM_AREA) -> dict[str, np.
 def initial_population_params():
     """GalSBI-based starting parameters before UNIONS tuning."""
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     base = pop.default_params()
     galaxies = pop.GalaxyParams(
@@ -397,7 +397,7 @@ def initial_population_params():
 
 def initial_tuning_params(params):
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     selection = pop.SpectroscopicSelection(
         mag_limit=jnp.array([19.5, 20.5, 23.5, 24.1]),
@@ -438,7 +438,7 @@ def _constrained(theta):
 def tuning_loss(theta, draws, tables, observed, n_bins, area_ratio):
     import jax
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     theta = _constrained(theta)
     g = theta["galaxies"]._replace(**{f: jax.lax.stop_gradient(getattr(theta["galaxies"], f)) for f in _FROZEN_GALAXY})
@@ -477,7 +477,7 @@ def _draw_arrays(draws):
 def run_tune(rounds: int = 6, steps: int = 200, learning_rate: float = 0.01) -> dict:
     import jax
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     jax.config.update("jax_enable_x64", True)
     tables = pop.sed_tables(UNIONS_BANDS)
@@ -521,7 +521,7 @@ def expected_histograms(theta, arrays, tables, n_bins, area_ratio) -> np.ndarray
     """Concatenated expected histograms at ``theta`` (same estimator as the loss)."""
     import jax
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     theta = _constrained(theta)
     lw_gal = pop.galaxy_log_density(theta["galaxies"], tables, arrays["gal_z"], arrays["gal_abs_mag"],
@@ -554,7 +554,7 @@ COLOUR_HISTOGRAMS = ("ext_gr_ug", "ext_gr_ri", "ext_ri_iz", "ext_r_gr")
 def _observe_catalogue(mag_true: np.ndarray, hlr: np.ndarray | None, key) -> tuple[np.ndarray, np.ndarray]:
     """Push intrinsic magnitudes through the fitted UNIONS noise model; returns observed magnitudes and radii."""
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     model = json.loads((WORK / "noise_model.json").read_text())
     sky_pool = np.load(WORK / "sky_noise_samples.npy")
@@ -573,7 +573,7 @@ def _observe_catalogue(mag_true: np.ndarray, hlr: np.ndarray | None, key) -> tup
 def run_compare() -> dict:
     """Distances between UNIONS and each code's galaxies after the same noise and selection."""
     import jax
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     jax.config.update("jax_enable_x64", True)
     observed = dict(zip(HISTOGRAMS, data_histograms()))
@@ -621,7 +621,7 @@ def run_desy6() -> dict:
     """Zero-refit cross-survey check of UNIONS-tuned parameters on DES Y3/Y6 deep fields (DECam griz)."""
     import jax
     import jax.numpy as jnp
-    from narcissus import population as pop
+    from narcissus.galaxies import population as pop
 
     jax.config.update("jax_enable_x64", True)
     deep_path = SCRATCH / "desy6" / "staged" / "deep_y3.npz"

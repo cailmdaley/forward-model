@@ -1,4 +1,4 @@
-"""Unit tests for `narcissus.surveys.site_metadata`."""
+"""Unit tests for `narcissus.survey.surveys.site_metadata`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from narcissus.contracts import ExposureMetadata, ExposureTable
-from narcissus.surveys import (
+from narcissus.survey.surveys import (
     CADC_PRIMARY_HEADER_KEYS,
     MaunakeaSeeing,
     attach_site_metadata,
@@ -156,7 +156,7 @@ def test_megacam_focal_plane_and_exposure_table(tmp_path: Path):
     from astropy.wcs import WCS
     from astropy.io import fits
 
-    from narcissus.surveys import cadc_exposure_table, megacam_focal_plane
+    from narcissus.survey.surveys import cadc_exposure_table, megacam_focal_plane
 
     ra0, dec0 = 150.0, 30.0
     blocks = [fits.Header({"RA_DEG": ra0, "DEC_DEG": dec0})]

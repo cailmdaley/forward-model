@@ -1,4 +1,4 @@
-"""Benchmark `narcissus.selection` against the codes the field uses for the same steps.
+"""Benchmark `narcissus.survey.selection` against the codes the field uses for the same steps.
 
 Cases (each run in a fresh process so peak memory is clean):
 
@@ -6,7 +6,7 @@ Cases (each run in a fresh process so peak memory is clean):
   against the NaMaster mode-coupling matrix (`NmtWorkspace` + `couple_cell`),
   for one tracer and for a 20-shell variable-depth sample.
 - `contaminate`: a contaminated galaxy catalogue from a density field and 8
-  templates. narcissus (`template_selection` + `galaxies.sample_positions_from_delta`)
+  templates. narcissus (`template_selection` + `clustering.sample_positions_from_delta`)
   against `sys_mapping` (`apply_contamination` + GLASS sampling) and `regressis`
   (thinning a denser mock with `create_flag_imaging_systematic`).
 - `photometry`: per-object flux errors from depth and seeing, `selection.flux_error`
@@ -35,7 +35,7 @@ if "gpu" in sys.argv:
     # The GPU environment's JAX cannot load the jaxbind SHT primitives; selection_function uses none of them.
     import types
 
-    for _name in ("narcissus.sht", "narcissus.lognormal", "narcissus.galaxies"):
+    for _name in ("narcissus.fields.sht", "narcissus.fields.lognormal", "narcissus.galaxies.clustering"):
         sys.modules[_name] = types.ModuleType(_name)
 
 import healpy as hp
@@ -43,7 +43,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import galaxies, selection
+from narcissus.galaxies import clustering
+from narcissus.survey import selection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from validate_selection import RESULTS, _galaxy_cl, dr9_conditions, dr9_south, dr9_templates, population  # noqa: E402
@@ -100,9 +101,9 @@ def case_cls(nside: int, code: str, nshell: int) -> list[dict]:
         f = lambda: np.asarray(selection.expected_cls(jnp.asarray(cls), w, lmax=lmax, offset_a=c, window_lmax=lw, nthreads=NCPU))
         dt, out = _steady(f, repeat=2)
         np.save(Path(os.environ["SLURM_TMPDIR"] if "SLURM_TMPDIR" in os.environ else "/tmp") / f"cls_{nside}_{nshell}.npy", out)
-        rows += [_row("expected pseudo-spectrum", "narcissus.selection.expected_cls", "branch selection", problem,
+        rows += [_row("expected pseudo-spectrum", "narcissus.survey.selection.expected_cls", "branch selection", problem,
                       "wall time", dt, "s", cmd, "steady state, jit-free numpy/ducc0 path"),
-                 _row("expected pseudo-spectrum", "narcissus.selection.expected_cls", "branch selection", problem,
+                 _row("expected pseudo-spectrum", "narcissus.survey.selection.expected_cls", "branch selection", problem,
                       "peak memory", _peak_mb(), "MB", cmd)]
     else:
         import pymaster as nmt
@@ -145,7 +146,7 @@ def case_contaminate(code: str) -> list[dict]:
     if code == "narcissus":
         def f():
             sel = np.asarray(selection.template_selection(jnp.asarray(t), jnp.asarray(a))) * mask
-            return galaxies.sample_positions_from_delta(delta, ngal, jax.random.key(0), visibility=sel)[0].size
+            return clustering.sample_positions_from_delta(delta, ngal, jax.random.key(0), visibility=sel)[0].size
         version = "branch selection"
     elif code == "sys_mapping":
         from sys_mapping import apply_contamination
@@ -160,7 +161,7 @@ def case_contaminate(code: str) -> list[dict]:
         from regressis.weight import PhotoWeight
 
         sel = np.asarray(selection.template_selection(jnp.asarray(t), jnp.asarray(a))) * mask
-        ra, dec = galaxies.sample_positions_from_delta(delta, 1.6 * ngal, jax.random.key(0), visibility=mask)
+        ra, dec = clustering.sample_positions_from_delta(delta, 1.6 * ngal, jax.random.key(0), visibility=mask)
         nest = hp.ring2nest(nside, np.arange(mask.size))
         wmap, mnest = np.zeros(mask.size), np.zeros(mask.size, bool)
         wmap[nest] = np.where(mask > 0, 1.0 / np.where(sel > 0, sel, 1.0), 0.0)
@@ -193,7 +194,7 @@ def case_photometry() -> list[dict]:
     sig = psf / 2.3548
     auto = np.sqrt((sig**2 + (2.5 * 0.45) ** 2) / sig**2)
     gaap = np.sqrt((sig**2 + (0.45 / 0.6745) ** 2 + (0.7 / 2.3548) ** 2) / sig**2)
-    for code, model in [("narcissus.selection.flux_error", ours), ("photerr extendedType=auto", auto),
+    for code, model in [("narcissus.survey.selection.flux_error", ours), ("photerr extendedType=auto", auto),
                         ("photerr extendedType=gaap", gaap)]:
         r = model / data
         rows.append(_row("photometric noise", code, _version("photerr") if "photerr" in code else "branch selection",
@@ -208,7 +209,7 @@ def case_photometry() -> list[dict]:
     obs = jax.jit(lambda k, m, d, s: selection.observe_fluxes(k, m, depth=d, size=s, psf_fwhm=jnp.full(n, 1.2)))
     dt, _ = _steady(lambda: jax.block_until_ready(obs(jax.random.key(0), jnp.asarray(mag), jnp.asarray(depth), jnp.asarray(hlr))))
     prob = f"{n} galaxies, 3 bands, per-object depth, extended sources"
-    rows.append(_row("photometric noise", "narcissus.selection.observe_fluxes", "branch selection", prob, "wall time", dt, "s", cmd))
+    rows.append(_row("photometric noise", "narcissus.survey.selection.observe_fluxes", "branch selection", prob, "wall time", dt, "s", cmd))
     df = pd.DataFrame({"g": mag[:, 0], "r": mag[:, 1], "z": mag[:, 2], "major": hlr, "minor": hlr,
                        "m5_g": depth[:, 0], "m5_r": depth[:, 1], "m5_z": depth[:, 2]})
     em = photerr.LsstErrorModel(nYrObs=1, nVisYr={b: 1 for b in "grz"}, m5={b: 24.0 for b in "grz"},
@@ -239,7 +240,7 @@ def case_throughput(device: str) -> list[dict]:
     dt, _ = _steady(f, repeat=2)
     rate = pix.size * n * draws / dt
     cmd = f"python scripts/bench_selection.py case throughput {device}"
-    return [_row("physical selection", "narcissus.selection.selection_function", "branch selection",
+    return [_row("physical selection", "narcissus.survey.selection.selection_function", "branch selection",
                  f"{n} galaxies x {pix.size} pixels x {draws} noise draws, 3 bands, smooth cut",
                  "throughput", rate, "galaxy-pixel-draws per s", cmd, f"{dt:.2f} s per call, device {jax.devices()[0]}")]
 
@@ -252,7 +253,7 @@ OUT = RESULTS / "landscape" / "selection.json"
 
 # What each code can do, from running it here (marked "measured") or from its documentation and source.
 CAPABILITIES = [
-    ("narcissus.selection", "measured", "template (linear, exponential, quadratic, product), stellar obscuration and contamination; "
+    ("narcissus.survey.selection", "measured", "template (linear, exponential, quadratic, product), stellar obscuration and contamination; "
      "physical selection from extinction, depth and seeing through any cut; per-pixel n(z); exact expected pseudo-spectra "
      "for clustering, galaxy-galaxy lensing and convergence; truth and organised randoms; differentiable throughout except sampling"),
     ("NaMaster 3.0.1", "measured", "mode-coupling matrices and template deprojection; computes the coupling of any window "
@@ -304,7 +305,7 @@ def derived_rows() -> list[dict]:
         cmd = "python scripts/validate_selection.py cardiac"
         diff = np.abs(np.asarray(d["narcissus_delta_over_c"]) - np.asarray(d["cardiac_delta_over_c"]))
         rows += [_row("variable n(z) spectrum", "CARDiAC", "1.1.6", prob, "wall time", d["time_cardiac_s"], "s", cmd),
-                 _row("variable n(z) spectrum", "narcissus.selection.expected_cls", "branch selection", prob, "wall time",
+                 _row("variable n(z) spectrum", "narcissus.survey.selection.expected_cls", "branch selection", prob, "wall time",
                       d["time_narcissus_s"], "s", cmd, f"{d['n_shells']} shells, includes window transforms"),
                  _row("variable n(z) spectrum", "narcissus vs CARDiAC", "", prob, "max |Delta C/C difference|",
                       float(diff.max()), "", cmd)]

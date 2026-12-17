@@ -54,11 +54,11 @@ from genshear.interface import StampBatch
 from genshear.selection import Selection as GsSelection
 from scipy import ndimage
 
-from narcissus.psf.coadd_boundary_forensics import (
+from narcissus.images.psf.coadd_boundary_forensics import (
     MEGAMCAM_PIXEL_SCALE_ARCSEC,
     compute_crn_shear_bias,
 )
-from narcissus.psf.coadd_correlated_noise_forensics import (
+from narcissus.images.psf.coadd_correlated_noise_forensics import (
     compute_paired_diff_and_fom,
     measure_2d_noise_power_and_acf,
     synthesize_correlated_noise_batch,

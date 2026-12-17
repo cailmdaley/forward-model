@@ -29,7 +29,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy.spatial import cKDTree
 
-from narcissus.psf.coadd_boundary_forensics import (
+from narcissus.images.psf.coadd_boundary_forensics import (
     DEFAULT_DISTANCE_THRESHOLDS_ARCSEC,
     DEFAULT_EDGE_DIST_BINS_ARCSEC,
     MEGAMCAM_PIXEL_SCALE_ARCSEC,

@@ -26,7 +26,7 @@ import numpy as np
 from astropy.wcs import WCS
 
 from narcissus.contracts import RenderMode
-from narcissus.psf import (
+from narcissus.images.psf import (
     AtmosphereConfig,
     DomeSeeingModel,
     GriddedPsfField,

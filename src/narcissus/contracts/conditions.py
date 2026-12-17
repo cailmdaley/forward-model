@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntFlag, StrEnum
 import json
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
@@ -51,7 +52,7 @@ class BackgroundMode(StrEnum):
 
 
 class NoiseCancellation(StrEnum):
-    """Paired-arm background/shot noise control mode for `pixel.inject`."""
+    """Paired-arm background/shot noise control mode for `images.inject`."""
 
     NONE = "none"
     COMMON = "common"
@@ -59,14 +60,14 @@ class NoiseCancellation(StrEnum):
 
 
 class NoiseOrder(StrEnum):
-    """Strict noise-addition order enforced by `pixel.inject`."""
+    """Strict noise-addition order enforced by `images.inject`."""
 
     RENDER_POISSON_THEN_ADD_BACKGROUND = "render_poisson_then_add_background"
     RENDER_THEN_ADD_SYNTHETIC_NOISE = "render_then_add_synthetic_noise"
 
 
 class InjectionMask(IntFlag):
-    """Pixel-plane mask bits written by `pixel.inject`."""
+    """Pixel-plane mask bits written by `images.inject`."""
 
     NONE = 0
     INJECTED = 1 << 0
@@ -489,9 +490,212 @@ class SkyConditions(Protocol):
     ) -> dict[str, np.ndarray | jax.Array]: ...
 
 
+_FULL_SKY_DEG2 = 4.0 * math.pi * (180.0 / math.pi) ** 2
+
+
+@dataclass(frozen=True)
+class HealpixSkyConditions:
+    """Full-sky HEALPix container implementing `SkyConditions`.
+
+    Stores full-sky HEALPix maps (`npix = 12 * nside**2`) in RING (default) or
+    NEST ordering, queried at sky coordinates `(ra, dec)` in degrees via
+    `ducc0.healpix`.
+
+    Attributes
+    ----------
+    nside
+        HEALPix resolution parameter (power of two).
+    footprint_mask
+        1D HEALPix mask of length `12 * nside**2`; positive values lie inside
+        the footprint.
+    maps
+        Mapping from field name to 1D HEALPix array of length `12 * nside**2`.
+    spin2
+        Spin-2 sign convention of any ellipticity or shear maps stored.
+    nest
+        If ``True``, maps use NEST ordering; otherwise RING (default).
+    """
+
+    nside: int
+    footprint_mask: np.ndarray | jax.Array
+    maps: Mapping[str, np.ndarray | jax.Array]
+    spin2: Spin2Convention = Spin2Convention.IAU
+    nest: bool = False
+
+    def __post_init__(self) -> None:
+        nside = int(self.nside)
+        if nside <= 0 or (nside & (nside - 1)) != 0:
+            raise ValueError(f"nside must be a positive power of two, got {self.nside!r}")
+        if not isinstance(self.spin2, Spin2Convention):
+            raise ValueError(f"spin2 must be a Spin2Convention, got {self.spin2!r}")
+        object.__setattr__(self, "nside", nside)
+        object.__setattr__(self, "nest", bool(self.nest))
+        npix = 12 * nside * nside
+        if self.footprint_mask.shape != (npix,):
+            raise ValueError(
+                f"footprint_mask shape {self.footprint_mask.shape} != expected ({npix},)"
+            )
+        frozen_maps = dict(self.maps)
+        for name, arr in frozen_maps.items():
+            if arr.shape != (npix,):
+                raise ValueError(f"Map {name!r} shape {arr.shape} != expected ({npix},)")
+        object.__setattr__(self, "maps", frozen_maps)
+
+    @property
+    def npix(self) -> int:
+        """Total number of full-sky HEALPix pixels (`12 * nside**2`)."""
+        return 12 * self.nside * self.nside
+
+    @property
+    def pixel_area_deg2(self) -> float:
+        """Solid angle of one pixel in square degrees."""
+        return _FULL_SKY_DEG2 / self.npix
+
+    @property
+    def footprint_pixels(self) -> np.ndarray:
+        """Sorted indices of pixels with `footprint_mask > 0`."""
+        return np.flatnonzero(np.asarray(self.footprint_mask) > 0)
+
+    @property
+    def area_deg2(self) -> float:
+        """Footprint area in square degrees (count of `footprint_mask > 0` pixels)."""
+        return float(np.count_nonzero(np.asarray(self.footprint_mask) > 0)) * self.pixel_area_deg2
+
+    @property
+    def available_fields(self) -> tuple[str, ...]:
+        """Field names accepted by `query`."""
+        return ("footprint_mask", *sorted(k for k in self.maps if k != "footprint_mask"))
+
+    def query(
+        self,
+        ra: np.ndarray | jax.Array | float,
+        dec: np.ndarray | jax.Array | float,
+        fields: Sequence[str],
+    ) -> dict[str, np.ndarray | jax.Array]:
+        """Evaluate requested sky-condition fields at `(ra, dec)` in degrees.
+
+        Parameters
+        ----------
+        ra, dec
+            ICRS coordinates in degrees, scalar or broadcastable arrays.
+        fields
+            Names from `available_fields` (including ``"footprint_mask"``).
+
+        Returns
+        -------
+        dict[str, np.ndarray | jax.Array]
+            Values sampled at the containing HEALPix pixel, matching the
+            broadcast shape of ``(ra, dec)`` and preserving each stored map's
+            array type (NumPy or JAX).
+        """
+        import ducc0
+
+        ra_b, dec_b = np.broadcast_arrays(
+            np.asarray(ra, dtype=np.float64), np.asarray(dec, dtype=np.float64)
+        )
+        shape = ra_b.shape
+        if ra_b.size == 0:
+            pix = np.empty(shape, dtype=np.int64)
+        else:
+            theta = np.clip(np.radians(90.0 - dec_b.ravel()), 0.0, math.pi)
+            phi = np.radians(np.mod(ra_b.ravel(), 360.0))
+            scheme = "NEST" if self.nest else "RING"
+            pix = (
+                ducc0.healpix.Healpix_Base(self.nside, scheme)
+                .ang2pix(np.column_stack([theta, phi]))
+                .reshape(shape)
+            )
+        out: dict[str, np.ndarray | jax.Array] = {}
+        for name in fields:
+            if name == "footprint_mask":
+                out[name] = self.footprint_mask[pix]
+            elif name in self.maps:
+                out[name] = self.maps[name][pix]
+            else:
+                raise KeyError(
+                    f"Unknown sky condition {name!r}; available: {self.available_fields}"
+                )
+        return out
+
+    @classmethod
+    def from_sparse(
+        cls,
+        nside: int,
+        pixels: np.ndarray,
+        maps: Mapping[str, np.ndarray],
+        *,
+        footprint_values: np.ndarray | None = None,
+        fill_value: float = 0.0,
+        spin2: Spin2Convention = Spin2Convention.IAU,
+        nest: bool = False,
+        dtype: np.dtype | type = np.float32,
+    ) -> HealpixSkyConditions:
+        """Build a full-sky `HealpixSkyConditions` by scattering sparse pixel values.
+
+        Parameters
+        ----------
+        nside
+            HEALPix resolution parameter (power of two).
+        pixels
+            1D integer pixel indices in `[0, 12 * nside**2)`.
+        maps
+            Mapping from field name to 1D array aligned with `pixels`. Non-finite
+            entries are left at `fill_value`.
+        footprint_values
+            Optional 1D array of mask weights at `pixels`; defaults to `1.0`.
+        fill_value
+            Background value written outside `pixels` and at non-finite entries.
+        spin2
+            Spin-2 sign convention of stored maps.
+        nest
+            Whether `pixels` are NEST-ordered (default RING).
+        dtype
+            Floating-point dtype for the dense full-sky arrays.
+        """
+        nside_int = int(nside)
+        if nside_int <= 0 or (nside_int & (nside_int - 1)) != 0:
+            raise ValueError(f"nside must be a positive power of two, got {nside!r}")
+        npix = 12 * nside_int * nside_int
+        pix = np.asarray(pixels, dtype=np.int64)
+        if pix.ndim != 1:
+            raise ValueError(f"pixels must be 1D, got shape {pix.shape}")
+        if pix.size > 0 and (int(pix.min()) < 0 or int(pix.max()) >= npix):
+            raise ValueError(f"pixels out of range [0, {npix})")
+
+        footprint = np.zeros(npix, dtype=dtype)
+        if footprint_values is None:
+            footprint[pix] = 1.0
+        else:
+            fv = np.asarray(footprint_values, dtype=dtype)
+            if fv.shape != pix.shape:
+                raise ValueError(
+                    f"footprint_values shape {fv.shape} != pixels shape {pix.shape}"
+                )
+            ok_fp = np.isfinite(fv)
+            footprint[pix[ok_fp]] = fv[ok_fp]
+
+        dense: dict[str, np.ndarray] = {}
+        for name, vals in maps.items():
+            v = np.asarray(vals)
+            if v.shape != pix.shape:
+                raise ValueError(f"Map {name!r} shape {v.shape} != pixels shape {pix.shape}")
+            arr = np.full(npix, fill_value, dtype=dtype)
+            ok = np.isfinite(v)
+            arr[pix[ok]] = v[ok].astype(dtype, copy=False)
+            dense[name] = arr
+
+        return cls(
+            nside=nside_int,
+            footprint_mask=footprint,
+            maps=dense,
+            spin2=spin2,
+            nest=nest,
+        )
+
+
 @dataclass(frozen=True)
 class CmbLensingConditions:
-    """CMB lensing observation model inputs matching `narcissus.cmb.observe_cmb`."""
+    """CMB lensing observation model inputs matching `narcissus.fields.cmb.observe_cmb`."""
 
     footprint_mask: np.ndarray | jax.Array | None = None
     noise_mask: np.ndarray | jax.Array | None = None
@@ -503,7 +707,7 @@ class CmbLensingConditions:
     lmax: int | None = None
 
     def observe_kwargs(self) -> dict[str, Any]:
-        """Return keyword arguments accepted directly by `narcissus.cmb.observe_cmb`."""
+        """Return keyword arguments accepted directly by `narcissus.fields.cmb.observe_cmb`."""
         return {
             "nside": self.nside,
             "lmax": self.lmax,

@@ -22,7 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import lognormal
+from narcissus.fields import lognormal
 
 jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent

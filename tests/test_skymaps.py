@@ -1,4 +1,4 @@
-"""Tests for `narcissus.skymaps`: coverage, property maps, foregrounds, geometry, synthetic survey."""
+"""Tests for `narcissus.survey.skymaps`: coverage, property maps, foregrounds, geometry, synthetic survey."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import skymaps
+from narcissus.survey import skymaps
 
 jax.config.update("jax_enable_x64", True)
 

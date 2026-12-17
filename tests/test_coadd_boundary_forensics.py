@@ -1,11 +1,11 @@
-"""Unit tests for `narcissus.psf.coadd_boundary_forensics`."""
+"""Unit tests for `narcissus.images.psf.coadd_boundary_forensics`."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from narcissus.psf.coadd_boundary_forensics import (
+from narcissus.images.psf.coadd_boundary_forensics import (
     compute_crn_shear_bias,
     compute_star_edge_profile,
     detect_weight_map_steps,
