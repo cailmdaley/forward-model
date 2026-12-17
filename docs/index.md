@@ -87,6 +87,7 @@ The [API reference](api/contracts.md) holds the docstrings of the public functio
 - [Against GLASS](validation/glass.md): map-for-map and ensemble agreement of the lightcone.
 - [Speed](validation/speed.md) and [scaling](validation/scaling.md): from a random seed to a full-sky shear map 6.6 to 8.0 times faster than GLASS at `nside` 1024 to 4096; wall time and memory up to `nside = 8192`.
 - [Gradients](validation/gradients.md): every differentiable function against finite differences.
+- [3×2pt closure to cosmology](validation/closure.md): 64 UNIONS-scale mock catalogues measured with NaMaster and fitted with `spectra` return all seven parameters within $0.13\sigma$; $S_8$ intervals undercover (56%/84%) because the Gaussian covariance misses the lognormal correlations between shear multipoles, and omitting magnification or the depth-weighted mask makes the fit fail.
 - [Born against ray tracing](validation/raytrace.md): where the Born approximation holds (two-point statistics) and where it does not (skewness and PDF at $z = 2$, and painting positions).
 - [Massive neutrinos](validation/neutrinos.md): total-matter lensing shells and the cost of approximating them with cold dark matter and baryons alone.
 - [DES Y6 source redshifts](validation/des-y6.md): real-sky SOMPZ, transfer-weight ablations, 3sDir, and WL-modes on public DES Y6 data.

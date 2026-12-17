@@ -154,6 +154,7 @@ nav:
           - Gradients: validation/gradients.md
           - Massive neutrinos: validation/neutrinos.md
           - Born against ray tracing: validation/raytrace.md
+          - 3x2pt closure to cosmology: validation/closure.md
       - Survey data:
           - DES Y6 source redshifts: validation/des-y6.md
           - UNIONS photometry & HATS spec-z: validation/unions-photometry.md

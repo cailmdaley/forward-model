@@ -330,6 +330,28 @@ def linear_windows(zb: Sequence[float] | np.ndarray) -> list[RadialWindow]:
     return windows
 
 
+def tophat_windows(zb: Sequence[float] | np.ndarray, *, n_points: int = 17) -> list[RadialWindow]:
+    """Build non-overlapping top-hat radial windows between consecutive edges in `zb`.
+
+    Each shell spans `[zb[i], zb[i + 1]]` with unit weight on `n_points` uniform nodes and
+    effective redshift at the midpoint. Compared with `linear_windows` of the same spacing,
+    top-hat windows halve the radial variance (cutting galaxy-clustering shell broadening)
+    and avoid overlapping-shell correlation bottlenecks in thin-shell lognormal solves.
+    """
+    zb_arr = np.asarray(zb, dtype=np.float64)
+    if zb_arr.ndim != 1 or len(zb_arr) < 2:
+        raise ValueError("tophat_windows requires a 1D redshift edge array of length >= 2")
+    if n_points < 2:
+        raise ValueError("n_points must be at least 2")
+    windows = []
+    for i in range(len(zb_arr) - 1):
+        za = np.linspace(zb_arr[i], zb_arr[i + 1], n_points, dtype=np.float64)
+        wa = np.ones(n_points, dtype=np.float64)
+        zeff = float(0.5 * (zb_arr[i] + zb_arr[i + 1]))
+        windows.append(RadialWindow(za=jnp.asarray(za), wa=jnp.asarray(wa), zeff=zeff))
+    return windows
+
+
 # ---------------------------------------------------------------------------
 # 3D Matter Power Spectrum: Eisenstein-Hu (1998/1999) + Takahashi (2012) Halofit
 # ---------------------------------------------------------------------------

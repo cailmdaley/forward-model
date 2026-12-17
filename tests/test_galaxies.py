@@ -262,3 +262,50 @@ def test_jax_healpix_geometry_matches_ducc0():
         ra, dec = clustering._pix_to_radec(nside, pix, u.copy(), v.copy())
         ra_j, dec_j = clustering._xyf_to_radec_jax(nside, ref[:, 0] + u, ref[:, 1] + v, jnp.asarray(ref[:, 2]))
         assert np.allclose(ra, np.asarray(ra_j), atol=1e-9) and np.allclose(dec, np.asarray(dec_j), atol=1e-9)
+
+
+def test_project_shells_eliminates_thin_shell_linear_bias_clipping_and_differentiates():
+    # Ten uncorrelated lognormal shells with std(delta) ~ 0.9 and linear bias b = 1.8:
+    # per-shell clipping max(1 + b delta_s, 0) biases the projected power low by >12%,
+    # while project_shells preserves b^2 var(delta_bar) to <0.5%.
+    rng = np.random.default_rng(123)
+    n_shells, npix = 10, 200_000
+    sig_g = 0.78
+    g = rng.normal(0.0, sig_g, size=(n_shells, npix))
+    deltas = np.exp(g - 0.5 * sig_g**2) - 1.0
+    zb = np.linspace(0.2, 0.8, n_shells + 1)
+    shells = theory.tophat_windows(zb)
+    z = np.linspace(0.15, 0.85, 200)
+    nz = np.exp(-0.5 * ((z - 0.5) / 0.15) ** 2)
+    b1 = 1.8
+
+    d_proj, win = clustering.project_shells(deltas, shells, z, nz)
+    assert d_proj.shape == (1, npix) and len(win) == 1
+    assert np.isclose(win[0].zeff, 0.5, atol=1e-3)
+
+    # True linear projected variance
+    var_lin = float(np.var(b1 * d_proj[0]))
+    # Per-shell rectified variance (biased low)
+    w = np.asarray(clustering._shell_densities(shells, z, nz, 1.0))
+    ps = np.tensordot(w, np.maximum(1.0 + b1 * deltas, 0.0), axes=(0, 0))
+    var_ps = float(np.var(ps / ps.mean() - 1.0))
+    # Bin-projected rectified variance (unbiased)
+    bp = np.maximum(1.0 + b1 * d_proj[0], 0.0)
+    var_bp = float(np.var(bp / bp.mean() - 1.0))
+    assert var_ps / var_lin < 0.88
+    assert abs(var_bp / var_lin - 1.0) < 5e-3
+
+    # Differentiability in fields and nz against central finite differences
+    d_small = jnp.asarray(deltas[:, :16])
+    nz_j = jnp.asarray(nz)
+
+    def loss(d_arr, nz_arr):
+        p, _ = clustering.project_shells(d_arr, shells, z, nz_arr)
+        return jnp.sum(p**2)
+
+    g_d, g_nz = jax.grad(loss, argnums=(0, 1))(d_small, nz_j)
+    eps = 1e-6
+    fd_d = float((loss(d_small.at[3, 5].add(eps), nz_j) - loss(d_small.at[3, 5].add(-eps), nz_j)) / (2 * eps))
+    assert np.isclose(float(g_d[3, 5]), fd_d, rtol=1e-5)
+    fd_nz = float((loss(d_small, nz_j.at[100].add(eps)) - loss(d_small, nz_j.at[100].add(-eps))) / (2 * eps))
+    assert np.isclose(float(g_nz[100]), fd_nz, rtol=1e-5)
