@@ -36,7 +36,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import theory
+from .cosmology import theory
 
 _DEFAULT_TABLES_PATH = Path(__file__).resolve().parent / "galaxies" / "data" / "fastpt_nlbias_tables.npz"
 
