@@ -253,6 +253,38 @@ def section_xgpaint():
     write("xgpaint", out)
 
 
+def section_xgpaint_seeds():
+    """Ensemble against ensemble: XGPaint's draws (its reference run plus `xg_seed*.npz` from
+    `xgpaint_reference.jl ... <seed>`) against the 8 narcissus draws of `section_xgpaint`."""
+    cmp_ = np.load(DATA / "xgpaint_compare.npz")
+    x_units = eg.XGPAINT_L0 * 92.0
+    lmax = 2 * NSIDE_REF
+    ell = np.arange(lmax + 1)
+    sel = (ell >= 100) & (ell <= 1500)
+    band = lambda c: float(np.sum((2 * ell + 1)[sel] * c[sel]))
+    cls_x = {k: [cmp_[f"cl_{k}_xg"]] for k in ("cib_143", "cib_545", "radio_150")}
+    for f in sorted(DATA.glob("xg_seed*.npz")):
+        d = np.load(f)
+        for nu in (143, 545):
+            cls_x[f"cib_{nu}"].append(cl(x_units * d[f"cib_map_{nu}"], lmax))
+        fl = d["radio_flux_150"]
+        pix = eg.point_pixels(NSIDE_REF, d["radio_theta"], d["radio_phi"])
+        m = np.bincount(pix, np.where(fl < 5e-3, fl, 0.0), 12 * NSIDE_REF**2) * (12 * NSIDE_REF**2 / (4 * math.pi))
+        cls_x["radio_150"].append(cl(m, lmax))
+    np.savez(DATA / "xgpaint_seeds_cls.npz", **{k: np.array(v) for k, v in cls_x.items()})
+    xg = {k: [band(c) for c in v] for k, v in cls_x.items()}
+    out = json.loads((RESULTS / "extragalactic_xgpaint.json").read_text())
+    for k, v in xg.items():
+        mine = np.array([band(c) for c in cmp_[f"cl_{k}_mine"]])
+        v = np.array(v)
+        r = mine.mean() / v.mean()
+        err = r * math.sqrt(mine.var(ddof=1) / mine.size / mine.mean() ** 2 + v.var(ddof=1) / v.size / v.mean() ** 2)
+        out[f"{k}_cl_ratio_100_1500_ensembles"] = {"ratio": r, "err": err, "n_xgpaint": int(v.size),
+                                                   "n_narcissus": int(mine.size),
+                                                   "xgpaint_scatter": float(v.std(ddof=1) / v.mean())}
+    write("xgpaint", out)
+
+
 NSIDE_WS = 2048
 WS_FREQS = (143, 353, 545)
 NSIDE_TSZ = 1024
@@ -502,16 +534,19 @@ def section_plot():
     ws = np.load(DATA / "websky_cls.npz")
     fig, ax = plt.subplots(1, 3, figsize=(13, 3.8))
 
+    xs = np.load(DATA / "xgpaint_seeds_cls.npz")
     edges = np.geomspace(30, 2 * NSIDE_REF, 16).astype(int)
     lc = np.sqrt(edges[:-1] * edges[1:])
     for k, lab in (("cib_143", "CIB 143 GHz"), ("cib_545", "CIB 545 GHz"), ("radio_150", "radio 150 GHz, $S<5$ mJy")):
         ell = np.arange(xg[f"cl_{k}_xg"].size)
-        ref = _binned(ell, xg[f"cl_{k}_xg"], edges)
-        r = np.array([_binned(ell, c, edges) / ref for c in xg[f"cl_{k}_mine"]])
-        ax[0].errorbar(lc, r.mean(0), r.std(0, ddof=1), label=lab, capsize=0, marker=".")
+        x = np.array([_binned(ell, c, edges) for c in xs[k]])
+        m = np.array([_binned(ell, c, edges) for c in xg[f"cl_{k}_mine"]])
+        r = m.mean(0) / x.mean(0)
+        e = r * np.sqrt(m.var(0, ddof=1) / len(m) / m.mean(0) ** 2 + x.var(0, ddof=1) / len(x) / x.mean(0) ** 2)
+        ax[0].errorbar(lc, r, e, label=lab, capsize=0, marker=".")
     ax[0].axhline(1, color="k", lw=0.6)
-    ax[0].set(xscale="log", xlabel=r"$\ell$", ylabel=r"$C_\ell^{\rm narcissus} / C_\ell^{\rm XGPaint}$",
-              title="Same halos as XGPaint.jl (nside 1024)", ylim=(0.7, 1.3))
+    ax[0].set(xscale="log", xlabel=r"$\ell$", ylabel=r"$\langle C_\ell^{\rm narcissus}\rangle / \langle C_\ell^{\rm XGPaint}\rangle$",
+              title="Same halos as XGPaint.jl (8 and 4 draws)", ylim=(0.8, 1.2))
     ax[0].legend(fontsize=8)
 
     s = np.sqrt(xg["bins"][:-1] * xg["bins"][1:])
@@ -526,19 +561,18 @@ def section_plot():
     lmax = 3 * NSIDE_WS - 1
     ell = np.arange(lmax + 1)
     edges = np.geomspace(30, lmax, 25).astype(int)
-    dl = ell * (ell + 1) / (2 * math.pi)
-    t143 = 1e6 / float(eg.dB_dT(143.0))  # uK per Jy/sr at 143 GHz
-    ty = 1e6 * float(eg.y_to_temperature(1.0, 143.0))
-    for k, lab, conv in (("cib_143", "CIB", t143), ("radio_143", "radio", t143), ("tsz", "tSZ", ty)):
-        if f"{k}_narcissus" not in ws:
-            continue
+    for k, lab in (("cib_143", "CIB 143 GHz"), ("cib_353", "CIB 353 GHz"), ("cib_545", "CIB 545 GHz"),
+                   ("radio_143_below_5mJy", "radio 143 GHz, $S<5$ mJy"), ("tsz", "tSZ (S19 gas; Websky: B12)")):
         n = ws[f"{k}_narcissus"].size
         e = edges[edges < n]
-        a, b = (_binned(ell[:n], dl[:n] * ws[f"{k}_{w}"] * conv**2, e) for w in ("narcissus", "websky"))
-        (line,) = ax[2].loglog(np.sqrt(e[:-1] * e[1:]), a, label=f"{lab}, narcissus")
-        ax[2].loglog(np.sqrt(e[:-1] * e[1:]), b, "--", color=line.get_color(), label=f"{lab}, Websky")
-    ax[2].set(xlabel=r"$\ell$", ylabel=r"$D_\ell$ at 143 GHz [$\mu$K$^2$]", title="Full Websky catalog (nside 2048)")
-    ax[2].legend(fontsize=7, ncol=2)
+        a, b = (_binned(ell[:n], ws[f"{k}_{w}"], e) for w in ("narcissus", "websky"))
+        ax[2].plot(np.sqrt(e[:-1] * e[1:]), a / b, label=lab, marker=".")
+    ax[2].axhline(1, color="k", lw=0.6)
+    ax[2].set(xscale="log", yscale="log", xlabel=r"$\ell$", ylabel=r"$C_\ell^{\rm narcissus} / C_\ell^{\rm Websky}$",
+              title="Full Websky catalog (nside 2048; tSZ 1024)", ylim=(0.1, 2))
+    ax[2].set_yticks([0.1, 0.2, 0.5, 1, 2], ["0.1", "0.2", "0.5", "1", "2"])
+    ax[2].minorticks_off()
+    ax[2].legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "extragalactic_validation.png", dpi=150)
 
