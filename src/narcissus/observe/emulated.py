@@ -39,9 +39,11 @@ def draw_latents(
 
 def _magnify(c: Mapping[str, ArrayLike]) -> dict[str, Array]:
     out = {k: jnp.asarray(v) for k, v in c.items()}
-    if "kappa" not in out:
+    if "kappa" not in out and "gamma" not in out:
         return out
-    mu = (1.0 - out["kappa"]) ** (-2.0)
+    kappa = out["kappa"] if "kappa" in out else 0.0
+    g2 = jnp.sum(out["gamma"] ** 2, axis=-1) if "gamma" in out else 0.0
+    mu = 1.0 / ((1.0 - kappa) ** 2 - g2)
     if "mag" in out:
         out["mag"] = out["mag"] - 2.5 * jnp.log10(mu)
     if "hlr" in out:
@@ -60,8 +62,23 @@ def _build_inputs(
         if layer is not None
         for name in layer.input_names
     )
+    derived: dict[str, Array] = {}
+    if ("e_sq" in names and "e_sq" not in c_lensed and "e_sq" not in cond) or (
+        "e_dot_psf" in names and "e_dot_psf" not in c_lensed and "e_dot_psf" not in cond
+    ):
+        e_int = c_lensed["e_int"]
+        gamma = c_lensed["gamma"] if "gamma" in c_lensed else jnp.zeros_like(e_int)
+        e_l = transfer.lensed_ellipticity(e_int, gamma, c_lensed.get("kappa"))
+        derived["e_sq"] = jnp.sum(e_l ** 2, axis=-1)
+        if "e_dot_psf" in names:
+            e_psf = jnp.broadcast_to(jnp.asarray(cond["e_psf"], dtype=e_l.dtype), (n, 2))
+            derived["e_dot_psf"] = jnp.sum(e_l * e_psf, axis=-1)
     return {
-        name: c_lensed[name] if name in c_lensed else jnp.broadcast_to(jnp.asarray(cond[name]), (n,))
+        name: (
+            c_lensed[name]
+            if name in c_lensed
+            else (derived[name] if name in derived else jnp.broadcast_to(jnp.asarray(cond[name]), (n,)))
+        )
         for name in names
     }
 
@@ -97,7 +114,7 @@ def _selection_weight(
         )[col]
         lo_cdf = cdf(lo) if lo is not None else 0.0
         hi_cdf = cdf(hi) if hi is not None else 1.0
-        return p_det * (hi_cdf - lo_cdf)
+        return weight * (hi_cdf - lo_cdf)
     p_cut = jnp.ones(n, dtype=p_det.dtype)
     for col, spec in sel.items():
         val = raw[col] if col in raw else inputs[col]
@@ -106,7 +123,7 @@ def _selection_weight(
             p_cut = p_cut * jax.nn.sigmoid((val - jnp.asarray(spec[0], dtype=val.dtype)) / w)
         if spec[1] is not None:
             p_cut = p_cut * jax.nn.sigmoid((jnp.asarray(spec[1], dtype=val.dtype) - val) / w)
-    return p_det * p_cut
+    return weight * p_cut
 
 
 def _run(

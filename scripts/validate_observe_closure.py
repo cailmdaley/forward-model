@@ -29,6 +29,7 @@ import numpy as np
 
 from narcissus.contracts import ExposureMetadata, ExposureTable, InstrumentConfig, Spin2Convention
 from narcissus.fields import sht
+from narcissus.images import injection
 from narcissus.observe import closure, emulated, pixels, transfer
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
@@ -241,14 +242,81 @@ def _run_healpix_clustered_holdout(
     return _concat_dicts(truth_parts), _concat_dicts(cond_parts), _concat_dicts(ora_parts)
 
 
+def _legacy_poisson_residual(lam: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Uncoupled per-pixel Poisson draw for before/after CRN scatter comparison."""
+    out = np.zeros(lam.shape, dtype=np.float64)
+    pos = lam > 0.0
+    if not np.any(pos):
+        return out
+    lam_pos = lam[pos]
+    large = lam_pos > 1e8
+    draws = np.empty_like(lam_pos)
+    if np.any(~large):
+        draws[~large] = rng.poisson(lam_pos[~large]).astype(np.float64)
+    if np.any(large):
+        draws[large] = lam_pos[large] + rng.normal(0.0, np.sqrt(lam_pos[large]))
+    out[pos] = draws - lam_pos
+    return out
+
+
+def _apply_oracle_cut(
+    arms: dict[str, dict[str, np.ndarray]], selection: dict[str, tuple[float | None, float | None]] | None
+) -> dict[str, dict[str, np.ndarray]]:
+    if not selection:
+        return arms
+    out = {}
+    for name, a in arms.items():
+        w = a["weight"].copy()
+        for col, spec in selection.items():
+            v = a[col]
+            keep = np.isfinite(v)
+            if spec[0] is not None:
+                keep &= v >= float(spec[0])
+            if spec[1] is not None:
+                keep &= v <= float(spec[1])
+            w = np.where(keep, w, 0.0)
+        out[name] = {**a, "weight": w}
+    return out
+
+
+def _autodiff_total_response(
+    c: dict[str, np.ndarray], cond: dict[str, object], latents: dict[str, jnp.ndarray]
+) -> float:
+    n = len(c["mag"])
+    c_j = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in c.items()}
+
+    def mean_e(g_vec: jnp.ndarray) -> jnp.ndarray:
+        c_g = {**c_j, "gamma": jnp.broadcast_to(g_vec, (n, 2))}
+        out = emulated.observe(c_g, cond, latents)
+        w = out["weight"]
+        return jnp.sum(w[:, None] * out["e"], axis=0) / jnp.sum(w)
+
+    jac = np.asarray(jax.jacfwd(mean_e)(jnp.zeros(2, dtype=jnp.float64)))
+    return float(0.5 * (jac[0, 0] + jac[1, 1]))
+
+
 def main() -> None:
     t0 = time.time()
     rng = np.random.default_rng(2026)
 
-    # 1. Training tiles (16 x 250 = 4,000 galaxies) + 12 ring-pair shear-arm tiles (12 x 2 x 250 = 6,000 galaxies).
-    n_arm_tiles, n_arm_per_tile = 12, 250
+    # 0. Controlled before/after shot-noise CRN comparison on 4 ring-pair tiles (2,000 galaxies).
+    orig_shot = injection._draw_poisson_residual
+    injection._draw_poisson_residual = _legacy_poisson_residual
+    _, _, ora_before = _run_ring_pair_arms(4, 250, seed_offset=2000, rng=np.random.default_rng(909))
+    injection._draw_poisson_residual = orig_shot
+    _, _, ora_after = _run_ring_pair_arms(4, 250, seed_offset=2000, rng=np.random.default_rng(909))
+    sr_before = closure._paired_arm_response(ora_before, SHEAR_STEP)
+    sr_after = closure._paired_arm_response(ora_after, SHEAR_STEP)
+    print(
+        f"Shot-noise CRN check (4 tiles): pair scatter {sr_before['pair_scatter']:.4f} -> {sr_after['pair_scatter']:.4f}, "
+        f"R_gamma SE {sr_before['R_gamma_err']:.4f} -> {sr_after['R_gamma_err']:.4f}",
+        flush=True,
+    )
+
+    # 1. Training tiles (16 x 250 = 4,000 galaxies) + 24 ring-pair shear-arm tiles (24 x 2 x 250 = 12,000 galaxies).
+    n_arm_train, n_arm_test, n_arm_per_tile = 24, 48, 250
     c_tr, cond_tr, ora_tr = _run_tiles(16, 250, nx=512, seed_offset=100, rng=rng)
-    c_arm_tr, cond_arm_tr, ora_arm_tr = _run_ring_pair_arms(n_arm_tiles, n_arm_per_tile, seed_offset=5000, rng=rng)
+    c_arm_tr, cond_arm_tr, ora_arm_tr = _run_ring_pair_arms(n_arm_train, n_arm_per_tile, seed_offset=5000, rng=rng)
     t_render = time.time() - t0
 
     ok_arm_tr = (
@@ -263,52 +331,91 @@ def main() -> None:
         flush=True,
     )
 
-    # 2. Fit TransferModel on the pixel-oracle outputs.
+    # 2. Fit TransferModel layers on pixel-oracle outputs.
     t_fit0 = time.time()
     in_names = ("mag", "hlr", "depth", "psf_fwhm", "blend_flux", "blend_dmag", "blend_dist")
     inp_tr = {k: jnp.asarray(c_tr[k] if k in c_tr else cond_tr[k], dtype=jnp.float32) for k in in_names}
-    det_tr = ora_tr["p_det"] > 0.5
-    keys = jax.random.split(jax.random.key(0), 4)
+    inp_arm_all = {k: jnp.asarray(c_arm_tr[k] if k in c_arm_tr else cond_arm_tr[k], dtype=jnp.float32) for k in in_names}
 
-    det_layer = transfer.fit_detection(inp_tr, jnp.asarray(det_tr), key=keys[0], hidden=(64, 64), steps=2500, batch_size=1024)
-    ok_meas = det_tr & np.isfinite(ora_tr["mag"]) & np.isfinite(ora_tr["hlr"]) & np.isfinite(ora_tr["snr"])
+    # Combine regular training tiles + 1p arm (one arm per galaxy keeps calibration rows independent).
+    inp_comb = {k: jnp.concatenate([inp_tr[k], inp_arm_all[k]]) for k in in_names}
+    det_tr = ora_tr["p_det"] > 0.5
+    ok_sh_tr = det_tr & np.isfinite(ora_tr["e"][:, 0]) & np.isfinite(ora_tr["e"][:, 1])
+    det_1p = ora_arm_tr["1p"]["p_det"] > 0.5
+    ok_sh_1p = det_1p & np.isfinite(ora_arm_tr["1p"]["e"][:, 0]) & np.isfinite(ora_arm_tr["1p"]["e"][:, 1])
+    det_comb = np.concatenate([det_tr, det_1p])
+    sh_comb = np.concatenate([ok_sh_tr, ok_sh_1p])
+
+    keys = jax.random.split(jax.random.key(0), 7)
+    det_phot = transfer.fit_detection(inp_comb, jnp.asarray(det_comb), key=keys[0], hidden=(64, 64), steps=2500, batch_size=1024)
+    det_shape_base = transfer.fit_detection(inp_comb, jnp.asarray(sh_comb), key=keys[1], hidden=(64, 64), steps=2500, batch_size=1024)
+
+    # Include lensed ellipticity squared in measurement so photometric/SNR cuts follow shear.
+    el_tr = transfer.lensed_ellipticity(c_tr["e_int"], c_tr["gamma"])
+    el_1p = transfer.lensed_ellipticity(
+        c_arm_tr["e_int"], np.broadcast_to(np.array([SHEAR_STEP, 0.0]), (len(c_arm_tr["mag"]), 2))
+    )
+    inp_meas_comb = {
+        **inp_comb,
+        "e_sq": jnp.concatenate([jnp.sum(el_tr ** 2, axis=-1), jnp.sum(el_1p ** 2, axis=-1)]).astype(jnp.float32),
+    }
+    out_comb = {k: np.concatenate([ora_tr[k], ora_arm_tr["1p"][k]]) for k in ("mag", "hlr", "snr")}
+    ok_meas = det_comb & np.isfinite(out_comb["mag"]) & np.isfinite(out_comb["hlr"]) & np.isfinite(out_comb["snr"])
     meas_layer = transfer.fit_measurement(
-        {k: v[ok_meas] for k, v in inp_tr.items()},
-        {k: jnp.asarray(ora_tr[k][ok_meas], dtype=jnp.float32) for k in ("mag", "hlr", "snr")},
-        key=keys[1], n_components=4, hidden=(64, 64), steps=3000, batch_size=1024,
+        {k: v[ok_meas] for k, v in inp_meas_comb.items()},
+        {k: jnp.asarray(out_comb[k][ok_meas], dtype=jnp.float32) for k in ("mag", "hlr", "snr")},
+        key=keys[2], n_components=4, hidden=(64, 64), steps=3000, batch_size=1024,
     )
-    ok_sh = det_tr & np.isfinite(ora_tr["e"][:, 0]) & np.isfinite(ora_tr["e"][:, 1])
+
     shapes_layer = transfer.fit_shapes(
-        {k: v[ok_sh] for k, v in inp_tr.items()},
-        jnp.asarray(c_tr["e_int"][ok_sh], dtype=jnp.float32),
-        jnp.broadcast_to(jnp.asarray(E_PSF, dtype=jnp.float32), (int(ok_sh.sum()), 2)),
-        jnp.asarray(ora_tr["e"][ok_sh], dtype=jnp.float32),
-        key=keys[2], hidden=(32, 32), steps=2000, batch_size=1024,
+        {k: v[ok_sh_tr] for k, v in inp_tr.items()},
+        jnp.asarray(c_tr["e_int"][ok_sh_tr], dtype=jnp.float32),
+        jnp.broadcast_to(jnp.asarray(E_PSF, dtype=jnp.float32), (int(ok_sh_tr.sum()), 2)),
+        jnp.asarray(ora_tr["e"][ok_sh_tr], dtype=jnp.float32),
+        key=keys[3], hidden=(32, 32), steps=2000, batch_size=1024,
     )
-    arm_inp_tr = {k: jnp.asarray((c_arm_tr[k] if k in c_arm_tr else cond_arm_tr[k])[ok_arm_tr], dtype=jnp.float32) for k in in_names}
+
+    arm_inp_tr = {k: inp_arm_all[k][ok_arm_tr] for k in in_names}
     arm_ep_tr = jnp.asarray(np.column_stack([ora_arm_tr["1p"]["e"][ok_arm_tr, 0], ora_arm_tr["2p"]["e"][ok_arm_tr, 1]]), dtype=jnp.float32)
     arm_em_tr = jnp.asarray(np.column_stack([ora_arm_tr["1m"]["e"][ok_arm_tr, 0], ora_arm_tr["2m"]["e"][ok_arm_tr, 1]]), dtype=jnp.float32)
     resp_layer = transfer.fit_shear_response(
-        arm_inp_tr, arm_ep_tr, arm_em_tr, step=SHEAR_STEP, key=keys[3], hidden=(16, 16), steps=800, batch_size=512
+        arm_inp_tr, arm_ep_tr, arm_em_tr, step=SHEAR_STEP, key=keys[4],
+        hidden=(16,), steps=1200, batch_size=512, weight_decay=3e-3,
     )
-    model = transfer.TransferModel(det_layer, meas_layer, shapes_layer, resp_layer)
+
+    # Calibrate ellipticity_slope of det_shape on the paired sheared arms so R_sel emerges by autodiff.
+    sel_p_tr = np.column_stack([
+        (ora_arm_tr["1p"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["1p"]["e"][:, 0]) & np.isfinite(ora_arm_tr["1p"]["e"][:, 1]),
+        (ora_arm_tr["2p"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["2p"]["e"][:, 0]) & np.isfinite(ora_arm_tr["2p"]["e"][:, 1]),
+    ])
+    sel_m_tr = np.column_stack([
+        (ora_arm_tr["1m"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["1m"]["e"][:, 0]) & np.isfinite(ora_arm_tr["1m"]["e"][:, 1]),
+        (ora_arm_tr["2m"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["2m"]["e"][:, 0]) & np.isfinite(ora_arm_tr["2m"]["e"][:, 1]),
+    ])
+    ep_all_tr = np.column_stack([ora_arm_tr["1p"]["e"][:, 0], ora_arm_tr["2p"]["e"][:, 1]])
+    em_all_tr = np.column_stack([ora_arm_tr["1m"]["e"][:, 0], ora_arm_tr["2m"]["e"][:, 1]])
+    det_shape = transfer.fit_shear_selection(
+        det_shape_base, shapes_layer, resp_layer, inp_arm_all,
+        jnp.asarray(c_arm_tr["e_int"], dtype=jnp.float32),
+        jnp.broadcast_to(jnp.asarray(E_PSF, dtype=jnp.float32), (len(c_arm_tr["mag"]), 2)),
+        sel_p_tr, sel_m_tr, ep_all_tr, em_all_tr,
+        step=SHEAR_STEP, key=keys[5], n_mc=16,
+    )
+
+    phot_model = transfer.TransferModel(det_phot, meas_layer)
+    shear_model = transfer.TransferModel(det_shape, meas_layer, shapes_layer, resp_layer)
     t_fit = time.time() - t_fit0
-    print(f"Fitted TransferModel in {t_fit:.1f} s", flush=True)
+    print(
+        f"Fitted TransferModels in {t_fit:.1f} s "
+        f"(ellipticity_slope={[round(float(x), 4) for x in det_shape.ellipticity_slope]})",
+        flush=True,
+    )
 
     # 3. Held-out multi-tile test (6 x 250 = 1,500 galaxies) for completeness, calibration, residuals, trends.
     c_te, cond_te, ora_te = _run_tiles(6, 250, nx=512, seed_offset=900, rng=rng)
-    cond_emu_te = {"transfer": model, "e_psf": E_PSF, **cond_te}
+    cond_emu_te = {"transfer": phot_model, "e_psf": E_PSF, **cond_te}
     lat_te = emulated.draw_latents(jax.random.key(77), cond_emu_te, len(c_te["mag"]), dtype=jnp.float64)
     emu_te = {k: np.asarray(v) for k, v in emulated.observe(c_te, cond_emu_te, lat_te).items()}
-
-    # 4. Held-out noise-cancelling 90-degree-rotated shear pairs (12 x 2 x 250 = 6,000 galaxies).
-    c_arm_te, cond_arm_te, ora_arm_te = _run_ring_pair_arms(n_arm_tiles, n_arm_per_tile, seed_offset=8000, rng=rng)
-    cond_emu_arm = {"transfer": model, "e_psf": E_PSF, **cond_arm_te}
-    lat_arm = emulated.draw_latents(jax.random.key(88), cond_emu_arm, len(c_arm_te["mag"]), dtype=jnp.float64)
-    emu_arm_te = {}
-    for name, gvec in (("1p", [SHEAR_STEP, 0.0]), ("1m", [-SHEAR_STEP, 0.0]), ("2p", [0.0, SHEAR_STEP]), ("2m", [0.0, -SHEAR_STEP])):
-        c_a = {**c_arm_te, "gamma": np.broadcast_to(np.asarray(gvec), (len(c_arm_te["mag"]), 2))}
-        emu_arm_te[name] = {k: np.asarray(v) for k, v in emulated.observe(c_a, cond_emu_arm, lat_arm).items()}
 
     mag_edges = np.linspace(19.5, 25.0, 12)
     rep_multi = closure.closure(
@@ -316,50 +423,89 @@ def main() -> None:
         bins={"mag": mag_edges, "calibration": 10, "conditions": 6, "ell": 6},
         truth=c_te,
         conditions={"depth": cond_te["depth"], "psf_fwhm": cond_te["psf_fwhm"], "blend_flux": c_te["blend_flux"]},
-        oracle_arms=ora_arm_te, emulated_arms=emu_arm_te, shear_step=SHEAR_STEP,
     )
 
-    # Evaluate emulated R_gamma on the exact oracle-matched (detected & valid HSM) subset to separate
-    # HSM-failure sample weighting from shear-response regression accuracy, plus tile-level SEs for R_total and R_sel.
-    emu_arm_on_ora = {
-        k: {"e": emu_arm_te[k]["e"], "weight": (np.isfinite(ora_arm_te[k]["e"][:, 0]) & (ora_arm_te[k]["weight"] > 0)).astype(float)}
-        for k in emu_arm_te
-    }
-    emu_on_ora_sr = closure._paired_arm_response(emu_arm_on_ora, SHEAR_STEP)
+    # 4. Held-out noise-cancelling 90-degree-rotated shear pairs (48 x 2 x 250 = 24,000 galaxies; SE <= 0.01).
+    c_arm_te, cond_arm_te, ora_arm_te = _run_ring_pair_arms(n_arm_test, n_arm_per_tile, seed_offset=8000, rng=rng)
+    cond_emu_arm_base = {"transfer": shear_model, "e_psf": E_PSF, **cond_arm_te}
+    lat_arm = emulated.draw_latents(jax.random.key(88), cond_emu_arm_base, len(c_arm_te["mag"]), dtype=jnp.float64)
 
-    stride = 2 * n_arm_per_tile
-    rt_ora_tiles, rg_ora_tiles = [], []
-    for ti in range(n_arm_tiles):
-        sl = slice(ti * stride, (ti + 1) * stride)
-        sub = {k: {ck: cv[sl] for ck, cv in v.items()} for k, v in ora_arm_te.items()}
-        r_t = closure._paired_arm_response(sub, SHEAR_STEP)
-        rt_ora_tiles.append(r_t["R_total"])
-        rg_ora_tiles.append(r_t["R_gamma"])
-    rt_ora_se = float(np.std(rt_ora_tiles, ddof=1) / math.sqrt(n_arm_tiles))
-    rsel_ora_se = float(np.std(np.asarray(rt_ora_tiles) - np.asarray(rg_ora_tiles), ddof=1) / math.sqrt(n_arm_tiles))
+    cut_specs: list[tuple[str, dict[str, tuple[float | None, float | None]] | None]] = [
+        ("no_cut", None),
+        ("mag_lt_23p5", {"mag": (None, 23.5)}),
+        ("mag_lt_22p5", {"mag": (None, 22.5)}),
+        ("snr_gt_15", {"snr": (15.0, None)}),
+    ]
+    shear_cuts: dict[str, dict[str, float | int]] = {}
+    for cut_name, selection in cut_specs:
+        ora_cut = _apply_oracle_cut(ora_arm_te, selection)
+        cond_cut = cond_emu_arm_base if selection is None else {**cond_emu_arm_base, "selection": selection}
+        emu_cut = {}
+        for name, gvec in (("1p", [SHEAR_STEP, 0.0]), ("1m", [-SHEAR_STEP, 0.0]), ("2p", [0.0, SHEAR_STEP]), ("2m", [0.0, -SHEAR_STEP])):
+            c_a = {**c_arm_te, "gamma": np.broadcast_to(np.asarray(gvec), (len(c_arm_te["mag"]), 2))}
+            emu_cut[name] = {k: np.asarray(v) for k, v in emulated.observe(c_a, cond_cut, lat_arm).items()}
+        sr_c = closure.closure(
+            ora_cut["1p"], emu_cut["1p"], bins=6, truth=c_arm_te,
+            oracle_arms=ora_cut, emulated_arms=emu_cut, shear_step=SHEAR_STEP,
+        )["shear_response"]
+        rt_ad = _autodiff_total_response(c_arm_te, cond_cut, lat_arm)
+        ora_frac = float(np.mean([(ora_cut[k]["weight"] > 0) & np.isfinite(ora_cut[k]["e"][:, 0]) for k in ora_cut]))
+        emu_frac = float(np.mean([emu_cut[k]["weight"].mean() for k in emu_cut]))
+        se_t = math.hypot(sr_c["oracle_R_total_err"], sr_c["emulated_R_total_err"])
+        se_g = math.hypot(sr_c["oracle_R_err"], sr_c["emulated_R_err"])
+        se_s = math.hypot(sr_c["oracle_R_sel_err"], sr_c["emulated_R_sel_err"])
+        shear_cuts[cut_name] = {
+            "n_both_oracle": int(sr_c["n_both_oracle"]),
+            "oracle_selected_fraction": round(ora_frac, 4),
+            "emulated_selected_fraction": round(emu_frac, 4),
+            "oracle_pair_scatter": round(sr_c["oracle_pair_scatter"], 4),
+            "oracle_R_total": round(sr_c["oracle_R_total"], 4),
+            "oracle_R_total_err": round(sr_c["oracle_R_total_err"], 4),
+            "emulated_R_total": round(sr_c["emulated_R_total"], 4),
+            "emulated_R_total_err": round(sr_c["emulated_R_total_err"], 4),
+            "emulated_R_total_autodiff": round(rt_ad, 4),
+            "z_R_total": round((sr_c["emulated_R_total"] - sr_c["oracle_R_total"]) / se_t, 2),
+            "oracle_R_gamma": round(sr_c["oracle_R"], 4),
+            "oracle_R_gamma_err": round(sr_c["oracle_R_err"], 4),
+            "emulated_R_gamma": round(sr_c["emulated_R"], 4),
+            "emulated_R_gamma_err": round(sr_c["emulated_R_err"], 4),
+            "z_R_gamma": round((sr_c["emulated_R"] - sr_c["oracle_R"]) / se_g, 2),
+            "oracle_R_sel": round(sr_c["oracle_R_sel"], 4),
+            "oracle_R_sel_err": round(sr_c["oracle_R_sel_err"], 4),
+            "emulated_R_sel": round(sr_c["emulated_R_sel"], 4),
+            "emulated_R_sel_err": round(sr_c["emulated_R_sel_err"], 4),
+            "z_R_sel": round((sr_c["emulated_R_sel"] - sr_c["oracle_R_sel"]) / se_s, 2),
+        }
 
     # 5. Held-out curved-sky HEALPix clustered footprint (100 tiles on nside=32, mag < 23.5).
     c_hp, cond_hp, ora_hp = _run_healpix_clustered_holdout(rng, nside=32, lmax=64, n_pix=100, mean_per_tile=40.0)
-    cond_emu_hp = {"transfer": model, "e_psf": E_PSF, "selection": {"mag": (None, 23.5)}, **cond_hp}
+    cond_emu_hp = {"transfer": phot_model, "e_psf": E_PSF, "selection": {"mag": (None, 23.5)}, **cond_hp}
     lat_hp = emulated.draw_latents(jax.random.key(99), cond_emu_hp, len(c_hp["mag"]), dtype=jnp.float64)
     emu_hp = {k: np.asarray(v) for k, v in emulated.observe(c_hp, cond_emu_hp, lat_hp).items()}
     rep_hp = closure.closure(ora_hp, emu_hp, bins={"mag": mag_edges, "calibration": 10, "ell": 5}, truth=c_hp, nside=32, lmax=64)
 
-    sr = rep_multi["shear_response"]
     aps = rep_hp["angular_power_spectrum"]
     summary = {
         "counts": {
             "train_galaxies": int(len(c_tr["mag"])),
             "train_detected": int(det_tr.sum()),
-            "train_hsm_measured": int(ok_sh.sum()),
+            "train_hsm_measured": int(ok_sh_tr.sum()),
+            "train_shear_arm_galaxies": int(len(c_arm_tr["mag"])),
             "train_shear_arm_matched": int(ok_arm_tr.sum()),
             "test_multi_tile": int(len(c_te["mag"])),
             "test_shear_arm_galaxies": int(len(c_arm_te["mag"])),
-            "test_shear_arm_matched": int(sr["n_both_oracle"]),
+            "test_shear_arm_matched": int(shear_cuts["no_cut"]["n_both_oracle"]),
             "test_healpix_clustered": int(len(c_hp["mag"])),
         },
         "timing_s": {
             "render_train": round(t_render, 2), "fit": round(t_fit, 2), "total": round(time.time() - t0, 2)
+        },
+        "crn_shot_noise_ablation": {
+            "n_tiles": 4,
+            "pair_scatter_before": round(sr_before["pair_scatter"], 4),
+            "pair_scatter_after": round(sr_after["pair_scatter"], 4),
+            "R_gamma_err_before": round(sr_before["R_gamma_err"], 4),
+            "R_gamma_err_after": round(sr_after["R_gamma_err"], 4),
         },
         "completeness": {
             "oracle_fraction": round(rep_multi["completeness"]["oracle_fraction"], 4),
@@ -384,19 +530,8 @@ def main() -> None:
         },
         "shear_response": {
             "shear_step": SHEAR_STEP,
-            "oracle_R_gamma": round(sr["oracle_R"], 4),
-            "oracle_R_gamma_err": round(sr["oracle_R_err"], 4),
-            "emulated_R_gamma": round(sr["emulated_R"], 4),
-            "emulated_R_gamma_err": round(sr["emulated_R_err"], 4),
-            "R_gamma_diff": round(sr["diff"], 4),
-            "emulated_R_gamma_on_oracle_matched": round(emu_on_ora_sr["R_gamma"], 4),
-            "emulated_R_gamma_on_oracle_matched_err": round(emu_on_ora_sr["R_gamma_err"], 4),
-            "oracle_R_total": round(sr["oracle_R_total"], 4),
-            "oracle_R_total_err": round(rt_ora_se, 4),
-            "emulated_R_total": round(sr["emulated_R_total"], 4),
-            "oracle_R_sel": round(sr["oracle_R_sel"], 4),
-            "oracle_R_sel_err": round(rsel_ora_se, 4),
-            "emulated_R_sel": round(sr["emulated_R_sel"], 4),
+            "ellipticity_slope": [round(float(x), 4) for x in det_shape.ellipticity_slope],
+            "cuts": shear_cuts,
         },
         "condition_density_max_abs_diff": {
             k: round(v["max_abs_diff"], 4) for k, v in rep_multi["condition_density"].items()
