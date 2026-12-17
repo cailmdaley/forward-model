@@ -19,35 +19,38 @@ jax.config.update("jax_enable_x64", True)
 from narcissus.contracts import (
     CONVENTIONS_META_KEY,
     BackgroundMode,
-    BaselineMatchFlag,
-    BlendFlag,
     CatalogMetadata,
-    CmbLensingConditions,
     EllipticityType,
     ExposureMetadata,
     ExposureTable,
-    HealpixSkyConditions,
     InjectionFlag,
-    InjectionMask,
-    InstrumentConfig,
     MatchedTable,
-    MdetStep,
     MeasuredCatalog,
     MorphType,
-    NoiseCancellation,
-    NoiseMetadata,
-    NoiseOrder,
     ObjectType,
     PsfField,
     PsfStamp,
     Reddening,
     RenderMode,
-    SkyConditions,
     Spin2Convention,
     StampOrigin,
     SurveyConditions,
     TruthCatalog,
 )
+from narcissus.images.injection import (
+    InjectionMask,
+    NoiseCancellation,
+    NoiseMetadata,
+    NoiseOrder,
+)
+from narcissus.measure.match import BaselineMatchFlag, BlendFlag
+from narcissus.measure.metadetect import MdetStep
+from narcissus.survey.surveys.unions_conditions import (
+    CmbLensingConditions,
+    InstrumentConfig,
+    SkyConditions,
+)
+from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "one_tile"
 BAND_R = "cfis_megacam_r"

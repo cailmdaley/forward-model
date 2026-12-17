@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import IntFlag, StrEnum
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -30,11 +31,7 @@ from narcissus.contracts import (
     EllipticityType,
     ExposureTable,
     InjectionFlag,
-    InjectionMask,
     MorphType,
-    NoiseCancellation,
-    NoiseMetadata,
-    NoiseOrder,
     ObjectType,
     PsfField,
     PsfStamp,
@@ -43,6 +40,73 @@ from narcissus.contracts import (
     SurveyConditions,
     TruthCatalog,
 )
+
+
+class NoiseCancellation(StrEnum):
+    """Paired-arm background/shot noise control mode for `images.inject`."""
+
+    NONE = "none"
+    COMMON = "common"
+    INVERT = "invert"
+
+
+class NoiseOrder(StrEnum):
+    """Strict noise-addition order enforced by `images.inject`."""
+
+    RENDER_POISSON_THEN_ADD_BACKGROUND = "render_poisson_then_add_background"
+    RENDER_THEN_ADD_SYNTHETIC_NOISE = "render_then_add_synthetic_noise"
+
+
+class InjectionMask(IntFlag):
+    """Pixel-plane mask bits written by `images.inject`."""
+
+    NONE = 0
+    INJECTED = 1 << 0
+    INJECTED_CORE = 1 << 1
+    SATURATED = 1 << 2
+    EDGE_BUFFER = 1 << 3
+
+
+@dataclass(frozen=True)
+class NoiseMetadata:
+    """Noise ordering, variance-update, and correlation metadata for single-exposure injection."""
+
+    background_mode: BackgroundMode
+    noise_order: NoiseOrder
+    noise_cancellation: NoiseCancellation = NoiseCancellation.COMMON
+    update_variance_plane: bool = True
+    blank_sky_var_ratio: float = 1.0
+    noise_corr: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.background_mode, BackgroundMode):
+            raise ValueError(
+                f"background_mode must be a BackgroundMode, got {self.background_mode!r}"
+            )
+        if not isinstance(self.noise_order, NoiseOrder):
+            raise ValueError(f"noise_order must be a NoiseOrder, got {self.noise_order!r}")
+        if not isinstance(self.noise_cancellation, NoiseCancellation):
+            raise ValueError(
+                f"noise_cancellation must be a NoiseCancellation, got {self.noise_cancellation!r}"
+            )
+        if self.background_mode is BackgroundMode.REAL:
+            if self.noise_order is not NoiseOrder.RENDER_POISSON_THEN_ADD_BACKGROUND:
+                raise ValueError(
+                    "Real-background injection must use "
+                    "NoiseOrder.RENDER_POISSON_THEN_ADD_BACKGROUND."
+                )
+            if self.noise_cancellation is NoiseCancellation.INVERT:
+                raise ValueError(
+                    "NoiseCancellation.INVERT is only valid for synthetic-background injection."
+                )
+        if not np.isfinite(self.blank_sky_var_ratio) or self.blank_sky_var_ratio <= 0.0:
+            raise ValueError(
+                f"blank_sky_var_ratio must be finite and > 0, got {self.blank_sky_var_ratio!r}"
+            )
+        if self.noise_corr is not None:
+            corr = np.asarray(self.noise_corr)
+            if corr.ndim != 2:
+                raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
 from narcissus.survey.surveys.unions_conditions import (
     CCD_NX,
     CCD_NY,

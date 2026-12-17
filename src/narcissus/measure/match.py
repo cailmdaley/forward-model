@@ -16,6 +16,7 @@ automatic NaN-aperture flagging) when `baseline_real_cat` is supplied.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from enum import IntEnum, IntFlag
 from typing import Any, Literal
 
 import numpy as np
@@ -26,14 +27,31 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from narcissus.contracts import (
-    BaselineMatchFlag,
-    BlendFlag,
     InjectionFlag,
     MatchedTable,
     MeasuredCatalog,
     TruthCatalog,
     matched_arrow_schema,
 )
+
+
+class BlendFlag(IntFlag):
+    """FoF blend-group `uint8` bitmask produced by `measure.match`."""
+
+    ISOLATED = 0
+    BLENDED_INPUT = 1 << 0
+    BLENDED_DETECTION = 1 << 1
+    SHREDDED = 1 << 2
+    MERGED = 1 << 3
+
+
+class BaselineMatchFlag(IntEnum):
+    """Balrog 1.5\" real-neighbor antecedent flag stored as `uint8`."""
+
+    NO_REAL_NEIGHBOR = 0
+    INJECTED_DOMINATES = 1
+    REAL_DOMINATES = 2
+    REAL_NAN_APERTURE = 3
 
 _SKIP_INJECTION_MASK = int(
     InjectionFlag.FFT_SIZE_ERROR

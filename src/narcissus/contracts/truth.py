@@ -71,16 +71,6 @@ class MorphType(IntEnum):
     STAMP = 5
 
 
-class MdetStep(StrEnum):
-    """Metadetect shear step label."""
-
-    NOSHEAR = "noshear"
-    STEP_1P = "1p"
-    STEP_1M = "1m"
-    STEP_2P = "2p"
-    STEP_2M = "2m"
-
-
 class InjectionFlag(IntFlag):
     """Per-object `uint32` bitmask recording non-crashing injection outcomes."""
 
@@ -93,25 +83,6 @@ class InjectionFlag(IntFlag):
     MASKED = 1 << 5
     ZERO_FLUX = 1 << 6
     RENDER_ERROR = 1 << 7
-
-
-class BlendFlag(IntFlag):
-    """FoF blend-group `uint8` bitmask produced by `measure.match`."""
-
-    ISOLATED = 0
-    BLENDED_INPUT = 1 << 0
-    BLENDED_DETECTION = 1 << 1
-    SHREDDED = 1 << 2
-    MERGED = 1 << 3
-
-
-class BaselineMatchFlag(IntEnum):
-    """Balrog 1.5\" real-neighbor antecedent flag stored as `uint8`."""
-
-    NO_REAL_NEIGHBOR = 0
-    INJECTED_DOMINATES = 1
-    REAL_DOMINATES = 2
-    REAL_NAN_APERTURE = 3
 
 
 def _validate_seed_manifest(
@@ -773,7 +744,7 @@ class MeasuredCatalog(_ColumnarCatalog):
             paired_columns=(("ra_noshear", "dec_noshear"),),
         )
         if "mdet_step" in self.table.column_names:
-            valid_steps = {step.value for step in MdetStep}
+            valid_steps = {"noshear", "1p", "1m", "2p", "2m"}
             seen = set(self.table["mdet_step"].unique().to_pylist())
             bad = seen - valid_steps
             if bad:

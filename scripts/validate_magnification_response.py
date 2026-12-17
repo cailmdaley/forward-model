@@ -31,7 +31,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.special import ndtr
 
-from narcissus.contracts import HealpixSkyConditions, Spin2Convention
+from narcissus.contracts import Spin2Convention
+from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 from narcissus.galaxies import population as pop
 from narcissus.redshift import frostz
 from narcissus.observe import selection

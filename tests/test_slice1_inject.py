@@ -20,10 +20,7 @@ from narcissus.contracts import (
     ExposureMetadata,
     ExposureTable,
     InjectionFlag,
-    InjectionMask,
-    InstrumentConfig,
     MorphType,
-    NoiseCancellation,
     ObjectType,
     PsfField,
     Reddening,
@@ -39,9 +36,11 @@ from narcissus.images import (
     inject,
     inject_arms,
 )
+from narcissus.images.injection import InjectionMask, NoiseCancellation
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
     OVERSCAN_X,
+    InstrumentConfig,
     PsfExField,
     PsfExModel,
     UnionsTileConditions,

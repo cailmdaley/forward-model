@@ -11,8 +11,6 @@ import numpy as np
 import pytest
 
 from narcissus.contracts import (
-    BaselineMatchFlag,
-    BlendFlag,
     CatalogMetadata,
     EllipticityType,
     InjectionFlag,
@@ -30,6 +28,7 @@ from narcissus.measure import (
     sextractor_fits_to_measured_catalog,
     shapepipe_cat_to_measured_catalog,
 )
+from narcissus.measure.match import BaselineMatchFlag, BlendFlag
 from narcissus.measure.shapepipe import _format_sp_run_yaml
 
 BAND_R = "cfis_megacam_r"
