@@ -1221,7 +1221,7 @@ def _rng_from_key(key: jax.Array) -> np.random.Generator:
     return np.random.default_rng(np.random.SeedSequence(seed))
 
 
-def _draw_redshifts(z_grid: np.ndarray, nz: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:
+def _draw_redshifts(z_grid: np.ndarray, nz: np.ndarray, n: int | np.integer, rng: np.random.Generator) -> np.ndarray:
     cdf = np.concatenate([[0.0], np.cumsum(0.5 * (nz[1:] + nz[:-1]) * np.diff(z_grid))])
     return np.interp(rng.uniform(0.0, cdf[-1], n), cdf, z_grid)
 

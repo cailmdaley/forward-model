@@ -11,6 +11,7 @@ Not differentiable: segmentation and pair finding are discrete.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -115,8 +116,8 @@ def companion_census(
 
 
 def expected_companions(
-    flux: np.ndarray,
-    flux_all: np.ndarray,
+    flux: np.ndarray | Sequence[float],
+    flux_all: np.ndarray | Sequence[float],
     area_arcsec2: float,
     *,
     max_sep_arcsec: float,

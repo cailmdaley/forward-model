@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 
@@ -33,7 +34,7 @@ lognormal = _LazySubmodule("lognormal")
 sht = _LazySubmodule("sht")
 
 
-def shell_lensing_weight(za: jax.Array, wa: jax.Array, zeff: float | jax.Array) -> jax.Array:
+def shell_lensing_weight(za: ArrayLike, wa: ArrayLike, zeff: ArrayLike) -> jax.Array:
     """Effective redshift width `integral(wa dz) / wa(zeff)` matching GLASS `add_window`."""
     za = jnp.asarray(za)
     wa = jnp.asarray(wa)
@@ -41,10 +42,10 @@ def shell_lensing_weight(za: jax.Array, wa: jax.Array, zeff: float | jax.Array) 
 
 
 def flat_lcdm_background(
-    z: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_de0: float | jax.Array | None = None,
-    omega_r0: float | jax.Array = 0.0,
+    z: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_de0: ArrayLike | None = None,
+    omega_r0: ArrayLike = 0.0,
     *,
     n_quad: int = 32,
 ) -> tuple[jax.Array, jax.Array]:
@@ -83,12 +84,12 @@ def _transverse_distance_between(
 
 
 def born_recurrence_coeffs(
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute per-shell `(t_i, f_i)` coefficients of the Born three-term recurrence.
 
@@ -140,13 +141,13 @@ _born_recurrence_coeffs = born_recurrence_coeffs
 
 
 def born_convergence(
-    delta_shells: jax.Array,
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    delta_shells: ArrayLike,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
 ) -> jax.Array:
     """Compute multi-plane Born convergence maps `(S, ...)` from matter shells `(S, ...)`.
 
@@ -201,12 +202,12 @@ def born_convergence(
 
 
 def born_weights_matrix(
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
 ) -> jax.Array:
     """Return strictly lower-triangular `(S, S)` Born transfer matrix `W` (`kappa = W @ delta`).
 
@@ -255,14 +256,14 @@ def shell_cells(chi: jax.Array) -> jax.Array:
 
 
 def born_quadrature_weights(
-    chi_sources: float | jax.Array,
-    z_eff: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    chi_sources: ArrayLike,
+    z_eff: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
     *,
-    chi_edges: jax.Array | None = None,
+    chi_edges: ArrayLike | None = None,
     n_quad: int = 16,
 ) -> jax.Array:
     """Born weights `(*chi_sources.shape, S)` from the lensing kernel integrated over each shell's cell.
@@ -301,16 +302,16 @@ def born_quadrature_weights(
 
 
 def born_weights(
-    chi_sources: float | jax.Array,
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    chi_sources: ArrayLike,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
     *,
     quadrature: bool = True,
-    chi_edges: jax.Array | None = None,
+    chi_edges: ArrayLike | None = None,
 ) -> jax.Array:
     """Born weights `(*chi_sources.shape, S)`: convergence of a source at `chi_s` is `w @ delta`.
 
@@ -336,17 +337,17 @@ def born_weights(
 
 
 def born_source_weights(
-    nz_weights: jax.Array,
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    nz_weights: ArrayLike,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
     *,
-    chi_sources: jax.Array | None = None,
+    chi_sources: ArrayLike | None = None,
     quadrature: bool = True,
-    chi_edges: jax.Array | None = None,
+    chi_edges: ArrayLike | None = None,
 ) -> jax.Array:
     """Effective Born shell weights `(..., S)` of source bins `nz_weights` `(..., M)`.
 
@@ -364,16 +365,16 @@ def born_source_weights(
 
 
 def born_cmb_weights(
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    chi_cmb: float | jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    chi_cmb: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
     *,
     quadrature: bool = True,
-    chi_edges: jax.Array | None = None,
+    chi_edges: ArrayLike | None = None,
 ) -> jax.Array:
     """Born weights `(S,)` for a CMB source plane at `chi_cmb = D_M(z_*) / D_H`; see `born_weights`."""
     return born_weights(
@@ -382,23 +383,23 @@ def born_cmb_weights(
 
 
 def born_cmb_convergence(
-    delta_shells: jax.Array,
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    chi_cmb: float | jax.Array,
-    omega_m0: float | jax.Array,
-    omega_k0: float | jax.Array = 0.0,
+    delta_shells: ArrayLike,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    chi_cmb: ArrayLike,
+    omega_m0: ArrayLike,
+    omega_k0: ArrayLike = 0.0,
     *,
     quadrature: bool = True,
-    chi_edges: jax.Array | None = None,
-    cl_cmb_full: jax.Array | None = None,
-    shell_cls: jax.Array | None = None,
+    chi_edges: ArrayLike | None = None,
+    cl_cmb_full: ArrayLike | None = None,
+    shell_cls: ArrayLike | None = None,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
-    cl_tail: jax.Array | None = None,
-    tail_latents: jax.Array | None = None,
+    cl_tail: ArrayLike | None = None,
+    tail_latents: ArrayLike | None = None,
     tail_key: jax.Array | None = None,
     lmax: int | None = None,
     nthreads: int = 1,
@@ -457,25 +458,25 @@ class BornLensingResult(NamedTuple):
 
 
 def born_lensing(
-    delta_shells: jax.Array,
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
+    delta_shells: ArrayLike,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
     *,
-    omega_k0: float | jax.Array = 0.0,
+    omega_k0: ArrayLike = 0.0,
     quadrature: bool = True,
-    chi_edges: jax.Array | None = None,
-    chi_sources: jax.Array | None = None,
-    nz_weights: jax.Array | None = None,
-    chi_cmb: float | jax.Array | None = None,
-    cl_cmb_full: jax.Array | None = None,
-    shell_cls: jax.Array | None = None,
+    chi_edges: ArrayLike | None = None,
+    chi_sources: ArrayLike | None = None,
+    nz_weights: ArrayLike | None = None,
+    chi_cmb: ArrayLike | None = None,
+    cl_cmb_full: ArrayLike | None = None,
+    shell_cls: ArrayLike | None = None,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
-    cl_tail: jax.Array | None = None,
-    tail_latents: jax.Array | None = None,
+    cl_tail: ArrayLike | None = None,
+    tail_latents: ArrayLike | None = None,
     tail_key: jax.Array | None = None,
     lmax: int | None = None,
     nthreads: int = 1,

@@ -44,6 +44,7 @@ from typing import Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 # ---------------------------------------------------------------------------
@@ -757,7 +758,7 @@ def tomographic_nz(
     return nz_bins, bin_weights
 
 
-def tomographic_weights(pz: jax.Array, zg: jax.Array, bin_edges: jax.Array) -> jax.Array:
+def tomographic_weights(pz: ArrayLike, zg: ArrayLike, bin_edges: ArrayLike | Sequence[float]) -> jax.Array:
     """Probability of each galaxy to lie in each tomographic bin, ``w_gb = int_bin p_g(z) dz``.
 
     Used as weights, these put every galaxy in every bin its posterior reaches. Galaxy ``g``
@@ -786,7 +787,7 @@ def tomographic_weights(pz: jax.Array, zg: jax.Array, bin_edges: jax.Array) -> j
     return jnp.asarray(pz) @ jnp.diff(cumulative, axis=0).T
 
 
-def shot_noise_matrix(weights: jax.Array, area: float) -> jax.Array:
+def shot_noise_matrix(weights: ArrayLike, area: ArrayLike) -> jax.Array:
     """Shot-noise power between tomographic bins that share weighted galaxies.
 
     For overdensities ``delta_b = sum_g w_gb delta_D(n - n_g) / mean - 1``, Poisson sampling

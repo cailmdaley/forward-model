@@ -1,6 +1,6 @@
 """Measurement: from survey images to a measured catalogue matched to the truth.
 
-- `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`: adapters that run a measurement
+- `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`: adapters that run a measurement
   code and return a `MeasuredCatalog`.
 - `match`: the function joining measured objects to the truth catalogue.
 - `neighbours`: the neighbour mask, and the companions a detection catalogue failed to deblend.
@@ -15,7 +15,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["blending", "genshear", "metadetect", "neighbours", "response", "sextractor", "shapepipe", "tractor"],
+    ["blending", "genshear", "metadetect", "neighbours", "response", "sep", "sextractor", "shapepipe", "tractor"],
     {
         "genshear": [
             "GenshearConfig",
@@ -33,6 +33,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "patch_piff_header_wcs_loader",
             "run_metadetect_cell",
         ],
+        "sep": ["SepConfig", "run_sep"],
         "sextractor": [
             "SExtractorConfig",
             "resolve_container",

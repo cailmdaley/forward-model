@@ -60,7 +60,7 @@ def _arcsec_to_chord(arcsec: float) -> float:
     return float(2.0 * np.sin(0.5 * rad))
 
 
-def _chord_to_arcsec(chord: np.ndarray | float) -> np.ndarray:
+def _chord_to_arcsec(chord: np.ndarray | float) -> np.ndarray | np.floating:
     """Convert 3D unit-sphere chord length to exact angular separation in arcsec."""
     half = np.clip(0.5 * np.asarray(chord, dtype=np.float64), 0.0, 1.0)
     return np.rad2deg(2.0 * np.arcsin(half)) * 3600.0

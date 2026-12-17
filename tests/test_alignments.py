@@ -101,7 +101,8 @@ def test_tatt_without_quadratic_terms_is_nla():
     basis = _basis_cls(rng, n, LMAX + 1)
     c1 = jnp.linspace(-0.01, -0.02, n)
     zero = jnp.zeros(n)
-    out = alignments.tatt_intrinsic_shear_alm(delta, cls, basis, c1, zero, zero, jax.random.key(0))
+    latents = jax.random.normal(jax.random.key(0), (2, n, (LMAX + 1) ** 2))
+    out = alignments.tatt_intrinsic_shear_alm(delta, cls, basis, c1, zero, zero, latents)
     np.testing.assert_allclose(out, alignments.intrinsic_shear_alm(delta, c1), atol=1e-14)
 
 
@@ -118,10 +119,10 @@ def test_tatt_residual_spectra_and_gradient():
     np.testing.assert_allclose(r_b2[:, :, 10], 4e-4 * basis["c2_c2_bb"][:, :, 10], rtol=1e-8, atol=1e-16)
 
     delta = _random_alm(rng, n)
-    key = jax.random.key(3)
+    latents = jax.random.normal(jax.random.key(3), (2, n, (LMAX + 1) ** 2))
 
     def power(scale):
-        out = alignments.tatt_intrinsic_shear_alm(delta, cls, basis, cd, cd, scale * c2, key)
+        out = alignments.tatt_intrinsic_shear_alm(delta, cls, basis, cd, cd, scale * c2, latents)
         return jnp.sum(jnp.abs(out) ** 2)
 
     fd = (power(1.0 + 1e-6) - power(1.0 - 1e-6)) / 2e-6
@@ -132,7 +133,8 @@ def test_correlated_alm_has_target_spectra():
     lmax = 300
     target = np.array([[2.0, 0.6], [0.6, 1.0]])
     factor = jnp.asarray(np.broadcast_to(np.linalg.cholesky(target), (lmax + 1, 2, 2)))
-    alm = alignments._correlated_alm(factor, jax.random.key(7), lmax, jnp.float64)
+    latents = jax.random.normal(jax.random.key(7), (2, (lmax + 1) ** 2))
+    alm = alignments._correlated_alm(factor, latents, lmax, jnp.float64)
     for i, j in ((0, 0), (1, 1), (0, 1)):
         cl = np.asarray(sht.alm2cl(alm[i], alm[j], lmax=lmax))[50:]
         np.testing.assert_allclose(cl.mean(), target[i, j], rtol=0.03, atol=0.02)

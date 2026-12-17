@@ -2,7 +2,7 @@
 
 A photometric survey never selects galaxies uniformly across the sky.
 Dust, stars, depth, and seeing modulate the observed density by a selection function $S(\hat n)$, and they change the sample's redshift distribution $n(z)$ from place to place.
-`narcissus.survey.selection` forward-models both, in one of two ways.
+`narcissus.observe.selection` forward-models both, in one of two ways.
 In the template model, $S = 1 + \sum_k (a_k t_k + q_k t_k^2)$ is built from survey-property maps $t_k$, in the forms that DES, BOSS, and DESI weights assume.
 In the physical model, `selection` applies a survey's cut to a galaxy population observed under each pixel's conditions.
 `expected_cls` then computes the exact expected pseudo-spectrum of the selected sample for density, convergence, and shear.
@@ -12,13 +12,14 @@ It includes the multiplicative cross-terms and E-to-B leakage, and it's differen
 
 ```python
 import jax
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 t = selection.standardize_templates(templates, mask)                  # (K, npix)
 S = selection.template_selection(t, a, quadratic=q, form="product")   # template contamination
 
+latents = jax.random.normal(jax.random.key(0), (8, *mag.shape))       # explicit noise draws
 frac, nz_pix = selection.selection_function(                          # physical selection
-    cut, {"mag": mag, "size": hlr}, z_pop, jax.random.key(0), z_edges=z_edges,
+    cut, {"mag": mag, "size": hlr}, z_pop, latents, z_edges=z_edges,
     conditions={"depth": depth, "psf_fwhm": psf, "extinction": ebv[:, None] * R},
 )
 
@@ -27,9 +28,9 @@ w, c = selection.overdensity_weights(vis, mask, shell_fractions=f_s, bias=b_s)
 cl_gg = selection.expected_cls(cls_dd, w, lmax=1000, offset_a=c)
 ```
 
-By default, `selection_function` observes the population with sky-limited Gaussian photometry.
-To replace that model, pass any function with the signature `observe(key, truth, conditions)`, such as a [`transfer`](transfer.md) emulator.
-`magnification_response` differentiates the selected count with respect to convergence, through magnified fluxes, sizes, and any cut, and returns the magnification-bias slope.
+By default, `selection_function` observes the population with sky-limited Gaussian photometry (`observe_photometry`) driven by the explicit latent draws in `latents`.
+To replace that model, pass any function with the signature `observe(c, cond, latents)`, such as a [`transfer`](transfer.md) emulator or [`observe.emulated.observe`](observe.md).
+`magnification_response` uses the same `observe(c, cond, latents)` callback, differentiates the selected count with respect to convergence through magnified fluxes, sizes, and any cut, and returns the magnification-bias slope.
 `sample_randoms` draws randoms that follow $S$ and the local $n(z)$.
 Build survey-property maps with [`skymaps`](skymaps.md).
 

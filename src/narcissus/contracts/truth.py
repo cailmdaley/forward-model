@@ -487,7 +487,7 @@ def _table_from_arrays(
 
 
 def _gnomonic_project_west_north(
-    ra_deg: np.ndarray, dec_deg: np.ndarray, ra0_deg: float, dec0_deg: float
+    ra_deg: np.ndarray, dec_deg: np.ndarray, ra0_deg: float | np.ndarray, dec0_deg: float | np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Project ICRS `(ra, dec)` into right-handed sky-tangent `(u_west, v_north)` radians."""
     ra = np.deg2rad(ra_deg)
@@ -510,7 +510,7 @@ def _gnomonic_project_west_north(
 
 
 def _gnomonic_deproject_west_north(
-    u_west: np.ndarray, v_north: np.ndarray, ra0_deg: float, dec0_deg: float
+    u_west: np.ndarray, v_north: np.ndarray, ra0_deg: float | np.ndarray, dec0_deg: float | np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Deproject sky-tangent `(u_west, v_north)` radians back to ICRS `(ra, dec)` degrees."""
     ra0 = np.deg2rad(ra0_deg)

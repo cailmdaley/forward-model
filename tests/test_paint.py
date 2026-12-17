@@ -332,7 +332,7 @@ def test_paint_sources_chunking_and_validation_errors():
 
     # Typed spin2 must reject ints and booleans
     for bad_spin2 in (-1, 1, True, False, "iau", "COSMO"):
-        with pytest.raises(ValueError, match="spin2"):
+        with pytest.raises((ValueError, TypeError), match="spin2"):
             catalog.paint_sources(
                 ra, dec, e_mod, kappa_alm=kappa_alm[0], key=key, spin2=bad_spin2  # type: ignore[arg-type]
             )

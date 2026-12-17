@@ -1,4 +1,4 @@
-"""Unit tests for narcissus.survey.selection."""
+"""Unit tests for narcissus.observe.selection."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from scipy.special import ndtr
 
 from narcissus.cosmology import theory
 from narcissus.fields import sht
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 jax.config.update("jax_enable_x64", True)
 
@@ -89,8 +89,9 @@ def test_flux_error_and_observe():
     ebv = jnp.full((n,), 0.1)
     coeffs = jnp.asarray([3.2, 2.2])
     a = ebv[:, None] * coeffs
+    z_flux = jax.random.normal(jax.random.key(0), (n, 2), dtype=mag.dtype)
     flux, err = selection.observe_fluxes(
-        jax.random.key(0), mag, depth=jnp.broadcast_to(depth, (n, 2)), extinction=a, dereddening=a,
+        mag, z_flux, depth=jnp.broadcast_to(depth, (n, 2)), extinction=a, dereddening=a,
     )
     truth = 10 ** (-0.4 * (23.0 - 22.5))
     assert np.allclose(np.mean(flux, axis=0), truth, rtol=5e-3)
@@ -110,9 +111,10 @@ def test_selection_function_matches_gaussian_threshold():
     hard = lambda m: (m["flux"][..., 0] > flux_cut).astype(m["flux"].dtype)
     ext = ebv[:, None] * coeffs
 
+    lat_4000 = jax.random.normal(jax.random.key(1), (4000, n_obj, 1), dtype=mag.dtype)
     frac, nz = selection.selection_function(
-        hard, {"mag": mag}, z, jax.random.key(1), z_edges=jnp.linspace(0, 1, 5),
-        conditions={"depth": depth, "extinction": ext}, n_draws=4000,
+        hard, {"mag": mag}, z, lat_4000, z_edges=jnp.linspace(0, 1, 5),
+        conditions={"depth": depth, "extinction": ext},
     )
     f_true = 10 ** (-0.4 * (np.asarray(mag[:, 0])[None] + 2.0 * np.asarray(ebv)[:, None] - 22.5))
     sig = 10 ** (-0.4 * (np.asarray(depth) - 22.5)) / 5.0
@@ -121,11 +123,12 @@ def test_selection_function_matches_gaussian_threshold():
     assert np.allclose(np.sum(nz * 0.25, axis=1), frac, rtol=1e-12)
 
     soft = lambda m: jax.nn.sigmoid((m["flux"][..., 0] - flux_cut) / (0.05 * flux_cut))
+    lat_8 = jax.random.normal(jax.random.key(1), (8, n_obj, 1), dtype=mag.dtype)
 
     def total(d):
         fr, _ = selection.selection_function(
-            soft, {"mag": mag}, z, jax.random.key(1), z_edges=jnp.linspace(0, 1, 5),
-            conditions={"depth": d, "extinction": ext}, n_draws=8,
+            soft, {"mag": mag}, z, lat_8, z_edges=jnp.linspace(0, 1, 5),
+            conditions={"depth": d, "extinction": ext},
         )
         return jnp.sum(fr)
 
@@ -138,12 +141,12 @@ def test_custom_observer_replaces_photometry():
     truth = {"mag": jnp.asarray([[22.0], [23.0], [24.0]])}
     conditions = {"depth": jnp.asarray([[23.5], [24.5]])}
 
-    def observe(key, truth, cond):
-        return {"p_detect": jax.nn.sigmoid(2.0 * (cond["depth"][0] - truth["mag"][:, 0]))}
+    def observe(c, cond, latents):
+        return {"p_detect": jax.nn.sigmoid(2.0 * (cond["depth"][0] - c["mag"][:, 0]))}
 
     frac, nz = selection.selection_function(
-        lambda m: m["p_detect"], truth, z, jax.random.key(0), z_edges=jnp.asarray([0.0, 0.5, 1.0]),
-        conditions=conditions, observe=observe, n_draws=2,
+        lambda m: m["p_detect"], truth, z, {}, z_edges=jnp.asarray([0.0, 0.5, 1.0]),
+        conditions=conditions, observe=observe,
     )
     expect = np.mean(1 / (1 + np.exp(-2.0 * (np.array([[23.5], [24.5]]) - np.array([22.0, 23.0, 24.0])))), axis=1)
     assert np.allclose(frac, expect, rtol=1e-12)
@@ -234,10 +237,12 @@ def test_end_to_end_gradient_depth_to_spectrum():
     flux_cut = 10 ** (-0.4 * (23.5 - 22.5))
     cut = lambda m: jax.nn.sigmoid((m["flux"][..., 0] - flux_cut) / (0.1 * flux_cut))
 
+    lat_4 = jax.random.normal(jax.random.key(0), (4, n_obj, 1), dtype=mag.dtype)
+
     def spectrum(dm):
         _, nz = selection.selection_function(
-            cut, {"mag": mag}, z, jax.random.key(0), z_edges=jnp.asarray(z_edges),
-            conditions={"depth": depth_map + dm}, n_draws=4, batch_size=64,
+            cut, {"mag": mag}, z, lat_4, z_edges=jnp.asarray(z_edges),
+            conditions={"depth": depth_map + dm}, batch_size=64,
         )
         vis = selection.shell_visibility(nz, nz_parent, z_edges, shells)
         w, c = selection.overdensity_weights(vis, jnp.ones(npix))
@@ -363,18 +368,23 @@ def test_magnification_response_analytic_fd_and_size_coupling():
     f_cut = 1.5
     tau = 0.02
 
-    def obs_gauss(key, f, _size):
-        return f + sigma * jax.random.normal(key, f.shape, dtype=f.dtype)
+    def obs_gauss(c, cond, latents):
+        return {"flux": c["flux"] + cond["sigma"] * latents}
 
-    soft_cut = lambda f_obs: jax.nn.sigmoid((f_obs[:, 0] - f_cut) / tau)
-    hard_cut = lambda f_obs: (f_obs[:, 0] > f_cut).astype(f_obs.dtype)
+    soft_cut = lambda m: jax.nn.sigmoid((m["flux"][:, 0] - f_cut) / tau)
+    hard_cut = lambda m: (m["flux"][:, 0] > f_cut).astype(m["flux"].dtype)
+    lat_64 = jax.random.normal(jax.random.key(0), (64, n_obj, 1), dtype=jnp.float64)
+    c_flux = {"flux": flux}
+    cond_sigma = {"sigma": sigma}
 
-    res_ad = selection.magnification_response(soft_cut, obs_gauss, flux, jax.random.key(0), n_draws=64)
+    res_ad = selection.magnification_response(
+        soft_cut, obs_gauss, c_flux, cond_sigma, lat_64, average_draws=True
+    )
     res_fd_soft = selection.magnification_response(
-        soft_cut, obs_gauss, flux, jax.random.key(0), n_draws=64, dkappa=1e-5
+        soft_cut, obs_gauss, c_flux, cond_sigma, lat_64, average_draws=True, dkappa=1e-5
     )
     res_fd_hard = selection.magnification_response(
-        hard_cut, obs_gauss, flux, jax.random.key(0), n_draws=64, dkappa=0.01
+        hard_cut, obs_gauss, c_flux, cond_sigma, lat_64, average_draws=True, dkappa=0.01
     )
 
     # Exact AD agrees with smooth FD on same draws to < 1e-6
@@ -404,29 +414,39 @@ def test_magnification_response_analytic_fd_and_size_coupling():
         radius_scale=jnp.asarray(1.0),
         radius_noise=jnp.asarray(0.0),
     )
-    obs_pop = lambda k, f, r: pop.observe(f, r, k, noise, detection_band=0)
+
+    def obs_pop(c, cond, latents):
+        # pop.observe still takes a PRNG key; pass a fixed key in cond or latents for external adapter parity.
+        obs = pop.observe(c["flux"], c["size"], cond["key"], cond["noise"], detection_band=0)
+        return {"flux": obs.flux, "flux_err": obs.flux_err, "radius": obs.radius}
+
     cut_2bin = lambda o: jnp.stack(
         [
-            jax.nn.sigmoid((o.flux[:, 0] - 1.2) / 0.05),
-            jax.nn.sigmoid((o.flux[:, 1] - 1.8) / 0.05),
+            jax.nn.sigmoid((o["flux"][:, 0] - 1.2) / 0.05),
+            jax.nn.sigmoid((o["flux"][:, 1] - 1.8) / 0.05),
         ],
         axis=1,
     )
     w = jnp.asarray(rng.uniform(0.5, 1.5, size=n_obj), dtype=jnp.float64)
+    c_2b = {"flux": flux_2b, "size": hlr}
+    cond_pop = {"noise": noise, "key": jax.random.key(3)}
     r_full = selection.magnification_response(
-        cut_2bin, obs_pop, flux_2b, jax.random.key(3), size=hlr, weights=w, include_size=True
+        cut_2bin, obs_pop, c_2b, cond_pop, {}, weights=w, include_size=True
     )
     r_flux = selection.magnification_response(
-        cut_2bin, obs_pop, flux_2b, jax.random.key(3), size=hlr, weights=w, include_size=False
+        cut_2bin, obs_pop, c_2b, cond_pop, {}, weights=w, include_size=False
     )
     assert r_full.alpha.shape == (2,)
     # Larger magnified sizes lose more flux outside a finite GAaP aperture -> smaller alpha
     assert np.all(np.asarray(r_full.alpha) < np.asarray(r_flux.alpha) - 0.02)
 
     # Outer differentiability of magnification_response wrt threshold
+    c_sub = {"flux": flux_2b[:200], "size": hlr[:200]}
+    cond_sub = {"noise": noise, "key": jax.random.key(4)}
+
     def alpha_of_thresh(th):
-        c = lambda o: jax.nn.sigmoid((o.flux[:, 0] - th) / 0.08)
-        return selection.magnification_response(c, obs_pop, flux_2b[:200], jax.random.key(4), size=hlr[:200]).alpha
+        c_fn = lambda o: jax.nn.sigmoid((o["flux"][:, 0] - th) / 0.08)
+        return selection.magnification_response(c_fn, obs_pop, c_sub, cond_sub, {}).alpha
 
     th0 = jnp.asarray(1.5)
     assert np.isclose(float(jax.grad(alpha_of_thresh)(th0)), float(_fd(alpha_of_thresh, th0, eps=1e-5)), rtol=1e-5)

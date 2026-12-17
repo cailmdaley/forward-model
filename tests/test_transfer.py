@@ -1,4 +1,4 @@
-"""Tests for `narcissus.survey.transfer` on synthetic data with known answers."""
+"""Tests for `narcissus.observe.transfer` on synthetic data with known answers."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus.survey import transfer
+from narcissus.observe import transfer
 
 jax.config.update("jax_enable_x64", True)
 
@@ -66,7 +66,10 @@ def test_detection_is_calibrated(fitted):
 
 def test_measurement_recovers_bimodal_distribution(fitted):
     test = {"a": jnp.zeros(40_000), "b": jnp.zeros(40_000), "c": jnp.zeros(40_000)}
-    y = transfer.sample_measurement(fitted["meas"], test, key=jax.random.key(5))["y"]
+    k_u, k_z = jax.random.split(jax.random.key(5))
+    u = jax.random.uniform(k_u, (40_000,))
+    z = jax.random.normal(k_z, (40_000, 2))
+    y = transfer.sample_measurement(fitted["meas"], test, u, z)["y"]
     assert abs(float(jnp.mean(y < 0)) - 0.3) < 0.02
     assert abs(float(jnp.median(y[y > 0])) - 1.0) < 0.03
     assert abs(float(jnp.std(y[y > 0])) - 0.2) < 0.03
@@ -91,6 +94,17 @@ def test_shear_response_recovers_mean_response(fitted):
     r_hat = transfer._mlp(resp.params, xs)[:, 0]
     assert float(jnp.mean(jnp.abs(r_hat - fitted["r_true"]))) < 0.02
 
+    # Partial one-component NaN pairs are kept without dropping the valid component.
+    n = 4_000
+    inp = {k: v[:n] for k, v in fitted["inp"].items()}
+    r_t = fitted["r_true"][:n]
+    ep = jnp.stack([r_t * 0.01, jnp.where(jnp.arange(n) % 2 == 0, r_t * 0.01, jnp.nan)], axis=-1)
+    em = jnp.stack([-r_t * 0.01, jnp.where(jnp.arange(n) % 2 == 0, -r_t * 0.01, jnp.nan)], axis=-1)
+    resp_part = transfer.fit_shear_response(inp, ep, em, step=0.01, key=jax.random.key(17), steps=1000, batch_size=1024)
+    xs_p = (transfer._stack(inp, resp_part.input_names) - resp_part.mean) / resp_part.scale
+    r_hat_p = transfer._mlp(resp_part.params, xs_p)[:, 0]
+    assert float(jnp.mean(jnp.abs(r_hat_p - r_t))) < 0.02
+
 
 def test_shapes_are_rotation_equivariant(fitted):
     inp = {k: v[:100] for k, v in fitted["inp"].items()}
@@ -101,14 +115,11 @@ def test_shapes_are_rotation_equivariant(fitted):
                              additive=jnp.zeros(2), input_names=shapes.input_names)
     rot = lambda e, t: jnp.stack([jnp.cos(2 * t) * e[:, 0] - jnp.sin(2 * t) * e[:, 1],
                                   jnp.sin(2 * t) * e[:, 0] + jnp.cos(2 * t) * e[:, 1]], -1)
-    key = jax.random.key(3)
-    e0 = transfer.sample_shapes(shapes, inp, e_int, e_psf, key=key)
+    z_s = jax.random.normal(jax.random.key(3), (100, 2))
     t = 0.7
-    # Isotropic noise: rotate the noise draw as well by comparing deterministic parts.
-    e_det0 = e0 - transfer.sample_shapes(shapes, inp, jnp.zeros_like(e_int), jnp.zeros_like(e_psf), key=key)
-    e1 = transfer.sample_shapes(shapes, inp, rot(e_int, t), rot(e_psf, t), key=key)
-    e_det1 = e1 - transfer.sample_shapes(shapes, inp, jnp.zeros_like(e_int), jnp.zeros_like(e_psf), key=key)
-    np.testing.assert_allclose(rot(e_det0, t), e_det1, atol=1e-10)
+    e0 = transfer.sample_shapes(shapes, inp, e_int, e_psf, z_s)
+    e1 = transfer.sample_shapes(shapes, inp, rot(e_int, t), rot(e_psf, t), rot(z_s, t))
+    np.testing.assert_allclose(rot(e0, t), e1, atol=1e-10)
 
 
 def test_apply_expected_mode_and_save_load(fitted, tmp_path):
@@ -116,13 +127,14 @@ def test_apply_expected_mode_and_save_load(fitted, tmp_path):
                                    shapes=fitted["shapes"], response=fitted["resp"])
     inp = {k: v[:500] for k, v in fitted["inp"].items()}
     e = jnp.zeros((500, 2))
-    out = transfer.apply(model, inp, key=jax.random.key(4), selection="expected", e_int=e, e_psf=e, gamma=e + 0.02)
+    latents = transfer.draw_latents(jax.random.key(4), model, 500)
+    out = transfer.apply(model, inp, latents, selection="expected", e_int=e, e_psf=e, gamma=e + 0.02)
     np.testing.assert_allclose(out["weight"], out["p_det"])
     assert set(out) == {"p_det", "weight", "y", "y2", "e"}
     path = tmp_path / "model.npz"
     transfer.save(model, path)
     loaded = transfer.load(path)
-    out2 = transfer.apply(loaded, inp, key=jax.random.key(4), selection="expected", e_int=e, e_psf=e, gamma=e + 0.02)
+    out2 = transfer.apply(loaded, inp, latents, selection="expected", e_int=e, e_psf=e, gamma=e + 0.02)
     for k in out:
         np.testing.assert_allclose(out[k], out2[k], rtol=1e-6)
 
@@ -140,10 +152,11 @@ def test_gradients_match_finite_differences(fitted):
     e = 0.2 * jax.random.normal(jax.random.key(7), (64, 2))
     model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"],
                                    shapes=fitted["shapes"], response=fitted["resp"])
+    latents = transfer.draw_latents(jax.random.key(8), model, 64, dtype=jnp.float64)
 
     def statistic(shift):
         inp = {"a": base["a"] + shift[0], "b": base["b"] + shift[1], "c": base["c"] + shift[2]}
-        out = transfer.apply(model, inp, key=jax.random.key(8), selection="expected",
+        out = transfer.apply(model, inp, latents, selection="expected",
                              e_int=e, e_psf=0.1 * e, gamma=jnp.full((64, 2), 0.02))
         return jnp.sum(out["weight"] * (out["y"] + out["y2"] + out["e"][:, 0]))
 
@@ -174,8 +187,9 @@ def test_observer_is_jit_and_vmap_safe(fitted):
 
     observe = transfer.observer(model, features)
     keys = jax.random.split(jax.random.key(0), 4)
+    latents = jax.vmap(lambda k: transfer.draw_latents(k, model, 200))(keys)
     conds = {"shift": jnp.array([0.0, 0.5, 1.0]), "c": jnp.array([0.1, 0.2, 0.3])}
-    per_pixel = jax.jit(lambda c: jax.vmap(lambda k: observe(k, truth, c)["weight"].mean())(keys).mean())
+    per_pixel = jax.jit(lambda c: jax.vmap(lambda lat: observe(truth, c, lat)["weight"].mean())(latents).mean())
     frac = jax.lax.map(per_pixel, conds)
     direct = transfer.detection_probability(model.detection, features(truth, {"shift": 0.5, "c": 0.2})).mean()
     np.testing.assert_allclose(frac[1], direct, rtol=1e-6)
@@ -185,9 +199,67 @@ def test_observer_is_jit_and_vmap_safe(fitted):
 def test_apply_chunking(fitted):
     model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"])
     inp = {k: v[:1001] for k, v in fitted["inp"].items()}
-    whole = transfer.apply(model, inp, key=jax.random.key(2), selection="expected", chunk_size=4096)
-    parts = transfer.apply(model, inp, key=jax.random.key(2), selection="expected", chunk_size=100)
+    latents = transfer.draw_latents(jax.random.key(2), model, 1001)
+    whole = transfer.apply(model, inp, latents, selection="expected", chunk_size=4096)
+    parts = transfer.apply(model, inp, latents, selection="expected", chunk_size=100)
     np.testing.assert_allclose(parts["p_det"], whole["p_det"], rtol=1e-12)
+    np.testing.assert_allclose(parts["y"], whole["y"], rtol=1e-12)
     assert parts["y"].shape == (1001,) and bool(jnp.all(jnp.isfinite(parts["y"])))
-    # Different chunks draw independently.
-    assert float(jnp.abs(parts["y"][:100] - parts["y"][100:200]).max()) > 0
+
+
+def test_lensed_ellipticity_and_fit_shear_selection(fitted, tmp_path):
+    # Mobius composition identities and gradient check.
+    e_int = jnp.array([[0.2, -0.3], [-0.1, 0.4]], dtype=jnp.float64)
+    gamma = jnp.array([[0.03, -0.02], [-0.01, 0.02]], dtype=jnp.float64)
+    np.testing.assert_allclose(transfer.lensed_ellipticity(e_int, jnp.zeros_like(gamma)), e_int, atol=1e-12)
+    np.testing.assert_allclose(transfer.lensed_ellipticity(jnp.zeros_like(e_int), gamma), gamma, atol=1e-12)
+    _fd_check(lambda g: jnp.sum(transfer.lensed_ellipticity(e_int, g.reshape(2, 2)) ** 2), gamma.ravel())
+
+    # Synthetic paired-arm selection governed by a known ellipticity_slope beta = -3.0.
+    n = 8_000
+    k = jax.random.split(jax.random.key(33), 6)
+    inp = {name: val[:n] for name, val in fitted["inp"].items()}
+    e_half = 0.25 * jax.random.normal(k[0], (n // 2, 2))
+    e_int_p = jnp.concatenate([e_half, -e_half], axis=0)
+    e_psf_p = jnp.zeros((n, 2))
+    z_s = jax.random.normal(k[1], (n, 2))
+    step = 0.03
+
+    base_det = fitted["det"]
+    true_det = transfer.Detection(
+        params=base_det.params, mean=base_det.mean, scale=base_det.scale,
+        calibration=base_det.calibration, input_names=base_det.input_names,
+        ellipticity_slope=jnp.array([-3.0, 0.12, 0.0], dtype=jnp.float32),
+    )
+    e_arms, sel_arms = {}, {}
+    u_crn = jax.random.uniform(k[2], (n,))
+    for name, gvec in (("1p", [step, 0.0]), ("1m", [-step, 0.0]), ("2p", [0.0, step]), ("2m", [0.0, -step])):
+        g = jnp.broadcast_to(jnp.asarray(gvec, dtype=jnp.float32), (n, 2))
+        ea = transfer.sample_shapes(fitted["shapes"], inp, e_int_p, e_psf_p, z_s, response=fitted["resp"], gamma=g)
+        pa = transfer.detection_probability(true_det, inp, e=ea)
+        e_arms[name] = ea
+        sel_arms[name] = u_crn < pa
+
+    sel_p = jnp.stack([sel_arms["1p"], sel_arms["2p"]], axis=-1)
+    sel_m = jnp.stack([sel_arms["1m"], sel_arms["2m"]], axis=-1)
+    ep = jnp.stack([e_arms["1p"][:, 0], e_arms["2p"][:, 1]], axis=-1)
+    em = jnp.stack([e_arms["1m"][:, 0], e_arms["2m"][:, 1]], axis=-1)
+
+    cal_det = transfer.fit_shear_selection(
+        base_det, fitted["shapes"], fitted["resp"], inp, e_int_p, e_psf_p,
+        sel_p, sel_m, ep, em, step=step, key=k[3], n_mc=16,
+    )
+    assert cal_det.ellipticity_slope is not None and cal_det.ellipticity_slope.shape == (3,)
+    # Recovers negative beta close to -3.0 and round-trips cleanly through save/load.
+    assert -4.5 < float(cal_det.ellipticity_slope[0]) < -1.5
+    model = transfer.TransferModel(cal_det, fitted["meas"], fitted["shapes"], fitted["resp"])
+    path = tmp_path / "model_sel.npz"
+    transfer.save(model, path)
+    loaded = transfer.load(path)
+    np.testing.assert_allclose(loaded.detection.ellipticity_slope, cal_det.ellipticity_slope, rtol=1e-6)
+    # Without e, detection_probability matches base_det exactly.
+    np.testing.assert_allclose(
+        transfer.detection_probability(loaded.detection, inp),
+        transfer.detection_probability(base_det, inp),
+        rtol=1e-6,
+    )
