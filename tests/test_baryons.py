@@ -83,15 +83,19 @@ def test_diffuse_electron_shells_filter():
     m = rng.standard_normal((2, 12 * nside**2))
     lin = rng.standard_normal((2, 12 * nside**2))
     basis = {"1": jnp.asarray(1.0 + m), "delta": jnp.asarray(lin)}
-    chi = jnp.asarray([300.0, 900.0])
-    cf2 = 4.0
-    out = baryons.diffuse_electron_shells(basis, 0.0, cf2, chi, lmax=lmax)
+    edges = [100.0, 300.0, 900.0]
+    cf2 = 400.0
+    out = baryons.diffuse_electron_shells(basis, 0.0, cf2, edges, lmax=lmax)
     ell = np.arange(lmax + 1)
     for s in range(2):
         a_in = sht.map2alm(jnp.asarray(m[s]), lmax)
         a_out = sht.map2alm(out[s], lmax)
         ratio = np.asarray(sht.alm2cl(a_out, a_in) / sht.alm2cl(a_in))
-        np.testing.assert_allclose(ratio, 1.0 / (1.0 + cf2 * ((ell + 0.5) / float(chi[s])) ** 2), rtol=1e-4)  # HEALPix quadrature of the second map2alm
-    both = baryons.diffuse_electron_shells(basis, 0.7, cf2, chi, lmax=lmax)
+        # the Lorentzian averaged over the shell volume, in closed form
+        a = np.sqrt(cf2) * (ell + 0.5)
+        g = lambda c: c**3 / 3 - a**2 * c + a**3 * np.arctan(c / a)  # noqa: E731
+        expect = (g(edges[s + 1]) - g(edges[s])) / ((edges[s + 1] ** 3 - edges[s] ** 3) / 3)
+        np.testing.assert_allclose(ratio, expect, rtol=1e-4)  # HEALPix quadrature of the second map2alm
+    both = baryons.diffuse_electron_shells(basis, 0.7, cf2, edges, lmax=lmax)
     band = np.asarray(sht.alm2map(sht.map2alm(jnp.asarray(lin[0]), lmax), nside, lmax=lmax))
     np.testing.assert_allclose(both[0] - out[0], 0.7 * band, atol=1e-8)
