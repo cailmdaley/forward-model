@@ -74,8 +74,10 @@ def _rss_mb():
     return int(next(l for l in open("/proc/self/status") if l.startswith("VmRSS")).split()[1]) // 1024
 
 
-def paint_bucketed(nside, flux_fn, src, pix):
+def paint_bucketed(nside, flux_fn, src, pix, s_max=np.inf):
     """The intensity map (Jy/sr) of `paint_points(nside, pix, flux_fn(src))`, in NumPy, chunk by chunk.
+
+    Sources brighter than `s_max` (Jy) are left out, as if masked and subtracted.
 
     Eager JAX caches one executable per array shape, so the fluxes are computed on arrays padded to a
     power of two: the chunks of a long loop then share a handful of shapes and memory stays flat.
@@ -86,6 +88,7 @@ def paint_bucketed(nside, flux_fn, src, pix):
     fields = {f.name: pad(getattr(src, f.name)) for f in dataclasses.fields(src)
               if isinstance(getattr(src, f.name), np.ndarray) and getattr(src, f.name).shape[:1] == (n,)}
     flux = np.asarray(flux_fn(dataclasses.replace(src, **fields)))[:n]
+    flux = np.where(flux < s_max, flux, 0.0)
     npix = 12 * nside**2
     return np.bincount(pix, flux, npix) * (npix / (4 * math.pi))
 
@@ -361,10 +364,12 @@ def section_tsz():
         Mc = m200m_to_m200c(Mm, z)
         c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(z), H))
         th, ph, _ = eg._angles(pos)
-        # blocks of about 1e7 halo-pixel pairs: the disc of each halo reaches 5 R_200c
+        # blocks of at most 1e7 halo-pixel pairs (each disc reaches 5 R_200c) and 1e5 halos (`paint_shell`
+        # interpolates a 1024-point profile per halo)
         theta5 = 5 * np.asarray(bfy.r200c(COSMO, jnp.asarray(Mc), jnp.asarray(z))) / chi
         cum = np.cumsum(math.pi * theta5**2 / pix_area + 1)
-        cuts = np.unique(np.concatenate([[0], np.searchsorted(cum, np.arange(1e7, cum[-1], 1e7)), [Mc.size]]))
+        cuts = np.searchsorted(cum, np.arange(1e7, cum[-1], 1e7))
+        cuts = np.unique(np.concatenate([[0], cuts, np.arange(0, Mc.size, 100_000), [Mc.size]]))
         for lo, hi in zip(cuts[:-1], cuts[1:]):
             sl = slice(lo, hi)
             pairs = bfy.halo_pairs(COSMO, NSIDE_TSZ, th[sl], ph[sl], z[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
@@ -508,16 +513,17 @@ def section_plot():
     lmax = 3 * NSIDE_WS - 1
     ell = np.arange(lmax + 1)
     edges = np.geomspace(30, lmax, 25).astype(int)
-    lc = np.sqrt(edges[:-1] * edges[1:])
     dl = ell * (ell + 1) / (2 * math.pi)
     t143 = 1e6 / float(eg.dB_dT(143.0))  # uK per Jy/sr at 143 GHz
     ty = 1e6 * float(eg.y_to_temperature(1.0, 143.0))
     for k, lab, conv in (("cib_143", "CIB", t143), ("radio_143", "radio", t143), ("tsz", "tSZ", ty)):
         if f"{k}_narcissus" not in ws:
             continue
-        a, b = (_binned(ell, dl * ws[f"{k}_{w}"] * conv**2, edges) for w in ("narcissus", "websky"))
-        (line,) = ax[2].loglog(lc, a, label=f"{lab}, narcissus")
-        ax[2].loglog(lc, b, "--", color=line.get_color(), label=f"{lab}, Websky")
+        n = ws[f"{k}_narcissus"].size
+        e = edges[edges < n]
+        a, b = (_binned(ell[:n], dl[:n] * ws[f"{k}_{w}"] * conv**2, e) for w in ("narcissus", "websky"))
+        (line,) = ax[2].loglog(np.sqrt(e[:-1] * e[1:]), a, label=f"{lab}, narcissus")
+        ax[2].loglog(np.sqrt(e[:-1] * e[1:]), b, "--", color=line.get_color(), label=f"{lab}, Websky")
     ax[2].set(xlabel=r"$\ell$", ylabel=r"$D_\ell$ at 143 GHz [$\mu$K$^2$]", title="Full Websky catalog (nside 2048)")
     ax[2].legend(fontsize=7, ncol=2)
     fig.tight_layout()
