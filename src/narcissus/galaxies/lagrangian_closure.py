@@ -88,7 +88,7 @@ class LagrangianBiasParams:
         b2_E = b2_L + (8 / 21) b1_L
         bs_E = 2 bs_L - (4 / 7) b1_L
         b3nl_E = (32 / 315) b1_L
-        bk2_E = bnabla_L  [Mpc^2]
+        bk2_E = -bnabla_L  [Mpc^2]  (since `nabla2delta` is `-k^2 delta_L` in Fourier space)
     """
 
     b1_L: np.ndarray
@@ -118,7 +118,7 @@ class LagrangianBiasParams:
         b2_e = self.b2_L + (8.0 / 21.0) * self.b1_L
         bs_e = 2.0 * self.bs_L - (4.0 / 7.0) * self.b1_L
         b3nl_e = (32.0 / 315.0) * self.b1_L
-        bk2_e = self.bnabla_L.copy()
+        bk2_e = -self.bnabla_L.copy()
         return {
             "b1": b1_e,
             "b2": b2_e,

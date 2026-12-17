@@ -50,7 +50,52 @@ def test_lagrangian_to_eulerian_coevolution_identities():
     bs_coev, b3nl_coev = spectra.coevolution_bias(jnp.asarray(eul["b1"]))
     np.testing.assert_allclose(eul["bs"], np.asarray(bs_coev), rtol=1e-12)
     np.testing.assert_allclose(eul["b3nl"], np.asarray(b3nl_coev), rtol=1e-12)
-    np.testing.assert_allclose(eul["bk2"], bn_L, rtol=1e-12)
+    np.testing.assert_allclose(eul["bk2"], -bn_L, rtol=1e-12)
+
+
+def test_bk2_equals_minus_bnabla_sign_convention():
+    """Verify `bk2 = -bnabla` matches `nbody.lagrangian_fields` (`-k^2 delta_k`) and `spectra.NumberCounts` (`+bk2 k^2 P_lin`)."""
+    from narcissus.fields import nbody
+
+    # 1. Single-mode plane wave delta(x) = cos(k_x x): nabla^2 delta = -k_x^2 delta
+    n = 16
+    box_size = 100.0
+    x = np.arange(n, dtype=np.float64) * (box_size / n)
+    k_mode = 2.0 * np.pi / box_size
+    delta = jnp.asarray(np.broadcast_to(np.cos(k_mode * x)[:, None, None], (n, n, n)))
+    fields = nbody.lagrangian_fields(delta, box_size, operators=("delta", "nabla2delta"))
+    nabla2_delta = np.asarray(fields[..., 1])
+    np.testing.assert_allclose(nabla2_delta, -(k_mode**2) * np.asarray(delta), atol=1e-10)
+
+    # 2. Positive bnabla_L -> negative bk2_E -> suppressed high-ell C_ell^gg in spectra.NumberCounts
+    p_pos = lc.LagrangianBiasParams(
+        b1_L=np.array([0.5, 0.5, 0.5]),
+        b2_L=np.zeros(3),
+        bs_L=np.zeros(3),
+        bnabla_L=np.array([1.0, 1.0, 1.0]),
+    )
+    eul = p_pos.to_eulerian()
+    np.testing.assert_allclose(eul["bk2"], -p_pos.bnabla_L, rtol=1e-12)
+
+    cosmo = _fiducial_cosmo()
+    z_l, nz_l, z_s, nz_s = _toy_nz()
+    alpha = np.ones(3)
+    theta_edges_deg = np.geomspace(2.5, 250.0, 11) / 60.0
+    model = lc.ThreeByTwoTheoryModel(
+        cosmo, z_l, nz_l, z_s, nz_s, alpha, theta_edges_deg, lmax=300, n_ell_grid=28
+    )
+    fid_om = float(cosmo.omega_m)
+    fid_s8 = float(cosmo.sigma_8) * np.sqrt(fid_om / 0.3)
+    b1 = jnp.asarray(eul["b1"])
+    cls_0 = model.predict_cls(jnp.asarray(fid_om), jnp.asarray(fid_s8), b1)
+    cls_bk2 = model.predict_cls(
+        jnp.asarray(fid_om),
+        jnp.asarray(fid_s8),
+        b1,
+        bk2=jnp.asarray(eul["bk2"]),
+    )
+    # With bnabla_L > 0 -> bk2_E < 0, the +2 b1 bk2 k^2 P_lin term suppresses high-ell clustering
+    assert float(cls_bk2["cl_gg"][0, -1]) < float(cls_0["cl_gg"][0, -1])
 
 
 def test_alpha_mag_conversion_matches_unions_convention():
