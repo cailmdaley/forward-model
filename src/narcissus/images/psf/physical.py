@@ -158,7 +158,7 @@ def anisotropic_zenith_stretch(
     airmass: float,
     zenith_pa_rad: float,
     coeff_tan2z: float,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray | float | np.floating, np.ndarray | float | np.floating]:
     """Add zenith-aligned anisotropic PSF elongation scaling with $\\tan^2 z = X^2 - 1$.
 
     Parameters
