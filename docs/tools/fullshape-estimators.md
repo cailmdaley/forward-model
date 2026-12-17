@@ -6,6 +6,7 @@
 
 - **Mesh assignment & Fourier multipoles (`narcissus.fullshape.estimators`)**:
   - `paint_mesh`: differentiable NGP/CIC/TSC/PCS B-spline mass assignment in JAX.
+  - `window_multipoles`: configuration-space window multipoles $Q_\ell(s)$ ($\ell = 0, 2, 4$) of a cut-sky survey from its randoms, with the line of sight at one end of each pair as in the Yamamoto estimator, in the convention `fullshape.window.build_window_matrix` takes. Separations beyond 25 mesh cells come from FFT correlations on a mesh twice the survey's extent; closer in, a shell holds too few mesh points to average $L_\ell$ over directions (at 3 to 20 cells, mesh shells missed an analytic slab window by up to 0.07), so those shells are counted from pairs of a random subsample. Divide by the same normalisation passed to `power_spectrum_multipoles`; $Q_0(s \to 0)$ then measures how far that normalisation is from the survey's own.
   - `power_spectrum_multipoles`: 3D power-spectrum multipoles $P_\ell(k)$ ($\ell = 0, 2, 4$) with Sefusatti et al. (2016) interlacing, Hockney-Eastwood / Jing (2005) window compensation, shot-noise subtraction, and exact `rfftn` Hermitian mode counting. Supports both periodic boxes (fixed line of sight) and cut-sky FKP surveys using the Hand et al. (2017) real-spherical-harmonic Yamamoto FFT factorization (15 FFTs total for $\ell = 0, 2, 4$).
 - **Configuration-space multipoles & projected clustering (`narcissus.fullshape.estimators`)**:
   - `correlation_multipoles`: $\xi(s, \mu)$ and exact bin-integrated Legendre multipoles $\xi_\ell(s)$ ($\ell = 0, 2, 4$) via Landy-Szalay (cut-sky) or exact analytic $RR$ (periodic box).
@@ -61,10 +62,11 @@ Benchmarked on 8 CPU cores (`nmesh=128`, 80,000 weighted particles in a $500\,h^
 | Cut-sky Yamamoto $P_\ell(k)$ ($\ell = 0, 2, 4$) | `cosmodesi/pypower` | max rel diff `3.07e-3` (particle vs cell LOS) | `5.13 s` (incl. JIT) vs `2.60 s` |
 | 3D $\xi_\ell(s)$ ($\ell = 0, 2, 4$, 25k particles) | `Corrfunc.theory.DDsmu` | max abs diff `2.13e-15` | `0.114 s` (`corrfunc`) / `0.584 s` (`scipy`) |
 | Projected $w_p(r_p)$ (25k particles, $\pi_{\max}=30$) | `Corrfunc.theory.DDrppi` | max abs diff `2.46e-14` | `0.045 s` (`corrfunc`) / `0.253 s` (`scipy`) |
+| Window $Q_0, Q_2, Q_4$ (uniform $400 \times 400 \times 150$ Mpc slab, line of sight along the short side, `nmesh=256`) | Analytic $Q_\ell(s) = (2\ell+1)\langle \prod_i (1 - |s_i|/a_i)\, L_\ell(\hat{s}_z) \rangle$ | within 0.01 over 20–140 Mpc, pair-count and mesh shells alike | 55 s (1M randoms) |
 | Analytic $C_{\ell\ell'}(k_i, k_j)$ (`84 × 84`) | `scipy.integrate.quad` + 200 mocks | `1e-12` vs quad; empirical closure passes | `3.6 ms` |
 | Analytic $C_{\ell\ell'}(s_i, s_j)$ (`84 × 84`) | exact Poisson shot-noise limit + PSD | `1e-12` on shot-noise diagonal | `32.1 ms` |
 
-All 21 unit and physics tests in `tests/test_fullshape_estimators_and_cov.py` pass (`pytest -v tests/test_fullshape_estimators_and_cov.py`).
+All 22 unit and physics tests in `tests/test_fullshape_estimators_and_cov.py` pass (`pytest -v tests/test_fullshape_estimators_and_cov.py`).
 
 ![Parity check against pypower and Corrfunc](../figures/fullshape_estimators_parity.png)
 
