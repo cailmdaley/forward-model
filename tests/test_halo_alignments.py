@@ -160,3 +160,22 @@ def test_infusion_reduces_to_nla_and_tt_identity():
     out = alignments.infusion_intrinsic_shear(delta, shear, c1, c2, zero, weights=w)
     assert out.shape == (2, 2, 100)
     assert math.isfinite(float(jax.grad(lambda c: jnp.sum(alignments.infusion_intrinsic_shear(delta, shear, c, c2, zero)))(c1)[0]))
+
+
+def test_lensing_is_tangential_and_template_is_radial():
+    """Lensing shear around a mass and the radial template have opposite signs in one convention.
+
+    A convergence blob sits at the north pole; 3 deg south of it the radial direction is north-south,
+    so the radial template is u = (-1, 0) and tangential lensing shear has gamma1 > 0.
+    """
+    from narcissus.fields import lensing, sht
+
+    lmax = 256
+    ell, m = sht.alm_ell_m(lmax)
+    sigma = np.radians(1.0)
+    kappa_lm = np.where(m == 0, np.sqrt((2 * ell + 1) / (4 * np.pi)) * np.exp(-0.5 * ell * (ell + 1) * sigma**2), 0.0)
+    shear = lensing.kappa_alm_to_shear_alm(jnp.asarray(kappa_lm + 0j))
+    g = sht.synthesis_points(shear, jnp.array([0.0]), jnp.array([87.0]), lmax, spin=2)
+    u1, u2 = ha.satellite_radial_unit(jnp.array([0.0]), jnp.array([87.0]), jnp.array([0.0]), jnp.array([90.0]))
+    np.testing.assert_allclose([u1[0], u2[0]], [-1.0, 0.0], atol=1e-12)
+    assert g[0, 0] > 0 and abs(g[1, 0]) < 1e-6 * abs(g[0, 0])
