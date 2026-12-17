@@ -36,7 +36,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 - [`condition`](tools/condition.md): realisations constrained by data.
 - [`lensing`](tools/lensing.md): convergence and shear.
 - [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.
-- [`alignments`](tools/alignments.md): NLA and TATT intrinsic alignments on matter shells and catalogues.
+- [`alignments`](tools/alignments.md): NLA, TATT and density-weighted (infusion) intrinsic alignments on matter shells and catalogues.
 - [`baryons`](tools/baryons.md): differentiable baryonic feedback (`BCemu`, $A_{\rm mod}$, HMcode-2020) on spectra and shells.
 - [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 
@@ -45,6 +45,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 - [`clustering`](tools/clustering.md): clustered galaxy positions and redshifts from matter shells (exact sub-pixel positions, quadratic/tidal bias, HOD, RSD, per-galaxy lensing, CPU/GPU draw).
 - [`population`](tools/population.md): differentiable multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection.
 - [`sources`](tools/sources.md): higher-order source-sample shear effects (reduced shear, magnification bias, source clustering, density-dependent shear bias).
+- [`halo_alignments`](tools/halo_alignments.md): intrinsic alignments of central and satellite galaxies from their haloes (Gatti 2026).
 - [`catalog`](tools/catalog.md): shear at galaxy positions.
 
 **Survey** (`narcissus.survey`): observing conditions, the selection they cause, and the catalogue-level observation model.
@@ -88,6 +89,7 @@ Worked analyses that use several tools together.
 - [UNIONS photometry and spectroscopic redshifts](studies/unions-photometry.md): redshift calibration on 199 deg² of UNIONS DR6.
 - [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.
 - [Born approximation against ray tracing](studies/born-vs-raytrace.md): where the Born approximation holds and where it does not.
+- [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT and halo alignments on peaks and the convergence PDF.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
 

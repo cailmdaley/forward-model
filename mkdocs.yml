@@ -102,6 +102,7 @@ nav:
           - clustering: tools/clustering.md
           - population: tools/population.md
           - sources: tools/sources.md
+          - halo_alignments: tools/halo_alignments.md
           - catalog: tools/catalog.md
       - Survey:
           - skymaps: tools/skymaps.md
@@ -143,6 +144,7 @@ nav:
       - UNIONS photometry & spec-z: studies/unions-photometry.md
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
       - Born against ray tracing: studies/born-vs-raytrace.md
+      - Intrinsic alignments beyond two points: studies/ia-higher-order.md
       - Massive neutrinos: studies/neutrinos.md
       - Gradients: studies/gradients.md
   - Development: development.md

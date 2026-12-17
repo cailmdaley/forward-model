@@ -4,11 +4,13 @@ Galaxies are stretched by the tidal field around them, so their intrinsic shapes
 `alignments` builds the intrinsic shear $\gamma^I$ of every matter shell, or of every source bin, from the shells' density, as spin-2 harmonic coefficients in the convention of [`lensing`](lensing.md); [`catalog.paint_sources`](catalog.md) adds it to each galaxy's intrinsic ellipticity.
 It offers the non-linear alignment model (NLA), with redshift and luminosity scaling, and tidal alignment and tidal torquing (TATT; Blazek et al. 2019), whose quadratic terms are drawn as a Gaussian field with the one-loop spectra from FAST-PT, correlated with the shell density.
 Both are differentiable in their amplitudes, and TATT also in the linear power spectrum.
+A third option, `infusion_intrinsic_shear`, forms density-weighted NLA and tidal torquing as products of the shell maps (Harnois-Déraps et al. 2026, arXiv:2509.25166). On a shell the tidal tensor restricted to the sky has trace $\delta/3$, so both terms collapse to $\gamma^I = [C_1 + (C_{1\delta} + C_2/3)\,\delta]\,\gamma[\delta]$, with $\gamma[\delta]$ the shear of a convergence equal to the shell density: non-Gaussian, but without the one-loop power of TATT.
 
 ## Usage
 
 ```python
-from narcissus.fields import alignments
+import jax.numpy as jnp
+from narcissus.fields import alignments, lensing
 
 p = alignments.shell_nz_weights(shells, z, nz)                     # (B, S): bin fraction in each shell
 f = alignments.nla_amplitude(cosmo, z_eff, a_ia=1.0, eta=0.0)      # (S,) NLA coefficient C_1(z)
@@ -20,6 +22,9 @@ c1, c1d, c2 = alignments.tatt_amplitudes(cosmo, z_eff, a1=0.7, bias_ta=1.0, a2=-
 ia_alm = alignments.tatt_intrinsic_shear_alm(delta_alm, cls, basis_cls, c1, c1d, c2, key, weights=p)
 
 g1_i, g2_i = alignments.intrinsic_shear_at(ra, dec, ia_alm, index=tomo_bin)
+
+gamma_delta = jnp.stack([lensing.kappa_to_shear(d) for d in delta_maps])          # (S, 2, npix)
+ia_maps = alignments.infusion_intrinsic_shear(delta_maps, gamma_delta, c1, c1d, c2, weights=p)
 ```
 
 With `weights`, each source bin gets one field whose II and GI spectra equal those of galaxies spread over the shells; without, there is one field per shell, so source clustering and alignment can share the same density.
@@ -37,6 +42,8 @@ Setup: 65 shells of 100 Mpc to $z = 3$ and three Gaussian source bins, every cod
 - Ten lognormal mocks reproduce the construction's own GI, II and BB spectra within 1% for $100 \le \ell \le 700$.
 - NLA maps for 40 shells and 4 bins at `nside = 1024` take 2.0 s on 8 cores, against 8.7 s for GLASS and 12.6 s for UFalcon; peak memory is 9.8 GiB against their 7.6 GiB.
 
+- `infusion_intrinsic_shear` equals NLA to $10^{-15}$ with $C_{1\delta} = C_2 = 0$, and its torquing term equals $\delta$NLA with $C_{1\delta} = C_2/3$ (`tests/test_halo_alignments.py`). Its effect on peaks and the PDF, next to TATT and halo alignments, is in [Intrinsic alignments beyond two points](../studies/ia-higher-order.md).
+
 Numbers from `scripts/validate_alignments.py` and `scripts/bench_alignments.py`.
 
 ![GI, II and BB spectra of NLA and two TATT models from narcissus shells and mocks against CCL](../figures/alignments_validation.png)
@@ -49,5 +56,6 @@ Numbers from `scripts/validate_alignments.py` and `scripts/bench_alignments.py`.
 - Where one-loop TATT violates $P_{II}P_{\delta\delta} \geq P_{\delta I}^2$, as in the lowest bin above, the residual spectra are clipped and II comes out above the model.
 - Below $\ell \approx 10$ the shells differ from CCL by up to 10% (GI) and 20% (II) because CCL uses the Limber approximation and the shell spectra do not.
 - $C_1(z)$ is evaluated at each shell's effective redshift rather than integrated across it.
-- No halo-model alignment of satellites on small scales: the lightcone has no haloes.
+- Central and satellite alignments inside haloes are in [`halo_alignments`](halo_alignments.md), on halo-occupation catalogues.
+- The infusion's tidal torquing is degenerate with density weighting on a shell and responds to $A_2$ with the opposite GI sign from one-loop TATT, so its amplitudes are not TATT's.
 - The intrinsic shear is added linearly to the shape noise, the weak-alignment limit.

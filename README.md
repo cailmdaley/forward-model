@@ -18,7 +18,7 @@ The [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmark
 |---|---|
 | [`cosmology`](https://cailmdaley.github.io/narcissus/tools/spectra/) | Shell power spectra and the tomographic 3×2pt and 6×2pt theory vector, without the Limber approximation |
 | [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/) | Lognormal and particle-mesh matter shells, Born lensing and ray tracing, intrinsic alignments, baryons, CMB lensing, constrained realisations |
-| [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/) | Clustered galaxy positions, a multi-band population model, source-sample shear effects |
+| [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/) | Clustered galaxy positions, a multi-band population model, source-sample shear effects, halo-based intrinsic alignments |
 | [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/) | Survey-property maps, clustering systematics, and an emulator of detection and measurement trained on injections |
 | [`images`](https://cailmdaley.github.io/narcissus/tools/images/) | PSF models, image rendering, injection into real exposures, coaddition |
 | [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/) | Shape-measurement adapters matched back to the truth, shear response, blending calibration |
