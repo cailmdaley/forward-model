@@ -236,13 +236,13 @@ WS_FREQS = (143, 353, 545)
 def section_websky():
     """Paint the CIB at 143, 353 and 545 GHz and radio sources at 143 GHz from all Websky halos (nside 2048)."""
     n = n_halos()
-    # chunks of about 1.5e7 CIB sources: the most massive halos come first and carry the most satellites
+    # chunks of about 5e6 CIB sources: the most massive halos come first and carry the most satellites
     R = np.asarray(np.memmap(DATA / "websky" / "halos.pksc", dtype=np.float32, mode="r", offset=12, shape=(n, 10))[::1000, 6])
     lnmu, n_above = eg._shmf_cumulative(eg.JIANG14_SHMF)
     M_s = 4 * math.pi / 3 * RHO_M * R.astype(np.float64) ** 3
     per = 1000 * (1 + np.interp(np.log(eg.JIANG14_SHMF["m_min"] / M_s), lnmu, n_above))
-    edges = np.unique(np.concatenate([[0], np.searchsorted(np.cumsum(per), np.arange(1.5e7, per.sum(), 1.5e7)) * 1000, [n]]))
-    edges = np.unique(np.concatenate([edges, np.arange(0, n, 4_000_000), [n]]))
+    edges = np.unique(np.concatenate([[0], np.searchsorted(np.cumsum(per), np.arange(5e6, per.sum(), 5e6)) * 1000, [n]]))
+    edges = np.unique(np.concatenate([edges, np.arange(0, n, 2_000_000), [n]]))
     z_of_chi = websky_z_of_chi()
     maps = {f"cib_{nu}": np.zeros(12 * NSIDE_WS**2, np.float32) for nu in WS_FREQS}
     maps["radio_143"] = np.zeros(12 * NSIDE_WS**2, np.float32)

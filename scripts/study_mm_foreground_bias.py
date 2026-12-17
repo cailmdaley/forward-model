@@ -37,6 +37,9 @@ from narcissus.fields import baryonify as bfy
 from narcissus.fields import cmb, extragalactic as eg, lensing, lognormal, sht
 from narcissus.galaxies import clustering
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validate_extragalactic import m200m_to_m200c  # noqa: E402
+
 DATA = Path(os.environ.get("DATA", "/mnt/cail/tmp/narcissus-builds/mm-foregrounds")) / "bias"
 ROOT = Path(__file__).resolve().parents[1]
 NT = 2
@@ -44,11 +47,12 @@ NSIDE, LMAX_SH = 1024, 2048
 LMAX_CMB, LMIN_CMB, LMAX_OUT = 2500, 30, 1500
 NU = 150.0
 S_CUT = 5e-3  # Jy: point sources brighter than this are removed (perfect subtraction)
-CAP_DEG = 37.0  # polar cap of the halos and galaxies, f_sky = 0.10
+CAP_DEG = 30.0  # polar cap of the halos and galaxies, f_sky = 0.067
 NOISE_UK_ARCMIN, FWHM_ARCMIN = 6.0, 1.4
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.81, A_s=None, m_nu=0.0)
 LOG10_M = np.arange(12.05, 15.6, 0.1)  # halo mass bins (M_200m), Websky's lower limit
 Z_MAX = 4.0
+CHUNK = 1_000_000  # halos per block of CIB and radio draws
 
 
 def camb_spectra(lmax):
@@ -132,30 +136,41 @@ def foregrounds(S, deltas, key, vis):
         k_s = jax.random.fold_in(key, s)
         cat = clustering.sample_halo_galaxies(deltas[s : s + 1], [sh], COSMO, S["z_halo"], LOG10_M, S["dens"],
                                               S["bias"], k_s, visibility=vis, nthreads=NT, **hod)
-        if cat.ra.size == 0:
-            continue
-        theta, phi = np.radians(90.0 - cat.dec), np.radians(cat.ra)
+        theta, phi, z = np.radians(90.0 - cat.dec), np.radians(cat.ra), cat.z
         M = cat.halo_mass * 10 ** rng.uniform(-0.05, 0.05, cat.ra.size)  # spread masses within their 0.1 dex bin
-        z = cat.z
+        del cat
         n_halo += M.size
-        src = eg.cib_sources(k_s, COSMO, theta, phi, z, M)
-        f = np.asarray(eg.cib_flux(eg.CIB_PARAMS, src, NU))
-        fg["cib"] += np.asarray(eg.paint_points(NSIDE, eg.point_pixels(NSIDE, src.theta, src.phi), np.where(f < S_CUT, f, 0)))
-        rs = eg.radio_sources(k_s, COSMO, theta, phi, z, M)
-        if rs.theta.size:
-            f = np.asarray(eg.radio_flux(eg.RADIO_PARAMS, rs, NU))
-            fg["radio"] += np.asarray(eg.paint_points(NSIDE, eg.point_pixels(NSIDE, rs.theta, rs.phi), np.where(f < S_CUT, f, 0)))
-        from validate_extragalactic import m200m_to_m200c
-
-        Mc = m200m_to_m200c(M, z)
-        big = Mc > 1e13
+        n_sat = n_rad = 0
+        for c, lo in enumerate(range(0, M.size, CHUNK)):
+            k_c = jax.random.fold_in(k_s, c)
+            sl = slice(lo, lo + CHUNK)
+            src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl])
+            f = np.asarray(eg.cib_flux(eg.CIB_PARAMS, src, NU))
+            fg["cib"] += np.bincount(eg.point_pixels(NSIDE, src.theta, src.phi), np.where(f < S_CUT, f, 0), 12 * NSIDE**2)
+            n_sat += src.theta.size - src.n_cen
+            del src, f
+            rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl])
+            if rs.theta.size:
+                f = np.asarray(eg.radio_flux(eg.RADIO_PARAMS, rs, NU))
+                fg["radio"] += np.bincount(eg.point_pixels(NSIDE, rs.theta, rs.phi), np.where(f < S_CUT, f, 0), 12 * NSIDE**2)
+                n_rad += rs.theta.size
+            del rs
+        big = M > 8e12  # M_200m; M_200c > 1e13 is selected below
         if big.any():
-            c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc[big]), jnp.asarray(z[big]), float(COSMO.h)))
-            pairs = bfy.halo_pairs(COSMO, NSIDE, theta[big], phi[big], z[big], Mc[big], epsilon_max=5.0, min_pixels=0)
-            fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(z[big]), jnp.asarray(Mc[big]),
-                                                    jnp.asarray(c), field="y"))
-            del pairs
-        print(f"  shell {s}: {M.size} halos, {src.theta.size - src.n_cen} CIB satellites, {rs.theta.size} radio", flush=True)
+            Mc = m200m_to_m200c(M[big], z[big])
+            keep = Mc > 1e13
+            tb, pb, zb, Mc = theta[big][keep], phi[big][keep], z[big][keep], Mc[keep]
+            c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(zb), float(COSMO.h)))
+            for lo in range(0, Mc.size, CHUNK // 4):
+                sl = slice(lo, lo + CHUNK // 4)
+                pairs = bfy.halo_pairs(COSMO, NSIDE, tb[sl], pb[sl], zb[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
+                fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(zb[sl]), jnp.asarray(Mc[sl]),
+                                                        jnp.asarray(c[sl]), field="y"))
+                del pairs
+        print(f"  shell {s}: {M.size} halos, {n_sat} CIB satellites, {n_rad} radio", flush=True)
+    npix = 12 * NSIDE**2
+    fg["cib"] *= npix / (4 * math.pi)  # Jy per pixel to Jy/sr
+    fg["radio"] *= npix / (4 * math.pi)
     fg["cib"] = np.asarray(eg.intensity_to_temperature(fg["cib"], NU)) * 1e6
     fg["radio"] = np.asarray(eg.intensity_to_temperature(fg["radio"], NU)) * 1e6
     fg["tsz"] = np.asarray(eg.y_to_temperature(fg["tsz"], NU)) * 1e6
@@ -170,15 +185,19 @@ def run(seed):
     n_sh = len(S["shells"])
 
     lat = lognormal.white_noise_latents(k_lat, LMAX_SH, shape=(n_sh,))
-    deltas = np.asarray(lognormal.lognormal_shells(S["cls"], lat, NSIDE, lmax=LMAX_SH, ncorr=3, nthreads=NT,
-                                                   dtype=jnp.float32))
+    deltas = lognormal.lognormal_shells(S["cls"], lat, NSIDE, lmax=LMAX_SH, ncorr=3, nthreads=NT, dtype=jnp.float32)
     del lat
-    kappa = lensing.born_lensing(jnp.asarray(deltas), jnp.asarray(S["z_eff"]), jnp.asarray(S["w_lens"]),
+    kappa = lensing.born_lensing(deltas, jnp.asarray(S["z_eff"]), jnp.asarray(S["w_lens"]),
                                  jnp.asarray(S["chi"]), jnp.asarray(S["hz"]), float(COSMO.omega_m),
                                  chi_cmb=S["chi_cmb"], cl_cmb_full=jnp.asarray(S["cl_kk"][: LMAX_SH + 1]),
                                  shell_cls=jnp.asarray(S["cls"]), ncorr=3, tail_key=k_tail, lmax=LMAX_SH,
                                  nthreads=NT, return_shells=False).kappa_cmb
     kappa = np.asarray(kappa, np.float64)
+    # the shells wait on disk while the halos are painted
+    DATA.mkdir(parents=True, exist_ok=True)
+    np.save(DATA / "deltas.npy", np.asarray(deltas))
+    del deltas
+    deltas = np.load(DATA / "deltas.npy", mmap_mode="r")
     print(f"shells and kappa: {time.perf_counter() - t0:.0f} s", flush=True)
 
     vis = cap_map(NSIDE, CAP_DEG)
@@ -249,8 +268,56 @@ def run(seed):
     print(f"seed {seed} done in {time.perf_counter() - t0:.0f} s", flush=True)
 
 
+def plot():
+    """Bias of `kappa_hat x g` from each foreground, binned in L, mean and error of the mean over seeds."""
+    import matplotlib.pyplot as plt
+
+    files = sorted(DATA.glob("seed*.npz"))
+    runs = [dict(np.load(f)) for f in files]
+    edges = np.array([30, 60, 100, 160, 250, 400, 630, 1000, 1500])
+    ell = np.arange(LMAX_OUT + 1)
+    lc = np.sqrt(edges[:-1] * edges[1:])
+    binned = lambda c: np.array([c[(ell >= a) & (ell < b)].mean() for a, b in zip(edges[:-1], edges[1:])])
+    ref = np.mean([binned(r["cl_kg_true"]) for r in runs], axis=0)
+    terms = {
+        "tsz": lambda r: r["cl_kg_tsz"] - r["cl_kg_none"],
+        "cib": lambda r: r["cl_kg_cib"] - r["cl_kg_none"],
+        "radio": lambda r: r["cl_kg_radio"] - r["cl_kg_none"],
+        "all": lambda r: r["cl_kg_all"] - r["cl_kg_none"],
+        "all_fgfg": lambda r: r["cl_kg_fgfg"],
+        "all_2TF": lambda r: r["cl_kg_all"] - r["cl_kg_none"] - r["cl_kg_fgfg"],
+        "all_hardened": lambda r: r["cl_kg_bh_all"] - r["cl_kg_bh_none"],
+    }
+    out = {"n_seeds": len(runs), "L_edges": edges.tolist(), "n_halo_mean": float(np.mean([r["n_halo"] for r in runs])),
+           "cl_kg_true_binned": ref.tolist(),
+           "recovered_over_true_none": (np.mean([binned(r["cl_kg_none"]) for r in runs], 0) / ref).tolist()}
+    plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
+    for k, fn in terms.items():
+        d = np.array([binned(fn(r)) for r in runs]) / ref
+        m, e = d.mean(0), d.std(0, ddof=1) / math.sqrt(len(runs)) if len(runs) > 1 else np.zeros(d.shape[1])
+        out[k] = {"frac_mean": m.tolist(), "frac_err": e.tolist()}
+        if k in ("tsz", "cib", "radio", "all", "all_hardened"):
+            ax[0].errorbar(lc * (1 + 0.02 * len(ax[0].lines)), m, e, marker=".", capsize=0,
+                           label={"all": "all, plain QE", "all_hardened": "all, point-source hardened"}.get(k, k))
+        if k in ("all", "all_fgfg", "all_2TF"):
+            ax[1].errorbar(lc * (1 + 0.02 * len(ax[1].lines)), m, e, marker=".", capsize=0,
+                           label={"all": "total", "all_fgfg": r"$Q(f, f)$ (trispectrum)", "all_2TF": r"$2Q(T, f)$ (bispectrum)"}[k])
+    for a in ax:
+        a.axhline(0, color="k", lw=0.6)
+        a.set(xscale="log", xlabel="$L$", ylabel=r"$\Delta C_L^{\hat\kappa g} / C_L^{\kappa g}$")
+        a.legend(fontsize=8)
+    ax[0].set_title("Foreground bias at 150 GHz, by component")
+    ax[1].set_title("Plain TT QE, by order in the foreground")
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "extragalactic_bias.png", dpi=150)
+    (ROOT / "results" / "extragalactic_bias.json").write_text(json.dumps(out, indent=2) + "\n")
+    print(json.dumps({k: v for k, v in out.items() if isinstance(v, dict)}, indent=1))
+
+
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     if sys.argv[1] == "run":
         for s in range(int(sys.argv[2]), int(sys.argv[2]) + int(sys.argv[3])):
             run(s)
+    else:
+        plot()
