@@ -152,5 +152,6 @@ nav:
       - Intrinsic alignments beyond two points: studies/ia-higher-order.md
       - Lagrangian operators: studies/lagrangian-operators.md
       - Massive neutrinos: studies/neutrinos.md
+      - PSF oracle & closure benchmark: studies/psf-closure.md
       - Gradients: studies/gradients.md
   - Development: development.md

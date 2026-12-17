@@ -1,0 +1,801 @@
+"""Integration and property tests for physical PSF component trace and `psf.closure`."""
+
+from __future__ import annotations
+
+import jax
+import numpy as np
+import pytest
+
+from narcissus.contracts import RenderMode
+from narcissus.images import psf
+from narcissus.images.psf import (
+    BENCHMARK_LEVELS,
+    DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
+    DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
+    DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
+    HELDOUT_LEVEL,
+    AtmosphereConfig,
+    ChromaticConfig,
+    DriftConfig,
+    FreshSpatialConfig,
+    JitterKernel,
+    OpticsConfig,
+    PhysicalPsfConfig,
+    PhysicalPsfField,
+    SiteConfig,
+    StarContaminationConfig,
+    angular_power_spectrum,
+    binary_moments_from_latents,
+    brighter_fatter_moments,
+    ccd_pathologies_from_latents,
+    chip_flatness_delta_t,
+    chip_flatness_from_latents,
+    chromatic_size_factor,
+    draw_psf_latents,
+    fit_predict_fp6_gp8,
+    fit_predict_poly_ccd,
+    fresh_spatial_from_latents,
+    generate_benchmark_case,
+    instrument_drift_from_latents,
+    jitter_from_latents,
+    megacam_layout,
+    noll_zernikes,
+    powerlaw_lam_eff,
+    rho_statistics,
+    sed_beta_from_gi,
+    shear_bias_from_rho,
+    shrinkage_bias,
+    simulate_star_moments,
+    slice_trace,
+    unweighted_moments,
+    wiener_bound,
+)
+
+
+def test_jitter_kernel_moments_and_calibration():
+    pytest.importorskip("galsim")
+    z = np.array([1.2, -0.7])
+    jk = jitter_from_latents(z, sigma_aniso_arcsec=0.09, sigma_iso_arcsec=0.03)
+    assert jk.qxx * jk.qyy - jk.qxy**2 > 0.0
+
+    # Verify PhysicalPsfField convolution matches JitterKernel.moments in unweighted moment space
+    # on a Nyquist-sampled seeing-sized PSF.
+    site = SiteConfig(pixel_scale_arcsec=0.08, charge_diffusion_arcsec=0.25)
+    cfg0 = PhysicalPsfConfig(
+        ra0_deg=150.0,
+        dec0_deg=30.0,
+        site=site,
+        jitter=JitterKernel(),
+        stamp_size=65,
+        include_atmosphere=False,
+        include_optics=False,
+        include_ccd=False,
+        include_jitter=False,
+        include_diffusion=True,
+        include_dcr=False,
+    )
+    cfgj = PhysicalPsfConfig(
+        ra0_deg=150.0,
+        dec0_deg=30.0,
+        site=site,
+        jitter=jk,
+        stamp_size=65,
+        include_atmosphere=False,
+        include_optics=False,
+        include_ccd=False,
+        include_jitter=True,
+        include_diffusion=True,
+        include_dcr=False,
+    )
+    st0 = PhysicalPsfField(cfg0).eval_with_switches(
+        0.0, 0.0, exp_id=0, ccd_id=0, band="r", render_mode=RenderMode.CENTRED, method="auto"
+    )
+    stj = PhysicalPsfField(cfgj).eval_with_switches(
+        0.0, 0.0, exp_id=0, ccd_id=0, band="r", render_mode=RenderMode.CENTRED, method="auto"
+    )
+    dm = unweighted_moments(stj.image, site.pixel_scale_arcsec) - unweighted_moments(
+        st0.image, site.pixel_scale_arcsec
+    )
+    np.testing.assert_allclose(dm, jk.moments, atol=3e-4)
+
+    # Verify default jitter amplitude bridges 0.0151 -> 0.0264 at MegaCam baseline T0 ~ 0.309 arcsec^2.
+    z_ens = np.random.default_rng(0).normal(size=(4000, 2))
+    jm = np.array(
+        [
+            jitter_from_latents(
+                zi,
+                sigma_aniso_arcsec=DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
+                sigma_iso_arcsec=DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
+            ).moments
+            for zi in z_ens
+        ]
+    )
+    t0 = 0.309
+    e1 = jm[:, 1] / (t0 + jm[:, 0])
+    e2 = jm[:, 2] / (t0 + jm[:, 0])
+    jit_rms = float(np.sqrt(np.mean(e1**2 + e2**2) / 2.0))
+    combined = float(np.sqrt(0.0151**2 + jit_rms**2))
+    assert abs(combined - 0.0264) < 5e-4
+
+
+def test_ccd_height_and_tilt_pathologies():
+    layout, centers_as = megacam_layout(nx_ccd=2, ny_ccd=1)
+    z_ccd = np.array([[1.0, 1.0, 0.0], [-1.0, -1.0, 0.0]])
+    heights, tilts = ccd_pathologies_from_latents(
+        z_ccd, centers_as, sigma_height_waves=0.12, sigma_tilt_waves=0.08
+    )
+    optics = OpticsConfig(
+        ccd_height=heights,
+        ccd_tilt=tilts,
+        ccd_centers_arcsec=centers_as,
+    )
+
+    # Linear defocus gradient across CCD 0.
+    uc0, vc0 = centers_as[0]
+    hu = optics.ccd_half_size_arcsec[0]
+    z_left = noll_zernikes(uc0 - hu, vc0, optics=optics, ccd_id=0, include_optics=False, include_ccd=True)
+    z_mid = noll_zernikes(uc0, vc0, optics=optics, ccd_id=0, include_optics=False, include_ccd=True)
+    z_right = noll_zernikes(uc0 + hu, vc0, optics=optics, ccd_id=0, include_optics=False, include_ccd=True)
+    assert np.isclose(z_mid[4], 0.12, atol=1e-12)
+    assert np.isclose(z_right[4] - z_left[4], 0.16, atol=1e-12)
+
+    # Discontinuous jump across the chip boundary between CCD 0 (right edge) and CCD 1 (left edge).
+    uc1, vc1 = centers_as[1]
+    z_edge0 = noll_zernikes(uc0 + hu, vc0, optics=optics, ccd_id=0, include_optics=False, include_ccd=True)
+    z_edge1 = noll_zernikes(uc1 - hu, vc1, optics=optics, ccd_id=1, include_optics=False, include_ccd=True)
+    assert abs(z_edge0[4] - z_edge1[4]) > 0.2
+
+    # Switching include_ccd=False zeros all per-CCD defocus, height, and tilt.
+    z_off = noll_zernikes(uc0 + hu, vc0, optics=optics, ccd_id=0, include_optics=False, include_ccd=False)
+    np.testing.assert_allclose(z_off, 0.0, atol=1e-15)
+
+
+def test_simulate_star_moments_component_switches_and_additivity():
+    pytest.importorskip("galsim")
+    layout, centers_as = megacam_layout(nx_ccd=2, ny_ccd=2)
+    n_ccd = layout.n_ccd
+    n_exp = 3
+    stars_per_exp = 16
+    n_stars = n_exp * stars_per_exp
+
+    rng = np.random.default_rng(13)
+    exp_idx = np.repeat(np.arange(n_exp), stars_per_exp)
+    ccd = rng.integers(0, n_ccd, size=n_stars)
+    x_px = rng.uniform(0.0, layout.ccd_shape_px[0], size=n_stars)
+    y_px = rng.uniform(0.0, layout.ccd_shape_px[1], size=n_stars)
+    uv = layout.pixel_to_uv(ccd, x_px, y_px)
+    snr = rng.uniform(60.0, 180.0, size=n_stars)
+
+    latents = draw_psf_latents(jax.random.key(3), n_exp, n_stars, n_ccd=n_ccd)
+    heights, tilts = ccd_pathologies_from_latents(
+        latents["ccd"], centers_as, sigma_height_waves=0.10, sigma_tilt_waves=0.07
+    )
+    optics = OpticsConfig(
+        night_state=(0.04, 0.05, -0.04),
+        ccd_height=heights,
+        ccd_tilt=tilts,
+        ccd_centers_arcsec=centers_as,
+    )
+    atm = AtmosphereConfig(
+        airmass=1.15,
+        dimm_seeing_arcsec=0.65,
+        mass_seeing_arcsec=0.32,
+        exptime_s=60.0,
+        screen_scale_m=0.5,
+        max_screen_size_m=256.0,
+        free_alt_km=(2.0, 8.0),
+        free_cn2_m13=(0.5, 0.5),
+        ground_alt_km=(0.05,),
+        ground_weights=(1.0,),
+    )
+
+    trace = simulate_star_moments(
+        exp_idx,
+        ccd,
+        uv[:, 0],
+        uv[:, 1],
+        snr,
+        optics=optics,
+        atmosphere=atm,
+        latents=latents,
+        n_photons=50_000,
+        stamp_size=37,
+        ccd_centers_arcmin=layout.ccd_centers_arcmin,
+    )
+    for k in ("optics", "ccd_terms", "atmosphere", "jitter", "diffusion", "total", "component_sum", "measured"):
+        assert trace[k].shape == (n_stars, 3)
+        assert np.all(np.isfinite(trace[k]))
+
+    # Exact trace identities.
+    np.testing.assert_allclose(
+        trace["component_sum"],
+        trace["optics"] + trace["ccd_terms"] + trace["atmosphere"] + trace["jitter"] + trace["diffusion"],
+        atol=1e-14,
+    )
+    np.testing.assert_allclose(trace["measured"] - trace["total"], trace["noise"], atol=1e-14)
+    # Jitter is constant within each exposure.
+    for e in range(n_exp):
+        m = exp_idx == e
+        np.testing.assert_allclose(
+            trace["jitter"][m], np.broadcast_to(trace["jitter"][m][0], trace["jitter"][m].shape), atol=1e-15
+        )
+
+    # Moment additivity check: residual should be < 1.5% in T and < 0.005 in M_{1,2} / T.
+    res = trace["additivity_residual"]
+    t_tot = trace["total"][:, 0]
+    assert float(np.sqrt(np.mean((res[:, 0] / t_tot) ** 2))) < 0.015
+    assert float(np.sqrt(np.mean((res[:, 1] / t_tot) ** 2))) < 0.005
+    assert float(np.sqrt(np.mean((res[:, 2] / t_tot) ** 2))) < 0.005
+
+    # Component switches turn components cleanly to zero.
+    trace_no_jit_ccd = simulate_star_moments(
+        exp_idx[:8],
+        ccd[:8],
+        uv[:8, 0],
+        uv[:8, 1],
+        snr[:8],
+        optics=optics,
+        atmosphere=atm,
+        latents={
+            "jitter": latents["jitter"][:1],
+            "noise": latents["noise"][:8],
+            "atmosphere_seeds": latents["atmosphere_seeds"][:1],
+        },
+        include_atmosphere=False,
+        include_ccd=False,
+        include_jitter=False,
+        include_diffusion=False,
+        stamp_size=37,
+    )
+    np.testing.assert_allclose(trace_no_jit_ccd["ccd_terms"], 0.0, atol=1e-15)
+    np.testing.assert_allclose(trace_no_jit_ccd["jitter"], 0.0, atol=1e-15)
+    np.testing.assert_allclose(trace_no_jit_ccd["diffusion"], 0.0, atol=1e-15)
+    np.testing.assert_allclose(trace_no_jit_ccd["additivity_residual"], 0.0, atol=1e-12)
+
+
+def _synthetic_trace(n_exp: int = 8, stars_per_exp: int = 240, seed: int = 101):
+    """Build a noiseless baseline trace on a 4x2 MegaCam-like grid for frame-isolation tests."""
+    rng = np.random.default_rng(seed)
+    layout, _ = megacam_layout(nx_ccd=4, ny_ccd=2)
+    n_ccd = layout.n_ccd
+    n_stars = n_exp * stars_per_exp
+    exp_idx = np.repeat(np.arange(n_exp), stars_per_exp)
+    ccd = rng.integers(0, n_ccd, size=n_stars)
+    x_px = rng.uniform(0.0, layout.ccd_shape_px[0], size=n_stars)
+    y_px = rng.uniform(0.0, layout.ccd_shape_px[1], size=n_stars)
+    uv = layout.pixel_to_uv(ccd, x_px, y_px)
+    snr = rng.uniform(60.0, 150.0, size=n_stars)
+    angles = rng.uniform(0.0, 2.0 * np.pi, size=n_exp)
+    wind = np.column_stack([np.cos(angles), np.sin(angles)])
+
+    t_base = np.full(n_stars, 0.30, dtype=np.float64)
+    total = np.column_stack([t_base, np.zeros(n_stars), np.zeros(n_stars)])
+    noise_sigma = np.column_stack([np.sqrt(2.0) * t_base / snr, t_base / snr, t_base / snr])
+    trace = {
+        "exp_idx": exp_idx,
+        "ccd": ccd,
+        "u_arcmin": uv[:, 0],
+        "v_arcmin": uv[:, 1],
+        "snr": snr,
+        "wind_vec_uv": wind,
+        "optics": np.zeros_like(total),
+        "ccd_terms": np.zeros_like(total),
+        "atmosphere": total.copy(),
+        "jitter": np.zeros_like(total),
+        "diffusion": np.zeros_like(total),
+        "total": total,
+        "noise_sigma": noise_sigma,
+        "ccd_centers_arcmin": layout.ccd_centers_arcmin,
+    }
+    return trace, rng
+
+
+def test_closure_frame_separation_properties():
+    trace, rng = _synthetic_trace(n_exp=10, stars_per_exp=240, seed=21)
+    tot = trace["total"]
+    t0 = tot[:, 0]
+    exp_idx = trace["exp_idx"]
+    ccd = trace["ccd"]
+    u, v = trace["u_arcmin"], trace["v_arcmin"]
+    wind = trace["wind_vec_uv"]
+
+    # 1. Pure per-exposure constant (jitter) error.
+    jit_e = rng.normal(0.0, 0.02, size=(10, 2))
+    err_jit = np.column_stack([np.zeros(len(t0)), jit_e[exp_idx, 0] * t0, jit_e[exp_idx, 1] * t0])
+    res_jit = psf.closure(trace, tot - err_jit)
+    assert res_jit["frames"]["jitter"]["rms_e"] > 0.01
+    assert res_jit["frames"]["optics"]["rms_e_unbiased"] < 1e-12
+    assert res_jit["frames"]["atmosphere"]["rms_e"] < 1e-12
+    assert res_jit["frames"]["white"]["rms_e"] < 1e-12
+
+    # 2. Pure focal-plane-fixed (optics) error: spatial pattern lands in optics, zero
+    # exposure-to-exposure variation in jitter.
+    opt_e1 = 0.015 * np.sin(u / 8.0)
+    opt_e2 = 0.015 * np.cos(v / 10.0)
+    err_opt = np.column_stack([np.zeros(len(t0)), opt_e1 * t0, opt_e2 * t0])
+    res_opt = psf.closure(trace, tot - err_opt)
+    expected_opt_rms = float(np.sqrt(0.5 * (np.var(opt_e1) + np.var(opt_e2))))
+    assert abs(res_opt["frames"]["optics"]["rms_e_unbiased"] - expected_opt_rms) < 0.002
+    assert res_opt["frames"]["jitter"]["rms_e_centered"] < 0.002
+
+    # 3. Pure anisotropic per-exposure correlated error stretched along each exposure's wind axis.
+    err_atm = np.zeros_like(tot)
+    for e in range(10):
+        m = exp_idx == e
+        wu, wv = wind[e]
+        u_par = u[m] * wu + v[m] * wv
+        u_perp = -u[m] * wv + v[m] * wu
+        # Smooth anisotropic GP draw via random Fourier features: L_par = 10', L_perp = 2.5'.
+        n_rf = 60
+        k_par = rng.normal(0.0, 1.0 / 10.0, size=n_rf)
+        k_perp = rng.normal(0.0, 1.0 / 2.5, size=n_rf)
+        for comp in (1, 2):
+            phi = rng.uniform(0.0, 2.0 * np.pi, size=n_rf)
+            field = np.sqrt(2.0 / n_rf) * np.cos(
+                u_par[:, None] * k_par[None, :] + u_perp[:, None] * k_perp[None, :] + phi[None, :]
+            ).sum(axis=1)
+            err_atm[m, comp] = 0.015 * field * t0[m]
+    res_atm = psf.closure(trace, tot - err_atm)
+    assert res_atm["frames"]["atmosphere"]["rms_e"] > 0.010
+    assert res_atm["frames"]["atmosphere"]["anisotropy_ratio_e"] > 1.3
+    assert res_atm["frames"]["atmosphere"]["chip_edge"]["continuity_ratio"][1] > 0.7
+    assert res_atm["frames"]["optics"]["rms_e_unbiased"] < 0.003
+
+    # 4. Pure independent per-CCD error (discontinuous at chip boundaries).
+    chip_err = rng.normal(0.0, 0.015, size=(10, 8, 2))
+    err_chip = np.column_stack(
+        [np.zeros(len(t0)), chip_err[exp_idx, ccd, 0] * t0, chip_err[exp_idx, ccd, 1] * t0]
+    )
+    res_chip = psf.closure(trace, tot - err_chip)
+    assert res_chip["frames"]["atmosphere"]["chip_edge"]["continuity_ratio"][1] < 0.25
+    assert res_chip["frames"]["atmosphere"]["chip_edge"]["edge_jump_rms_e"] > 0.008
+
+    # 5. Pure white per-star error.
+    err_w = np.column_stack(
+        [np.zeros(len(t0)), rng.normal(0.0, 0.01, len(t0)) * t0, rng.normal(0.0, 0.01, len(t0)) * t0]
+    )
+    res_w = psf.closure(trace, tot - err_w)
+    assert abs(res_w["frames"]["white"]["rms_e"] - 0.01) < 0.002
+    assert res_w["frames"]["atmosphere"]["rms_e"] < 0.003
+
+    # TreeCorr rho1..rho5 check (when installed).
+    if res_atm["rho"] is not None:
+        rho1 = np.asarray(res_atm["rho"]["rho1"], dtype=np.float64)
+        assert np.nanmax(rho1) > 1e-4
+        assert all(k in res_atm["rho"] for k in ("rho1", "rho2", "rho3", "rho4", "rho5"))
+
+
+def test_angular_power_spectrum_recovers_analytic_matern():
+    # Generate a 2D Matérn nu=1 field with exact analytical P(k) = 4 pi sigma^2 L^2 / (1 + k^2 L^2)^2.
+    rng = np.random.default_rng(77)
+    n_exp = 24
+    n_per = 400
+    l_box = 40.0
+    sigma = 0.02
+    corr_len = 4.0
+
+    # Sample Fourier modes on a periodic grid and evaluate exactly at scattered star positions.
+    ng = 64
+    dk = 2.0 * np.pi / l_box
+    k1 = np.fft.fftfreq(ng, d=l_box / ng) * 2.0 * np.pi
+    kx, ky = np.meshgrid(k1, k1, indexing="xy")
+    kmag = np.hypot(kx, ky)
+    p_true_2d = 4.0 * np.pi * (sigma**2) * (corr_len**2) / (1.0 + (kmag * corr_len) ** 2) ** 2
+    p_true_2d[0, 0] = 0.0
+
+    exp_list, u_list, v_list, val_list = [], [], [], []
+    for e in range(n_exp):
+        z_re = rng.normal(size=(ng, ng))
+        z_im = rng.normal(size=(ng, ng))
+        fk = np.sqrt(p_true_2d / (l_box**2)) * (z_re + 1j * z_im)
+        grid = np.fft.ifft2(fk).real * (ng * ng)
+        # Bilinear sample on the periodic grid at random star positions.
+        u = rng.uniform(0.0, l_box, size=n_per)
+        v = rng.uniform(0.0, l_box, size=n_per)
+        gx = u / l_box * ng
+        gy = v / l_box * ng
+        ix0 = np.floor(gx).astype(np.int64) % ng
+        iy0 = np.floor(gy).astype(np.int64) % ng
+        ix1 = (ix0 + 1) % ng
+        iy1 = (iy0 + 1) % ng
+        fx = gx - np.floor(gx)
+        fy = gy - np.floor(gy)
+        vals = (
+            (1 - fy) * (1 - fx) * grid[iy0, ix0]
+            + (1 - fy) * fx * grid[iy0, ix1]
+            + fy * (1 - fx) * grid[iy1, ix0]
+            + fy * fx * grid[iy1, ix1]
+        )
+        exp_list.append(np.full(n_per, e))
+        u_list.append(u)
+        v_list.append(v)
+        val_list.append(vals[:, None])
+
+    ps = angular_power_spectrum(
+        np.concatenate(exp_list),
+        np.concatenate(u_list),
+        np.concatenate(v_list),
+        np.concatenate(val_list),
+        area_arcmin2=l_box**2,
+        n_modes_per_axis=12,
+    )
+    k = np.asarray(ps["k_inv_arcmin"])
+    p_hat = np.asarray(ps["power_arcmin2"])[:, 0]
+    p_exact = 4.0 * np.pi * (sigma**2) * (corr_len**2) / (1.0 + (k * corr_len) ** 2) ** 2
+    # Check mid-k bins where signal is well resolved and below grid aliasing.
+    mid = (k > 0.25) & (k < 1.2) & np.isfinite(p_hat)
+    assert int(mid.sum()) >= 4
+    rel_err = np.abs(p_hat[mid] - p_exact[mid]) / p_exact[mid]
+    assert float(np.median(rel_err)) < 0.25
+
+
+def test_end_to_end_psf_closure_poly_vs_fp6_gp8():
+    pytest.importorskip("galsim")
+    layout, centers_as = megacam_layout(nx_ccd=2, ny_ccd=2)
+    n_ccd = layout.n_ccd
+    n_exp = 4
+    stars_per_exp = 80
+    n_stars = n_exp * stars_per_exp
+
+    rng = np.random.default_rng(55)
+    exp_idx = np.repeat(np.arange(n_exp), stars_per_exp)
+    ccd = rng.integers(0, n_ccd, size=n_stars)
+    x_px = rng.uniform(0.0, layout.ccd_shape_px[0], size=n_stars)
+    y_px = rng.uniform(0.0, layout.ccd_shape_px[1], size=n_stars)
+    uv = layout.pixel_to_uv(ccd, x_px, y_px)
+    snr = rng.uniform(60.0, 160.0, size=n_stars)
+
+    latents = draw_psf_latents(jax.random.key(9), n_exp, n_stars, n_ccd=n_ccd)
+    heights, tilts = ccd_pathologies_from_latents(
+        latents["ccd"], centers_as, sigma_height_waves=0.10, sigma_tilt_waves=0.07
+    )
+    optics = OpticsConfig(
+        night_state=(0.04, 0.05, -0.04),
+        ccd_height=heights,
+        ccd_tilt=tilts,
+        ccd_centers_arcsec=centers_as,
+    )
+    atms = [
+        AtmosphereConfig(
+            airmass=1.15,
+            dimm_seeing_arcsec=0.65,
+            mass_seeing_arcsec=0.32,
+            wind_dir_deg=float(rng.uniform(0, 360)),
+            exptime_s=40.0,
+            screen_scale_m=0.5,
+            max_screen_size_m=256.0,
+            free_alt_km=(2.0, 8.0),
+            free_cn2_m13=(0.5, 0.5),
+            ground_alt_km=(0.05,),
+            ground_weights=(1.0,),
+        )
+        for _ in range(n_exp)
+    ]
+
+    trace = simulate_star_moments(
+        exp_idx,
+        ccd,
+        uv[:, 0],
+        uv[:, 1],
+        snr,
+        optics=optics,
+        atmosphere=atms,
+        latents=latents,
+        n_photons=40_000,
+        stamp_size=33,
+        ccd_centers_arcmin=layout.ccd_centers_arcmin,
+    )
+
+    is_test = np.zeros(n_stars, dtype=bool)
+    for e in range(n_exp):
+        idx = np.flatnonzero(exp_idx == e)
+        is_test[idx[rng.permutation(len(idx))[: len(idx) // 4]]] = True
+    train = slice_trace(trace, ~is_test)
+    test = slice_trace(trace, is_test)
+
+    pred_poly = fit_predict_poly_ccd(train, test, degree=2)
+    pred_fp6_gp8 = fit_predict_fp6_gp8(
+        train, test, ccd_centers_arcmin=layout.ccd_centers_arcmin, maxiter=25, seed=0
+    )
+
+    score_poly = psf.closure(test, pred_poly)
+    score_fp6 = psf.closure(test, pred_fp6_gp8)
+
+    assert score_fp6["frames"]["total"]["rms_e"] < score_poly["frames"]["total"]["rms_e"]
+    assert np.isfinite(score_fp6["power_spectrum"]["P_noise_e"])
+    assert score_fp6["power_spectrum"]["P_noise_e"] > 0.0
+
+
+def test_instrument_drift_matches_megacam_autocorrelation():
+    rng = np.random.default_rng(100)
+    # Four timestamps probing 3 min, 1.5 h, and 24 h (next night) lags from t=0.
+    times_s = np.array([0.0, 180.0, 5400.0, 86_400.0])
+    z = rng.normal(size=(4, 3, 4000))
+    traj = instrument_drift_from_latents(z, times_s, config=DriftConfig())
+    assert traj.shape == (4, 4000)
+
+    r_3min = float(np.corrcoef(traj[0], traj[1])[0, 1])
+    r_1p5h = float(np.corrcoef(traj[0], traj[2])[0, 1])
+    r_24h = float(np.corrcoef(traj[0], traj[3])[0, 1])
+    assert 0.71 <= r_3min <= 0.80
+    assert 0.35 <= r_1p5h <= 0.45
+    assert 0.15 <= r_24h <= 0.25
+
+
+def test_chip_non_flatness_additive_4612px_pattern():
+    pytest.importorskip("galsim")
+    layout, centers_as = megacam_layout(nx_ccd=1, ny_ccd=1)
+    amps, phases = chip_flatness_from_latents(
+        np.array([0.0]), [0], amp_arcsec2=DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2
+    )
+    optics = OpticsConfig(
+        ccd_centers_arcsec=centers_as,
+        ccd_flatness_amp_arcsec2=amps,
+        ccd_flatness_phase=phases,
+    )
+    hv = optics.ccd_half_size_arcsec[1]
+    vs = np.linspace(-hv, hv, 200)
+    dts = np.array([chip_flatness_delta_t(float(v), optics=optics, ccd_id=0) for v in vs])
+    assert dts.min() >= -1e-12
+    # Peak-to-trough depth is ~0.0015 arcsec^2 (0.5% of T ~ 0.30 arcsec^2).
+    assert abs((dts.max() - dts.min()) - DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2) < 2e-4
+
+    # Verify additive in arcsec^2 in PhysicalPsfField across two different seeing levels.
+    v_peak = float(vs[int(np.argmax(dts))])
+    v_trough = float(vs[int(np.argmin(dts))])
+    diffs = []
+    for sig_see in (0.28, 0.42):
+        site = SiteConfig(charge_diffusion_arcsec=sig_see)
+        cfg = PhysicalPsfConfig(
+            ra0_deg=150.0,
+            dec0_deg=30.0,
+            site=site,
+            optics=optics,
+            stamp_size=45,
+            include_atmosphere=False,
+            include_optics=False,
+            include_ccd=False,
+            include_chip_flatness=True,
+            include_jitter=False,
+            include_diffusion=True,
+            include_dcr=False,
+        )
+        f = PhysicalPsfField(cfg)
+        m_hi = unweighted_moments(
+            f.eval_with_switches(0.0, v_peak, exp_id=0, ccd_id=0, band="r", method="auto").image,
+            site.pixel_scale_arcsec,
+        )
+        m_lo = unweighted_moments(
+            f.eval_with_switches(0.0, v_trough, exp_id=0, ccd_id=0, band="r", method="auto").image,
+            site.pixel_scale_arcsec,
+        )
+        diffs.append(m_hi[0] - m_lo[0])
+    np.testing.assert_allclose(diffs[0], DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2, atol=2e-4)
+    np.testing.assert_allclose(diffs[0], diffs[1], atol=1e-4)
+
+
+def test_sub_unity_seeing_scaling_and_fresh_spatial_independence():
+    pytest.importorskip("galsim")
+    # 1. Fixed optical pattern scales as T^-0.80 (within Calum's [-0.86, -0.72]) with astig_mult_shear=0.008.
+    optics = OpticsConfig(night_state=(0.05, 0.06, -0.04), astig_mult_shear=0.008)
+    ts, es = [], []
+    for sig_see in (0.28, 0.36, 0.48):
+        site = SiteConfig(charge_diffusion_arcsec=sig_see)
+        cfg = PhysicalPsfConfig(
+            ra0_deg=150.0,
+            dec0_deg=30.0,
+            site=site,
+            optics=optics,
+            stamp_size=49,
+            include_atmosphere=False,
+            include_optics=True,
+            include_ccd=False,
+            include_jitter=False,
+            include_diffusion=True,
+            include_dcr=False,
+        )
+        st = PhysicalPsfField(cfg).eval_with_switches(
+            1200.0, 600.0, exp_id=0, ccd_id=0, band="r", method="auto"
+        )
+        m = unweighted_moments(st.image, site.pixel_scale_arcsec)
+        ts.append(m[0])
+        es.append(np.hypot(m[1], m[2]) / m[0])
+    slope = float(np.polyfit(np.log(ts), np.log(es), 1)[0])
+    assert -0.86 <= slope <= -0.72
+
+    # 2. Seeing-independent fresh per-exposure spatial field keeps ellipticity RMS fixed across seeing.
+    rng = np.random.default_rng(7)
+    z_f = rng.normal(size=(20, 3, 24))
+    u = rng.uniform(-15.0, 15.0, size=20 * 50)
+    v = rng.uniform(-15.0, 15.0, size=20 * 50)
+    exp = np.repeat(np.arange(20), 50)
+    fresh = fresh_spatial_from_latents(z_f, u, v, exp, config=FreshSpatialConfig(e_rms=0.006))
+    rms_e = float(np.sqrt(0.5 * (fresh[:, 1].var() + fresh[:, 2].var())))
+    assert abs(rms_e - 0.006) < 0.0015
+
+
+def test_chromatic_lambda_minus_073_and_focal_plane_wedge():
+    pytest.importorskip("galsim")
+    site = SiteConfig(charge_diffusion_arcsec=0.32)
+    chrom_cfg = ChromaticConfig(size_alpha=-0.73, focal_plane_slope=(0.25, -0.15))
+    optics = OpticsConfig()
+    gis = np.array([0.0, 0.6, 1.2, 1.8, 2.4])
+    lams = np.array(
+        [powerlaw_lam_eff(float(sed_beta_from_gi(g)), band_nm=site.band_nm, lam0_nm=site.lam0_nm) for g in gis]
+    )
+
+    # Check PhysicalPsfField stamps at focal-plane center and +u edge.
+    cfg = PhysicalPsfConfig(
+        ra0_deg=150.0,
+        dec0_deg=30.0,
+        site=site,
+        optics=optics,
+        chromatic=chrom_cfg,
+        stamp_size=49,
+        include_atmosphere=False,
+        include_optics=False,
+        include_ccd=False,
+        include_jitter=False,
+        include_chromatic=True,
+        include_diffusion=True,
+        include_dcr=False,
+    )
+    field = PhysicalPsfField(cfg)
+    for u_as, expected_alpha in ((0.0, -0.73), (optics.field_radius_arcsec, -0.73 + 0.25)):
+        ts = []
+        for g in gis:
+            st = field.eval_with_switches(
+                float(u_as), 0.0, exp_id=0, ccd_id=0, band="r", color=float(g), method="auto"
+            )
+            ts.append(unweighted_moments(st.image, site.pixel_scale_arcsec)[0])
+        measured_alpha = float(np.polyfit(np.log(lams / site.lam0_nm), np.log(ts), 1)[0])
+        assert abs(measured_alpha - expected_alpha) < 0.05
+
+
+def test_binaries_and_brighter_fatter_contaminate_measured_not_truth():
+    pytest.importorskip("galsim")
+    # Exact binary second-moment check for q=1, sep=0.3" along x (pa=0): dT = 0.25 * 0.09 = 0.0225.
+    u_bin = np.array([[0.01, 1.0, 1.0, 0.0], [0.99, 1.0, 1.0, 0.0]])
+    cfg = StarContaminationConfig(
+        binary_fraction=0.1, binary_sep_range_arcsec=(0.1, 0.3), binary_flux_ratio_range=(0.2, 1.0)
+    )
+    bm, is_bin = binary_moments_from_latents(u_bin, config=cfg)
+    assert bool(is_bin[0]) and not bool(is_bin[1])
+    np.testing.assert_allclose(bm[0], [0.0225, 0.01125, 0.0], atol=1e-12)
+    np.testing.assert_allclose(bm[1], [0.0, 0.0, 0.0], atol=1e-12)
+
+    bf = brighter_fatter_moments(np.array([50.0, 250.0]), config=cfg)
+    assert bf[1, 0] > bf[0, 0] > 0.0
+    assert np.isclose(bf[1, 0], cfg.bf_t_at_ref_arcsec2, atol=1e-12)
+
+    # In simulate_star_moments, binaries and BF enter measured but NOT total.
+    layout, centers_as = megacam_layout(nx_ccd=1, ny_ccd=1)
+    n_stars = 20
+    latents = draw_psf_latents(jax.random.key(5), 1, n_stars, n_ccd=1)
+    trace = simulate_star_moments(
+        np.zeros(n_stars, dtype=np.int64),
+        np.zeros(n_stars, dtype=np.int64),
+        np.linspace(-2.0, 2.0, n_stars),
+        np.linspace(-4.0, 4.0, n_stars),
+        np.linspace(50.0, 260.0, n_stars),
+        optics=OpticsConfig(ccd_centers_arcsec=centers_as),
+        atmosphere=AtmosphereConfig(),
+        latents=latents,
+        include_atmosphere=False,
+        include_optics=True,
+        include_ccd=False,
+        include_jitter=False,
+        include_binaries=True,
+        include_brighter_fatter=True,
+        contamination_config=StarContaminationConfig(binary_fraction=0.25),
+        stamp_size=33,
+    )
+    assert int(trace["is_binary"].sum()) >= 1
+    np.testing.assert_allclose(
+        trace["measured"] - trace["total"],
+        trace["noise"] + trace["binary_contamination"] + trace["brighter_fatter"],
+        atol=1e-14,
+    )
+
+
+def test_wiener_bound_shrinkage_bias_and_shear_propagation():
+    trace, rng = _synthetic_trace(n_exp=6, stars_per_exp=200, seed=31)
+    tot = trace["total"].copy()
+    t0 = tot[:, 0]
+    # Add true focal-plane + per-exposure ellipticity signal so shrinkage and Wiener bound are non-trivial.
+    e1_true = 0.025 * np.sin(trace["u_arcmin"] / 8.0) + rng.normal(0.0, 0.015, size=6)[trace["exp_idx"]]
+    e2_true = 0.025 * np.cos(trace["v_arcmin"] / 10.0) + rng.normal(0.0, 0.015, size=6)[trace["exp_idx"]]
+    tot[:, 1] = e1_true * t0
+    tot[:, 2] = e2_true * t0
+    trace["total"] = tot
+
+    # Shrinkage bias: model that rounds PSF ellipticity by 1% and biases T by -1%.
+    mod = np.column_stack([tot[:, 0] * 0.99, tot[:, 1] * 0.99 * 0.99, tot[:, 2] * 0.99 * 0.99])
+    sh = shrinkage_bias(tot, mod)
+    assert abs(sh["slope_e"] - (-0.01)) < 1e-10
+    assert abs(sh["rounding_at_3x_rms"] - (-0.01)) < 1e-10
+
+    # Shear propagation: dT/T = +0.01 -> m = r_gal * 0.01 = 0.0075.
+    rho = rho_statistics(trace, mod)
+    sb = shear_bias_from_rho(trace, mod, rho, r_gal=0.75, alpha_psf=0.03)
+    assert abs(sb["multiplicative_bias"] - 0.0075) < 1e-10
+    assert sb["additive_shear_rms"] > 0.0
+
+    # Wiener bound decreases when star count doubles.
+    n = len(t0)
+    is_te = np.arange(n) % 4 == 0
+    tr_full = slice_trace(trace, ~is_te)
+    te = slice_trace(trace, is_te)
+    tr_half = slice_trace(tr_full, np.arange(len(tr_full["exp_idx"])) % 2 == 0)
+    wb_full = wiener_bound(tr_full, te)
+    wb_half = wiener_bound(tr_half, te)
+    assert 0.0 < wb_full["mean_rms_e"] < wb_half["mean_rms_e"]
+
+
+def test_benchmark_callable_ladder_and_heldout_isolation():
+    pytest.importorskip("galsim")
+    assert callable(psf.benchmark)
+    assert len(BENCHMARK_LEVELS) == 6
+    assert HELDOUT_LEVEL == "heldout"
+
+    # Fast optics-only level + heldout pathology level.
+    seen_keys: dict[str, set[str]] = {}
+
+    def _spy_poly(train_stars, test_positions):
+        seen_keys["train"] = set(train_stars.keys())
+        seen_keys["test"] = set(test_positions.keys())
+        return fit_predict_poly_ccd(train_stars, test_positions, degree=2)
+
+    res_opt = psf.benchmark(
+        _spy_poly,
+        jax.random.key(10),
+        level="optics",
+        n_exp=2,
+        nx_ccd=2,
+        ny_ccd=1,
+        test_per_ccd=10,
+        stamp_size=33,
+    )
+    # Zero truth leakage into fit_predict inputs.
+    for forbidden in ("total", "optics", "atmosphere", "jitter", "noise", "is_binary"):
+        assert forbidden not in seen_keys["train"]
+        assert forbidden not in seen_keys["test"]
+    assert "measured" not in seen_keys["test"]
+
+    for hk in (
+        "additive_shear_rms",
+        "multiplicative_bias",
+        "rms_e",
+        "wiener_rms_e",
+        "ratio_to_wiener_rms_e",
+        "shrinkage_slope_e",
+    ):
+        assert np.isfinite(res_opt["headline"][hk])
+
+    # Held-out seed family produces distinct conditions from dev family for the same key.
+    c_dev = generate_benchmark_case(
+        jax.random.key(10), level="optics", heldout_seed=False, n_exp=1, nx_ccd=1, ny_ccd=1, test_per_ccd=4, stamp_size=33
+    )
+    c_ho = generate_benchmark_case(
+        jax.random.key(10), level="optics", heldout_seed=True, n_exp=1, nx_ccd=1, ny_ccd=1, test_per_ccd=4, stamp_size=33
+    )
+    assert c_dev["conditions"]["dimm_seeing_arcsec"] != c_ho["conditions"]["dimm_seeing_arcsec"]
+
+    # Held-out pathology level runs end-to-end with binaries, brighter-fatter, chromatic, and drift.
+    res_ho = psf.benchmark(
+        fit_predict_poly_ccd,
+        jax.random.key(12),
+        level=HELDOUT_LEVEL,
+        n_exp=2,
+        nx_ccd=2,
+        ny_ccd=1,
+        test_per_ccd=10,
+        exptime_s=20.0,
+        n_photons=20_000,
+        stamp_size=33,
+        max_screen_size_m=256.0,
+    )
+    assert res_ho["heldout_seed"] is True
+    assert np.isfinite(res_ho["headline"]["additive_shear_rms"])
+    assert np.isfinite(res_ho["headline"]["multiplicative_bias"])
+

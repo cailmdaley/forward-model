@@ -97,6 +97,7 @@ Each study is a worked analysis that uses several tools together.
 - [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT, and halo alignments on peaks and the convergence PDF.
 - [Lagrangian operators](studies/lagrangian-operators.md): hybrid bias, intrinsic alignments and diffuse electrons painted from particle lightcones.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
+- [PSF oracle and closure benchmark](studies/psf-closure.md): MegaCam PSF realism components, 20 s–200 s exposure-time scaling, and the 7-level benchmark ladder.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
 
 ## Development
