@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from . import condition, lognormal, sht
@@ -97,8 +98,8 @@ def window_sizes_from_chi(
 
 
 def gaussianize_shells(
-    shells: jax.Array,
-    shifts: float | jax.Array = 1.0,
+    shells: ArrayLike,
+    shifts: ArrayLike = 1.0,
     *,
     floor: float = 1e-12,
     zero_mean: bool = True,

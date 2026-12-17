@@ -27,6 +27,7 @@ from typing import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import jv
@@ -755,7 +756,7 @@ def mean_inv_sigma_crit(
 def nla_ia_amplitude(
     cosmo: Cosmology,
     ia: IntrinsicAlignmentParams,
-    z: jax.Array,
+    z: ArrayLike,
 ) -> jax.Array:
     """NLA intrinsic alignment kernel amplitude `A_IA(z)` (dimensionless)."""
     z = jnp.asarray(z)
@@ -769,8 +770,8 @@ def nla_ia_amplitude(
 
 def lensing_efficiency_kernel(
     cosmo: Cosmology,
-    z_grid: jax.Array,
-    nz_src: jax.Array,
+    z_grid: ArrayLike,
+    nz_src: ArrayLike,
 ) -> jax.Array:
     """Weak-lensing efficiency kernel `W_kappa(z)` in `Mpc^-1` (as a function of `chi`).
 
@@ -798,10 +799,10 @@ def lensing_efficiency_kernel(
 
 def cl_3x2pt(
     params: JointParams,
-    ell: jax.Array,
-    z_grid: jax.Array,
-    nz_lens: jax.Array,
-    nz_src: jax.Array,
+    ell: ArrayLike,
+    z_grid: ArrayLike,
+    nz_lens: ArrayLike,
+    nz_src: ArrayLike,
     *,
     include_ia: bool = True,
     nonlinear_bias: bool = True,
@@ -903,10 +904,10 @@ def cl_3x2pt(
 
 def gamma_t_theta(
     params: JointParams,
-    theta_arcmin: Sequence[float] | np.ndarray | jax.Array,
-    z_grid: jax.Array,
-    nz_lens: jax.Array,
-    nz_src: jax.Array,
+    theta_arcmin: Sequence[float] | ArrayLike,
+    z_grid: ArrayLike,
+    nz_lens: ArrayLike,
+    nz_src: ArrayLike,
     *,
     include_ia: bool = True,
     nonlinear_bias: bool = True,

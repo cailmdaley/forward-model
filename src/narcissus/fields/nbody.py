@@ -39,6 +39,7 @@ from typing import Callable, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from ..cosmology.theory import _MNU_TO_OMEGAH2, C_KMS, Cosmology, RadialWindow
@@ -398,10 +399,10 @@ def lpt(delta: jax.Array, box_size: float) -> tuple[jax.Array, jax.Array]:
 
 def pm_particles(
     cosmo: Cosmology,
-    delta: jax.Array,
+    delta: ArrayLike,
     *,
     box_size: float,
-    a_final: float = 1.0,
+    a_final: ArrayLike = 1.0,
     a_init: float = 0.1,
     n_steps: int = 10,
     mesh_factor: int = 2,
@@ -465,7 +466,7 @@ def pm_particles(
     return x, p
 
 
-def shell_windows(cosmo: Cosmology, chi_edges: Sequence[float], *, n_nodes: int = 64) -> list[RadialWindow]:
+def shell_windows(cosmo: Cosmology, chi_edges: ArrayLike | Sequence[float], *, n_nodes: int = 64) -> list[RadialWindow]:
     """Redshift windows equivalent to the comoving-distance shells of `lpt_shells` and `pm_shells`.
 
     A shell between `chi_lo` and `chi_hi` is the volume-weighted mean of the density
@@ -681,10 +682,10 @@ def _basis(counts: jax.Array, operators: Sequence[str], chi_edges: np.ndarray, n
 
 def lpt_shells(
     cosmo: Cosmology,
-    delta: jax.Array,
+    delta: ArrayLike,
     *,
     box_size: float,
-    chi_edges: Sequence[float],
+    chi_edges: ArrayLike | Sequence[float],
     nside: int,
     n_blocks: int = 8,
     margin: float = 64.0,
@@ -774,10 +775,10 @@ def lpt_shells(
 
 def pm_shells(
     cosmo: Cosmology,
-    delta: jax.Array,
+    delta: ArrayLike,
     *,
     box_size: float,
-    chi_edges: Sequence[float],
+    chi_edges: ArrayLike | Sequence[float],
     nside: int,
     a_init: float = 0.1,
     n_steps_init: int = 4,
@@ -892,7 +893,7 @@ def pm_shells(
     return _basis(counts, operators, edges, n**3, box_size)
 
 
-def healpix_interp_weights(theta: jax.Array, phi: jax.Array, nside: int) -> tuple[jax.Array, jax.Array]:
+def healpix_interp_weights(theta: ArrayLike, phi: ArrayLike, nside: int) -> tuple[jax.Array, jax.Array]:
     """HEALPix RING bilinear interpolation pixels and weights, as `healpy.get_interp_weights`.
 
     Painting a point with these weights (the transpose of bilinear interpolation)
@@ -951,7 +952,7 @@ def healpix_interp_weights(theta: jax.Array, phi: jax.Array, nside: int) -> tupl
 # ---------------------------------------------------------------------------
 
 
-def _uniform_interp(x: jax.Array, x0: jax.Array, x1: jax.Array, table: jax.Array) -> jax.Array:
+def _uniform_interp(x: ArrayLike, x0: ArrayLike, x1: ArrayLike, table: ArrayLike) -> jax.Array:
     """Linear interpolation of `table`, tabulated on a uniform grid from `x0` to `x1`, clamped at the ends."""
     n = table.shape[0] - 1
     t = jnp.clip((x - x0) * (n / (x1 - x0)), 0.0, n)

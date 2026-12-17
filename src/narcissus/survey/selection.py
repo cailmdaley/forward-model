@@ -43,6 +43,7 @@ from typing import Any, Callable, Literal, NamedTuple, Sequence
 import ducc0
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from ..fields import lognormal, sht
@@ -83,7 +84,7 @@ _FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
 # ---------------------------------------------------------------------------
 
 
-def standardize_templates(templates: jax.Array, mask: jax.Array) -> jax.Array:
+def standardize_templates(templates: ArrayLike, mask: ArrayLike) -> jax.Array:
     """Standardize template maps to zero mean and unit variance over a footprint.
 
     Parameters
@@ -108,10 +109,10 @@ def standardize_templates(templates: jax.Array, mask: jax.Array) -> jax.Array:
 
 
 def template_selection(
-    templates: jax.Array,
-    linear: jax.Array,
+    templates: ArrayLike,
+    linear: ArrayLike,
     *,
-    quadratic: jax.Array | None = None,
+    quadratic: ArrayLike | None = None,
     form: Literal["linear", "exponential", "product"] = "linear",
 ) -> jax.Array:
     """Multiplicative selection `S(n)` from template maps.
@@ -153,7 +154,7 @@ def template_selection(
     raise ValueError(f"form must be 'linear', 'exponential' or 'product'; got {form!r}")
 
 
-def stellar_obscuration(star_density: jax.Array, mask_area: jax.Array | float) -> jax.Array:
+def stellar_obscuration(star_density: ArrayLike, mask_area: ArrayLike) -> jax.Array:
     """Fraction of area left unmasked by stars, `exp(-sum_m n_m A_m)`.
 
     Stars placed as a Poisson process with surface density `n_m` per
@@ -180,13 +181,13 @@ def stellar_obscuration(star_density: jax.Array, mask_area: jax.Array | float) -
 
 
 def observed_density(
-    selection: jax.Array,
+    selection: ArrayLike,
     *,
-    nbar: float | jax.Array,
-    delta: jax.Array | None = None,
-    star_density: jax.Array | None = None,
-    star_fraction: float | jax.Array = 0.0,
-    obscuration: jax.Array | None = None,
+    nbar: ArrayLike,
+    delta: ArrayLike | None = None,
+    star_density: ArrayLike | None = None,
+    star_fraction: ArrayLike = 0.0,
+    obscuration: ArrayLike | None = None,
 ) -> jax.Array:
     """Expected observed density `O * (nbar * S * (1 + delta) + f_star * n_star)`.
 
@@ -219,7 +220,7 @@ def observed_density(
     return dens
 
 
-def pixel_values(maps: jax.Array, ra: np.ndarray, dec: np.ndarray) -> jax.Array:
+def pixel_values(maps: ArrayLike, ra: ArrayLike, dec: ArrayLike) -> jax.Array:
     """Values of HEALPix RING maps at positions `(ra, dec)` in degrees.
 
     Parameters
@@ -250,11 +251,11 @@ def _pixel_index(nside: int, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
 
 
 def flux_error(
-    depth: jax.Array,
+    depth: ArrayLike,
     *,
     snr: float = 5.0,
-    size: jax.Array | None = None,
-    psf_fwhm: jax.Array | None = None,
+    size: ArrayLike | None = None,
+    psf_fwhm: ArrayLike | None = None,
 ) -> jax.Array:
     """Sky-limited flux uncertainty in nanomaggies from a limiting magnitude.
 
@@ -287,7 +288,7 @@ def flux_error(
     return sigma * jnp.sqrt(1.0 + ratio**2)
 
 
-def resolution(size: jax.Array, psf_fwhm: jax.Array) -> jax.Array:
+def resolution(size: ArrayLike, psf_fwhm: ArrayLike) -> jax.Array:
     """Resolution `R = r^2 / (r^2 + (f/2)^2)` of a Gaussian galaxy in a Gaussian PSF.
 
     `R` is 0 for a point source and tends to 1 for a galaxy much larger than
@@ -309,7 +310,7 @@ def resolution(size: jax.Array, psf_fwhm: jax.Array) -> jax.Array:
     return r2 / (r2 + (_FWHM_TO_HLR * jnp.asarray(psf_fwhm)) ** 2)
 
 
-def magnitude(flux: jax.Array, *, floor: float = 1e-4) -> jax.Array:
+def magnitude(flux: ArrayLike, *, floor: float = 1e-4) -> jax.Array:
     """AB magnitude `22.5 - 2.5 log10(max(F, floor))` of a flux in nanomaggies.
 
     Non-detections (zero or negative flux) map to the faint magnitude of
@@ -770,9 +771,9 @@ def _shell_bin_matrix(z_edges: np.ndarray, shells: Sequence[RadialWindow], n_sub
 
 
 def shell_visibility(
-    nz: jax.Array,
-    nz_parent: jax.Array,
-    z_edges: jax.Array,
+    nz: ArrayLike,
+    nz_parent: ArrayLike,
+    z_edges: ArrayLike,
     shells: Sequence[RadialWindow],
 ) -> jax.Array:
     """Per-shell visibility of a sample whose redshift distribution varies across the sky.
@@ -807,12 +808,12 @@ def shell_visibility(
 
 
 def overdensity_weights(
-    visibility: jax.Array,
-    mask: jax.Array,
+    visibility: ArrayLike,
+    mask: ArrayLike,
     *,
-    shell_fractions: jax.Array | None = None,
-    bias: jax.Array | None = None,
-    additive: jax.Array | None = None,
+    shell_fractions: ArrayLike | None = None,
+    bias: ArrayLike | None = None,
+    additive: ArrayLike | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Linear map from matter shells to the observed galaxy overdensity.
 
@@ -891,7 +892,7 @@ def _wigner_d(n_gl: int, lmax: int, m1: int, m2: int) -> tuple[np.ndarray, np.nd
     return d, wts
 
 
-def _to_corr(cls: jax.Array, d: np.ndarray) -> jax.Array:
+def _to_corr(cls: ArrayLike, d: np.ndarray) -> jax.Array:
     """`xi(x) = sum_l (2l+1)/(4 pi) C_l d^l(x)` for spectra `(..., L + 1)` on the nodes of `d`."""
     ell = np.arange(cls.shape[-1])
     return jnp.asarray(cls) @ jnp.asarray(((2 * ell + 1) / (4 * math.pi)) * d[:, : cls.shape[-1]]).T
@@ -903,14 +904,14 @@ def _to_cl(xi: jax.Array, d: np.ndarray, wts: np.ndarray, lmax: int) -> jax.Arra
 
 
 def expected_cls(
-    cls: jax.Array,
-    weights_a: jax.Array,
-    weights_b: jax.Array | None = None,
+    cls: ArrayLike,
+    weights_a: ArrayLike,
+    weights_b: ArrayLike | None = None,
     *,
     lmax: int,
     spins: tuple[int, int] = (0, 0),
-    offset_a: jax.Array | None = None,
-    offset_b: jax.Array | None = None,
+    offset_a: ArrayLike | None = None,
+    offset_b: ArrayLike | None = None,
     window_lmax: int | None = None,
     nthreads: int = 1,
 ) -> jax.Array:

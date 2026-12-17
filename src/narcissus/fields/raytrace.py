@@ -39,6 +39,7 @@ from typing import NamedTuple
 import ducc0
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from . import lensing, sht
@@ -68,16 +69,16 @@ class RayTraceResult(NamedTuple):
     gamma1: jax.Array
     gamma2: jax.Array
     omega: jax.Array
-    ra: jax.Array
-    dec: jax.Array
+    ra: jax.Array | None
+    dec: jax.Array | None
 
 
 def lens_plane_weights(
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
 ) -> jax.Array:
     """Convergence per unit overdensity of each lens plane, `(S,)`.
 
@@ -103,19 +104,19 @@ def lens_plane_weights(
 
 def raytrace(
     delta_shells,
-    z_eff: jax.Array,
-    w_lens: jax.Array,
-    chi: jax.Array,
-    h_over_h0: jax.Array,
-    omega_m0: float | jax.Array,
-    chi_sources: jax.Array,
+    z_eff: ArrayLike,
+    w_lens: ArrayLike,
+    chi: ArrayLike,
+    h_over_h0: ArrayLike,
+    omega_m0: ArrayLike,
+    chi_sources: ArrayLike,
     *,
-    ra: jax.Array | None = None,
-    dec: jax.Array | None = None,
+    ra: ArrayLike | None = None,
+    dec: ArrayLike | None = None,
     nside: int | None = None,
     lmax: int | None = None,
-    nz_weights: jax.Array | None = None,
-    omega_k0: float | jax.Array = 0.0,
+    nz_weights: ArrayLike | None = None,
+    omega_k0: ArrayLike = 0.0,
     deflect_rays: bool = True,
     epsilon: float | None = None,
     nthreads: int = 1,
@@ -252,9 +253,9 @@ def raytrace(
 
 
 def deflect(
-    ra: jax.Array,
-    dec: jax.Array,
-    kappa_alm: jax.Array,
+    ra: ArrayLike,
+    dec: ArrayLike,
+    kappa_alm: ArrayLike,
     *,
     lmax: int | None = None,
     epsilon: float | None = None,
@@ -278,9 +279,9 @@ def deflect(
 
 
 def lens_positions(
-    ra: jax.Array,
-    dec: jax.Array,
-    kappa_alm: jax.Array,
+    ra: ArrayLike,
+    dec: ArrayLike,
+    kappa_alm: ArrayLike,
     *,
     n_iter: int = 4,
     lmax: int | None = None,

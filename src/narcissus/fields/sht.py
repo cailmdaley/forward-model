@@ -374,7 +374,7 @@ def alm_inner_product(a: jax.Array, b: jax.Array, lmax: int | None = None) -> ja
     return m0 + jnp.asarray(2.0, dtype=m0.dtype) * mp
 
 
-def almxfl(alm: jax.Array, fl: jax.Array, lmax: int | None = None) -> jax.Array:
+def almxfl(alm: ArrayLike, fl: ArrayLike, lmax: int | None = None) -> jax.Array:
     """Multiply HEALPix `alm` by an `ell`-dependent filter `fl`, preserving `alm.dtype`."""
     alm = jnp.asarray(alm)
     if lmax is None:
@@ -388,10 +388,10 @@ def almxfl(alm: jax.Array, fl: jax.Array, lmax: int | None = None) -> jax.Array:
 
 
 def cosine_taper(
-    alm: jax.Array,
+    alm: ArrayLike,
     l_min: int,
-    l_cut: float | jax.Array,
-    l_width: float | jax.Array,
+    l_cut: int | float | ArrayLike,
+    l_width: int | float | ArrayLike,
     *,
     lmax: int | None = None,
 ) -> jax.Array:

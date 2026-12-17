@@ -45,6 +45,7 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 __all__ = [
@@ -134,7 +135,7 @@ def occupation(
     alpha: float | jax.Array = 1.0,
     virtual_log10_mass: jax.Array | None = None,
     virtual_count: jax.Array | None = None,
-    cap: float = 0.98,
+    cap: ArrayLike = 0.98,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Central probabilities and mean satellite counts that host a target number of sources.
 

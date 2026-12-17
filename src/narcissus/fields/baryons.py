@@ -34,6 +34,7 @@ from typing import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from ..cosmology import theory
@@ -246,7 +247,7 @@ def amod_pk(pk_lin_fn: PkFn, pk_nl_fn: PkFn, a_mod: float | jax.Array) -> PkFn:
     return pk
 
 
-def suppress_shells(delta_alm: jax.Array, cls_bary: jax.Array, cls_dmo: jax.Array) -> jax.Array:
+def suppress_shells(delta_alm: ArrayLike, cls_bary: ArrayLike, cls_dmo: ArrayLike) -> jax.Array:
     """Apply feedback to existing shells as the harmonic filter $\\sqrt{C^{\\rm bary}_\\ell / C^{\\rm DMO}_\\ell}$.
 
     Each shell's coefficients are multiplied by the square root of the ratio of
@@ -268,7 +269,7 @@ def suppress_shells(delta_alm: jax.Array, cls_bary: jax.Array, cls_dmo: jax.Arra
     delta_alm = jnp.asarray(delta_alm)
     lmax = sht.alm_size_to_lmax(delta_alm.shape[-1])
 
-    def diag(c: jax.Array) -> jax.Array:
+    def diag(c: ArrayLike) -> jax.Array:
         c = jnp.asarray(c)
         return (jnp.diagonal(c, axis1=0, axis2=1).T if c.ndim == 3 else c)[:, : lmax + 1]
 

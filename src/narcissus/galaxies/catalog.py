@@ -90,10 +90,10 @@ class PaintedCatalog:
 
 
 def rotate_ellipticity(
-    e_mod: jax.Array,
+    e_mod: ArrayLike,
     key: jax.Array | None = None,
     *,
-    rotation_angle: jax.Array | None = None,
+    rotation_angle: ArrayLike | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Assign each ellipticity modulus `|e|` a uniform spin-2 orientation in `[0, 2*pi)`.
 
@@ -283,14 +283,14 @@ def _paint_block(
     nbins: int,
     lmax: int,
     key: jax.Array | None,
-    rotation_angle: jax.Array | None,
+    rotation_angle: ArrayLike | None,
     reduced_shear: bool,
     composition: Composition,
     spin2: Spin2Convention,
     sign: float,
     epsilon: float | None,
     nthreads: int,
-    intrinsic_shear: tuple[jax.Array, jax.Array] | None,
+    intrinsic_shear: tuple[ArrayLike, ArrayLike] | None,
 ) -> PaintedCatalog:
     rdtype = sht._real_dtype(sh_3d.dtype)
     e_mod_j = jnp.asarray(e_mod, dtype=rdtype)
