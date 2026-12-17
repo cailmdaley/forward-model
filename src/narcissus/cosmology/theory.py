@@ -27,6 +27,7 @@ from typing import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
@@ -126,9 +127,9 @@ def _validate_matter_type(matter_type: str) -> str:
 class RadialWindow:
     """Radial shell window `(za, wa, zeff)` duck-compatible with `glass.RadialWindow`."""
 
-    za: jax.Array
-    wa: jax.Array
-    zeff: float | jax.Array
+    za: ArrayLike
+    wa: ArrayLike
+    zeff: ArrayLike
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +153,7 @@ def _radiation_params(cosmo: Cosmology, dtype):
     return omega_gamma_h2, omega_ur_h2, omega_nu1_h2, omega_nu0, has_mnu
 
 
-def hubble_e(cosmo: Cosmology, z: jax.Array) -> jax.Array:
+def hubble_e(cosmo: Cosmology, z: ArrayLike) -> jax.Array:
     """Dimensionless Hubble rate `E(z) = H(z) / H_0` for flat w0CDM."""
     z = jnp.asarray(z)
     dtype = jnp.result_type(z, jnp.asarray(cosmo.omega_m))
@@ -193,7 +194,7 @@ def hubble_e(cosmo: Cosmology, z: jax.Array) -> jax.Array:
     return jnp.sqrt(e2)
 
 
-def comoving_distance(cosmo: Cosmology, z: jax.Array, *, n_quad: int = 32) -> jax.Array:
+def comoving_distance(cosmo: Cosmology, z: ArrayLike, *, n_quad: int = 32) -> jax.Array:
     """Radial comoving distance `chi(z)` in Mpc via Gauss-Legendre quadrature."""
     z = jnp.asarray(z)
     dtype = jnp.result_type(z, jnp.asarray(cosmo.omega_m))
@@ -222,7 +223,7 @@ def _solve_growth_ode(
     a_min: float = 1e-3,
     n_steps: int = 128,
     dtype=jnp.float64,
-) -> tuple[jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Solve linear growth ODE in ln(a) on [a_min, 1] via RK4 (`jax.lax.scan`).
 
     Uses the matter + dark-energy expansion rate (matching EH98/CAMB matter-era
@@ -267,7 +268,7 @@ def _solve_growth_ode(
 
 
 def linear_growth(
-    cosmo: Cosmology, z: jax.Array, *, normalized: bool = True
+    cosmo: Cosmology, z: ArrayLike, *, normalized: bool = True
 ) -> jax.Array:
     """Linear growth factor `D(z)` (`D(0) = 1` when `normalized=True`, else `D(a) -> a`)."""
     z = jnp.asarray(z)
@@ -280,7 +281,7 @@ def linear_growth(
     return d_raw
 
 
-def growth_rate(cosmo: Cosmology, z: jax.Array) -> jax.Array:
+def growth_rate(cosmo: Cosmology, z: ArrayLike) -> jax.Array:
     """Linear growth rate `f(z) = d ln D / d ln a` from the same growth ODE as `linear_growth`."""
     z = jnp.asarray(z)
     dtype = jnp.result_type(z, jnp.asarray(cosmo.omega_m))
@@ -565,8 +566,8 @@ def _sigma_r_sq(k: jax.Array, pk: jax.Array, r: jax.Array) -> jax.Array:
 
 def linear_matter_power(
     cosmo: Cosmology,
-    k: jax.Array,
-    z: jax.Array,
+    k: ArrayLike,
+    z: ArrayLike,
     *,
     matter_type: str = "total",
 ) -> jax.Array:
@@ -768,8 +769,8 @@ def _halofit_takahashi_single_z(
 
 def nonlinear_matter_power(
     cosmo: Cosmology,
-    k: jax.Array,
-    z: jax.Array,
+    k: ArrayLike,
+    z: ArrayLike,
     *,
     nonlinear: bool = True,
     matter_type: str = "total",
@@ -845,7 +846,7 @@ class PowerSpectrumCorrection:
     def tree_unflatten(cls, aux, children):
         return cls(*children)
 
-    def eval_ratio(self, k: jax.Array, z: jax.Array) -> jax.Array:
+    def eval_ratio(self, k: ArrayLike, z: ArrayLike) -> jax.Array:
         """Bilinear interpolation of `R(z, k) = exp(log_ratio(z, ln k))` clamped at edges."""
         ln_k = jnp.log(jnp.asarray(k))
         z_arr = jnp.asarray(z)

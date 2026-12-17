@@ -391,8 +391,9 @@ def cmd_lightcone():
     cls_mm = np.stack([np.stack([np.asarray(sht.alm2cl(alm["1"][i], alm["1"][j])) for j in range(S)]) for i in range(S)])
     zero, one = jnp.zeros(S), jnp.ones(S)
     for name, (c1d, c2) in {"delta_s": (one, zero), "s_s": (zero, one)}.items():
+        tatt_lat = jax.random.normal(jax.random.key(11), (2, S, (LMAX + 1) ** 2))
         t_alm = np.asarray(alignments.tatt_intrinsic_shear_alm(jnp.asarray(alm["1"]), jnp.asarray(cls_mm), basis_cls, zero, c1d, c2,
-                                                               jax.random.key(11)))
+                                                               tatt_lat))
         skew[name + "__tatt"] = np.array([_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(t_alm[s, 0], LMAX, lmax_s)), nside_s,
                                                                          lmax=lmax_s, nthreads=2))) for s in range(S)])
         # residual after removing the part linear in the shell's own matter density, a(l) delta_m

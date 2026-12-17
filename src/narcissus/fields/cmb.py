@@ -12,6 +12,7 @@ from functools import lru_cache
 import ducc0
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from . import lognormal, raytrace, sht
@@ -39,9 +40,9 @@ def _infer_lmax_from_real_latents(latents: jax.Array) -> int:
 
 
 def gaussian_alm(
-    cl: jax.Array,
+    cl: ArrayLike,
     *,
-    latents: jax.Array | None = None,
+    latents: ArrayLike | None = None,
     key: jax.Array | None = None,
     lmax: int | None = None,
     dtype=None,
@@ -72,10 +73,10 @@ def gaussian_alm(
 
 
 def gaussian_map(
-    cl: jax.Array,
+    cl: ArrayLike,
     nside: int,
     *,
-    latents: jax.Array | None = None,
+    latents: ArrayLike | None = None,
     key: jax.Array | None = None,
     lmax: int | None = None,
     dtype=None,
@@ -90,9 +91,9 @@ def gaussian_map(
 
 
 def tail_power_spectrum(
-    cl_full: jax.Array,
-    cls_shells: jax.Array,
-    w_cmb: jax.Array,
+    cl_full: ArrayLike,
+    cls_shells: ArrayLike,
+    w_cmb: ArrayLike,
     *,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
@@ -121,20 +122,20 @@ def tail_power_spectrum(
 
 
 def observe_cmb(
-    kappa_cmb: jax.Array,
+    kappa_cmb: ArrayLike,
     *,
     nside: int | None = None,
     lmax: int | None = None,
-    response_ell: jax.Array | None = None,
-    filter_ell: jax.Array | None = None,
-    mask: jax.Array | None = None,
-    noise_cl: jax.Array | None = None,
-    noise_latents: jax.Array | None = None,
+    response_ell: ArrayLike | None = None,
+    filter_ell: ArrayLike | None = None,
+    mask: ArrayLike | None = None,
+    noise_cl: ArrayLike | None = None,
+    noise_latents: ArrayLike | None = None,
     key: jax.Array | None = None,
-    noise_mask: jax.Array | None = None,
+    noise_mask: ArrayLike | None = None,
     input_is_alm: bool = False,
     niter: int = 3,
-    weights: jax.Array | None = None,
+    weights: ArrayLike | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
     """Apply CMB lensing observation model: harmonic response, filter, mask, and reconstruction noise.
@@ -267,7 +268,7 @@ def observe_cmb(
 # ---------------------------------------------------------------------------
 
 
-def _pad_or_trim(arr: jax.Array, lmax: int, dtype) -> jax.Array:
+def _pad_or_trim(arr: ArrayLike, lmax: int, dtype) -> jax.Array:
     x = jnp.asarray(arr, dtype=dtype)[: lmax + 1]
     if x.shape[0] <= lmax:
         x = jnp.pad(x, (0, lmax + 1 - x.shape[0]))
@@ -280,12 +281,12 @@ def _safe_sqrt(x: jax.Array) -> jax.Array:
 
 
 def cmb_alm(
-    cl_tt: jax.Array,
-    cl_ee: jax.Array | None = None,
-    cl_te: jax.Array | None = None,
-    cl_bb: jax.Array | None = None,
+    cl_tt: ArrayLike,
+    cl_ee: ArrayLike | None = None,
+    cl_te: ArrayLike | None = None,
+    cl_bb: ArrayLike | None = None,
     *,
-    latents: jax.Array | None = None,
+    latents: ArrayLike | None = None,
     key: jax.Array | None = None,
     lmax: int | None = None,
     dtype=None,
@@ -344,8 +345,8 @@ def cmb_alm(
 
 
 def lens_cmb(
-    unlensed_alm: jax.Array,
-    kappa_cmb: jax.Array,
+    unlensed_alm: ArrayLike,
+    kappa_cmb: ArrayLike,
     *,
     nside: int | None = None,
     lmax_cmb: int | None = None,
@@ -353,7 +354,7 @@ def lens_cmb(
     kappa_is_alm: bool = False,
     epsilon: float | None = None,
     niter: int = 3,
-    weights: jax.Array | None = None,
+    weights: ArrayLike | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
     """Remap unlensed CMB `alm` by the deflection field of convergence `kappa_cmb`.
@@ -452,19 +453,19 @@ def lens_cmb(
 
 
 def observe_cmb_maps(
-    cmb_maps: jax.Array,
+    cmb_maps: ArrayLike,
     *,
-    beam_ell: jax.Array | None = None,
-    beam_pol_ell: jax.Array | None = None,
-    foreground: jax.Array | None = None,
+    beam_ell: ArrayLike | None = None,
+    beam_pol_ell: ArrayLike | None = None,
+    foreground: ArrayLike | None = None,
     foreground_is_alm: bool = False,
-    noise_cl: jax.Array | None = None,
-    noise_cl_pol: jax.Array | None = None,
-    noise_latents: jax.Array | None = None,
+    noise_cl: ArrayLike | None = None,
+    noise_cl_pol: ArrayLike | None = None,
+    noise_latents: ArrayLike | None = None,
     key: jax.Array | None = None,
     lmax: int | None = None,
     niter: int = 3,
-    weights: jax.Array | None = None,
+    weights: ArrayLike | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
     """Add foregrounds, apply beam smoothing, and add instrumental noise to CMB maps.
@@ -1151,14 +1152,14 @@ def _make_qe_sht(
 
 
 def _extract_t_alm(
-    data: jax.Array,
+    data: ArrayLike,
     lmax_c: int,
     rdtype,
     *,
-    beam_ell: jax.Array | None,
+    beam_ell: ArrayLike | None,
     input_is_alm: bool,
     niter: int,
-    weights: jax.Array | None,
+    weights: ArrayLike | None,
     nt: int,
 ) -> jax.Array:
     if input_is_alm:
@@ -1175,7 +1176,7 @@ def _extract_t_alm(
 
 
 def reconstruct_cmb_lensing(
-    cmb_maps: jax.Array,
+    cmb_maps: ArrayLike,
     cls_weight: dict[str, jax.Array | np.ndarray],
     cls_total: dict[str, jax.Array | np.ndarray],
     *,
@@ -1183,19 +1184,19 @@ def reconstruct_cmb_lensing(
     lmin_cmb: int = 2,
     lmax_out: int | None = None,
     estimator: str = "gmv",
-    beam_ell: jax.Array | None = None,
-    beam_pol_ell: jax.Array | None = None,
-    response: jax.Array | np.ndarray | None = None,
-    grad_map: jax.Array | None = None,
+    beam_ell: ArrayLike | None = None,
+    beam_pol_ell: ArrayLike | None = None,
+    response: ArrayLike | None = None,
+    grad_map: ArrayLike | None = None,
     cls_total_grad: dict[str, jax.Array | np.ndarray] | None = None,
-    beam_grad_ell: jax.Array | None = None,
+    beam_grad_ell: ArrayLike | None = None,
     input_is_alm: bool = False,
     return_alm: bool = False,
     nside_out: int | None = None,
     grid: str = "gl",
     nside_qe: int | None = None,
     niter: int = 3,
-    weights: jax.Array | None = None,
+    weights: ArrayLike | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
     """Reconstruct the CMB-lensing convergence with a full-sky quadratic estimator.
@@ -1449,23 +1450,23 @@ def reconstruct_cmb_lensing(
 
 
 def reconstruct_cmb_lensing_hardened(
-    cmb_map: jax.Array,
+    cmb_map: ArrayLike,
     cls_weight: dict[str, jax.Array | np.ndarray],
     cls_total: dict[str, jax.Array | np.ndarray],
     *,
-    profile_ell: jax.Array | np.ndarray | None = None,
+    profile_ell: ArrayLike | None = None,
     lmax_cmb: int | None = None,
     lmin_cmb: int = 2,
     lmax_out: int | None = None,
-    beam_ell: jax.Array | None = None,
-    response_matrix: jax.Array | np.ndarray | None = None,
+    beam_ell: ArrayLike | None = None,
+    response_matrix: ArrayLike | None = None,
     input_is_alm: bool = False,
     return_alm: bool = False,
     nside_out: int | None = None,
     grid: str = "gl",
     nside_qe: int | None = None,
     niter: int = 3,
-    weights: jax.Array | None = None,
+    weights: ArrayLike | None = None,
     nthreads: int = 1,
 ) -> jax.Array:
     """Reconstruct CMB-lensing convergence with a bias-hardened TT quadratic estimator.
