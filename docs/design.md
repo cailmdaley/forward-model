@@ -107,16 +107,14 @@ Cylinders are the [contracts](tools/contracts.md), the data formats that tools e
 
 ## The contracts
 
-**`SkyFields`** defines the continuous fields: shell redshifts, lensing weights, and the harmonic coefficients of matter, convergence, shear, and CMB lensing.
-It's a JAX pytree, so you can pass it through `jit` and `grad` unchanged.
-Catalog rows never store fields: a catalog samples the fields at its positions.
+Inside `narcissus`, tools exchange fields and catalogs as plain dicts of arrays.
+`narcissus.contracts` supplies the convention tags (`Spin2Convention`, `EllipticityType`, `Reddening`), Parquet convention checks, and Arrow-backed tables needed at the file boundary and in the pixel path.
 
 **`TruthCatalog`** defines the objects that enter the observing layer: galaxies, stars, and quasars with positions, redshifts, intrinsic shapes, fluxes, morphology, and the lensing applied to each.
-It's an Arrow table.
-`narcissus` writes it as Parquet with its conventions (spin-2 sign, ellipticity definition, bands, and seeds) embedded, and the readers refuse files that lack them.
-To pass numeric columns to a differentiable tool as JAX arrays, call `.to_jax(columns)`.
+`narcissus` writes it as Parquet with its conventions (spin-2 sign, ellipticity definition, bands, and seeds) embedded, and `read_parquet` refuses files that lack them.
+Call `.to_dict(band=...)` and `TruthCatalog.from_dict(...)` to convert between `TruthCatalog` and the dict-of-arrays catalog schema.
 
-**`SurveyConditions`** defines how the survey observed: one row per exposure, CCD, and band (WCS, zeropoint, gain, noise, and saturation), the true PSF and the modeled PSF as separate objects, the noise model, and the CMB-lensing response and noise.
+**`SurveyConditions`** and **`PsfField`** are runtime-checkable protocols for pixel-path injection and coaddition, backed by **`ExposureTable`** (one row per exposure, CCD, and band, with WCS, zeropoint, gain, noise, and saturation) and **`PsfStamp`**.
 The injection code reads `SurveyConditions` and never reads survey files itself.
 [`surveys`](tools/surveys.md) builds it for UNIONS.
 
