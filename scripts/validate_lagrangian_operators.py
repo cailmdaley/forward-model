@@ -2,24 +2,32 @@
 
 Subcommands (scratch files go to `$LAGOPS_WORK`, default `/mnt/cail/tmp/narcissus-builds/lagrangian-operators/work`):
 
-- `box`: particle-mesh box at z = 0.5 with fixed-amplitude initial conditions; the
-  particles carry the operators of `nbody.lagrangian_fields` (the same weights the
-  lightcone painter uses) and are painted on a mesh; all auto- and cross-spectra of
-  `1, delta, delta2, s2, nabla2delta` are measured. Writes `box.npz`.
-- `reference`: run with a Python that has `aemulus_heft` and `velocileptors`: the
-  Aemulus-nu HEFT emulator (N-body) and one-loop LPT (velocileptors RKECLEFT) basis
-  spectra at the same cosmology and redshift. Writes `reference.npz`.
+- `box` (three times: two paired PM runs, then the painting): particle-mesh box at
+  z = 0.5 with paired fixed-amplitude initial conditions; the particles carry the weights
+  of `nbody._operator_channels`, the painter's own, with tensors projected on the x-y
+  plane, and are painted on a mesh; all auto- and cross-spectra of the scalars and the
+  tensor E modes crossed with the scalars are measured. Writes `box.npz`.
+- `reference`: run with a Python that has `aemulus_heft`, `velocileptors` and
+  `spinosaurus`: the Aemulus-nu HEFT emulator (N-body) and one-loop LPT (velocileptors
+  RKECLEFT) basis spectra at the box redshift, and, after `lightcone`, Aemulus-nu and
+  spinosaurus (one-loop LPT for shapes) at the lightcone redshifts. Writes
+  `reference.npz` and `reference_lightcone.npz`.
 - `lightcone`: particle-mesh lightcone at nside 256 with every operator painted;
   checks the linear bias and alignment shells against `spectra`/`alignments`, and the
   skewness of the quadratic alignment terms against the Gaussian TATT draw.
   Writes `lightcone.npz`.
 - `bench`: wall time and peak memory of `pm_shells` with and without operators.
+- `gradbench`: the same for one forward or reverse-mode call at 64^3.
 - `plot`: `docs/figures/lagrangian_operators.png` and `results/lagrangian_operators.json`.
+- `limber`: `docs/figures/lagrangian_operators_limber.png` and the `limber` entry of the
+  JSON: box tensors and lightcone shells x matter against the references, and the growth
+  exponent of every operator from its auto-spectrum.
 """
 
 from __future__ import annotations
 
 import json
+from functools import partial
 import os
 import sys
 import time
@@ -36,6 +44,8 @@ H = EMU_COSMO[5] / 100.0
 Z_BOX = 0.5
 N_BOX, L_BOX = 192, 384.0  # particles per side, Mpc/h (2 Mpc/h spacing)
 SCALARS = ("1", "delta", "delta2", "s2", "nabla2delta")
+TENSORS = ("s", "delta_s", "s_s", "t", "nabla2s")
+OPS = SCALARS + TENSORS
 # aemulus_heft spectrum index of each pair (cb field for "1")
 EMU_INDEX = {
     ("1", "1"): 2, ("delta", "1"): 4, ("delta", "delta"): 5, ("delta2", "1"): 7, ("delta2", "delta"): 8,
@@ -66,15 +76,24 @@ def camb_linear_cb():
 
 
 def _power(fields: dict, box: float, n_mesh: int, k_edges: np.ndarray):
-    """Auto- and cross-spectra of real mesh fields, CIC window deconvolved."""
+    """Auto- and cross-spectra of real mesh fields, CIC window deconvolved.
+
+    A field given as a pair `(g1, g2)` is the spin-2 projection on the x-y plane (line of
+    sight z) of a tensor, `(O_yy - O_xx, -2 O_xy)` as `nbody` paints it; it enters as its
+    E mode `-(cos 2phi g1 + sin 2phi g2)`, which for `<O_ab delta> = (khat_a khat_b - delta_ab/3) X`
+    has `<E delta> = (1 - mu^2) X`. Spin-2 fields are crossed only with the scalars.
+    Also returns the bin mean of `1 - mu^2`.
+    """
     import jax.numpy as jnp
 
     kf = 2 * np.pi / box
     k1 = np.fft.fftfreq(n_mesh, 1.0 / n_mesh) * kf
     kz = np.fft.rfftfreq(n_mesh, 1.0 / n_mesh) * kf
-    kk = np.sqrt(k1[:, None, None] ** 2 + k1[None, :, None] ** 2 + kz[None, None, :] ** 2)
+    kx, ky, kzz = k1[:, None, None], k1[None, :, None], kz[None, None, :]
+    kk = np.sqrt(kx**2 + ky**2 + kzz**2)
+    kperp2 = kx**2 + ky**2
     w = 1.0
-    for kc in (k1[:, None, None], k1[None, :, None], kz[None, None, :]):
+    for kc in (kx, ky, kzz):
         w = w * np.sinc(kc * box / n_mesh / (2 * np.pi)) ** 2
     mult = np.full(kz.size, 2.0)
     mult[0] = 1.0
@@ -84,17 +103,33 @@ def _power(fields: dict, box: float, n_mesh: int, k_edges: np.ndarray):
     idx = np.digitize(kk.ravel(), k_edges) - 1
     good = (idx >= 0) & (idx < len(k_edges) - 1)
     nb = len(k_edges) - 1
+
+    def binned(x):
+        return np.bincount(idx[good], weights=(mult * x).ravel()[good], minlength=nb) / counts
+
     counts = np.bincount(idx[good], weights=mult.ravel()[good], minlength=nb)
-    kmean = np.bincount(idx[good], weights=(mult * kk).ravel()[good], minlength=nb) / counts
-    fk = {name: np.asarray(jnp.fft.rfftn(jnp.asarray(f))) / w for name, f in fields.items()}
+    kmean = binned(kk)
+    transverse = binned(np.broadcast_to(kperp2 / np.where(kk > 0, kk, 1.0) ** 2, kk.shape))
+    safe = np.where(kperp2 > 0, kperp2, 1.0)
+    cos2, sin2 = np.where(kperp2 > 0, (kx**2 - ky**2) / safe, 0.0), np.where(kperp2 > 0, 2 * kx * ky / safe, 0.0)
+
+    w32 = w.astype(np.float32)
+
+    def fft(f):
+        return np.asarray(jnp.fft.rfftn(jnp.asarray(f, dtype=jnp.float32))) / w32
+
+    cos2, sin2 = cos2.astype(np.float32), sin2.astype(np.float32)
+    fk = {name: (-(cos2 * fft(f[0]) + sin2 * fft(f[1])) if isinstance(f, tuple) else fft(f)) for name, f in fields.items()}
+    spin = {name for name, f in fields.items() if isinstance(f, tuple)}
     vol = box**3 / n_mesh**6
     out = {}
     names = list(fields)
     for i, a in enumerate(names):
         for b in names[i:]:
-            p = (fk[a] * np.conj(fk[b])).real * mult * vol
-            out[(b, a)] = np.bincount(idx[good], weights=p.ravel()[good], minlength=nb) / counts
-    return kmean, out, counts
+            if a in spin and b in spin and a != b:
+                continue
+            out[(b, a)] = binned((fk[a] * np.conj(fk[b])).real * vol)
+    return kmean, out, counts, transverse
 
 
 def cmd_box():
@@ -118,25 +153,43 @@ def cmd_box():
     a = 1.0 / (1.0 + Z_BOX)
     d1 = float(bg.at(bg.d1, jnp.asarray(a)))
     k_edges = np.arange(0.5, n // 2, 1.0) * 2 * np.pi / box
-    runs = []
     # Paired fixed: the two runs have opposite phases, so their mean cancels the
     # realisation scatter of the odd (bispectrum) terms that fixed amplitudes leave.
-    for sign in (1.0, -1.0):
+    # The PM run and the painting do not fit in 4 GB together: each `box` call runs one
+    # missing PM and saves its particles, and the call that finds both paints them.
+    signs = (1.0, -1.0)
+    for sign in signs:
+        saved = WORK / f"box_particles_{sign:+.0f}.npy"
+        if not saved.exists():
+            delta = nbody.linear_field(sign * lat, box, jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3))
+            t0 = time.time()
+            x, _ = nbody.pm_particles(cosmo, delta, box_size=box, a_final=a, a_init=0.05, n_steps=20, mesh_factor=2)
+            WORK.mkdir(parents=True, exist_ok=True)
+            np.save(saved, np.asarray(jnp.mod(x, box)))
+            print(f"PM {time.time() - t0:.1f} s, D1(z={Z_BOX}) = {d1:.4f}; wrote {saved}, run box again", flush=True)
+            return
+    @partial(jax.jit, static_argnums=0)
+    def paint(name, x, delta):
+        """The painter's own weights (`nbody._operator_channels`) of one operator on the mesh:
+        every particle at the box redshift, tensors projected with the line of sight along z."""
+        lag = nbody.lagrangian_fields(delta, box, (name,)).reshape(n**3, -1)
+        r = jnp.broadcast_to(jnp.asarray([0.0, 0.0, 1.0], dtype=x.dtype), (n**3, 3))
+        w = nbody._operator_channels((name,), lambda p: p)(lag, bg, r, jnp.full(n**3, a, dtype=x.dtype))
+        return jnp.stack([nbody._cic_paint(x, w[:, j], n, box / n).reshape((n,) * 3) for j in range(w.shape[1])])
+
+    runs = []
+    for sign in signs:
         delta = nbody.linear_field(sign * lat, box, jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3))
-        t0 = time.time()
-        x, _ = nbody.pm_particles(cosmo, delta, box_size=box, a_final=a, a_init=0.05, n_steps=20, mesh_factor=2)
-        x = jnp.mod(x, box).block_until_ready()
-        print(f"PM {time.time() - t0:.1f} s, D1(z={Z_BOX}) = {d1:.4f}", flush=True)
-        lag = nbody.lagrangian_fields(delta, box).reshape(-1, 9)
-        weights = {"1": jnp.ones_like(lag[:, 0]), "delta": d1 * lag[:, 0], "delta2": d1**2 * lag[:, 1],
-                   "s2": d1**2 * lag[:, 2], "nabla2delta": d1 * lag[:, 3]}
-        fields = {name: np.asarray(nbody._cic_paint(x, w, n, box / n).reshape((n,) * 3)) for name, w in weights.items()}
-        fields["1"] = fields["1"] - 1.0
-        del x, lag
-        kmean, spec, counts = _power(fields, box, n, k_edges)
+        x = jnp.asarray(np.load(WORK / f"box_particles_{sign:+.0f}.npy"))
+        fields = {}
+        for name in OPS:
+            m = np.asarray(paint(name, x, delta), dtype=np.float32)
+            fields[name] = (m[0], m[1]) if name in TENSORS else m[0] - (1.0 if name == "1" else 0.0)
+        del x
+        kmean, spec, counts, transverse = _power(fields, box, n, k_edges)
         runs.append(spec)
     WORK.mkdir(parents=True, exist_ok=True)
-    np.savez(WORK / "box.npz", k=kmean / H, counts=counts, k_lin=k_h, plin_z=pz_h, d1=d1,
+    np.savez(WORK / "box.npz", k=kmean / H, counts=counts, transverse=transverse, k_lin=k_h, plin_z=pz_h, d1=d1,
              **{f"{a_}__{b_}": 0.5 * (runs[0][(a_, b_)] + runs[1][(a_, b_)]) * H**3 for (a_, b_) in runs[0]},
              **{f"half_diff__{a_}__{b_}": 0.5 * (runs[0][(a_, b_)] - runs[1][(a_, b_)]) * H**3 for (a_, b_) in runs[0]})
     print("wrote", WORK / "box.npz")
@@ -205,7 +258,6 @@ def reference_lightcone(emu):
 NSIDE, LMAX = 256, 511
 N_LC, L_LC = 128, 600.0  # particles per side, Mpc/h (4.7 Mpc/h spacing, to fit 4 GB)
 CHI_EDGES_H = np.arange(0, 1300.1, 100.0)  # Mpc/h; 13 shells to z ~ 0.47
-OPS = ("1", "delta", "delta2", "s2", "nabla2delta", "s", "delta_s", "s_s", "t", "nabla2s")
 Z_NODES = np.linspace(0.0, 0.5, 11)  # redshifts of the lightcone reference spectra
 if os.environ.get("LAGOPS_QUICK"):  # a smoke run of the whole pipeline
     NSIDE, LMAX, N_LC = 32, 63, 32
@@ -408,6 +460,40 @@ def cmd_bench():
         fh.write(json.dumps(rec) + "\n")
 
 
+def cmd_gradbench():
+    """Peak memory and time of one `pm_shells` call, forward or reverse mode, at 64^3.
+
+    `gradbench <none|all|op,op,...> <forward|grad>`; one process per measurement, since the
+    peak resident memory only grows. Appends to `gradbench.jsonl`.
+    """
+    import resource
+
+    import jax
+    import jax.numpy as jnp
+
+    from narcissus.fields import nbody
+
+    cosmo, _, _, (k_h, p0_h) = _lightcone_setup()
+    n, box = 64, 300.0 / H
+    delta = nbody.linear_field(jax.random.normal(jax.random.key(1), (n,) * 3, dtype=jnp.float32), box,
+                               jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3))
+    ops = None if sys.argv[2] == "none" else OPS if sys.argv[2] == "all" else tuple(sys.argv[2].split(","))
+    kw = dict(box_size=box, chi_edges=np.arange(0.0, 600.1, 100.0) / H, nside=128, n_steps_init=4, n_blocks=8)
+
+    def loss(d):
+        return sum(jnp.sum(v**2) for v in jax.tree_util.tree_leaves(nbody.pm_shells(cosmo, d, operators=ops, **kw)))
+
+    f = jax.jit(jax.grad(loss) if sys.argv[3] == "grad" else loss)
+    jax.block_until_ready(f(delta))
+    t0 = time.time()
+    jax.block_until_ready(f(delta))
+    rec = dict(operators=sys.argv[2], mode=sys.argv[3], n=n, nside=128, shells=6, run_s=time.time() - t0,
+               peak_rss_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2)
+    print(json.dumps(rec))
+    with open(WORK / "gradbench.jsonl", "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
 # ----------------------------------------------------------------------------- plot
 
 LPT_INDEX = {pair: i for i, pair in enumerate(EMU_INDEX)}
@@ -555,22 +641,28 @@ def cmd_plot():
     print(json.dumps(summary, indent=1))
 
 
-# Lightcone basis crossed with the painted matter, against Limber projections of the reference spectra.
-# Each entry: painted key in lightcone.npz, reference ("emu", index) or ("gd", column), factor of k^2 (Mpc^-2) or not.
+# Basis x matter against Limber projections of the reference spectra. Each entry: painted key
+# in lightcone.npz, reference ("emu", index) or ("gd", column), factor, whether to multiply by
+# k^2 (Mpc^-2). spinosaurus' P_gI is (2/3) of X in <O_ab delta> = (khat_a khat_b - delta_ab/3) X;
+# the E mode of the painted tensor is -X in the HEALPix convention of `lensing`
+# (E = -sqrt((l+2)(l-1)/(l(l+1))) kappa); t = (4/3) TF L2 (Chen & Kokron 2023).
 LIMBER = {
     "1": ("1__1", ("emu", 2), 1.0, False),
     "delta": ("1__delta", ("emu", 4), 1.0, False),
     "delta2": ("1__delta2", ("emu", 7), 1.0, False),
     "s2": ("1__s2", ("emu", 11), 1.0, False),
     "nabla2delta": ("1__nabla2delta", ("emu", 4), -1.0, True),
-    "s": ("1__s__E", ("gd", 0), 1.5, False),
-    "delta_s": ("1__delta_s__E", ("gd", 1), 1.5, False),
-    "s_s": ("1__s_s__E", ("gd", 2), 1.5, False),
-    "t": ("1__t__E", ("gd", 3), 1.5 * 4.0 / 3.0, False),
-    "nabla2s": ("1__nabla2s__E", ("gd", 0), -1.5, True),
+    "s": ("1__s__E", ("gd", 0), -1.5, False),
+    "delta_s": ("1__delta_s__E", ("gd", 1), -1.5, False),
+    "s_s": ("1__s_s__E", ("gd", 2), -1.5, False),
+    "t": ("1__t__E", ("gd", 3), -1.5 * 4.0 / 3.0, False),
+    "nabla2s": ("1__nabla2s__E", ("gd", 0), 1.5, True),
 }
-TENSORS = ("s", "delta_s", "s_s", "t", "nabla2s")
+LINEAR = ("delta", "nabla2delta", "s", "nabla2s")
 K_BAND = (0.03, 0.25)  # h/Mpc: above the box's fundamental modes, below the lattice and PM resolution
+K_WHITE = (0.03, 0.12)  # h/Mpc: band of the growth exponents, linear for every operator
+AUTOS = {"1": "1__1", "delta": "delta__delta", "delta2": "delta2__delta2", "s2": "s2__s2", "nabla2delta": "nabla2delta__nabla2delta",
+         "s": "s__s__E", "delta_s": "delta_s__delta_s__E", "s_s": "s_s__s_s__E", "t": "t__t__E", "nabla2s": "nabla2s__nabla2s__E"}
 
 
 def _limber(ell, spec, kk, z_nodes, chi1, chi2, z_of_chi):
@@ -588,65 +680,109 @@ def _limber(ell, spec, kk, z_nodes, chi1, chi2, z_of_chi):
 
 
 def cmd_limber():
-    """Lightcone basis x matter against Limber projections of Aemulus-nu and spinosaurus: figure and JSON."""
+    """Lightcone basis x matter against Limber projections of Aemulus-nu and spinosaurus, growth
+    exponents from the auto-spectra, and the box tensor operators x matter against spinosaurus."""
     import matplotlib.pyplot as plt
 
     plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
-    lc, ref = np.load(WORK / "lightcone.npz"), np.load(WORK / "reference_lightcone.npz")
+    lc, ref, box = np.load(WORK / "lightcone.npz"), np.load(WORK / "reference_lightcone.npz"), np.load(WORK / "box.npz")
     ell, zeff, kk = lc["ell"], lc["zeff"], ref["k"]
     res = camb_results()
     z_of_chi = lambda chi: res.redshift_at_comoving_radial_distance(chi / H)  # noqa: E731
     k_lin, p_lin, _, _ = camb_linear_cb()
     growth = np.sqrt(lc["plin_nodes"][:, 0] / lc["plin_nodes"][0, 0])
-    d_eff = np.interp(zeff, Z_NODES, growth)
     S = len(zeff)
-    ratio, band = {}, {}
-    for name, (key, (src, col), factor, k2) in LIMBER.items():
+    shells = range(1, S)  # the first shell, 0-100 Mpc/h, holds too few modes
+    chi_lo, chi_hi = CHI_EDGES_H[:-1], CHI_EDGES_H[1:]
+    chi_mid = 0.5 * (chi_lo + chi_hi)
+
+    def band_mean(cl, s, band):
+        sel = ((ell + 0.5) / chi_mid[s] > band[0]) & ((ell + 0.5) / chi_mid[s] < band[1])
+        return np.sum(((2 * ell + 1) * cl)[sel]) / np.sum((2 * ell + 1)[sel])
+
+    def reference(name):
+        _, (src, col), factor, k2 = LIMBER[name]
         spec = (ref["emu"][:, col] if src == "emu" else ref["gd"][:, col]) * factor
-        if k2:
-            spec = spec * (kk * H) ** 2
+        return spec * (kk * H) ** 2 if k2 else spec
+
+    ratio = {}
+    for name, (key, *_rest) in LIMBER.items():
         r = []
-        for s in range(1, S):
-            th = _limber(ell, spec, kk, Z_NODES, CHI_EDGES_H[s], CHI_EDGES_H[s + 1], z_of_chi)
-            if name in TENSORS:
-                th = th * _transverse_fraction(ell, CHI_EDGES_H[s], CHI_EDGES_H[s + 1], k_lin, p_lin)
+        for s in shells:
+            th = _limber(ell, reference(name), kk, Z_NODES, chi_lo[s], chi_hi[s], z_of_chi)
+            if name in TENSORS:  # only the modes transverse to the line of sight carry E
+                th = th * _transverse_fraction(ell, chi_lo[s], chi_hi[s], k_lin, p_lin)
             r.append(lc[key][s][2:] / th)
         ratio[name] = np.array(r)
-    chi_mid = 0.5 * (CHI_EDGES_H[1:] + CHI_EDGES_H[:-1])[1:]
-    for name, r in ratio.items():
-        vals = []
-        for s, c in enumerate(chi_mid):
-            sel = ((ell + 0.5) / c > K_BAND[0]) & ((ell + 0.5) / c < K_BAND[1])
-            w = 2 * ell[sel] + 1
-            vals.append(np.sum(w * r[s][sel]) / np.sum(w))
-        band[name] = np.array(vals)
-    # growth power: ln(painted / theory) against ln D over the shells; a wrong D power n shows as slope n
-    slope = {name: np.polyfit(np.log(d_eff[1:]), np.log(np.abs(v)), 1)[0] for name, v in band.items()}
+    # painted/Limber, and the same divided by the matter's, which removes most of the realisation
+    band = {n: np.array([band_mean(r[i], s, K_BAND) for i, s in enumerate(shells)]) for n, r in ratio.items()}
+    rel = {n: v / band["1"] for n, v in band.items() if n != "1"}
+
+    # growth exponents: in the Limber limit a 3D spectrum P(k) D^m gives a shell C_ell at
+    # ell = k chi, times the shell volume, proportional to the shell mean of D^m; the matter
+    # grows as D on these scales and each operator as D^order
+    exponent = {}
+    m_grid = np.linspace(-2.0, 10.0, 1201)
+    shell_chi = [np.linspace(chi_lo[s], chi_hi[s], 50) for s in shells]
+    shell_d = [np.interp(z_of_chi(c), Z_NODES, growth) for c in shell_chi]
+    # Gaussian error of each band mean: sqrt(2 / number of modes)
+    sigma = np.array([np.sqrt(2.0 / np.sum((2 * ell + 1)[((ell + 0.5) / chi_mid[s] > K_WHITE[0]) & ((ell + 0.5) / chi_mid[s] < K_WHITE[1])]))
+                      for s in shells])
+    for name, key in AUTOS.items():
+        y = np.log([band_mean(lc[key][s][2:], s, K_WHITE) * (chi_hi[s] ** 3 - chi_lo[s] ** 3) / 3.0 for s in shells])
+        chi2 = []
+        for m in m_grid:
+            r = y - np.log([np.sum(d**m * c**2) / np.sum(c**2) for d, c in zip(shell_d, shell_chi)])
+            r = r - np.sum(r / sigma**2) / np.sum(1 / sigma**2)
+            chi2.append(np.sum((r / sigma) ** 2))
+        chi2 = np.array(chi2)
+        best = int(np.argmin(chi2))
+        inside = m_grid[chi2 <= chi2[best] + 1.0]
+        exponent[name] = [float(m_grid[best]), float(0.5 * (inside[-1] - inside[0])), float(chi2[best]), len(shells) - 2]
+
+    # box: tensor E modes x matter against spinosaurus at the box redshift
+    kb = box["k"]
+    gd_box = ref["gd"][list(Z_NODES).index(Z_BOX)]
+    box_ratio = {}
+    for name in TENSORS:
+        _, (_, col), factor, k2 = LIMBER[name]
+        x = -factor * np.interp(kb, kk, gd_box[col]) * ((kb * H) ** 2 if k2 else 1.0)  # E = +X in the box projection
+        box_ratio[name] = box[f"{name}__1"] / (box["transverse"] * x)
+    box_band = {n: float(np.mean(v[(kb > K_BAND[0]) & (kb < K_BAND[1])])) for n, v in box_ratio.items()}
+    box_scatter = {n: float(np.mean(np.abs(box[f"half_diff__{n}__1"] / box[f"{n}__1"])[(kb > K_BAND[0]) & (kb < K_BAND[1])]))
+                   for n in TENSORS}
+
     summary = {"k_band_h_per_mpc": K_BAND, "zeff": zeff[1:].tolist(),
                "painted_over_limber": {n: v.tolist() for n, v in band.items()},
-               "dln_ratio_dln_D": {n: float(v) for n, v in slope.items()}}
+               "painted_over_limber_over_matter": {n: v.tolist() for n, v in rel.items()},
+               "growth_exponent_from_autos_best_error_chi2_dof": exponent, "growth_exponent_expected": {n: 2 * max(1, nbody_order(n)) for n in AUTOS},
+               "box_tensor_x_matter_over_spinosaurus": box_band, "box_tensor_pair_half_difference": box_scatter}
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
-    s_show = int(np.argmin(np.abs(zeff[1:] - 0.3)))
-    sel = ((ell + 0.5) / chi_mid[s_show] > 0.01) & ((ell + 0.5) / chi_mid[s_show] < 0.4)
-    edges = np.unique(np.geomspace(ell[sel][0], ell[sel][-1], 16).astype(int))
-    eb = np.sqrt(edges[1:] * edges[:-1])
-    for ax, names, title in ((axes[0], ("1", "delta", "delta2", "s2", "nabla2delta"), "(a) scalars x matter / Aemulus-nu"),
-                             (axes[1], TENSORS, "(b) tensor E modes x matter / spinosaurus")):
-        for name in names:
-            ax.semilogx(eb, _binned(ell, ratio[name][s_show], edges), label=name)
-        for kb in K_BAND:
-            ax.axvline(kb * chi_mid[s_show], color="0.7", lw=0.8, ls="--")
-        ax.axhline(1, color="k", lw=0.5)
-        ax.set(ylim=(0.5, 1.5), xlabel=r"$\ell$", ylabel="painted / Limber", title=f"{title}, z = {zeff[1:][s_show]:.2f}")
-        ax.legend(fontsize=7, ncol=2)
-    ax = axes[2]
-    for name, v in band.items():
-        ax.plot(zeff[1:], v, "o-" if name not in TENSORS else "s--", ms=3, label=f"{name} ({slope[name]:+.2f})")
+    ax = axes[0]
+    sel = (kb > 0.01) & (kb < 0.6)
+    for name in TENSORS:
+        ax.semilogx(kb[sel], box_ratio[name][sel], label=name)
+    for kband in K_BAND:
+        ax.axvline(kband, color="0.7", lw=0.8, ls="--")
     ax.axhline(1, color="k", lw=0.5)
-    ax.set(ylim=(0.5, 1.5), xlabel="shell redshift", ylabel=f"painted / Limber, {K_BAND[0]} < k < {K_BAND[1]} h/Mpc",
-           title=r"(c) every shell; legend: $d\ln$ ratio $/ d\ln D$")
+    ax.set(ylim=(0.0, 2.0), xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$", ylabel=r"$P_{E\delta}$ / spinosaurus",
+           title=f"(a) box, z = {Z_BOX}: tensor E x matter")
+    ax.legend(fontsize=7, ncol=2)
+    ax = axes[1]
+    for name, v in rel.items():
+        ax.plot(zeff[1:], v, "o-" if name in LINEAR else "s--", ms=3, label=name)
+    ax.axhline(1, color="k", lw=0.5)
+    ax.set(ylim=(0.0, 2.0), xlabel="shell redshift", ylabel="(painted / Limber) / (same for matter)",
+           title=f"(b) lightcone x matter, {K_BAND[0]} < k < {K_BAND[1]} h/Mpc")
     ax.legend(fontsize=6, ncol=2)
+    ax = axes[2]
+    names = list(AUTOS)
+    ax.bar(np.arange(len(names)) - 0.2, [summary["growth_exponent_expected"][n] for n in names], 0.4, color="0.75", label="expected")
+    ax.bar(np.arange(len(names)) + 0.2, [exponent[n][0] for n in names], 0.4, yerr=[exponent[n][1] for n in names], label="measured")
+    ax.set_xticks(np.arange(len(names)), names, rotation=45, fontsize=7)
+    ax.set(ylabel=r"$m$ in $C_\ell V_{\rm shell} \propto \langle D^m\rangle$", title="(c) growth exponents from the auto-spectra")
+    ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "lagrangian_operators_limber.png", dpi=130)
     out = ROOT / "results" / "lagrangian_operators.json"
@@ -656,6 +792,10 @@ def cmd_limber():
     print(json.dumps(summary, indent=1))
 
 
+def nbody_order(name):
+    return {"1": 0, "delta": 1, "delta2": 2, "s2": 2, "nabla2delta": 1, "s": 1, "delta_s": 2, "s_s": 2, "t": 2, "nabla2s": 1}[name]
+
+
 if __name__ == "__main__":
     {"box": cmd_box, "reference": cmd_reference, "lightcone": cmd_lightcone, "bench": cmd_bench, "plot": cmd_plot,
-     "limber": cmd_limber}[sys.argv[1]]()
+     "limber": cmd_limber, "gradbench": cmd_gradbench}[sys.argv[1]]()

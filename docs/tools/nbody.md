@@ -31,7 +31,7 @@ windows = nbody.shell_windows(cosmo, chi_edges)              # the same shells f
 Run with `jax_enable_x64` on and particle arrays in `float32`.
 For lensing, pass `chi_edges` to [`lensing.born_weights`](lensing.md) so the Born quadrature uses the shells' top-hat edges.
 
-With `operators=("1", "delta", "delta2", "s2", "nabla2delta", "s", "delta_s", "s_s")`, `lpt_shells` and `pm_shells` return a dict of basis shells instead: each particle carries functions of the linear field at its initial position (`lagrangian_fields`), scaled by the growth at its crossing, and is painted with that weight.
+With `operators` (any of `"1"`, `"delta"`, `"delta2"`, `"s2"`, `"nabla2delta"`, `"s"`, `"delta_s"`, `"s_s"`, `"t"` and `"nabla2s"`), `lpt_shells` and `pm_shells` return a dict of basis shells instead: each particle carries functions of the linear field at its initial position (`lagrangian_fields`), scaled by the growth at its crossing, and is painted with that weight.
 Hybrid Lagrangian bias, Lagrangian intrinsic alignments and diffuse electrons are linear combinations of these shells, so their parameters change without repainting; [Lagrangian operators](../studies/lagrangian-operators.md) describes and validates them.
 
 When `cosmo.m_nu > 0` and `neutrinos=True` (the default), `pm_particles` and `pm_shells` include massive neutrinos through the SuperEasy linear response (Chen, Upadhye & Wong 2021, arXiv:2011.12504; Pierobon et al. 2024, arXiv:2410.05816).

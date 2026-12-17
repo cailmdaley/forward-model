@@ -557,7 +557,7 @@ def lagrangian_fields(delta: jax.Array, box_size: float, operators: Sequence[str
     Returns
     -------
     fields
-        `(n, n, n, C)` in the dtype of `delta`, from 1 column (`"delta"`) to 19 (all).
+        `(n, n, n, C)` in the dtype of `delta`, from none (`"1"` alone) to 19 columns (all).
     """
     cols = _columns(operators)
     n = delta.shape[0]
@@ -591,7 +591,7 @@ def lagrangian_fields(delta: jax.Array, box_size: float, operators: Sequence[str
         out.extend(tidal(jnp.fft.rfftn(square(s) - (2.0 / 3.0) * delta**2), 2.0 / 7.0))
     if "nabla2s" in cols:
         out.extend(tidal(delta_k, -k2))
-    return jnp.stack(out, axis=-1)
+    return jnp.stack(out, axis=-1) if out else jnp.zeros(delta.shape + (0,), delta.dtype)
 
 
 def _n_channels(operators: Sequence[str]) -> int:
