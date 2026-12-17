@@ -11,6 +11,7 @@ The subpackages follow the stages of the model:
 - `measure`: catalogues measured from the images, matched to the truth, and the calibration they give.
 - `redshift`: redshift distributions from photometry and from clustering.
 - `fullshape`: three-dimensional redshift-space clustering.
+- `recipes`: end-to-end forward-model recipes (`draw_latents`, `simulate`, `log_density`).
 
 Subpackages and their modules load on first use, so each needs only its own optional dependencies.
 """
@@ -19,5 +20,16 @@ from ._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["contracts", "cosmology", "fields", "fullshape", "galaxies", "images", "measure", "redshift", "survey"],
+    [
+        "contracts",
+        "cosmology",
+        "fields",
+        "fullshape",
+        "galaxies",
+        "images",
+        "measure",
+        "recipes",
+        "redshift",
+        "survey",
+    ],
 )

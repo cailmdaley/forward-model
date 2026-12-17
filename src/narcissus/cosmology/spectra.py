@@ -47,6 +47,7 @@ from typing import Callable, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
@@ -343,7 +344,7 @@ def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
     return 0.5 * (np.concatenate([dx, [0.0]]) + np.concatenate([[0.0], dx]))
 
 
-def _interp_cubic(x: jax.Array, xp: jax.Array, fp: jax.Array) -> jax.Array:
+def _interp_cubic(x: ArrayLike, xp: ArrayLike, fp: ArrayLike) -> jax.Array:
     """Cubic Hermite interpolation of `fp(xp)` at `x` with three-point slopes; zero outside `xp`.
 
     Third-order accurate where linear interpolation is second-order (which biases the

@@ -222,7 +222,7 @@ def _solve_growth_ode(
     a_min: float = 1e-3,
     n_steps: int = 128,
     dtype=jnp.float64,
-) -> tuple[jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Solve linear growth ODE in ln(a) on [a_min, 1] via RK4 (`jax.lax.scan`).
 
     Uses the matter + dark-energy expansion rate (matching EH98/CAMB matter-era

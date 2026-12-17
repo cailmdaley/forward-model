@@ -45,10 +45,11 @@ $\\bar C_1 \\rho_{\\rm crit} = 5 \\times 10^{-14}\\,h^{-2} M_\\odot^{-1}{\\rm Mp
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Mapping, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import Array, ArrayLike, Complex, Float
 import numpy as np
 
 from ..cosmology import theory
@@ -386,18 +387,16 @@ def _psd_factor(cov: jax.Array) -> jax.Array:
     return vec * root[:, None, :]
 
 
-def _correlated_alm(factor: jax.Array, key: jax.Array, lmax: int, dtype, *, chunk: int = 256) -> jax.Array:
+def _correlated_alm(factor: jax.Array, latents: jax.Array, lmax: int, dtype, *, chunk: int = 256) -> jax.Array:
     """Gaussian `alm` `(S, nalm)` with cross-spectra `F_l F_l^T` from a per-multipole factor `(nl, S, S)`.
 
     For each block of `chunk` multipoles, gathers the coefficients onto an `(S, l, m)` grid,
     applies the factors as one batched matrix product over `l`, and scatters back:
     `O(lmax^2 S^2)` operations and `O(chunk lmax S)` working memory.
     """
-    n_shells = factor.shape[-1]
     nl = lmax + 1
     n_alm = sht.nalm(lmax)
-    latents = jax.random.normal(key, (n_shells, nl * nl), dtype=dtype)
-    u = jnp.pad(sht.real_to_complex_alm(latents, lmax), ((0, 0), (0, 1)))  # last column: zero padding
+    u = jnp.pad(sht.real_to_complex_alm(jnp.asarray(latents, dtype=dtype), lmax), ((0, 0), (0, 1)))
     f = factor.astype(dtype)
     out = jnp.zeros_like(u)
     m = np.arange(nl)[None, :]
@@ -444,16 +443,16 @@ def _tatt_split(
 
 
 def tatt_intrinsic_shear_alm(
-    delta_alm: jax.Array,
-    cls: jax.Array,
-    basis_cls: dict[str, jax.Array],
-    c1: jax.Array,
-    c1delta: jax.Array,
-    c2: jax.Array,
-    key: jax.Array,
+    delta_alm: Complex[ArrayLike, "S nalm"],
+    cls: Float[ArrayLike, "S S nl"],
+    basis_cls: Mapping[str, Float[ArrayLike, "S S nl_b"]],
+    c1: Float[ArrayLike, "S"],
+    c1delta: Float[ArrayLike, "S"],
+    c2: Float[ArrayLike, "S"],
+    latents: Float[ArrayLike, "2 S n_real"],
     *,
-    weights: jax.Array | None = None,
-) -> jax.Array:
+    weights: Float[ArrayLike, "B S"] | None = None,
+) -> Complex[Array, "_ 2 nalm"]:
     """TATT intrinsic shear of matter shells, or of source bins, as spin-2 `[E, B]` coefficients.
 
     The E-mode effective convergence of shell $s$ is
@@ -473,7 +472,7 @@ def tatt_intrinsic_shear_alm(
     the model there.
 
     With `c1delta = c2 = 0` the result equals `intrinsic_shear_alm(delta_alm, c1)`.
-    Differentiable with respect to `delta_alm`, `cls`, `c1`, `c1delta` and `c2`.
+    Differentiable with respect to `delta_alm`, `cls`, `c1`, `c1delta`, `c2` and `latents`.
 
     Parameters
     ----------
@@ -485,8 +484,9 @@ def tatt_intrinsic_shear_alm(
         Output of `tatt_shell_spectra`, at least `lmax + 1` multipoles.
     c1, c1delta, c2
         Per-shell TATT coefficients from `tatt_amplitudes`, each `(S,)`.
-    key
-        PRNG key for the Gaussian residual (E and B).
+    latents
+        Standard-normal white-noise harmonic latents for the E and B residuals,
+        shape `(2, S, (lmax + 1)**2)`, in the packing of `lognormal.white_noise_latents`.
     weights
         Optional `(B, S)` source weights from `shell_nz_weights`.
 
@@ -495,6 +495,7 @@ def tatt_intrinsic_shear_alm(
     `(S, 2, nalm)`, or `(B, 2, nalm)` with `weights`.
     """
     delta_alm = jnp.asarray(delta_alm)
+    latents_arr = jnp.asarray(latents)
     lmax = sht.alm_size_to_lmax(delta_alm.shape[-1])
     rdtype = delta_alm.real.dtype
     nl = lmax + 1
@@ -505,9 +506,8 @@ def tatt_intrinsic_shear_alm(
         c2,
     )
 
-    key_e, key_b = jax.random.split(key)
-    resid_e = _correlated_alm(f_e, key_e, lmax, rdtype)
-    resid_b = _correlated_alm(f_b, key_b, lmax, rdtype)
+    resid_e = _correlated_alm(f_e, latents_arr[0], lmax, rdtype)
+    resid_b = _correlated_alm(f_b, latents_arr[1], lmax, rdtype)
 
     ell, _ = sht.alm_ell_m(lmax)
     kappa_e = (c1.astype(rdtype)[:, None] + a.astype(rdtype)[:, ell]) * delta_alm + resid_e
@@ -590,15 +590,15 @@ def lagrangian_intrinsic_shear_alm(
 
 
 def intrinsic_shear_at(
-    ra: jax.Array,
-    dec: jax.Array,
-    shear_alm: jax.Array,
+    ra: Float[ArrayLike, "N"],
+    dec: Float[ArrayLike, "N"],
+    shear_alm: Complex[ArrayLike, "... 2 nalm"],
     *,
-    index: np.ndarray | None = None,
-    amplitude: jax.Array | None = None,
+    index: ArrayLike | None = None,
+    amplitude: Float[ArrayLike, "N"] | None = None,
     epsilon: float | None = None,
     nthreads: int = 1,
-) -> tuple[jax.Array, jax.Array]:
+) -> tuple[Float[Array, "N"], Float[Array, "N"]]:
     """Evaluate intrinsic shear fields at galaxy positions, with no pixel window.
 
     Each galaxy reads the field of its shell or source bin, chosen by `index`.
@@ -637,7 +637,7 @@ def intrinsic_shear_at(
             g_f = sht.synthesis_points(
                 shear_alm[f], ra[sel], dec[sel], lmax, spin=2, epsilon=epsilon, nthreads=nthreads
             )
-            g = g.at[:, sel].set(g_f)
+            g = g.at[:, sel].set(g_f, unique_indices=True)
     if amplitude is not None:
         g = g * jnp.asarray(amplitude, dtype=g.dtype)[None, :]
     return g[0], g[1]

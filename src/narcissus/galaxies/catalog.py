@@ -17,6 +17,7 @@ from typing import Literal
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from ..fields import lensing, sht
@@ -50,17 +51,17 @@ class PaintedCatalog:
     the second component relative to `"HEALPix"`).
     """
 
-    ra: jax.Array
-    dec: jax.Array
-    e1: jax.Array
-    e2: jax.Array
-    weight: jax.Array
-    e1_noise: jax.Array
-    e2_noise: jax.Array
-    g1_true: jax.Array
-    g2_true: jax.Array
-    kappa_true: jax.Array | None
-    tomo_bin: jax.Array | None
+    ra: ArrayLike
+    dec: ArrayLike
+    e1: ArrayLike
+    e2: ArrayLike
+    weight: ArrayLike
+    e1_noise: ArrayLike
+    e2_noise: ArrayLike
+    g1_true: ArrayLike
+    g2_true: ArrayLike
+    kappa_true: ArrayLike | None
+    tomo_bin: ArrayLike | None
     spin2: Spin2Convention
     composition: Composition
     reduced_shear: bool
@@ -247,13 +248,13 @@ def _eval_bins(
         gamma_b = sht.synthesis_points(
             sh_3d[b], ra_b, dec_b, lmax=lmax, spin=2, epsilon=epsilon, nthreads=nthreads
         )
-        g1 = g1.at[idx].set(gamma_b[0])
-        g2 = g2.at[idx].set(gamma_b[1])
+        g1 = g1.at[idx].set(gamma_b[0], unique_indices=True)
+        g2 = g2.at[idx].set(gamma_b[1], unique_indices=True)
         if kap_2d is not None and kappa_out is not None:
             kap_b = sht.synthesis_points(
                 kap_2d[b], ra_b, dec_b, lmax=lmax, spin=0, epsilon=epsilon, nthreads=nthreads
             )
-            kappa_out = kappa_out.at[idx].set(kap_b)
+            kappa_out = kappa_out.at[idx].set(kap_b, unique_indices=True)
 
     return kappa_out, g1, g2
 
@@ -355,16 +356,16 @@ def _compose_chunk(
 
 
 def paint_sources(
-    ra: jax.Array,
-    dec: jax.Array,
-    e_mod: jax.Array,
-    weight: jax.Array | None = None,
+    ra: ArrayLike,
+    dec: ArrayLike,
+    e_mod: ArrayLike,
+    weight: ArrayLike | None = None,
     *,
-    kappa_alm: jax.Array | None = None,
-    shear_alm: jax.Array | None = None,
-    tomo_bin: jax.Array | np.ndarray | None = None,
+    kappa_alm: ArrayLike | None = None,
+    shear_alm: ArrayLike | None = None,
+    tomo_bin: ArrayLike | None = None,
     key: jax.Array | None = None,
-    rotation_angle: jax.Array | None = None,
+    rotation_angle: ArrayLike | None = None,
     reduced_shear: bool = True,
     composition: Composition = "seitz_schneider",
     spin2: Spin2Convention = "IAU",
@@ -372,7 +373,7 @@ def paint_sources(
     epsilon: float | None = None,
     nthreads: int = 1,
     block_size: int | None = None,
-    intrinsic_shear: tuple[jax.Array, jax.Array] | None = None,
+    intrinsic_shear: tuple[ArrayLike, ArrayLike] | None = None,
 ) -> PaintedCatalog:
     """Paint off-grid lensing shear onto real galaxy positions and ellipticity moduli.
 
