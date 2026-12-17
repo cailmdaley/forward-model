@@ -1,5 +1,5 @@
 {
-  "projected_ellipticity_max_abs_diff": 4.577566798522237e-16,
+  "projected_ellipticity_max_abs_diff": 5.632511157154734e-16,
   "projected_ellipticity_valid_fraction": 1.0,
   "occupation": {
     "plain": {
@@ -44,17 +44,17 @@
   },
   "projected_nfw_radius": {
     "max_abs_vs_default_table": 5.741130985059684e-06,
-    "median_abs_vs_default_table": 1.6481071407337122e-06,
-    "max_abs_vs_refined_table": 1.4352812379714308e-06
+    "median_abs_vs_default_table": 1.6481071409280013e-06,
+    "max_abs_vs_refined_table": 1.4352812378604085e-06
   },
   "satellite_geometry": {
     "n_satellites": 100109,
     "max_position_diff_arcsec": 3.692623985179143e-10,
-    "max_unit_diff": 5.6511906632990435e-09,
-    "max_unit_diff_offset_above_1em6_rad": 7.561636546353935e-10,
+    "max_unit_diff": 5.651190776662786e-09,
+    "max_unit_diff_offset_above_1em6_rad": 7.561634884538987e-10,
     "max_central_unit_diff": 2.2887833992611187e-16
   },
-  "marks_max_rel_diff": 6.227105085795856e-08,
+  "marks_max_rel_diff": 6.227105075446537e-08,
   "random_draw": {
     "expected_centrals": 84000.00000000001,
     "expected_satellites": 36000.0,
@@ -64,14 +64,14 @@
     },
     "narcissus": {
       "centrals": 83914,
-      "satellites": 36058
+      "satellites": 36031
     },
-    "ks_radius_pvalue": 0.3663640453144972,
-    "ks_angle_pvalue": 0.9174622607431274,
+    "ks_radius_pvalue": 0.3072917709507501,
+    "ks_angle_pvalue": 0.9947711477668856,
     "mean_cos_angle": [
       0.1540822240416633,
-      0.1542830553344831
+      0.15593760091327338
     ],
-    "satellite_unit_vs_radial_template_max": 0.0
+    "satellite_unit_vs_radial_template_max": 2.220446049250313e-16
   }
 }
