@@ -60,7 +60,7 @@ from narcissus.cosmology import spectra, theory
 from narcissus.fields import alignments, lensing, lognormal, sht
 from narcissus.galaxies import catalog, clustering
 from narcissus.inference import sample, unconstrain
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = Path(os.environ.get("CLOSURE_SCRATCH", "/scratch/cdaley/narcissus-campaign/closure"))
@@ -209,7 +209,7 @@ def build_survey_maps() -> dict[str, np.ndarray]:
         s_lens_maps.append(raw)
     s_lens_maps = np.stack(s_lens_maps)
 
-    # Source selection modulated by standardized depth via narcissus.survey.selection.template_selection
+    # Source selection modulated by standardized depth via narcissus.observe.selection.template_selection
     t_std = np.asarray(selection.standardize_templates(jnp.asarray(depth_r[None]), jnp.asarray(mask_bin)))
     s_src_raw = np.asarray(selection.template_selection(jnp.asarray(t_std), jnp.array([0.12]), form="exponential"))
     s_src = np.where(in_m, s_src_raw / s_src_raw[in_m].mean(), 0.0)

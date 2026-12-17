@@ -1,4 +1,4 @@
-"""Validate `narcissus.survey.selection` against closed forms, mock ensembles and DESI imaging data.
+"""Validate `narcissus.observe.selection` against closed forms, mock ensembles and DESI imaging data.
 
 Subcommands (run from the repository root through `slurm/run.sh`):
 
@@ -37,7 +37,7 @@ import numpy as np
 from narcissus.cosmology import theory
 from narcissus.fields import lognormal, sht
 from narcissus.galaxies import clustering
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 jax.config.update("jax_enable_x64", True)
 
@@ -413,16 +413,18 @@ def trend() -> None:
     z_edges = np.linspace(0.0, 2.0, 41)
     t0 = time.time()
     conditions = dr9_conditions(geo, pix)
+    lat_gal = jax.random.normal(jax.random.key(0), (8, *mag.shape))
     frac, nz = selection.selection_function(
         elg_cut(jnp.asarray(fib[keep])), {"mag": jnp.asarray(mag), "size": jnp.asarray(rfac * hlr)}, jnp.asarray(z),
-        jax.random.key(0), z_edges=jnp.asarray(z_edges), conditions=conditions, n_draws=8, batch_size=8,
+        lat_gal, z_edges=jnp.asarray(z_edges), conditions=conditions, batch_size=8,
     )
     frac, nz = np.asarray(frac), np.asarray(nz)
     t_sel = time.time() - t0
+    lat_star = jax.random.normal(jax.random.key(1), (8, *pop["mag"][stars].shape))
     frac_star, _ = selection.selection_function(
         elg_cut(jnp.asarray(fib[stars])), {"mag": jnp.asarray(pop["mag"][stars]), "size": jnp.asarray(rfac * pop["hlr"][stars])},
-        jnp.zeros(stars.sum()), jax.random.key(1), z_edges=jnp.asarray(z_edges), conditions=conditions,
-        n_draws=8, batch_size=8,
+        jnp.zeros(stars.sum()), lat_star, z_edges=jnp.asarray(z_edges), conditions=conditions,
+        batch_size=8,
     )
     star_density = np.asarray(frac_star) * stars.sum() / pop["area"] * geo["stardens"][pix] / stardens_cosmos
     density_gal = frac * keep.sum() / pop["area"]
@@ -432,8 +434,8 @@ def trend() -> None:
     sfd, csfd = dust_maps(nside)
     frac_dust, _ = selection.selection_function(
         elg_cut(jnp.asarray(fib[keep])), {"mag": jnp.asarray(mag), "size": jnp.asarray(rfac * hlr)}, jnp.asarray(z),
-        jax.random.key(0), z_edges=jnp.asarray(z_edges), conditions=dr9_conditions(geo, pix, ebv_sky=csfd),
-        n_draws=8, batch_size=8,
+        lat_gal, z_edges=jnp.asarray(z_edges), conditions=dr9_conditions(geo, pix, ebv_sky=csfd),
+        batch_size=8,
     )
     density_dust = np.asarray(frac_dust) * keep.sum() / pop["area"] + star_density
     density_obs = geo["elg"][pix]
@@ -720,9 +722,10 @@ def sources_nz() -> None:
         return ((snr > 10.0) & (flux[..., 1] > 10 ** (-0.4 * (23.5 - 22.5))) & (measured["resolution"] > 0.3)).astype(flux.dtype)
 
     truth = {"mag": jnp.asarray(pop["mag"][keep]), "size": jnp.asarray(noise_radius_factor(dr9_south(256)) * pop["hlr"][keep])}
+    lat_src = jax.random.normal(jax.random.key(1), (4, *truth["mag"].shape))
     frac, nz = selection.selection_function(
-        cut, truth, jnp.asarray(pop["z"][keep]), jax.random.key(1), z_edges=jnp.asarray(z_edges),
-        conditions=dr9_conditions(geo, pix), n_draws=4, batch_size=8,
+        cut, truth, jnp.asarray(pop["z"][keep]), lat_src, z_edges=jnp.asarray(z_edges),
+        conditions=dr9_conditions(geo, pix), batch_size=8,
     )
     np.savez(RESULTS / "selection_sources_nz.npz", pix=pix, frac=np.asarray(frac), nz=np.asarray(nz), z_edges=z_edges)
 

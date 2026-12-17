@@ -1,0 +1,83 @@
+{
+  "counts": {
+    "train_galaxies": 4000,
+    "train_detected": 2060,
+    "train_hsm_measured": 1872,
+    "train_shear_arm_matched": 2580,
+    "test_multi_tile": 1500,
+    "test_shear_arm_galaxies": 6000,
+    "test_shear_arm_matched": 2606,
+    "test_healpix_clustered": 3969
+  },
+  "timing_s": {
+    "render_train": 168.06,
+    "fit": 49.11,
+    "total": 407.3
+  },
+  "completeness": {
+    "oracle_fraction": 0.5,
+    "emulated_fraction": 0.5272,
+    "max_abs_diff": 0.0702
+  },
+  "calibration": {
+    "auc": 0.9771,
+    "ece": 0.0329,
+    "brier": 0.0621
+  },
+  "residuals": {
+    "mag": {
+      "oracle_median": -0.1941,
+      "emulated_median": -0.219,
+      "median_diff": -0.0249,
+      "oracle_width": 0.5724,
+      "emulated_width": 0.6507,
+      "width_rel_diff": 0.1369
+    },
+    "hlr": {
+      "oracle_median": 0.3964,
+      "emulated_median": 0.4066,
+      "median_diff": 0.0103,
+      "oracle_width": 0.7232,
+      "emulated_width": 0.8166,
+      "width_rel_diff": 0.1291
+    },
+    "snr": {
+      "oracle_median": 35.7573,
+      "emulated_median": 36.3344,
+      "median_diff": 0.5771,
+      "oracle_width": 36.7067,
+      "emulated_width": 36.5234,
+      "width_rel_diff": -0.005
+    }
+  },
+  "shear_response": {
+    "shear_step": 0.03,
+    "oracle_R_gamma": 0.8998,
+    "oracle_R_gamma_err": 0.0162,
+    "emulated_R_gamma": 0.7877,
+    "emulated_R_gamma_err": 0.0025,
+    "R_gamma_diff": -0.1121,
+    "emulated_R_gamma_on_oracle_matched": 0.8292,
+    "emulated_R_gamma_on_oracle_matched_err": 0.0029,
+    "oracle_R_total": 0.8052,
+    "oracle_R_total_err": 0.0311,
+    "emulated_R_total": 0.7877,
+    "oracle_R_sel": -0.0946,
+    "oracle_R_sel_err": 0.0302,
+    "emulated_R_sel": 0.0
+  },
+  "condition_density_max_abs_diff": {
+    "depth": 0.036,
+    "psf_fwhm": 0.036,
+    "blend_flux": 0.1109
+  },
+  "healpix_clustered_mag_lt_23p5": {
+    "nside": 32,
+    "oracle_selected_fraction": 0.5384,
+    "emulated_selected_fraction": 0.5409,
+    "clustered": true,
+    "mean_cl_ratio": 0.9726,
+    "r_corr_min": 1.0004,
+    "r_corr_max": 1.0054
+  }
+}

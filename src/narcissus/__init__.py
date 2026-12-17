@@ -6,9 +6,10 @@ The subpackages follow the stages of the model:
 - `cosmology`: background, matter power spectra and angular power spectra.
 - `fields`: matter shells on the lightcone, and the lensing, alignment and CMB-lensing fields they source.
 - `galaxies`: galaxy positions, properties and shapes drawn from the fields.
-- `survey`: observing conditions, the selection they cause, and the catalogue-level observation model.
+- `survey`: observing conditions and survey-specific loaders.
 - `images`: PSFs, rendered and injected sources, and coadded images.
 - `measure`: catalogues measured from the images, matched to the truth, and the calibration they give.
+- `observe`: true catalogue to measured catalogue (pixel oracle, transfer emulator, selection, closure).
 - `redshift`: redshift distributions from photometry and from clustering.
 - `fullshape`: three-dimensional redshift-space clustering.
 - `inference`: optional samplers, parameter transforms, and neural posterior estimation.
@@ -20,5 +21,5 @@ from ._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["contracts", "cosmology", "fields", "fullshape", "galaxies", "images", "inference", "measure", "redshift", "survey"],
+    ["contracts", "cosmology", "fields", "fullshape", "galaxies", "images", "inference", "measure", "observe", "redshift", "survey"],
 )

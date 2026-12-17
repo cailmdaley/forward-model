@@ -3,7 +3,7 @@
 A survey pipeline turns each true object into either nothing or a row of measured quantities.
 What it returns depends on the object, the observing conditions where the object fell, and its neighbors.
 Synthetic-source injection codes (DES Balrog, SKiLLS, [`images`](images.md)) sample that mapping at hundreds of CPU-hours per square degree.
-`narcissus.survey.transfer` learns the mapping from such a matched truth-to-measurement table and applies it to any truth catalog in pure JAX, with gradients.
+`narcissus.observe.transfer` learns the mapping from such a matched truth-to-measurement table and applies it to any truth catalog in pure JAX, with gradients.
 A fitted model has three layers:
 
 - a calibrated neural-network detection probability;
@@ -16,7 +16,7 @@ If you train only a detection layer, on "selected into a sample", the model is a
 
 ```python
 import jax
-from narcissus.survey import transfer
+from narcissus.observe import transfer
 
 det = transfer.fit_detection(inputs, detected, key=jax.random.key(0))
 meas = transfer.fit_measurement({k: v[detected] for k, v in inputs.items()}, outputs, key=jax.random.key(1))
@@ -26,13 +26,15 @@ resp = transfer.fit_shear_response(inputs_both, e_plus, e_minus, step=0.01, sele
 model = transfer.TransferModel(det, meas, shapes, resp)
 transfer.save(model, "des_y6_metadetect.npz")
 
-out = transfer.apply(model, truth_inputs, key=jax.random.key(4), selection="sample",
+latents = transfer.draw_latents(jax.random.key(4), model, n=len(truth_inputs["mag_i"]))
+out = transfer.apply(model, truth_inputs, latents, selection="sample",
                      e_int=e_int, e_psf=e_psf, gamma=g_true)
 ```
 
 The inputs are whatever named per-object columns you fit on: true properties, survey-property maps at each position, and three local-blending features from `neighbour_features`.
+At apply time, `transfer.apply`, `sample_measurement`, and `sample_shapes` take explicit uniform and normal latent arrays rather than PRNG keys, so samplers and finite-difference checks can hold the randomness fixed.
 With `apply(..., selection="expected")`, `transfer` weights every object by its detection probability instead of drawing, and the result is differentiable.
-To use a fitted model in [`selection.selection_function`](selection.md), wrap it with `transfer.observer(model, features)`.
+To run a fitted model under the shared observation signature `observe(c, cond, latents)`, use [`observe.emulated`](observe.md); to wrap it for [`selection.selection_function`](selection.md), use `transfer.observer(model, features)`.
 `transfer.save` writes models as plain `.npz` with JSON metadata.
 
 ## Validation

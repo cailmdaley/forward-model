@@ -33,7 +33,7 @@ import treecorr
 from narcissus.cosmology import theory
 from narcissus.fields import alignments, lensing, lognormal, sht
 from narcissus.galaxies import sources
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 LMAX = 768
 N_MOCK = 10
