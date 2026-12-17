@@ -101,6 +101,7 @@ nav:
           - baryonify: tools/baryonify.md
           - cmb: tools/cmb.md
           - cmb_hardening: tools/cmb_hardening.md
+          - extragalactic: tools/extragalactic.md
       - Galaxies:
           - clustering: tools/clustering.md
           - population: tools/population.md
@@ -161,4 +162,5 @@ nav:
       - Massive neutrinos: studies/neutrinos.md
       - PSF oracle & closure benchmark: studies/psf-closure.md
       - Gradients: studies/gradients.md
+      - Millimeter foregrounds in CMB lensing: studies/mm-foreground-bias.md
   - Development: development.md

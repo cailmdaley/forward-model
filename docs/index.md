@@ -41,6 +41,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`baryons`](tools/baryons.md): differentiable baryonic feedback (`BCemu`, $A_{\rm mod}$, HMcode-2020) and diffuse electron shells.
 - [`baryonify`](tools/baryonify.md): halo-based baryonification (Schneider et al. 2019 and 2025), Compton-$y$, optical-depth, kSZ maps, and linear-theory velocity shells.
 - [`cmb`](tools/cmb.md): observed CMB-lensing map, lensed CMB maps, and the quadratic estimator.
+- [`extragalactic`](tools/extragalactic.md): CIB, radio-source, and tSZ temperature maps at any frequency from a halo catalog, ported from XGPaint.
 - [`cmb_hardening`](tools/cmb_hardening.md): point-source/profile bias-hardened and two-map gradient-cleaned TT lensing estimators.
 
 **Galaxies** (`narcissus.galaxies`): positions, properties, shapes, and maps of objects on the lightcone.
