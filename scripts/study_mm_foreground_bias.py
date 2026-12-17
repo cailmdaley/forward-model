@@ -1,0 +1,245 @@
+"""The bias that tSZ, CIB and radio sources at 150 GHz put in CMB-lensing x galaxy-density cross-spectra.
+
+One realization: lognormal matter shells to z = 4, the Born CMB convergence (plus a Gaussian tail beyond
+the shells), a lensed CMB, halos from `sample_halo_galaxies` in a polar cap, their CIB, radio and tSZ
+temperature at 150 GHz from `fields.extragalactic` and `fields.baryonify`, an observed map with beam and
+noise, the temperature quadratic estimator, and a galaxy-density map from `sample_galaxies` in the same cap.
+The foreground bias is `kappa_hat[T + fg] x g - kappa_hat[T] x g` on the same CMB, noise and galaxies,
+split into its two parts, `2 Q(T, fg)` and `Q(fg, fg)`.
+
+    python scripts/study_mm_foreground_bias.py run <first seed> <number of seeds>
+    python scripts/study_mm_foreground_bias.py plot
+
+Writes one `.npz` per seed under `$DATA/bias/`, then `results/extragalactic_bias.json` and
+`docs/figures/extragalactic_bias.png`. Each realization runs in about 4 GB on 2 threads.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import healpy as hp
+import jax.numpy as jnp
+import numpy as np
+
+from narcissus.cosmology import theory
+from narcissus.fields import baryonify as bfy
+from narcissus.fields import cmb, extragalactic as eg, lensing, lognormal, sht
+from narcissus.galaxies import clustering
+
+DATA = Path(os.environ.get("DATA", "/mnt/cail/tmp/narcissus-builds/mm-foregrounds")) / "bias"
+ROOT = Path(__file__).resolve().parents[1]
+NT = 2
+NSIDE, LMAX_SH = 1024, 2048
+LMAX_CMB, LMIN_CMB, LMAX_OUT = 2500, 30, 1500
+NU = 150.0
+S_CUT = 5e-3  # Jy: point sources brighter than this are removed (perfect subtraction)
+CAP_DEG = 37.0  # polar cap of the halos and galaxies, f_sky = 0.10
+NOISE_UK_ARCMIN, FWHM_ARCMIN = 6.0, 1.4
+COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.81, A_s=None, m_nu=0.0)
+LOG10_M = np.arange(12.05, 15.6, 0.1)  # halo mass bins (M_200m), Websky's lower limit
+Z_MAX = 4.0
+
+
+def camb_spectra(lmax):
+    import camb
+
+    pars = camb.set_params(H0=100 * float(COSMO.h), ombh2=float(COSMO.omega_b) * float(COSMO.h) ** 2,
+                           omch2=(float(COSMO.omega_m) - float(COSMO.omega_b)) * float(COSMO.h) ** 2, mnu=0.0,
+                           ns=float(COSMO.n_s), As=2.1e-9, lmax=lmax + 300, lens_potential_accuracy=2)
+    pars.InitPower.set_params(As=2.1e-9 * (0.81 / camb.get_results(pars).get_sigma8_0()) ** 2, ns=0.965)
+    res = camb.get_results(pars)
+    p = res.get_cmb_power_spectra(pars, lmax=lmax, CMB_unit="muK", raw_cl=True)
+    ell = np.arange(lmax + 1)
+    kk = (0.5 * ell * (ell + 1)) ** 2 * res.get_lens_potential_cls(lmax=lmax, raw_cl=True)[:, 0]
+    return p["unlensed_scalar"][:, 0], p["lensed_scalar"][:, 0], kk
+
+
+def tinker_tables(log10_mass, z_halo):
+    """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`, shape `(Z, M)`."""
+    h = float(COSMO.h)
+    rho_m = float(COSMO.omega_m) * clustering._RHO_CRIT_H2 * h**2
+    k = np.geomspace(1e-4, 100.0, 4000)
+    lnm = np.log(10**log10_mass)
+    radius = (3 * np.exp(lnm) / (4 * math.pi * rho_m)) ** (1 / 3)
+    x = k[None] * radius[:, None]
+    w = 3 * (np.sin(x) - x * np.cos(x)) / x**3
+    y = math.log10(200.0)
+    dens, bias = [], []
+    for z in z_halo:
+        pk = np.asarray(theory.linear_matter_power(COSMO, jnp.asarray(k), jnp.asarray(z)))
+        sigma = np.sqrt(np.trapezoid(k**3 * pk * w**2 / (2 * math.pi**2), np.log(k), axis=1))
+        dlninv = -np.gradient(np.log(sigma), lnm)
+        alpha = 10 ** (-((0.75 / math.log10(200 / 75)) ** 1.2))
+        a_, a, b, c = 0.186 * (1 + z) ** -0.14, 1.47 * (1 + z) ** -0.06, 2.57 * (1 + z) ** -alpha, 1.19
+        f = a_ * ((sigma / b) ** -a + 1) * np.exp(-c / sigma**2)
+        dens.append(math.log(10) * f * rho_m / np.exp(lnm) * dlninv)
+        nu = 1.686 / sigma
+        big_a = 1 + 0.24 * y * math.exp(-((4 / y) ** 4))
+        small_a = 0.44 * y - 0.88
+        big_c = 0.019 + 0.107 * y + 0.19 * math.exp(-((4 / y) ** 4))
+        bias.append(1 - big_a * nu**small_a / (nu**small_a + 1.686**small_a) + 0.183 * nu**1.5 + big_c * nu**2.4)
+    return np.array(dens), np.array(bias)
+
+
+def setup():
+    zb = theory.distance_grid(COSMO, 0.0, Z_MAX, num=24)
+    shells = theory.linear_windows(zb)
+    cls = np.asarray(theory.shell_cls(COSMO, shells, lmax=LMAX_SH))
+    gls = lognormal.solve_gaussian_spectra(jnp.asarray(cls))
+    cl_unl, cl_len, cl_kk = camb_spectra(LMAX_CMB + 500)
+    z_eff = np.array([float(w.zeff) for w in shells])
+    w_lens = np.array([float(lensing.shell_lensing_weight(w.za, w.wa, w.zeff)) for w in shells])
+    chi, hz = (np.asarray(a) for a in lensing.flat_lcdm_background(jnp.asarray(z_eff), float(COSMO.omega_m)))
+    chi_cmb = float(lensing.flat_lcdm_background(jnp.asarray(1090.0), float(COSMO.omega_m))[0])
+    z_halo = np.linspace(0.0, Z_MAX, 161)
+    dens, bias = tinker_tables(LOG10_M, z_halo)
+    return dict(zb=zb, shells=shells, cls=cls, gls=gls, cl_unl=cl_unl, cl_len=cl_len, cl_kk=cl_kk, z_eff=z_eff,
+                w_lens=w_lens, chi=chi, hz=hz, chi_cmb=chi_cmb, z_halo=z_halo, dens=dens, bias=bias)
+
+
+def cap_map(nside, deg):
+    theta, _ = hp.pix2ang(nside, np.arange(12 * nside**2))
+    return (theta < math.radians(deg)).astype(np.float64)
+
+
+def apodized_cap(nside, deg, width_deg=2.0):
+    theta, _ = hp.pix2ang(nside, np.arange(12 * nside**2))
+    x = np.clip((math.radians(deg) - theta) / math.radians(width_deg), 0, 1)
+    return x - np.sin(2 * math.pi * x) / (2 * math.pi)
+
+
+def foregrounds(S, deltas, key, vis):
+    """CIB, radio and tSZ temperature (uK) at 150 GHz from halos drawn shell by shell in the cap."""
+    fg = {k: np.zeros(12 * NSIDE**2) for k in ("cib", "radio", "tsz")}
+    zg = np.expm1(np.linspace(0.0, math.log1p(Z_MAX + 0.2), 10))
+    table = bfy.halo_table(bfy.S19_PARAMS, COSMO, jnp.asarray(zg), jnp.asarray(np.geomspace(5e12, 5e15, 14)),
+                           jnp.asarray([1.5, 2.5, 3.5, 4.5, 6.0]), proj_cutoff=20.0)
+    hod = dict(log10_m_min=-10.0, sigma_log10_m=1.0, log10_m0=30.0, log10_m1=31.0, alpha_sat=1.0)
+    n_halo = 0
+    rng = np.random.default_rng(int(jax.random.randint(key, (), 0, 2**31 - 1)))
+    for s, sh in enumerate(S["shells"]):
+        k_s = jax.random.fold_in(key, s)
+        cat = clustering.sample_halo_galaxies(deltas[s : s + 1], [sh], COSMO, S["z_halo"], LOG10_M, S["dens"],
+                                              S["bias"], k_s, visibility=vis, nthreads=NT, **hod)
+        if cat.ra.size == 0:
+            continue
+        theta, phi = np.radians(90.0 - cat.dec), np.radians(cat.ra)
+        M = cat.halo_mass * 10 ** rng.uniform(-0.05, 0.05, cat.ra.size)  # spread masses within their 0.1 dex bin
+        z = cat.z
+        n_halo += M.size
+        src = eg.cib_sources(k_s, COSMO, theta, phi, z, M)
+        f = np.asarray(eg.cib_flux(eg.CIB_PARAMS, src, NU))
+        fg["cib"] += np.asarray(eg.paint_points(NSIDE, eg.point_pixels(NSIDE, src.theta, src.phi), np.where(f < S_CUT, f, 0)))
+        rs = eg.radio_sources(k_s, COSMO, theta, phi, z, M)
+        if rs.theta.size:
+            f = np.asarray(eg.radio_flux(eg.RADIO_PARAMS, rs, NU))
+            fg["radio"] += np.asarray(eg.paint_points(NSIDE, eg.point_pixels(NSIDE, rs.theta, rs.phi), np.where(f < S_CUT, f, 0)))
+        from validate_extragalactic import m200m_to_m200c
+
+        Mc = m200m_to_m200c(M, z)
+        big = Mc > 1e13
+        if big.any():
+            c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc[big]), jnp.asarray(z[big]), float(COSMO.h)))
+            pairs = bfy.halo_pairs(COSMO, NSIDE, theta[big], phi[big], z[big], Mc[big], epsilon_max=5.0, min_pixels=0)
+            fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(z[big]), jnp.asarray(Mc[big]),
+                                                    jnp.asarray(c), field="y"))
+            del pairs
+        print(f"  shell {s}: {M.size} halos, {src.theta.size - src.n_cen} CIB satellites, {rs.theta.size} radio", flush=True)
+    fg["cib"] = np.asarray(eg.intensity_to_temperature(fg["cib"], NU)) * 1e6
+    fg["radio"] = np.asarray(eg.intensity_to_temperature(fg["radio"], NU)) * 1e6
+    fg["tsz"] = np.asarray(eg.y_to_temperature(fg["tsz"], NU)) * 1e6
+    return fg, n_halo
+
+
+def run(seed):
+    t0 = time.perf_counter()
+    S = setup()
+    key = jax.random.key(seed)
+    k_lat, k_tail, k_cmb, k_noise, k_halo, k_gal = jax.random.split(key, 6)
+    n_sh = len(S["shells"])
+
+    lat = lognormal.white_noise_latents(k_lat, LMAX_SH, shape=(n_sh,))
+    deltas = np.asarray(lognormal.lognormal_shells(S["cls"], lat, NSIDE, lmax=LMAX_SH, ncorr=3, nthreads=NT,
+                                                   dtype=jnp.float32))
+    del lat
+    kappa = lensing.born_lensing(jnp.asarray(deltas), jnp.asarray(S["z_eff"]), jnp.asarray(S["w_lens"]),
+                                 jnp.asarray(S["chi"]), jnp.asarray(S["hz"]), float(COSMO.omega_m),
+                                 chi_cmb=S["chi_cmb"], cl_cmb_full=jnp.asarray(S["cl_kk"][: LMAX_SH + 1]),
+                                 shell_cls=jnp.asarray(S["cls"]), ncorr=3, tail_key=k_tail, lmax=LMAX_SH,
+                                 nthreads=NT, return_shells=False).kappa_cmb
+    kappa = np.asarray(kappa, np.float64)
+    print(f"shells and kappa: {time.perf_counter() - t0:.0f} s", flush=True)
+
+    vis = cap_map(NSIDE, CAP_DEG)
+    fg, n_halo = foregrounds(S, deltas, k_halo, vis)
+    print(f"foregrounds: {n_halo} halos, {time.perf_counter() - t0:.0f} s", flush=True)
+
+    # galaxies: a Euclid-like n(z) with b(z) = 1 + 0.8 z, 1 per arcmin^2, in the cap
+    zg = np.linspace(0.0, Z_MAX, 400)
+    nz = (zg / 0.64) ** 2 * np.exp(-((zg / 0.64) ** 1.5))
+    gal = clustering.sample_galaxies(deltas, S["shells"], zg, nz, 1.0, k_gal, bias=lambda z: 1.0 + 0.8 * z,
+                                     visibility=vis, nthreads=NT)
+    del deltas
+    counts = np.bincount(hp.ang2pix(NSIDE, gal.ra, gal.dec, lonlat=True), minlength=12 * NSIDE**2).astype(np.float64)
+    nbar = counts[vis > 0].mean()
+    win = apodized_cap(NSIDE, CAP_DEG)
+    g_alm = hp.map2alm(win * (counts / nbar - 1.0) * (vis > 0), lmax=LMAX_OUT, iter=1)
+    k_alm = hp.map2alm(win * kappa, lmax=LMAX_OUT, iter=1)
+    w2 = np.mean(win**2)
+    print(f"galaxies: {gal.ra.size}, {time.perf_counter() - t0:.0f} s", flush=True)
+
+    # CMB, observation and the temperature quadratic estimator
+    lmax_unl = LMAX_CMB + 300
+    alm_unl = cmb.cmb_alm(jnp.asarray(S["cl_unl"][: lmax_unl + 1]), key=k_cmb, lmax=lmax_unl)
+    t_len = cmb.lens_cmb(alm_unl, jnp.asarray(kappa), nside=NSIDE, lmax_cmb=lmax_unl, nthreads=NT)
+    ell = np.arange(LMAX_CMB + 1)
+    sig = math.radians(FWHM_ARCMIN / 60) / math.sqrt(8 * math.log(2))
+    bl = np.exp(-0.5 * ell * (ell + 1) * sig**2)
+    nl = np.full(LMAX_CMB + 1, math.radians(NOISE_UK_ARCMIN / 60) ** 2)
+    cls_w = {"tt": S["cl_len"][: LMAX_CMB + 1]}
+    cls_t = {"tt": S["cl_len"][: LMAX_CMB + 1] + nl / bl**2}
+    resp, n0 = cmb.qe_response_n0(cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
+                                  estimator="tt", nthreads=NT)
+    noise = cmb.gaussian_map(jnp.asarray(nl), NSIDE, key=k_noise, lmax=LMAX_CMB, dtype=jnp.float64, nthreads=NT)
+    fg_tot = fg["cib"] + fg["radio"] + fg["tsz"]
+
+    def qe(m):
+        return np.asarray(cmb.reconstruct_cmb_lensing(m, cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB,
+                                                      lmax_out=LMAX_OUT, estimator="tt", beam_ell=jnp.asarray(bl),
+                                                      response=resp, nside_out=NSIDE, nthreads=NT))
+
+    obs0 = cmb.observe_cmb_maps(t_len, beam_ell=jnp.asarray(bl), lmax=LMAX_CMB, nthreads=NT) + noise
+    beamed = lambda m: cmb.observe_cmb_maps(jnp.asarray(m), beam_ell=jnp.asarray(bl), lmax=LMAX_CMB, nthreads=NT)
+    rec = {"none": qe(obs0)}
+    for name in ("tsz", "cib", "radio"):
+        rec[name] = qe(obs0 + beamed(fg[name]))
+    rec["all"] = qe(obs0 + beamed(fg_tot))
+    rec["fgfg"] = qe(beamed(fg_tot))
+    print(f"QE: {time.perf_counter() - t0:.0f} s", flush=True)
+
+    out = dict(seed=seed, n_halo=n_halo, n_gal=gal.ra.size, w2=w2, resp=resp, n0=n0,
+               cl_kg_true=hp.alm2cl(k_alm, g_alm) / w2, cl_gg=hp.alm2cl(g_alm) / w2,
+               cl_fg={k: hp.anafast(v * (vis > 0), lmax=LMAX_CMB) / vis.mean() for k, v in fg.items()})
+    for k, m in rec.items():
+        out[f"cl_kg_{k}"] = hp.alm2cl(hp.map2alm(win * m, lmax=LMAX_OUT, iter=1), g_alm) / w2
+    out["cl_fg"] = np.stack([out["cl_fg"][k] for k in ("cib", "radio", "tsz")])
+    DATA.mkdir(parents=True, exist_ok=True)
+    np.savez(DATA / f"seed{seed:03d}.npz", **out)
+    print(f"seed {seed} done in {time.perf_counter() - t0:.0f} s", flush=True)
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    if sys.argv[1] == "run":
+        for s in range(int(sys.argv[2]), int(sys.argv[2]) + int(sys.argv[3])):
+            run(s)
