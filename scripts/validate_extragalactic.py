@@ -252,6 +252,7 @@ def section_xgpaint():
 
 NSIDE_WS = 2048
 WS_FREQS = (143, 353, 545)
+NSIDE_TSZ = 1024
 
 
 def section_websky():
@@ -323,38 +324,60 @@ def m200m_to_m200c(M200m, z):
     return out
 
 
+def halo_table_by_z(zg, Mg, cg, proj_cutoff=20.0):
+    """`baryonify.halo_table` of the S19 model, one redshift node at a time (the whole grid at once exceeds 4 GB)."""
+    from narcissus.fields import baryonify as bfy
+
+    tabs = [bfy.halo_table(bfy.S19_PARAMS, COSMO, jnp.asarray([z]), jnp.asarray(Mg), jnp.asarray(cg),
+                           proj_cutoff=proj_cutoff) for z in zg]
+    t = tabs[0]
+    return dataclasses.replace(t, z=jnp.asarray(zg), displacement=jnp.concatenate([x.displacement for x in tabs]),
+                               y=jnp.concatenate([x.y for x in tabs]), tau=jnp.concatenate([x.tau for x in tabs]))
+
+
 def section_tsz():
     """Compton-y of the Schneider et al. (2019) gas (`baryonify.paint_shell`) on Websky halos, against Websky's y."""
     from narcissus.fields import baryonify as bfy
 
     m_min = 1.3e13  # M_200m
     n = n_halos()
-    R = np.asarray(np.memmap(DATA / "websky" / "halos.pksc", dtype=np.float32, mode="r", offset=12, shape=(n, 10))[:, 6][::1000])
+    R = np.array(np.memmap(DATA / "websky" / "halos.pksc", dtype=np.float32, mode="r", offset=12, shape=(n, 10))[::1000, 6])
     n_use = int(np.searchsorted(-(4 * math.pi / 3 * RHO_M * R.astype(float) ** 3), -m_min)) * 1000
     z_of_chi = websky_z_of_chi()
     zg = np.expm1(np.linspace(0.0, math.log(5.6), 14))
     Mg = np.geomspace(5e12, 5e15, 16)
     cg = np.array([1.5, 2.5, 3.5, 4.5, 6.0])
     t0 = time.perf_counter()
-    table = bfy.halo_table(bfy.S19_PARAMS, COSMO, jnp.asarray(zg), jnp.asarray(Mg), jnp.asarray(cg), proj_cutoff=20.0)
+    table = halo_table_by_z(zg, Mg, cg)
     t_table = time.perf_counter() - t0
-    ymap = np.zeros(12 * NSIDE_WS**2)
-    step = 2_000_000
-    for start in range(0, n_use, step):
-        pos, Mm = pksc(start, min(start + step, n_use))
+    ymap = np.zeros(12 * NSIDE_TSZ**2)
+    print(f"table: {t_table:.0f} s, {_rss_mb()} MB", flush=True)
+    pix_area = 4 * math.pi / (12 * NSIDE_TSZ**2)
+    n_pairs = 0
+    for start in range(0, n_use, 1_000_000):
+        pos, Mm = pksc(start, min(start + 1_000_000, n_use))
         chi = np.linalg.norm(pos, axis=1)
         z = z_of_chi(chi)
         Mc = m200m_to_m200c(Mm, z)
         c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(z), H))
         th, ph, _ = eg._angles(pos)
-        pairs = bfy.halo_pairs(COSMO, NSIDE_WS, th, ph, z, Mc, epsilon_max=5.0, min_pixels=0)
-        ymap += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(z), jnp.asarray(Mc), jnp.asarray(c), field="y"))
-        del pairs
-        jax.clear_caches()  # every chunk has its own array sizes; cached executables would pile up
-        print(f"{start + Mm.size} / {n_use} halos, {time.perf_counter() - t0:.0f} s", flush=True)
+        # blocks of about 1e7 halo-pixel pairs: the disc of each halo reaches 5 R_200c
+        theta5 = 5 * np.asarray(bfy.r200c(COSMO, jnp.asarray(Mc), jnp.asarray(z))) / chi
+        cum = np.cumsum(math.pi * theta5**2 / pix_area + 1)
+        cuts = np.unique(np.concatenate([[0], np.searchsorted(cum, np.arange(1e7, cum[-1], 1e7)), [Mc.size]]))
+        for lo, hi in zip(cuts[:-1], cuts[1:]):
+            sl = slice(lo, hi)
+            pairs = bfy.halo_pairs(COSMO, NSIDE_TSZ, th[sl], ph[sl], z[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
+            ymap += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(z[sl]), jnp.asarray(Mc[sl]), jnp.asarray(c[sl]),
+                                               field="y"))
+            del pairs
+            jax.clear_caches()  # every block has its own array sizes; cached executables would pile up
+        n_pairs += int(cum[-1])
+        print(f"{start + Mm.size} / {n_use} halos, ~{n_pairs:.2e} pairs, {time.perf_counter() - t0:.0f} s, {_rss_mb()} MB",
+              flush=True)
     np.save(DATA / "websky_narcissus_y.npy", ymap.astype(np.float32))
     write("tsz_paint", {"n_halos": n_use, "m200m_min": m_min, "time_table_s": t_table,
-                        "time_s": time.perf_counter() - t0, "nside": NSIDE_WS, "epsilon_max": 5.0, "proj_cutoff": 20.0})
+                        "time_s": time.perf_counter() - t0, "nside": NSIDE_TSZ, "epsilon_max": 5.0, "proj_cutoff": 20.0})
 
 
 def section_grad():
@@ -432,16 +455,17 @@ def section_websky_cl():
         del theirs
     if (DATA / "websky_narcissus_y.npy").exists():
         y = np.load(DATA / "websky_narcissus_y.npy").astype(np.float64)
-        theirs = degrade(ws / "tsz_2048.fits", NSIDE_WS)
-        cls["tsz"] = (cl(y, lmax), cl(theirs, lmax))
+        theirs = degrade(ws / "tsz_2048.fits", NSIDE_TSZ)
+        lmax_y = 3 * NSIDE_TSZ - 1
+        cls["tsz"] = (cl(y, lmax_y), cl(theirs, lmax_y))
         out["tsz"] = {"mean_narcissus": float(y.mean()), "mean_websky": float(theirs.mean())}
-        ell = np.arange(lmax + 1)
-        for lo, hi in ((100, 500), (500, 1500), (1500, 3000), (3000, 6000)):
+        ell = np.arange(lmax_y + 1)
+        for lo, hi in ((100, 500), (500, 1500), (1500, 3000)):
             sel = (ell >= lo) & (ell < hi)
             out["tsz"][f"cl_ratio_{lo}_{hi}"] = float(np.sum((2 * ell + 1)[sel] * cls["tsz"][0][sel]) / np.sum((2 * ell + 1)[sel] * cls["tsz"][1][sel]))
         tcmb2 = (1e6 * float(eg.y_to_temperature(1.0, 150.0))) ** 2
-        l3000 = 3000
-        out["tsz"]["D3000_150GHz_uK2"] = {w: float(l3000 * (l3000 + 1) / (2 * math.pi) * c[l3000] * tcmb2)
+        L = 2000
+        out["tsz"]["D2000_150GHz_uK2"] = {w: float(L * (L + 1) / (2 * math.pi) * np.mean(c[L - 50 : L + 51]) * tcmb2)
                                           for w, c in zip(("narcissus", "websky"), cls["tsz"])}
     np.savez(DATA / "websky_cls.npz", **{f"{k}_{w}": c for k, v in cls.items() for w, c in zip(("narcissus", "websky"), v)})
     write("websky", out)
