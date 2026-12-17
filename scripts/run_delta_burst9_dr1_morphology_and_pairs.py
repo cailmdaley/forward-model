@@ -26,7 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 import pyarrow.parquet as pq
 
-from narcissus import population as npop
+from narcissus.galaxies import population as npop
 from narcissus.euclid_blends import (
     classify_euclid_sources,
     estimate_single_object_psf_leakage,
