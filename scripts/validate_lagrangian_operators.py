@@ -16,9 +16,12 @@ Subcommands (scratch files go to `$LAGOPS_WORK`, default `/mnt/cail/tmp/narcissu
   checks the linear bias and alignment shells against `spectra`/`alignments`, and the
   skewness of the quadratic alignment terms against the Gaussian TATT draw.
   Writes `lightcone.npz`.
-- `bench`: wall time and peak memory of `pm_shells` with and without operators.
+- `bench <none|all|op,op,...>`: wall time and peak memory of one forward `pm_shells`
+  call on the lightcone. Appends to `bench.jsonl`.
 - `gradbench`: the same for one forward or reverse-mode call at 64^3.
 - `plot`: `docs/figures/lagrangian_operators.png` and `results/lagrangian_operators.json`.
+- `electrons`: the `electrons_auto_error` entry of the JSON, the Limber error of one
+  electron filter per shell.
 - `limber`: `docs/figures/lagrangian_operators_limber.png` and the `limber` entry of the
   JSON: box tensors and lightcone shells x matter against the references, and the growth
   exponent of every operator from its auto-spectrum.
@@ -436,25 +439,14 @@ def cmd_bench():
     cosmo, delta, kw, _ = _lightcone_setup()
     from narcissus.fields import nbody
 
-    ops = None if sys.argv[2] == "none" else tuple(sys.argv[2].split(","))
+    ops = None if sys.argv[2] == "none" else OPS if sys.argv[2] == "all" else tuple(sys.argv[2].split(","))
     f = jax.jit(lambda d: nbody.pm_shells(cosmo, d, operators=ops, **kw))
     t0 = time.time()
     jax.block_until_ready(f(delta))
     t1 = time.time()
     jax.block_until_ready(f(delta))
-    t2 = time.time()
-    if sys.argv[3:] == ["grad"]:
-        loss = jax.jit(jax.grad(lambda d: sum(jax.numpy.sum(v**2) for v in jax.tree_util.tree_leaves(
-            nbody.pm_shells(cosmo, d, operators=ops, **kw)))))
-        jax.block_until_ready(loss(delta))
-        t3 = time.time()
-        jax.block_until_ready(loss(delta))
-        t4 = time.time()
-    else:
-        t3 = t4 = t2
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2
     rec = dict(operators=sys.argv[2], n=N_LC, nside=NSIDE, shells=len(CHI_EDGES_H) - 1, compile_and_run_s=t1 - t0,
-               run_s=t2 - t1, grad_run_s=t4 - t3 if t4 > t3 else None, peak_rss_gb=rss)
+               run_s=time.time() - t1, peak_rss_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2)
     print(json.dumps(rec))
     with open(WORK / "bench.jsonl", "a") as fh:
         fh.write(json.dumps(rec) + "\n")
@@ -634,10 +626,12 @@ def cmd_plot():
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "lagrangian_operators.png", dpi=130)
     summary["zeff"] = zeff.tolist()
-    bench = WORK / "bench.jsonl"
-    if bench.exists():
-        summary["bench"] = [json.loads(line) for line in bench.read_text().splitlines()]
-    (ROOT / "results" / "lagrangian_operators.json").write_text(json.dumps(summary, indent=1))
+    for name in ("bench", "gradbench"):
+        if (WORK / f"{name}.jsonl").exists():
+            summary[name] = [json.loads(line) for line in (WORK / f"{name}.jsonl").read_text().splitlines()]
+    out = ROOT / "results" / "lagrangian_operators.json"
+    full = json.loads(out.read_text()) if out.exists() else {}
+    out.write_text(json.dumps(full | summary, indent=1))
     print(json.dumps(summary, indent=1))
 
 
@@ -760,14 +754,19 @@ def cmd_limber():
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
     ax = axes[0]
+    # signed spectra, each scaled by its theory's largest magnitude: ratios blow up at zero crossings
     sel = (kb > 0.01) & (kb < 0.6)
     for name in TENSORS:
-        ax.semilogx(kb[sel], box_ratio[name][sel], label=name)
+        th = box_ratio[name] ** -1 * box[f"{name}__1"]
+        norm = np.max(np.abs(th[sel]))
+        (line,) = ax.semilogx(kb[sel], box[f"{name}__1"][sel] / norm, label=name)
+        ax.semilogx(kb[sel], th[sel] / norm, color=line.get_color(), ls="--", lw=1)
     for kband in K_BAND:
-        ax.axvline(kband, color="0.7", lw=0.8, ls="--")
-    ax.axhline(1, color="k", lw=0.5)
-    ax.set(ylim=(0.0, 2.0), xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$", ylabel=r"$P_{E\delta}$ / spinosaurus",
-           title=f"(a) box, z = {Z_BOX}: tensor E x matter")
+        ax.axvline(kband, color="0.7", lw=0.8, ls=":")
+    ax.axhline(0, color="k", lw=0.5)
+    ax.xaxis.set_minor_formatter(plt.NullFormatter())
+    ax.set(ylim=(-1.6, 1.6), xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$", ylabel=r"$P_{E\delta}$ / max |theory|",
+           title=f"(a) box, z = {Z_BOX}: tensor E x matter (spinosaurus --)")
     ax.legend(fontsize=7, ncol=2)
     ax = axes[1]
     for name, v in rel.items():
@@ -792,10 +791,39 @@ def cmd_limber():
     print(json.dumps(summary, indent=1))
 
 
+def cmd_electrons():
+    """Limber error of one Lorentzian per shell in `baryons.diffuse_electron_shells`.
+
+    For thin shells of 100 Mpc/h, the filtered-matter auto-spectrum with the filter averaged
+    over the shell volume (what the code does), or taken at the mid-shell distance, over the
+    exact Limber integral with the filter inside. Writes the `electrons` entry of the JSON.
+    """
+    res = camb_results()
+    pk = res.get_matter_power_interpolator(nonlinear=True, var1="delta_nonu", var2="delta_nonu", hubble_units=True, k_hunit=True)
+    rows = []
+    for cf in (0.3, 0.5, 1.0):  # Mpc/h
+        for lo in (100.0, 300.0, 800.0, 1500.0):
+            chi = np.linspace(lo, lo + 100.0, 400)
+            z = res.redshift_at_comoving_radial_distance(chi / H)
+            for ell in (100, 300, 1000, 3000):
+                k = (ell + 0.5) / chi
+                w = np.array([pk.P(zz, kk) for zz, kk in zip(z, k)]) * chi**2  # Limber weight of a top-hat shell
+                f = 1.0 / (1.0 + cf**2 * k**2)
+                exact = np.trapezoid(w * f**2, chi) / np.trapezoid(w, chi)
+                f_vol = np.trapezoid(chi**2 * f, chi) / np.trapezoid(chi**2, chi)
+                f_mid = 1.0 / (1.0 + cf**2 * ((ell + 0.5) / (lo + 50.0)) ** 2)
+                rows.append(dict(cf_mpc_h=cf, chi_lo_mpc_h=lo, ell=ell, volume_average=f_vol**2 / exact - 1, midpoint=f_mid**2 / exact - 1))
+                print(json.dumps(rows[-1]))
+    out = ROOT / "results" / "lagrangian_operators.json"
+    full = json.loads(out.read_text())
+    full["electrons_auto_error"] = rows
+    out.write_text(json.dumps(full, indent=1))
+
+
 def nbody_order(name):
     return {"1": 0, "delta": 1, "delta2": 2, "s2": 2, "nabla2delta": 1, "s": 1, "delta_s": 2, "s_s": 2, "t": 2, "nabla2s": 1}[name]
 
 
 if __name__ == "__main__":
     {"box": cmd_box, "reference": cmd_reference, "lightcone": cmd_lightcone, "bench": cmd_bench, "plot": cmd_plot,
-     "limber": cmd_limber, "gradbench": cmd_gradbench}[sys.argv[1]]()
+     "limber": cmd_limber, "gradbench": cmd_gradbench, "electrons": cmd_electrons}[sys.argv[1]]()
