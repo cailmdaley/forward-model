@@ -13,6 +13,7 @@ from narcissus.psf import (
     PsfLeakageSummary,
     PsfLeakageXiBudget,
     RealSkyBalrogSummary,
+    SplitCoaddBackground,
     UbersegResult,
     apply_chromatic_psf_size_shift,
     apply_coshear_offset,
@@ -20,6 +21,7 @@ from narcissus.psf import (
     build_uberseg_mask,
     calibrate_genshear_real_sky,
     calibrate_metacal_real_sky,
+    combine_cross_coadd_genshear,
     compute_balrog_arm_delta,
     compute_coshear_mitigation,
     compute_psf_leakage_delta,
@@ -27,6 +29,8 @@ from narcissus.psf import (
     measure_psf_leakage_genshear_paired,
     measure_psf_leakage_metacal_paired,
     measure_windowed_centroid,
+    simulate_external_band_centroid,
+    split_coadd_background_orthogonal,
 )
 
 
@@ -427,3 +431,103 @@ def test_compute_psf_leakage_xi_budget():
 
     b_large = compute_psf_leakage_xi_budget(-0.08, theta, rho0, rho1, rho2, xi_fid)
     assert b_large.passes_0p3_pct_leakage is False
+
+
+def test_split_coadd_background_orthogonal_exact_reconstruction_and_uncorrelated_noise():
+    rng = np.random.default_rng(1101)
+    sigma_full = 2.5
+    signal = _gauss_2d(65, 65, 32.0, 46.0, sigma=2.5, amp=40.0)
+
+    # 1. Exact 2+3 reconstruction on a single stamp
+    bg0 = signal + rng.normal(0.0, sigma_full, size=(65, 65))
+    sp0 = split_coadd_background_orthogonal(bg0, sigma_full, frac_a=0.4, rng=rng)
+    assert isinstance(sp0, SplitCoaddBackground)
+    assert sp0.sigma_a == pytest.approx(sigma_full / np.sqrt(0.4), rel=1e-12)
+    assert sp0.sigma_b == pytest.approx(sigma_full / np.sqrt(0.6), rel=1e-12)
+    recon = 0.4 * sp0.bg_a.astype(np.float64) + 0.6 * sp0.bg_b.astype(np.float64)
+    np.testing.assert_allclose(recon, bg0, atol=1e-5)
+
+    # 2. Ensemble check of zero noise covariance & exact variances for both 2+3 and 2+2 (out of 5)
+    for fa, fb in ((0.4, 0.6), (0.4, 0.4), (0.2, 0.8)):
+        na_list, nb_list = [], []
+        for _ in range(120):
+            n_full = rng.normal(0.0, sigma_full, size=(32, 32))
+            sp = split_coadd_background_orthogonal(n_full, sigma_full, frac_a=fa, frac_b=fb, rng=rng)
+            na_list.append(sp.bg_a.ravel())
+            nb_list.append(sp.bg_b.ravel())
+        na = np.concatenate(na_list)
+        nb = np.concatenate(nb_list)
+        assert np.var(na) == pytest.approx((sigma_full**2) / fa, rel=0.03)
+        assert np.var(nb) == pytest.approx((sigma_full**2) / fb, rel=0.03)
+        corr = float(np.corrcoef(na, nb)[0, 1])
+        assert abs(corr) < 0.015
+
+
+def test_combine_cross_coadd_genshear_preserves_unbiased_shear_and_reduces_measurement_noise():
+    rng = np.random.default_rng(1102)
+    n_pairs = 400
+    n_obj = 2 * n_pairs
+    pair_id = np.concatenate([np.arange(n_pairs), np.arange(n_pairs)])
+    tile_id = np.concatenate([np.repeat(np.arange(8), 50)] * 2)
+
+    e_int1 = rng.normal(0.0, 0.22, size=n_pairs)
+    e_int2 = rng.normal(0.0, 0.22, size=n_pairs)
+    e1_0 = np.concatenate([e_int1, -e_int1])
+    e2_0 = np.concatenate([e_int2, -e_int2])
+    ep1 = np.concatenate([rng.normal(0.0, 0.04, size=n_pairs)] * 2)
+    ep2 = np.concatenate([rng.normal(0.0, 0.04, size=n_pairs)] * 2)
+
+    R_val = 0.75
+    g_true = 0.02
+    # Independent measurement noise in halves A (f=0.4) and B (f=0.6)
+    n_a1 = rng.normal(0.0, 0.20 / np.sqrt(0.4), size=n_obj)
+    n_b1 = rng.normal(0.0, 0.20 / np.sqrt(0.6), size=n_obj)
+
+    def _make_half(g_val: float, noise1: np.ndarray) -> dict[str, np.ndarray]:
+        return {
+            "e1": e1_0 + R_val * g_val + noise1,
+            "e2": e2_0,
+            "w": np.ones(n_obj),
+            "Rw11": np.full(n_obj, R_val),
+            "Rw22": np.full(n_obj, R_val),
+            "flags": np.zeros(n_obj, dtype=np.int32),
+        }
+
+    comb_p = combine_cross_coadd_genshear(_make_half(+g_true, n_a1), _make_half(+g_true, n_b1), weight_a=0.4, weight_b=0.6)
+    comb_m = combine_cross_coadd_genshear(_make_half(-g_true, n_a1), _make_half(-g_true, n_b1), weight_a=0.4, weight_b=0.6)
+
+    s_comb = calibrate_genshear_real_sky({"all": comb_p}, {"all": comb_m}, pair_id, e1_psf=ep1, e2_psf=ep2, tile_id=tile_id, g_true=g_true)
+    s_b = calibrate_genshear_real_sky(
+        {"all": _make_half(+g_true, n_b1)}, {"all": _make_half(-g_true, n_b1)}, pair_id, e1_psf=ep1, e2_psf=ep2, tile_id=tile_id, g_true=g_true
+    )
+    assert s_comb.m == pytest.approx(0.0, abs=1e-10)
+    # Cross-coadd combination beats single-half B in FoM because independent measurement noise averages down
+    assert s_comb.fom_per_pair > s_b.fom_per_pair
+
+
+def test_simulate_external_band_centroid_scales_with_snr_and_astrom_jitter():
+    rng = np.random.default_rng(1103)
+    ny = nx = 65
+    cy0, cx0 = 32.2, 31.8
+    gal = _gauss_2d(ny, nx, cy0, cx0, sigma=2.0, amp=45.0)
+
+    offsets_tight = []
+    offsets_wide = []
+    for _ in range(150):
+        r_tight = simulate_external_band_centroid(
+            gal, sigma_sky_r=2.0, gain_r=60.0, snr_ratio=5.0, astrom_sigma_px=0.10, init_center=(cy0, cx0), rng=rng
+        )
+        r_wide = simulate_external_band_centroid(
+            gal, sigma_sky_r=2.0, gain_r=60.0, snr_ratio=5.0, astrom_sigma_px=0.55, init_center=(cy0, cx0), rng=rng
+        )
+        assert isinstance(r_tight, CentroidResult)
+        assert r_tight.detected is True
+        offsets_tight.append(np.hypot(r_tight.dy, r_tight.dx))
+        offsets_wide.append(np.hypot(r_wide.dy, r_wide.dx))
+
+    rms_tight = float(np.sqrt(np.mean(np.square(offsets_tight))))
+    rms_wide = float(np.sqrt(np.mean(np.square(offsets_wide))))
+    # 2D RMS of isotropic N(0, sigma^2) is sqrt(2) * sigma
+    assert rms_tight == pytest.approx(np.sqrt(2.0) * 0.10, rel=0.25)
+    assert rms_wide == pytest.approx(np.sqrt(2.0) * 0.55, rel=0.20)
+    assert rms_wide > 3.0 * rms_tight
