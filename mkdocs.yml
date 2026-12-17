@@ -108,8 +108,6 @@ nav:
           - catalog: tools/catalog.md
       - Survey:
           - skymaps: tools/skymaps.md
-          - selection: tools/selection.md
-          - transfer: tools/transfer.md
           - surveys: tools/surveys.md
       - Images:
           - sampling: tools/sampling.md
@@ -120,6 +118,10 @@ nav:
           - neighbours: tools/neighbours.md
           - response: tools/response.md
           - blending: tools/blending.md
+      - Observe:
+          - observe: tools/observe.md
+          - transfer: tools/transfer.md
+          - selection: tools/selection.md
       - Redshift:
           - calibration: tools/calibration.md
           - redshift_clustering: tools/redshift_clustering.md
@@ -138,6 +140,7 @@ nav:
       - survey: api/survey.md
       - images: api/images.md
       - measure: api/measure.md
+      - observe: api/observe.md
       - redshift: api/redshift.md
       - fullshape: api/fullshape.md
   - Studies:

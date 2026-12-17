@@ -49,11 +49,9 @@ The components exchange data through shared typed interfaces, which the [`contra
 - [`halo_alignments`](tools/halo_alignments.md): intrinsic alignments of central and satellite galaxies from their halos.
 - [`catalog`](tools/catalog.md): shear at galaxy positions.
 
-**Survey** (`narcissus.survey`): observing conditions, the selection they cause, and the catalog-level observation model.
+**Survey** (`narcissus.survey`): observing conditions and loaders that build `cond`.
 
 - [`skymaps`](tools/skymaps.md): depth, seeing, extinction, and footprint maps, and randoms.
-- [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
-- [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
 - [`surveys`](tools/surveys.md): loaders for UNIONS tiles, exposures, and PSF models, site metadata, Legacy Surveys CCD tables, and Gaia stars.
 
 **Images** (`narcissus.images`): from a truth catalog to survey pixels.
@@ -68,6 +66,12 @@ The components exchange data through shared typed interfaces, which the [`contra
 - [`neighbours`](tools/neighbours.md): neighbour masks, and the companions that a detection catalog didn't deblend.
 - [`response`](tools/response.md): shear response split into its shear and selection parts.
 - [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+
+**Observe** (`narcissus.observe`): true catalog to measured catalog, through pixels or a learned emulator under one signature.
+
+- [`observe`](tools/observe.md): pixel oracle (`pixels`), differentiable emulator (`emulated`), and closure checks (`closure`).
+- [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
+- [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
 
 **Redshift** (`narcissus.redshift`): redshift distributions from photometry and from clustering.
 
