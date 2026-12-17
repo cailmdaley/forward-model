@@ -97,6 +97,7 @@ nav:
           - raytrace: tools/raytrace.md
           - alignments: tools/alignments.md
           - baryons: tools/baryons.md
+          - baryonify: tools/baryonify.md
           - cmb: tools/cmb.md
       - Galaxies:
           - clustering: tools/clustering.md

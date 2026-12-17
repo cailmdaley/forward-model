@@ -17,7 +17,7 @@ Checks:
 4. End to end (narcissus tables and runner): pixel residuals, the ratio of
    baryonified to original power spectrum, the one-point PDF and peak counts.
 5. Gradients of a map statistic with respect to the feedback parameters against
-   central finite differences.
+   central finite differences, on the 2,000 most massive haloes.
 6. Wall time on 2 threads.
 
 Writes `results/baryonify_validation.json` and `docs/figures/baryonify_validation.png`.
@@ -182,22 +182,26 @@ res["end_to_end"] = dict(
 )
 
 fwhm = np.radians(10 / 60)
+del y_bft, bf_table, shell
+sigma0 = np.std(hp.smoothing(counts / counts.mean() - 1, fwhm=fwhm, lmax=lmax))
 
 
-def smoothed_delta(m):
-    s = hp.smoothing(m / m.mean() - 1, fwhm=fwhm, lmax=lmax)
-    return s / np.std(hp.smoothing(counts / counts.mean() - 1, fwhm=fwhm, lmax=lmax))
+def is_peak(s, step=1 << 20):
+    """Pixels above all eight neighbours, in chunks of `step` pixels."""
+    out = np.zeros(s.size, bool)
+    for a in range(0, s.size, step):
+        nb = hp.get_all_neighbours(nside, np.arange(a, min(a + step, s.size)))
+        v = np.where(nb >= 0, s[np.maximum(nb, 0)], -np.inf)
+        out[a:a + v.shape[1]] = np.all(s[a:a + v.shape[1]] > v, axis=0)
+    return out
 
 
-neigh = hp.get_all_neighbours(nside, np.arange(counts.size)).astype(np.int64)
 nu_edges = np.linspace(-3, 8, 45)
 stats = {}
 for k, m in dict(original=counts, narcissus=m_nar, bf_converged=bf_map).items():
-    s = smoothed_delta(m)
-    nb = np.where(neigh >= 0, s[np.maximum(neigh, 0)], -np.inf)
-    peaks = s[np.all(s[None, :] > nb, axis=0)]
-    stats[k] = dict(pdf=np.histogram(s, nu_edges, density=True)[0], peaks=np.histogram(peaks, nu_edges)[0])
-del neigh
+    s = hp.smoothing(m / m.mean() - 1, fwhm=fwhm, lmax=lmax) / sigma0
+    stats[k] = dict(pdf=np.histogram(s, nu_edges, density=True)[0], peaks=np.histogram(s[is_peak(s)], nu_edges)[0])
+    del s
 nu = 0.5 * (nu_edges[1:] + nu_edges[:-1])
 hi = (nu > 2) & (stats["bf_converged"]["peaks"] > 50)
 res["end_to_end"]["peak_count_max_rel_diff_nu_gt_2"] = float(
@@ -209,7 +213,19 @@ res["end_to_end"]["pdf_max_rel_diff"] = float(
     np.max(np.abs(stats["narcissus"]["pdf"][pdf_ok] / stats["bf_converged"]["pdf"][pdf_ok] - 1)))
 print("end to end", res["end_to_end"], flush=True)
 
+np.savez(f"{work}/narcissus_maps.npz", m_nar=m_nar, y_nar=y_nar, m_bft=m_bft, cl0=cl0, **{f"cl_{k}": v for k, v in cls.items()},
+         **{f"{k}_{s}": v[s] for k, v in stats.items() for s in ("pdf", "peaks")}, nu=nu)
+os.makedirs("results", exist_ok=True)
+json.dump(res, open("results/baryonify_validation.json", "w"), indent=1)
+
 # ----------------------------------------------------------------------------- 5. gradients
+# On the 2,000 most massive haloes, so the reverse pass fits on a shared 29 GB machine.
+del pairs, paint_pairs
+sub = np.argsort(hM)[-2000:]
+pairs = bfy.halo_pairs(cosmo, nside, theta[sub], phi[sub], hz[sub], hM[sub], epsilon_max=EPS)
+paint_pairs = bfy.halo_pairs(cosmo, nside, theta[sub], phi[sub], hz[sub], hM[sub], epsilon_max=EPS, min_pixels=0)
+z, M, c = jnp.asarray(hz[sub]), jnp.asarray(hM[sub]), jnp.asarray(hc[sub])
+shell = jnp.asarray(counts)
 w = jnp.asarray(np.random.default_rng(2).normal(size=counts.size))
 names = ("M_c", "theta_ej", "eta")
 
@@ -225,12 +241,12 @@ def loss_y(lp):
 
 
 lp0 = jnp.array([np.log10(params["M_c"]), params["theta_ej"], params["eta"]])
-res["gradients"] = {}
+res["gradients"] = {"n_halos": int(sub.size)}
 for lname, fn in (("baryonify", loss_bary), ("paint_y", loss_y)):
     g, t_g = timed(jax.jit(jax.grad(fn)), lp0)
     f = jax.jit(fn)
     fd = []
-    for i, h in enumerate((1e-3, 1e-3, 1e-3)):
+    for i, h in enumerate((3e-5, 3e-5, 3e-5)):
         e = jnp.zeros(3).at[i].set(h)
         fd.append(float((f(lp0 + e) - f(lp0 - e)) / (2 * h)))
     res["gradients"][lname] = dict(params=["log10_M_c", "theta_ej", "eta"], grad=[float(v) for v in g], fd=fd,
@@ -247,8 +263,5 @@ res["timing"] = dict(
                      baryonify=float(ref["t_map_converged"]), paint_y=float(ref["t_y_map"])),
     threads=2, peak_rss_gb_this_process=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
 )
-os.makedirs("results", exist_ok=True)
 json.dump(res, open("results/baryonify_validation.json", "w"), indent=1)
-np.savez(f"{work}/narcissus_maps.npz", m_nar=m_nar, y_nar=y_nar, m_bft=m_bft, cl0=cl0, **{f"cl_{k}": v for k, v in cls.items()},
-         **{f"{k}_{s}": v[s] for k, v in stats.items() for s in ("pdf", "peaks")}, nu=nu)
 print(json.dumps(res["timing"], indent=1))

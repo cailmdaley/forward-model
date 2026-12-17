@@ -38,6 +38,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 - [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.
 - [`alignments`](tools/alignments.md): NLA, TATT and density-weighted (infusion) intrinsic alignments on matter shells and catalogues.
 - [`baryons`](tools/baryons.md): differentiable baryonic feedback (`BCemu`, $A_{\rm mod}$, HMcode-2020) on spectra and shells.
+- [`baryonify`](tools/baryonify.md): halo-based baryonification of shells and Compton-y and optical-depth painting, matching BaryonForge.
 - [`cmb`](tools/cmb.md): the observed CMB-lensing map.
 
 **Galaxies** (`narcissus.galaxies`): positions, properties and shapes of the objects on the lightcone.

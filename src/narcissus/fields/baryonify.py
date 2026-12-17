@@ -502,8 +502,12 @@ def _pix2vec(pix, nside):
     return _ring_vec(theta[ring], nr[ring], shift[ring], pix - start[ring])
 
 
-def _query_discs(nside, theta, phi, radius):
-    """RING pixels whose centres lie within `radius` of each `(theta, phi)`: flat `(pixel, disc)` arrays."""
+def _query_discs(nside, theta, phi, radius, batch=1 << 22):
+    """RING pixels whose centres lie within `radius` of each `(theta, phi)`: flat `(pixel, disc)` arrays.
+
+    Candidate pixels (each disc's ring segments) are tested `batch` at a time, so
+    memory beyond the output stays bounded.
+    """
     t_ring, start, nr, shift = _ring_geometry(nside)
     lo = np.searchsorted(t_ring, theta - radius, side="left")
     hi = np.searchsorted(t_ring, theta + radius, side="right")
@@ -521,13 +525,19 @@ def _query_discs(nside, theta, phi, radius):
     j_lo = np.where(cosdphi <= -1, 0, j_lo)
     count = np.where(cosdphi <= -1, nr_r, np.minimum(j_hi - j_lo + 1, nr_r))
     count = np.where(cosdphi >= 1 + 1e-12, 0, count)
-    owner = np.repeat(np.arange(ring.size), count)
-    j = np.mod(np.arange(owner.size) - np.repeat(np.cumsum(count) - count, count) + j_lo[owner], nr_r[owner])
-    disc_of = disc[owner]
-    v = _ring_vec(tr[owner], nr_r[owner], sh[owner], j)
     c = np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)], axis=-1)
-    keep = np.einsum("ij,ij->i", v, c[disc_of]) > np.cos(radius[disc_of])
-    return (start[ring[owner]] + j)[keep], disc_of[keep]
+    cos_r = np.cos(radius)
+    edges = np.searchsorted(np.cumsum(count), np.arange(batch, count.sum() + batch, batch), side="right")
+    pix, owner_disc = [], []
+    for a, b in zip(np.concatenate([[0], edges[:-1]]), edges):
+        cnt = count[a:b]
+        owner = np.repeat(np.arange(a, b), cnt)
+        j = np.mod(np.arange(owner.size) - np.repeat(np.cumsum(cnt) - cnt, cnt) + j_lo[owner], nr_r[owner])
+        d = disc[owner]
+        keep = np.einsum("ij,ij->i", _ring_vec(tr[owner], nr_r[owner], sh[owner], j), c[d]) > cos_r[d]
+        pix.append((start[ring[owner]] + j)[keep].astype(np.int32))
+        owner_disc.append(d[keep].astype(np.int32))
+    return np.concatenate(pix), np.concatenate(owner_disc)
 
 
 def halo_pairs(
@@ -599,8 +609,8 @@ def halo_pairs(
     return HaloPairs(
         pix=jnp.asarray(upix),
         pix_vec=jnp.asarray(_pix2vec(upix, nside)),
-        slot=jnp.asarray(padded(slot.astype(np.int64))),
-        halo=jnp.asarray(padded(halo.astype(np.int64))),
+        slot=jnp.asarray(padded(slot.astype(np.int32))),
+        halo=jnp.asarray(padded(halo.astype(np.int32))),
         valid=jnp.asarray(padded(np.ones(n, bool))),
         halo_vec=jnp.asarray(halo_vec),
         chi=jnp.asarray(chi),

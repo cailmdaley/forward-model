@@ -23,7 +23,7 @@ The package has one subpackage per stage of the forward model, listed here in th
 |---|---|---|
 | `contracts` | data formats the stages exchange | `fields`, `truth`, `conditions` |
 | `cosmology` | cosmological parameters to power spectra | `theory`, `spectra` |
-| `fields` | matter shells, and the lensing, alignment and CMB-lensing fields they source | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `cmb` |
+| `fields` | matter shells, and the lensing, alignment and CMB-lensing fields they source | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb` |
 | `galaxies` | objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | observing conditions, selection, catalogue-level observation model | `skymaps`, `selection`, `transfer`, `surveys` |
 | `images` | truth catalogue to survey pixels | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
