@@ -94,6 +94,17 @@ def test_shear_response_recovers_mean_response(fitted):
     r_hat = transfer._mlp(resp.params, xs)[:, 0]
     assert float(jnp.mean(jnp.abs(r_hat - fitted["r_true"]))) < 0.02
 
+    # Partial one-component NaN pairs are kept without dropping the valid component.
+    n = 4_000
+    inp = {k: v[:n] for k, v in fitted["inp"].items()}
+    r_t = fitted["r_true"][:n]
+    ep = jnp.stack([r_t * 0.01, jnp.where(jnp.arange(n) % 2 == 0, r_t * 0.01, jnp.nan)], axis=-1)
+    em = jnp.stack([-r_t * 0.01, jnp.where(jnp.arange(n) % 2 == 0, -r_t * 0.01, jnp.nan)], axis=-1)
+    resp_part = transfer.fit_shear_response(inp, ep, em, step=0.01, key=jax.random.key(17), steps=1000, batch_size=1024)
+    xs_p = (transfer._stack(inp, resp_part.input_names) - resp_part.mean) / resp_part.scale
+    r_hat_p = transfer._mlp(resp_part.params, xs_p)[:, 0]
+    assert float(jnp.mean(jnp.abs(r_hat_p - r_t))) < 0.02
+
 
 def test_shapes_are_rotation_equivariant(fitted):
     inp = {k: v[:100] for k, v in fitted["inp"].items()}

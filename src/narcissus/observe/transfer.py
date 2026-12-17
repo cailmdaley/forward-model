@@ -528,21 +528,23 @@ def fit_shear_response(
 ) -> ShearResponse:
     """Fit the per-object shear response ``R(inputs)`` from paired sheared arms.
 
-    The finite-difference response of each object,
-    ``r = [(e1(+) - e1(-)) + (e2(+) - e2(-))] / (2 * 2 * step)`` (the mean of
-    the diagonal elements ``R11`` and ``R22``), is noisy; a weight-decayed
-    network regression of ``r`` on the inputs returns its conditional mean.
-    Weight decay acts on weight matrices only, leaving the final bias
+    The finite-difference response of each object is computed per component
+    ``(e1(+) - e1(-)) / (2 * step)`` and ``(e2(+) - e2(-)) / (2 * step)`` and
+    averaged over whichever component pair(s) are finite (weighting rows with
+    one valid pair by 0.5 and two valid pairs by 1.0, so the weighted mean
+    matches the two-arm pair average without four-arm intersection bias). A
+    weight-decayed network regression on the inputs returns its conditional
+    mean; weight decay acts on weight matrices only, leaving the final bias
     unpenalised so the weighted sample mean is unbiased.
 
     Parameters
     ----------
     inputs
-        Mapping from input name to a length-``N`` array, objects measured in all arms.
+        Mapping from input name to a length-``N`` array.
     e_plus, e_minus
         Shape ``(N, 2)``: column 0 from the arms sheared by ``(+step, 0)`` and
         ``(-step, 0)``, column 1 from the arms sheared by ``(0, +step)`` and
-        ``(0, -step)``.
+        ``(0, -step)``. Entries may be ``NaN`` when one component pair is missing.
     step
         Applied shear in each arm (``0.01`` for metadetect).
     selection
@@ -559,15 +561,22 @@ def fit_shear_response(
     """
     names = tuple(inputs)
     x = _stack(inputs, names)
-    r = jnp.sum(jnp.asarray(e_plus) - jnp.asarray(e_minus), axis=1) / (4.0 * step)
-    w = jnp.ones(x.shape[0], jnp.float32) if weight is None else jnp.asarray(weight, jnp.float32)
+    diff = jnp.asarray(e_plus, dtype=jnp.float32) - jnp.asarray(e_minus, dtype=jnp.float32)
+    ok = jnp.isfinite(diff)
+    count = jnp.sum(ok, axis=1)
+    r = jnp.sum(jnp.where(ok, diff, 0.0), axis=1) / (2.0 * step * jnp.maximum(count, 1))
+    w_base = jnp.ones(x.shape[0], jnp.float32) if weight is None else jnp.asarray(weight, jnp.float32)
+    w = w_base * (0.5 * count).astype(jnp.float32)
+    keep = count > 0
+    x, r, w = x[keep], r[keep], w[keep]
     mean, scale = _moments(x)
     xs = (x - mean) / scale
 
     k_init, k_fit = jax.random.split(key)
     params = _init_mlp(k_init, (x.shape[1], *hidden, 1))
     w_last, b_last = params[-1]
-    params = [*params[:-1], (w_last, b_last + jnp.mean(r))]
+    r_mean = jnp.sum(w * r) / jnp.sum(w)
+    params = [*params[:-1], (w_last, b_last + r_mean)]
     loss = partial(_response_loss, weight_decay=float(weight_decay))
     params = _adam(loss, params, (xs, r, w), key=k_fit, steps=steps,
                    batch_size=batch_size, learning_rate=learning_rate)
