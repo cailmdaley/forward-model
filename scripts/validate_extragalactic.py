@@ -133,7 +133,7 @@ def section_xgpaint():
     ref = np.load(DATA / "xgpaint_ref.npz")
     sub = np.load(DATA / "halos_sub.npz")
     M = sub["mass"]
-    p = eg.CIB_PARAMS
+    p = {**eg.CIB_PARAMS, "L0": eg.XGPAINT_L0}  # XGPaint's own normalisation
     out = {"n_halos": int(M.size), "nside": NSIDE_REF}
     x_units = p["L0"] * 92.0
 
@@ -293,7 +293,7 @@ def section_websky():
         print(f"{start + M.size} / {n} halos, {n_sat} satellites, {n_radio} radio sources, "
               f"{time.perf_counter() - t0:.0f} s, {_rss_mb()} MB", flush=True)
     np.savez(DATA / "websky_narcissus_maps.npz", **{k: v.astype(np.float32) for k, v in maps.items()})
-    write("websky_paint", {"n_halos": n, "n_satellites": n_sat, "n_radio": n_radio,
+    write("websky_paint", {"n_halos": n, "n_satellites": n_sat, "n_radio": n_radio, "L0": eg.CIB_PARAMS["L0"],
                            "time_s": time.perf_counter() - t0, "nside": NSIDE_WS})
 
 
@@ -447,16 +447,29 @@ def section_websky_cl():
     out, cls = {}, {}
     pairs = {f"cib_{nu}": (ws / f"cib_{nu}.fits", 1e6) for nu in WS_FREQS}  # Websky CIB maps are in MJy/sr
     pairs["radio_143"] = (ws / "map_healpix_4096_f143.fits", 1.0)
-    for k, (path, unit) in pairs.items():
-        theirs = degrade(path, NSIDE_WS) * unit
-        m = np.asarray(mine[k], np.float64)
+    paint = json.loads((RESULTS / "extragalactic_websky_paint.json").read_text())
+    pix_sr = 4 * math.pi / (12 * NSIDE_WS**2)
+    ell = np.arange(lmax + 1)
+
+    def compare(k, m, theirs):
         cls[k] = (cl(m, lmax), cl(theirs, lmax))
         out[k] = {"mean_narcissus_Jy_sr": float(m.mean()), "mean_websky_Jy_sr": float(theirs.mean()),
                   "mean_ratio": float(m.mean() / theirs.mean())}
-        ell = np.arange(lmax + 1)
         for lo, hi in ((100, 500), (500, 1500), (1500, 3000), (3000, 6000)):
             sel = (ell >= lo) & (ell < hi)
             out[k][f"cl_ratio_{lo}_{hi}"] = float(np.sum((2 * ell + 1)[sel] * cls[k][0][sel]) / np.sum((2 * ell + 1)[sel] * cls[k][1][sel]))
+
+    for k, (path, unit) in pairs.items():
+        theirs = degrade(path, NSIDE_WS) * unit
+        m = np.asarray(mine[k], np.float64)
+        if k.startswith("cib"):
+            m *= eg.CIB_PARAMS["L0"] / paint["L0"]  # the normalisation the maps were painted with
+        compare(k, m, theirs)
+        if k.startswith("radio"):
+            # the brightest few sources dominate the radio spectrum: zero pixels holding more than S_cut
+            for s_cut in (0.1, 0.005):
+                compare(f"{k}_below_{s_cut * 1e3:g}mJy", np.where(m * pix_sr < s_cut, m, 0.0),
+                        np.where(theirs * pix_sr < s_cut, theirs, 0.0))
         del theirs
     if (DATA / "websky_narcissus_y.npy").exists():
         y = np.load(DATA / "websky_narcissus_y.npy").astype(np.float64)
