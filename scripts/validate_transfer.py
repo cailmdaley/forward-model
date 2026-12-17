@@ -1,4 +1,4 @@
-"""Train and check `narcissus.survey.transfer` on the public DES Y6 Balrog injection catalogues.
+"""Train and check `narcissus.observe.transfer` on the public DES Y6 Balrog injection catalogues.
 
 Subcommands (run in order, each through Slurm from the repository root):
 
@@ -311,7 +311,7 @@ _GOLD = {}
 def _blend_pixel(task):
     import healpy as hp
 
-    from narcissus.survey.transfer import neighbour_features
+    from narcissus.observe.transfer import neighbour_features
 
     p, ra, dec, mag = task
     gold = _GOLD
@@ -372,7 +372,7 @@ def _columns(d, names, rows=slice(None)):
 
 def fit(steps: int, blend: bool) -> None:
     jax = _jax()
-    from narcissus.survey import transfer
+    from narcissus.observe import transfer
 
     d = np.load(WORK / "train.npz")
     inputs = _columns(d, input_names(blend))
@@ -503,7 +503,7 @@ def source_cuts(mag, s2n, t_ratio):
 
 def check(blend: bool) -> None:
     jax = _jax()
-    from narcissus.survey import transfer
+    from narcissus.observe import transfer
 
     d = np.load(WORK / "test.npz")
     model = transfer.load(model_path(blend))
@@ -526,9 +526,14 @@ def check(blend: bool) -> None:
     pit_fn = jax.jit(lambda inp, out: transfer.measurement_marginal_cdf(model.measurement, inp, out))
     pit = _chunked(lambda s: {k: np.asarray(v) for k, v in pit_fn({k: v[s] for k, v in inp_det.items()},
                                                                    {k: v[s] for k, v in outputs.items()}).items()}, nd)
-    samp_fn = jax.jit(lambda inp, key: transfer.sample_measurement(model.measurement, inp, key=key))
-    samp = _chunked(lambda s: {k: np.asarray(v) for k, v in samp_fn({k: v[s] for k, v in inp_det.items()},
-                                                                     jax.random.key(s.start)).items()}, nd)
+    samp_fn = jax.jit(lambda inp, u, z: transfer.sample_measurement(model.measurement, inp, u, z))
+    def _samp_chunk(s):
+        n_s = s.stop - s.start
+        k_u, k_z = jax.random.split(jax.random.key(s.start))
+        u = jax.random.uniform(k_u, (n_s,))
+        z = jax.random.normal(k_z, (n_s, len(OUTPUTS)))
+        return {k: np.asarray(v) for k, v in samp_fn({k: v[s] for k, v in inp_det.items()}, u, z).items()}
+    samp = _chunked(_samp_chunk, nd)
     res["pit"] = {}
     for k in OUTPUTS:
         h = np.histogram(pit[k], bins=20, range=(0, 1))[0] / nd * 20
@@ -560,9 +565,9 @@ def check(blend: bool) -> None:
 
     # Shapes and response.
     e_int, e_psf, e_obs = d["e_int"], d["e_psf"], d["e_obs"]
-    e_fn = jax.jit(lambda inp, ei, ep, key: transfer.sample_shapes(model.shapes, inp, ei, ep, key=key))
+    e_fn = jax.jit(lambda inp, ei, ep, z_s: transfer.sample_shapes(model.shapes, inp, ei, ep, z_s))
     e_emu = _chunked(lambda s: np.asarray(e_fn({k: v[s] for k, v in inp_det.items()}, e_int[s], e_psf[s],
-                                                jax.random.key(7 + s.start))), nd)
+                                                jax.random.normal(jax.random.key(7 + s.start), (s.stop - s.start, 2)))), nd)
     def leakage(e):
         return [float(np.polyfit(e_psf[:, c], e[:, c], 1)[0]) for c in (0, 1)]
     def slope_int(e):
@@ -595,9 +600,11 @@ def check(blend: bool) -> None:
 
     # Source-sample density against survey properties on the held-out footprint: Balrog against emulator.
     photometry = transfer.TransferModel(model.detection, model.measurement)
-    apply_fn = jax.jit(lambda inp, key: transfer.apply(photometry, inp, key=key, selection="expected"))
-    emu = _chunked(lambda s: {k: np.asarray(v) for k, v in apply_fn({k: v[s] for k, v in inputs.items()},
-                                                                    jax.random.key(11 + s.start)).items()}, n)
+    apply_fn = jax.jit(lambda inp, lat: transfer.apply(photometry, inp, lat, selection="expected"))
+    emu = _chunked(lambda s: {k: np.asarray(v) for k, v in apply_fn(
+        {k: v[s] for k, v in inputs.items()},
+        transfer.draw_latents(jax.random.key(11 + s.start), photometry, s.stop - s.start),
+    ).items()}, n)
     true_flux = np.stack([flux_from_luptitude(d[f"mag_{b}"], SOFT_TRUE) for b in BANDS], -1)
     emu_mag = np.stack([luptitude(flux_from_luptitude(luptitude(true_flux[:, i], SOFT_MEAS) + emu[f"dmag_{b}"],
                                                        SOFT_MEAS), SOFT_TRUE) for i, b in enumerate(BANDS)], -1)
@@ -731,7 +738,7 @@ def sp(n_random: int) -> None:
           flush=True)
 
     jax = _jax()
-    from narcissus.survey import transfer
+    from narcissus.observe import transfer
 
     pix = hp.ang2pix(NSIDE_TREND, ra, dec, lonlat=True)
     npix = hp.nside2npix(NSIDE_TREND)
@@ -859,7 +866,7 @@ def magnification() -> None:
 
     jax = _jax()
     import jax.numpy as jnp
-    from narcissus.survey import transfer
+    from narcissus.observe import transfer
 
     base = {k: jnp.asarray(np.asarray(cols[k], np.float32)) for k in INPUTS}
     T = jnp.asarray(T, jnp.float32)
@@ -913,7 +920,7 @@ def magnification() -> None:
 
 
 # ---------------------------------------------------------------------------
-# selection: the emulator as the observation model of narcissus.survey.selection
+# selection: the emulator as the observation model of narcissus.observe.selection
 # ---------------------------------------------------------------------------
 
 NSIDE_SEL = 128
@@ -1022,7 +1029,7 @@ def selection_run() -> None:
     """Per-pixel selected fraction and n(z) of the six MagLim++ bins and the metadetect source sample."""
     jax = _jax()
     import jax.numpy as jnp
-    from narcissus.survey import selection, transfer
+    from narcissus.observe import selection, transfer
 
     d = np.load(SEL_PATH)
     truth = {k: jnp.asarray(d[f"truth_{k}"]) for k in TRUTH_INPUTS}
@@ -1041,11 +1048,17 @@ def selection_run() -> None:
     for name, (model, cut, n_draws, batch) in samples.items():
         t = time.time()
         rows = perm[:N_SOURCE_POPULATION] if name == "sources" else perm[:N_LENS_POPULATION]
-        frac, nz = selection.selection_function(cut, {k: v[rows] for k, v in truth.items()}, z[rows], jax.random.key(5),
+        phot_model = transfer.TransferModel(model.detection, model.measurement)
+        if phot_model.measurement is not None:
+            keys_d = jax.random.split(jax.random.key(5), n_draws)
+            lat_d = jax.vmap(lambda k: transfer.draw_latents(k, phot_model, len(rows)))(keys_d)
+        else:
+            lat_d = {}
+        frac, nz = selection.selection_function(cut, {k: v[rows] for k, v in truth.items()}, z[rows], lat_d,
                                                 z_edges=jnp.asarray(Z_EDGES_SEL),
                                                 conditions=mean_stars if name.endswith("mean_stars") else cond,
                                                 observe=transfer.observer(model, features),
-                                                n_draws=n_draws, batch_size=batch)
+                                                batch_size=batch)
         out[f"fraction_{name}"], out[f"nz_{name}"] = np.asarray(frac), np.asarray(nz)
         timing[name] = time.time() - t
         print(f"{name}: mean fraction {float(frac.mean()):.4f}, rms {float(frac.std() / frac.mean()):.4f} "
@@ -1067,7 +1080,7 @@ def selection_compare() -> None:
 
     _jax()
     from narcissus.fields import lensing
-    from narcissus.survey import selection
+    from narcissus.observe import selection
 
     d = np.load(SEL_PATH)
     o = np.load(WORK / "selection_outputs.npz")

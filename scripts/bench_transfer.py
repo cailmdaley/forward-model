@@ -6,7 +6,7 @@ held-out test subset (sky regions never seen in training) built by
 that peak memory is its own:
 
   data        draw the common training and test subsets
-  narcissus   `narcissus.survey.transfer` (MLP detection + mixture density network)
+  narcissus   `narcissus.observe.transfer` (MLP detection + mixture density network)
   edelweiss   ETH edelweiss: isotonic-calibrated XGBoost classifier + pzflow conditional flow
   photerr     photerr analytic error model with per-object depth and an S/N detection threshold
   lookup      binned Balrog lookup: detection fraction and resampled measured outputs per cell
@@ -89,7 +89,7 @@ def _apply_memory(model_file: Path, chunk_size: int) -> float:
 def apply_memory(model_file: str, chunk_size: int) -> None:
     import jax
 
-    from narcissus.survey import transfer
+    from narcissus.observe import transfer
 
     def status(field):
         for line in Path("/proc/self/status").read_text().splitlines():
@@ -100,7 +100,8 @@ def apply_memory(model_file: str, chunk_size: int) -> None:
     model = transfer.load(model_file)
     Path("/proc/self/clear_refs").write_text("5")   # reset the peak-resident-memory counter (VmHWM)
     base = status("VmRSS:")
-    out = transfer.apply(model, xte, key=jax.random.key(0), selection="expected", chunk_size=chunk_size)
+    lat = transfer.draw_latents(jax.random.key(0), model, len(next(iter(xte.values()))))
+    out = transfer.apply(model, xte, lat, selection="expected", chunk_size=chunk_size)
     jax.block_until_ready(out)
     print(status("VmHWM:") - base)
 
@@ -108,7 +109,7 @@ def apply_memory(model_file: str, chunk_size: int) -> None:
 def run_narcissus(gpu: bool, full: bool, steps: int, chunk_size: int) -> None:
     import jax
 
-    from narcissus.survey import transfer
+    from narcissus.observe import transfer
     from validate_transfer import model_path
 
     code = "narcissus-full" if full else ("narcissus-gpu" if gpu else "narcissus")
@@ -135,13 +136,15 @@ def run_narcissus(gpu: bool, full: bool, steps: int, chunk_size: int) -> None:
         t_meas = time.time() - t
         model = transfer.TransferModel(det, meas)
 
-    apply = jax.jit(lambda inp, key: transfer.apply(model, inp, key=key, selection="expected", chunk_size=chunk_size))
+    apply = jax.jit(lambda inp, lat: transfer.apply(model, inp, lat, selection="expected", chunk_size=chunk_size))
     xj = {k: jax.device_put(v) for k, v in xte.items()}
-    jax.block_until_ready(apply(xj, keys[2]))
+    lat0 = transfer.draw_latents(keys[2], model, N_TEST)
+    jax.block_until_ready(apply(xj, lat0))
     times = []
     for i in range(3):
+        lat_i = transfer.draw_latents(jax.random.fold_in(keys[2], i), model, N_TEST)
         t = time.time()
-        res = jax.block_until_ready(apply(xj, jax.random.fold_in(keys[2], i)))
+        res = jax.block_until_ready(apply(xj, lat_i))
         times.append(time.time() - t)
     res = {k: np.asarray(v) for k, v in res.items()}
     emulated = {k: res[k][yte] for k in OUTPUTS}

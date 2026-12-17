@@ -23,10 +23,10 @@ chooses):
   coefficients are functions of the inputs, with the shear response ``R``
   fitted from paired sheared measurement arms.
 
-`apply` chains the three, and `observer` wraps a fitted model for
-`narcissus.survey.selection.selection_function`. `neighbour_features` computes local-blending inputs
-from a catalogue of neighbours. `save` and `load` write and read a fitted
-`TransferModel` as a pickle-free ``.npz`` file.
+`apply` chains the three, `draw_latents` draws the latent arrays `apply` consumes,
+and `observer` wraps a fitted model for `narcissus.observe.selection.selection_function`.
+`neighbour_features` computes local-blending inputs from a catalogue of neighbours.
+`save` and `load` write and read a fitted `TransferModel` as a pickle-free ``.npz`` file.
 """
 
 from __future__ import annotations
@@ -37,10 +37,11 @@ from functools import partial
 import json
 import math
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import Array, ArrayLike, Bool, Float
 import numpy as np
 
 __all__ = [
@@ -58,6 +59,7 @@ __all__ = [
     "fit_shapes",
     "fit_shear_response",
     "sample_shapes",
+    "draw_latents",
     "apply",
     "observer",
     "neighbour_features",
@@ -263,7 +265,9 @@ def fit_detection(
     return Detection(params=params, mean=mean, scale=scale, calibration=ab, input_names=names)
 
 
-def detection_probability(model: Detection, inputs: Mapping[str, jax.Array]) -> jax.Array:
+def detection_probability(
+    model: Detection, inputs: Mapping[str, Float[ArrayLike, " n"]]
+) -> Float[Array, " n"]:
     """Calibrated detection probability, shape ``(N,)``, in ``(0, 1)``.
 
     Differentiable with respect to every input column.
@@ -341,8 +345,10 @@ def fit_measurement(
 
 
 def measurement_log_prob(
-    model: Measurement, inputs: Mapping[str, jax.Array], outputs: Mapping[str, jax.Array]
-) -> jax.Array:
+    model: Measurement,
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    outputs: Mapping[str, Float[ArrayLike, " n"]],
+) -> Float[Array, " n"]:
     """Log density of the measured outputs given the inputs, shape ``(N,)``.
 
     In the units of the outputs as given (the Jacobian of the output
@@ -354,8 +360,10 @@ def measurement_log_prob(
 
 
 def measurement_marginal_cdf(
-    model: Measurement, inputs: Mapping[str, jax.Array], outputs: Mapping[str, jax.Array]
-) -> dict[str, jax.Array]:
+    model: Measurement,
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    outputs: Mapping[str, Float[ArrayLike, " n"]],
+) -> dict[str, Float[Array, " n"]]:
     """Marginal predictive CDF of each measured output at its observed value.
 
     For a well-calibrated model the returned values (the probability integral
@@ -376,17 +384,20 @@ def measurement_marginal_cdf(
 
 
 def sample_measurement(
-    model: Measurement, inputs: Mapping[str, jax.Array], *, key: jax.Array
-) -> dict[str, jax.Array]:
-    """Draw one set of measured quantities per object.
+    model: Measurement,
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    u_component: Float[ArrayLike, " n"],
+    z_measurement: Float[ArrayLike, " n k"],
+) -> dict[str, Float[Array, " n"]]:
+    """Map explicit latents to one set of measured quantities per object.
 
-    The mixture component is drawn from its categorical weights and the
-    outputs by reparameterisation, so for a fixed key the draw is
-    differentiable with respect to the inputs through the chosen component's
-    mean and covariance (not through the discrete component choice). Draws
-    are clipped to the range of the training outputs: a mixture component of
-    negligible weight but near-singular precision otherwise produces, about
-    once per million draws, values far beyond anything measured.
+    ``u_component`` (uniform on ``[0, 1)``, shape ``(N,)``) selects the
+    mixture component by inverse-CDF lookup, and ``z_measurement`` (unit
+    normal, shape ``(N, K)``) supplies the reparameterised Gaussian draw. For
+    fixed latents the map is deterministic and differentiable with respect to
+    the inputs and ``z_measurement`` through the chosen component's mean and
+    covariance (not through the discrete component index). Draws are clipped to
+    the range of the training outputs.
 
     Returns
     -------
@@ -396,11 +407,12 @@ def sample_measurement(
     xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
     n_out = model.out_mean.shape[0]
     logits, mu, tri = _mixture_params(model.params, xs, model.n_components, n_out, precision=False)
-    k_c, k_z = jax.random.split(key)
-    comp = jax.random.categorical(k_c, logits, axis=-1)
+    cdf = jnp.cumsum(jax.nn.softmax(logits, axis=-1), axis=-1)
+    u = jnp.asarray(u_component, dtype=cdf.dtype)
+    comp = jnp.sum(u[:, None] >= cdf[:, :-1], axis=-1)
     mu_c = jnp.take_along_axis(mu, comp[:, None, None], axis=1)[:, 0]
     prec_c = _precision(jnp.take_along_axis(tri, comp[:, None, None], axis=1)[:, 0], n_out)
-    z = jax.random.normal(k_z, mu_c.shape, mu_c.dtype)
+    z = jnp.asarray(z_measurement, dtype=mu_c.dtype)
     y = (mu_c + _solve_upper(prec_c, z)) * model.out_scale + model.out_mean
     y = jnp.clip(y, model.out_min, model.out_max)
     return {name: y[:, i] for i, name in enumerate(model.output_names)}
@@ -520,15 +532,15 @@ def fit_shear_response(
 
 def sample_shapes(
     shapes: Shapes,
-    inputs: Mapping[str, jax.Array],
-    e_int: jax.Array,
-    e_psf: jax.Array,
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    e_int: Float[ArrayLike, " n 2"],
+    e_psf: Float[ArrayLike, " n 2"],
+    z_shapes: Float[ArrayLike, " n 2"],
     *,
-    key: jax.Array,
     response: ShearResponse | None = None,
-    gamma: jax.Array | None = None,
-) -> jax.Array:
-    """Draw measured ellipticities ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n``.
+    gamma: Float[ArrayLike, " n 2"] | None = None,
+) -> Float[Array, " n 2"]:
+    """Map explicit unit-normal noise to measured ellipticities ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n``.
 
     Parameters
     ----------
@@ -538,8 +550,8 @@ def sample_shapes(
         Mapping from input name to a length-``N`` array.
     e_int, e_psf
         Intrinsic and PSF ellipticities, shape ``(N, 2)``.
-    key
-        JAX PRNG key for the noise ``n``.
+    z_shapes
+        Unit-normal noise ``n``, shape ``(N, 2)``.
     response, gamma
         Fitted `ShearResponse` and the true reduced shear at each object, shape
         ``(N, 2)``; both or neither.
@@ -548,15 +560,15 @@ def sample_shapes(
     -------
     jax.Array
         Measured ellipticities, shape ``(N, 2)``, in the convention of the inputs.
-        Differentiable with respect to inputs, ellipticities and shear for a fixed key.
+        Differentiable with respect to inputs, ellipticities, shear and ``z_shapes``.
     """
     xs = (_stack(inputs, shapes.input_names) - shapes.mean) / shapes.scale
     a, alpha, log_sigma = _shape_coefficients(shapes.params, xs)
-    e = a[:, None] * e_int + alpha[:, None] * e_psf + shapes.additive
-    e = e + jnp.exp(log_sigma)[:, None] * jax.random.normal(key, e.shape, e.dtype)
+    e = a[:, None] * jnp.asarray(e_int) + alpha[:, None] * jnp.asarray(e_psf) + shapes.additive
+    e = e + jnp.exp(log_sigma)[:, None] * jnp.asarray(z_shapes, dtype=e.dtype)
     if response is not None:
         xr = (_stack(inputs, response.input_names) - response.mean) / response.scale
-        e = e + _mlp(response.params, xr)[:, :1] * gamma
+        e = e + _mlp(response.params, xr)[:, :1] * jnp.asarray(gamma)
     return e
 
 
@@ -565,23 +577,46 @@ def sample_shapes(
 # ---------------------------------------------------------------------------
 
 
+def draw_latents(
+    key: Array,
+    model: TransferModel,
+    n: int,
+    *,
+    dtype: Any = jnp.float32,
+) -> dict[str, Array]:
+    """Draw the explicit latent arrays consumed by `apply` and `emulated.observe`.
+
+    Returns a dictionary containing ``u_det`` (uniform on ``[0, 1)``, shape
+    ``(N,)``), ``u_meas`` and ``z_meas`` (when ``model.measurement`` is set),
+    and ``z_shape`` (when ``model.shapes`` is set).
+    """
+    k_det, k_u, k_z, k_s = jax.random.split(key, 4)
+    latents: dict[str, Array] = {"u_det": jax.random.uniform(k_det, (n,), dtype=dtype)}
+    if model.measurement is not None:
+        k_out = len(model.measurement.output_names)
+        latents["u_meas"] = jax.random.uniform(k_u, (n,), dtype=dtype)
+        latents["z_meas"] = jax.random.normal(k_z, (n, k_out), dtype=dtype)
+    if model.shapes is not None:
+        latents["z_shape"] = jax.random.normal(k_s, (n, 2), dtype=dtype)
+    return latents
+
+
 def apply(
     model: TransferModel,
-    inputs: Mapping[str, jax.Array],
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    latents: Mapping[str, ArrayLike] | None = None,
     *,
-    key: jax.Array,
     selection: Literal["sample", "expected"] = "sample",
-    e_int: jax.Array | None = None,
-    e_psf: jax.Array | None = None,
-    gamma: jax.Array | None = None,
+    e_int: Float[ArrayLike, " n 2"] | None = None,
+    e_psf: Float[ArrayLike, " n 2"] | None = None,
+    gamma: Float[ArrayLike, " n 2"] | None = None,
     chunk_size: int = 65_536,
-) -> dict[str, jax.Array]:
-    """Transfer a truth catalogue to a measured one.
+) -> dict[str, Array]:
+    """Transfer a truth catalogue to a measured one using explicit latents.
 
     Objects are processed ``chunk_size`` at a time under `jax.lax.map`, so
-    peak memory is set by the chunk, not by ``N``: transferring a million
-    objects through a 16-component mixture with three 256-wide layers adds
-    0.77 GB at the default chunk on CPU, against 5.9 GB in one piece.
+    peak memory is set by the chunk, not by ``N``, and draws are independent
+    of ``chunk_size``.
 
     Parameters
     ----------
@@ -590,13 +625,16 @@ def apply(
     inputs
         Mapping from input name to a length-``N`` array; must contain every
         column the fitted layers use.
-    key
-        JAX PRNG key. Chunk ``j`` uses ``fold_in(key, j)``, so draws depend on
-        ``key`` and ``chunk_size``.
+    latents
+        Explicit latent arrays (see `draw_latents`): ``u_det`` ``(N,)`` uniform
+        on ``[0, 1)`` when ``selection="sample"``, ``u_meas`` ``(N,)`` uniform
+        and ``z_meas`` ``(N, K)`` normal when ``model.measurement`` is set,
+        and ``z_shape`` ``(N, 2)`` normal when ``model.shapes`` is set.
     selection
-        ``"sample"`` draws a Bernoulli detection per object (``weight`` is 0 or 1);
-        ``"expected"`` keeps every object with ``weight = P_det``, so weighted
-        catalogue statistics are smooth and differentiable.
+        ``"sample"`` applies a hard Bernoulli detection ``u_det < p_det``
+        (``weight`` is 0 or 1); ``"expected"`` keeps every object with
+        ``weight = p_det``, so weighted catalogue statistics are smooth and
+        differentiable.
     e_int, e_psf, gamma
         Intrinsic and PSF ellipticities and true reduced shear, shape ``(N, 2)``,
         needed when the model has a shape layer.
@@ -608,13 +646,24 @@ def apply(
     dict
         ``p_det`` and ``weight`` (length ``N``), every measured output by name,
         and ``e`` (shape ``(N, 2)``) when the model has a shape layer.
-        Measured quantities are drawn for every object; undetected rows carry
-        ``weight = 0`` under ``"sample"``.
+        Measured quantities are evaluated for every object; undetected rows
+        carry ``weight = 0`` under ``"sample"``.
     """
-    columns = dict(inputs)
+    lat = {} if latents is None else latents
+    columns: dict[str, Any] = dict(inputs)
+    if selection == "sample":
+        columns["_u_det"] = lat["u_det"]
+    if model.measurement is not None:
+        columns["_u_meas"] = lat["u_meas"]
+        columns["_z_meas"] = lat["z_meas"]
     if model.shapes is not None:
-        columns.update(_e_int=e_int, _e_psf=e_psf, _gamma=gamma)
-    n = next(iter(columns.values())).shape[0]
+        columns["_e_int"] = e_int
+        columns["_e_psf"] = e_psf
+        columns["_z_shape"] = lat["z_shape"]
+        if model.response is not None:
+            columns["_gamma"] = gamma
+
+    n = jnp.asarray(next(iter(inputs.values()))).shape[0]
     size = min(chunk_size, n)
     n_chunks = -(-n // size)
     pad = n_chunks * size - n
@@ -624,45 +673,52 @@ def apply(
         a = jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)]) if pad else a
         return a.reshape(n_chunks, size, *a.shape[1:])
 
-    def one_chunk(args):
-        j, cols = args
-        k_det, k_meas, k_shape = jax.random.split(jax.random.fold_in(key, j), 3)
+    def one_chunk(cols):
         p_det = detection_probability(model.detection, cols)
-        weight = jax.random.bernoulli(k_det, p_det).astype(p_det.dtype) if selection == "sample" else p_det
+        weight = (cols["_u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
         out = {"p_det": p_det, "weight": weight}
         if model.measurement is not None:
-            out.update(sample_measurement(model.measurement, cols, key=k_meas))
+            out.update(sample_measurement(model.measurement, cols, cols["_u_meas"], cols["_z_meas"]))
         if model.shapes is not None:
-            out["e"] = sample_shapes(model.shapes, cols, cols["_e_int"], cols["_e_psf"], key=k_shape,
-                                     response=model.response, gamma=cols["_gamma"])
+            out["e"] = sample_shapes(
+                model.shapes,
+                cols,
+                cols["_e_int"],
+                cols["_e_psf"],
+                cols["_z_shape"],
+                response=model.response,
+                gamma=cols.get("_gamma"),
+            )
         return out
 
-    out = jax.lax.map(one_chunk, (jnp.arange(n_chunks), {k: chunked(v) for k, v in columns.items()}))
+    if n_chunks == 1:
+        return one_chunk({k: jnp.asarray(v) for k, v in columns.items()})
+    out = jax.lax.map(one_chunk, {k: chunked(v) for k, v in columns.items()})
     return {k: v.reshape(n_chunks * size, *v.shape[2:])[:n] for k, v in out.items()}
 
 
 def observer(
     model: TransferModel,
-    features: Callable[[Mapping[str, jax.Array], Mapping[str, jax.Array]], Mapping[str, jax.Array]],
-) -> Callable[[jax.Array, Mapping[str, jax.Array], Mapping[str, jax.Array]], dict[str, jax.Array]]:
-    """Wrap a fitted model as an observer for `narcissus.survey.selection.selection_function`.
+    features: Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, ArrayLike]],
+) -> Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, ArrayLike] | None], dict[str, Array]]:
+    """Wrap a fitted model as an observer ``observe(c, cond, latents)`` for `narcissus.observe.selection`.
 
     Parameters
     ----------
     model
         Fitted `TransferModel`; its shape layers, if any, are not used.
     features
-        ``features(truth, conditions) -> inputs``: builds the model's named
-        input columns, each of shape ``(N,)``, from a population's truth
+        ``features(c, cond) -> inputs``: builds the model's named input columns,
+        each of shape ``(N,)``, from a population's truth catalogue ``c``
         (arrays with leading dimension ``N``) and one pixel's conditions
-        (scalars or per-band vectors). Derived inputs such as depth margins,
-        and blending features from per-pixel neighbour summaries, are built
-        here, in JAX.
+        ``cond`` (scalars or per-band vectors). Derived inputs such as depth
+        margins, and blending features from per-pixel neighbour summaries, are
+        built here, in JAX.
 
     Returns
     -------
     callable
-        ``observe(key, truth, conditions)`` returning the model inputs together
+        ``observe(c, cond, latents)`` returning the model inputs together
         with `apply`'s outputs for ``selection="expected"``: ``p_det``,
         ``weight = p_det`` and every measured output, each of shape ``(N,)``,
         so a cut can combine measured and true quantities. Pure JAX, safe
@@ -670,9 +726,9 @@ def observer(
     """
     photometry = TransferModel(model.detection, model.measurement)
 
-    def observe(key, truth, conditions):
-        inputs = features(truth, conditions)
-        return {**inputs, **apply(photometry, inputs, key=key, selection="expected")}
+    def observe(c, cond, latents=None):
+        inputs = features(c, cond)
+        return {**inputs, **apply(photometry, inputs, latents, selection="expected")}
 
     return observe
 

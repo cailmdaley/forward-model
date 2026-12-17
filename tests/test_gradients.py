@@ -34,7 +34,7 @@ import pytest
 from narcissus.cosmology import theory
 from narcissus.fields import cmb, condition, lensing, lognormal, sht
 from narcissus.galaxies import catalog
-from narcissus.survey import transfer
+from narcissus.observe import transfer
 
 jax.config.update("jax_enable_x64", True)
 
@@ -1422,9 +1422,9 @@ def _build_case(name: str) -> GradCase:
         p0 = tuple(jnp.asarray(rng.normal(0.0, 1.0, n_pts)) for _ in names) + tuple(
             jnp.asarray(rng.normal(0.0, s, (n_pts, 2))) for s in (0.25, 0.03, 0.03))
         dp = tuple(_scale_tangent(rng, x, 0.05) for x in p0)
-        key = jax.random.PRNGKey(13)
+        latents = transfer.draw_latents(jax.random.PRNGKey(13), model, n_pts, dtype=jnp.float64)
         def fn(p):
-            out = transfer.apply(model, dict(zip(names, p[:3])), key=key, selection="expected",
+            out = transfer.apply(model, dict(zip(names, p[:3])), latents, selection="expected",
                                  e_int=p[3], e_psf=p[4], gamma=p[5])
             return (out["p_det"], out["y1"], out["y2"], out["e"])
         return GradCase(fn, p0, dp, step=1e-4)

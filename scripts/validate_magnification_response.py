@@ -34,7 +34,7 @@ from scipy.special import ndtr
 from narcissus.contracts import HealpixSkyConditions, Spin2Convention
 from narcissus.galaxies import population as pop
 from narcissus.redshift import frostz
-from narcissus.survey import selection
+from narcissus.observe import selection
 
 jax.config.update("jax_enable_x64", True)
 
@@ -65,21 +65,25 @@ def _analytic_powerlaw_check() -> dict:
     )
     alpha_exact = 0.5 * dn_exact / n_exact
 
-    def obs_gauss(key, f, _size):
-        return f + sigma * jax.random.normal(key, f.shape, dtype=f.dtype)
+    def obs_gauss(c, cond, latents):
+        return {"flux": c["flux"] + cond["sigma"] * latents}
 
     taus = [0.005, 0.01, 0.02, 0.05, 0.10, 0.20, 0.40]
     ad_alphas = []
     ad_rel_errs = []
     ad_vs_fd_rel = []
-    key = jax.random.key(7)
     n_draws = 32
+    lat_32 = jax.random.normal(jax.random.key(7), (n_draws, n_obj, 1), dtype=jnp.float64)
+    c_flux = {"flux": flux}
+    cond_sigma = {"sigma": sigma}
 
     for tau in taus:
-        soft_cut = lambda f_obs, t=tau: jax.nn.sigmoid((f_obs[:, 0] - f_cut) / t)
-        r_ad = selection.magnification_response(soft_cut, obs_gauss, flux, key, n_draws=n_draws)
+        soft_cut = lambda m, t=tau: jax.nn.sigmoid((m["flux"][:, 0] - f_cut) / t)
+        r_ad = selection.magnification_response(
+            soft_cut, obs_gauss, c_flux, cond_sigma, lat_32, average_draws=True
+        )
         r_fd = selection.magnification_response(
-            soft_cut, obs_gauss, flux, key, n_draws=n_draws, dkappa=1e-5
+            soft_cut, obs_gauss, c_flux, cond_sigma, lat_32, average_draws=True, dkappa=1e-5
         )
         a_ad = float(r_ad.alpha)
         a_fd = float(r_fd.alpha)
@@ -87,9 +91,9 @@ def _analytic_powerlaw_check() -> dict:
         ad_rel_errs.append((a_ad - alpha_exact) / alpha_exact)
         ad_vs_fd_rel.append(abs(a_ad - a_fd) / abs(a_fd))
 
-    hard_cut = lambda f_obs: (f_obs[:, 0] > f_cut).astype(f_obs.dtype)
+    hard_cut = lambda m: (m["flux"][:, 0] > f_cut).astype(m["flux"].dtype)
     r_hard = selection.magnification_response(
-        hard_cut, obs_gauss, flux, key, n_draws=n_draws, dkappa=0.01
+        hard_cut, obs_gauss, c_flux, cond_sigma, lat_32, average_draws=True, dkappa=0.01
     )
 
     return {
@@ -234,12 +238,12 @@ def _tomographic_frostz_check() -> dict:
     i_min, i_max = 17.5, 22.5
     sig_max, odds_min = 0.04, 0.65
 
-    def observe_spatial(key, f, r):
+    def observe_spatial(c, cond, latents):
         # Apply Galactic dust attenuation, observe with spatially varying NoiseModel, then deredden
-        obs = pop.observe(f * dust_trans, r, key, noise_spatial, detection_band=2)
+        obs = pop.observe(c["flux"] * cond["dust_trans"], c["size"], cond["key"], cond["noise"], detection_band=2)
         return pop.Observation(
-            flux=obs.flux / dust_trans,
-            flux_err=obs.flux_err / dust_trans,
+            flux=obs.flux / cond["dust_trans"],
+            flux_err=obs.flux_err / cond["dust_trans"],
             radius=obs.radius,
         )
 
@@ -278,6 +282,7 @@ def _tomographic_frostz_check() -> dict:
 
     n_draws_tomo = 8
     draw_keys = jax.random.split(jax.random.key(99), n_draws_tomo)
+    c_tomo = {"flux": flux_true, "size": hlr_true}
 
     def _mean_response(cut_fn, *, include_size: bool, dkappa: float | None):
         alphas, counts, cmags = [], [], []
@@ -285,9 +290,9 @@ def _tomographic_frostz_check() -> dict:
             r = selection.magnification_response(
                 cut_fn,
                 observe_spatial,
-                flux_true,
-                dk,
-                size=hlr_true,
+                c_tomo,
+                {"noise": noise_spatial, "dust_trans": dust_trans, "key": dk},
+                {},
                 include_size=include_size,
                 dkappa=dkappa,
             )
@@ -308,11 +313,12 @@ def _tomographic_frostz_check() -> dict:
         cut_soft, include_size=True, dkappa=None
     )
     # Single-draw exact AD vs smooth FD parity check on draw_keys[0]
+    cond0 = {"noise": noise_spatial, "dust_trans": dust_trans, "key": draw_keys[0]}
     ad_draw0 = selection.magnification_response(
-        cut_soft, observe_spatial, flux_true, draw_keys[0], size=hlr_true, include_size=True
+        cut_soft, observe_spatial, c_tomo, cond0, {}, include_size=True
     )
     fd_draw0 = selection.magnification_response(
-        cut_soft, observe_spatial, flux_true, draw_keys[0], size=hlr_true, include_size=True, dkappa=1e-4
+        cut_soft, observe_spatial, c_tomo, cond0, {}, include_size=True, dkappa=1e-4
     )
     fd_hard_np, fd_hard_se, counts_hard_np, _ = _mean_response(
         cut_hard, include_size=True, dkappa=0.01
@@ -322,7 +328,7 @@ def _tomographic_frostz_check() -> dict:
     )
 
     # Naive single-band number-count slope s = d log10 N(<i_max) / di -> alpha_naive = 2.5 * s
-    obs0 = observe_spatial(draw_keys[0], flux_true, hlr_true)
+    obs0 = observe_spatial(c_tomo, cond0, {})
     z_m0, z_s0, _, odds_h0 = _photoz_features(obs0)
     mag_i0 = np.asarray(selection.magnitude(obs0.flux[:, 3], floor=1e-6))
     z_m0_np = np.asarray(z_m0)
