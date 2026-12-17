@@ -1,17 +1,17 @@
 # `gptg`: generalized point-transformed Gaussian shells
 
-`gptg` draws correlated matter shells like [`lognormal`](lognormal.md), but with the more flexible two-tailed point transforms of Zhong et al. (2025, arXiv:2411.04759, PRD 111, 103507).
-It maps a correlated unit-variance Gaussian field $x \sim \mathcal{N}(0, 1)$ through a smooth function whose underdense and overdense slopes are independent.
-The shells reproduce the target auto- and cross-shell angular power spectra $C_\ell^{ij}$ exactly, without the rigid void floor at $-\lambda$ of the shifted lognormal.
-`gptg` offers two transforms:
+`gptg` draws correlated matter shells like [`lognormal`](lognormal.md), using the smooth two-tailed point transforms of Zhong et al. (2025, arXiv:2411.04759, PRD 111, 103507).
+It maps a correlated unit-variance Gaussian field $x \sim \mathcal{N}(0, 1)$ through a monotone function whose underdense and overdense slopes are independent.
+`gptg` reproduces the target auto- and cross-shell angular power spectra $C_\ell^{ij}$ without the hard void floor at $-\lambda$ of the shifted lognormal.
+It provides two transforms:
 
 - **DoubleLog ($G_4^{\rm inv}$), four parameters:** $h(x) = e^{a_1 x - a_1^2 / 2} \bigl(1 + e^{(x - x_0) t}\bigr)^{(a_2 - a_1)/t}$, `params = (a1, a2, x0, t)`.
 - **GPTG ($G_5^{\rm inv}$), five parameters:** $h(x) = \bigl(e^{a_1 x - a_1^2 / 2} + b x\bigr) \bigl(1 + e^{(x - x_0) t}\bigr)^{(a_2 - a_1)/t}$, `params = (a1, a2, x0, t, b)`.
 
-`gptg` normalizes both to zero mean and unit variance by Gauss–Hermite quadrature, then scales shell $i$ by $\sigma_i = \sqrt{\mathrm{cl2var}(C_\ell^{ii})}$.
-With $a_1 = a_2 = \alpha$ and $b = 0$, the transform is the exact shifted lognormal with $\sigma_g = \alpha$ and $\lambda = \sigma / \sqrt{e^{\alpha^2} - 1}$.
-`gptg` maps correlations between shells through the orthonormal probabilists' Hermite (Mehler) expansion $\xi_Y^{ij}(\rho) = \sum_{k=1}^K c_{i,k} c_{j,k} \rho^k$, and inverts it with the Gauss–Newton solver and implicit differentiation of `lognormal`.
-Every function is pure JAX and differentiable with respect to `shell_cls`, `params`, and `latents`.
+`gptg` normalizes both forms to zero mean and unit variance by Gauss–Hermite quadrature, then scales shell $i$ by $\sigma_i = \sqrt{\mathrm{cl2var}(C_\ell^{ii})}$.
+Setting $a_1 = a_2 = \alpha$ and $b = 0$ recovers the exact shifted lognormal with $\sigma_g = \alpha$ and $\lambda = \sigma / \sqrt{e^{\alpha^2} - 1}$.
+`gptg` maps correlations through the orthonormal probabilists' Hermite (Mehler) expansion $\xi_Y^{ij}(\rho) = \sum_{k=1}^K c_{i,k} c_{j,k} \rho^k$, and inverts it with the Gauss–Newton solver and implicit differentiation of `lognormal`.
+Every function runs in JAX and supports differentiation with respect to `shell_cls`, `params`, and `latents`.
 
 ## Usage
 
@@ -19,45 +19,44 @@ Every function is pure JAX and differentiable with respect to `shell_cls`, `para
 import jax.numpy as jnp
 from narcissus.fields import gptg, lognormal
 
-# Fit parameters to an empirical reference shell or convergence map
-params = jnp.stack([gptg.fit_gptg_params(ref_shell, five_param=False) for ref_shell in ref_shells])
+# Fit parameters to a reference map at the target smoothing scale
+params = jnp.stack([gptg.fit_gptg_params(ref_map, five_param=False) for ref_map in ref_maps])
 
-# One-shot generation (or compose solve_gptg_spectra + lognormal.correlate_latents + gaussian_alms_to_gptg_shells)
+# Draw correlated shells (or compose solve_gptg_spectra + lognormal.correlate_latents + gaussian_alms_to_gptg_shells)
 latents = lognormal.white_noise_latents(key, lmax, shape=(n_shells,))
 shells = gptg.gptg_shells(cls, params, latents, nside=nside, lmax=lmax, order=32, n_quad=96, nthreads=2)
 ```
 
-`lognormal_params(shift, std)` returns the parameter vector `(alpha, alpha, 0, 1)` of a shifted lognormal.
+`lognormal_params(shift, std)` returns `(alpha, alpha, 0, 1)` for a shifted lognormal.
 `solve_gptg_spectra` returns `(gls, scales)`, where `gls` are unit-variance Gaussian spectra.
 
 ## Validation
 
-- In the exact lognormal limit (2 shells, `nside = 32`, `lmax = 64`, `shifts = [0.7, 1.3]`, Gaussian variance matched to the band-limited `cl2var(gls_ln)`), the spectrum solve agrees with `lognormal` to $7.67 \times 10^{-12}$ maximum relative error, and the maps to $1.68 \times 10^{-12}$ relative RMS.
-- Reverse-mode gradients of `gptg_shells` (`nside = 8`, `lmax = 12`, `order = 24`) agree with central finite differences to $7.73 \times 10^{-10}$ (`shell_cls`), $2.96 \times 10^{-9}$ (`params`), and $1.17 \times 10^{-10}$ (`latents`).
-- For 2 particle-mesh (PM) shells with distinct five-parameter transforms (`nside = 256`, `lmax = 512`, 12 realizations, $\ell \in [30, 250]$), the recovered spectra are 1.002 (`auto0`), 0.989 (`auto1`), and 0.998 (`cross01`) of target.
-- With 2 shells on 2 CPU threads, after warmup, the solve and map generation take 1.16 s and 0.17 s at `nside = 256` (`lmax = 512`), and 1.55 s and 0.63 s at `nside = 512` (`lmax = 1024`), against 0.79, 0.10, 0.86, and 0.33 s for `lognormal`.
+- **Exact limits and gradients** (`scripts/validate_gptg.py`, `results/gptg_validation.json`): In the lognormal limit (2 shells, `nside = 32`, `lmax = 64`), the spectrum solve matches `lognormal` to $7.67 \times 10^{-12}$ maximum relative error and the maps match to $1.68 \times 10^{-12}$ relative RMS. Reverse-mode gradients of `gptg_shells` (`nside = 8`, `lmax = 12`, `order = 24`) match central finite differences to $7.73 \times 10^{-10}$ (`shell_cls`), $2.96 \times 10^{-9}$ (`params`), and $1.17 \times 10^{-10}$ (`latents`). On 2 PM shells with distinct $G_5^{\rm inv}$ transforms (`nside = 256`, `lmax = 512`, 12 realizations, $\ell \in [30, 250]$), `gptg` recovers 1.002 (`auto0`), 0.989 (`auto1`), and 0.998 (`cross01`) of the target spectra.
+- **Takahashi et al. (2017) convergence at 5 arcmin** (`scripts/validate_gptg_takahashi.py --also-unsmoothed`, `results/gptg_takahashi.json`): We downgraded full-sky `zs16` ($z = 1.0334$) maps `r000` (fit) and `r001` (scatter) from `nside = 4096` to `nside = 1024` (3.44 arcmin pixels), smoothed them with a 5 arcmin FWHM Gaussian beam (`lmax = 2048`), fitted each model to smoothed `r000`, and drew 8 full-sky realizations per model with shared latent phases (`r000`: $\sigma = 0.009546$, skewness $1.238$, excess kurtosis $4.249$; `r001`: $0.980\times$ skewness, $0.935\times$ kurtosis):
 
-We also compared higher-order statistics on a PM convergence map from `nbody.pm_shells` (WMAP9 cosmology of Takahashi et al. 2017, $64^3$ particles, $2\times$ mesh, $L = 600\,h^{-1}$Mpc, 10 shells to $z = 1.03$, `nside = 256`, smoothed at 20 arcmin; $\text{skew}_{\rm ref} = 0.348$, $\text{kurt}_{\rm ref} = 0.282$; 12 realizations):
+| Model (fitted at 5 arcmin) | $C_\ell / C_\ell^{r000}$ ($\ell \in [30, 1500]$) | Skewness / `r000` | Excess kurtosis / `r000` | Void PDF err ($\nu \in [-3, -1.75]$) | High PDF err ($\nu \in [2, 5]$) |
+|---|---:|---:|---:|---:|---:|
+| Shifted lognormal (skew, $\lambda = 0.02433$) | 1.003 | 1.004 | 0.676 | 0.918 | 0.144 |
+| Shifted lognormal (quantile, $\lambda = 0.01740$) | 1.003 | 1.474 | 1.522 | 1.000 | 0.344 |
+| DoubleLog ($G_4^{\rm inv}$) | 0.999 | 0.979 | 1.009 | 0.109 | 0.030 |
+| 5-param GPTG ($G_5^{\rm inv}$) | 0.999 | 1.000 | 1.054 | 0.050 | 0.047 |
 
-| Model | $C_\ell$ / target ($\ell \in [30, 250]$) | Skewness / ref. | Excess kurtosis / ref. | Mean $|P/P_{\rm ref} - 1|$ ($\nu \in [-3, -1.75]$) |
-|---|---:|---:|---:|---:|
-| Shifted lognormal (skew-matched) | 1.003 | 1.003 | 0.784 | 0.044 |
-| DoubleLog ($G_4^{\rm inv}$) | 1.002 | 0.958 | 0.923 | 0.029 |
-| 5-param GPTG ($G_5^{\rm inv}$) | 1.002 | 0.921 | 0.890 | 0.052 |
+Both `gptg` forms beat the shifted lognormal decisively when you fit them at the target 5 arcmin scale.
+The skewness-matched shifted lognormal cuts off voids at $\nu = -2.55$, leaving $P/P_{r000} = 0.033$ at $\nu = -2.125$ and $0.000$ at $\nu = -2.625$, while overshooting the high tail by 12–19% and underestimating excess kurtosis by 32% (quantile matching makes it worse because one parameter cannot fit both tails; note that summing 16 per-shell lognormal maps softens the floor to 0.407 at $\nu = -2.625$ in `results/nbody_validation.json`).
+$G_5^{\rm inv}$ tracks the deep-void PDF to $0.976$ at $\nu = -2.125$ and $1.023$ at $\nu = -2.625$ (`r001`: $0.991$, $0.951$), while $G_4^{\rm inv}$ stays within 5% across $\nu \in [2, 5]$ and matches excess kurtosis to 0.9%.
+For minima at $\nu = -2.25$ and $-2.75$, `lognormal` drops to $0.039$ and $0.000$, whereas $G_4^{\rm inv}$ gives $1.005$ and $0.717$ and $G_5^{\rm inv}$ gives $0.929$ and $1.000$ (`r001`: $0.981$, $0.995$).
+For peaks in $\nu \in [2.75, 4.25]$, `lognormal` overshoots by 20–30%, whereas $G_4^{\rm inv}$ stays within 4–11% and $G_5^{\rm inv}$ within 3–18%.
 
-DoubleLog and $G_5^{\rm inv}$ recover the excess kurtosis much better than the shifted lognormal (0.923 and 0.890 against 0.784).
-They keep the deep-void minimum counts ($\nu = -3.25, -2.75$) near 0.97 of truth, where the shifted lognormal drops to 0.79–0.88.
-For comparison, skewness-fitted lognormal shells on the full-resolution Takahashi et al. (2017) `r000` lightcone at 5 arcmin give a PDF ratio of 0.407 at $\nu = -2.625$ (`results/nbody_validation.json`).
+- **Speed** (1 shell, `nside = 1024`, `lmax = 2048`, 2 CPU threads, warm): `gptg` solves in 1.0–1.1 s and generates a map in 1.42 s ($G_4^{\rm inv}$) or 1.53 s ($G_5^{\rm inv}$), against 0.5–0.6 s and 1.13 s for `lognormal` (peak RSS 2.06 GB including the 8-neighbor peak table).
 
-Numbers in `results/gptg_validation.json`, from `scripts/validate_gptg.py` on 2 threads.
+![GPTG power spectrum, PDF, peak and minimum counts against Takahashi r000 and r001 at 5 arcmin](../figures/gptg_validation.png)
 
-![GPTG power spectrum, PDF, peak and minimum counts against shifted lognormal and PM](../figures/gptg_validation.png)
-
-*12 realizations at `nside = 256` against the 20-arcmin $64^3$ PM map: power spectrum (left), one-point PDF ratio, with the `r000` 5-arcmin shifted-lognormal void-floor drop dotted (middle), and peak (solid) and minimum (dashed) counts (right).*
+*8 full-sky realizations at `nside = 1024` (`lmax = 2048`, 5 arcmin FWHM) against Takahashi et al. (2017) `zs16` `r000` (fit) and the shaded $|r001/r000 - 1|$ scatter: binned power spectrum (left), one-point PDF ratio (middle), and peak (solid) and minimum (dashed) counts (right).*
 
 ## Limitations
 
-- Like `lognormal`, `gptg` is a local point transform: it creates no halos, and its only bispectrum is the one the one-point PDF implies.
-- You must calibrate the parameters: `fit_gptg_params` fits the quantiles of a reference map, and doesn't predict parameters from cosmology alone.
-- Zhong et al. (2025) release no code for the transforms, so we have no reference implementation to compare against.
-- We haven't run the full Takahashi et al. (2017) `r000` 20-shell fit at `nside = 1024` (32 GB per shell file) or the 5-arcmin higher-order-statistics check; both need a cluster where `NBODY_WORK` is staged.
+- **Calibrate at the target smoothing scale.** If you fit `gptg` to the *unsmoothed* `nside = 1024` map and then apply the 5 arcmin beam (4 realizations in `results/gptg_takahashi.json`), both forms still beat `lognormal` in the tails, but the void-tail error rises from 0.05–0.11 to 0.66–0.71 ($P/P_{r000} = 0.38$–$0.44$ at $\nu = -2.125$), and skewness and kurtosis overshoot by 14–15% and 20–24%. Smoothing mixes pixels, so the smoothed PDF depends on higher-point correlations that a point transform omits.
+- **No non-Gaussian morphology.** All point transforms remain biased beyond the 1–5% `r001`/`r000` full-sky scatter: `gptg` undercounts rare peaks at $\nu = -1.25$ (0.60–0.62), overcounts rare minima at $\nu = 1.75$ (1.39–1.50), and overshoots peaks at $\nu \ge 5.25$ by 22–36%.
+- **Empirical calibration only.** `fit_gptg_params` fits the quantiles of a reference map; it does not predict parameters from cosmology alone.
+- **No upstream code.** Zhong et al. (2025) release no reference code, so we validate against `lognormal` limits and Takahashi et al. (2017) maps rather than an independent implementation.

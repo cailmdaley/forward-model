@@ -45,6 +45,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `bench_sht.py`, `bench_sht.sh` | Spherical harmonic transform libraries (`ducc0`, `healpy`, `jax-healpy`, SHTns, `s2fft`, `torch-harmonics`) on CPUs and an A100 | [lightcone engines](../docs/benchmarks.md) |
 | `bench_cmb.py` | Gaussian CMB-lensing planes against `lenspyx`, `pixell` and `healpy` | [lightcone engines](../docs/benchmarks.md) |
 | `validate_lognormal.py`, `bench_lognormal.py` | Latent draw speed and reproducibility, and lognormal shell statistics against input spectra | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/benchmarks.md) |
+| `validate_gptg.py`, `validate_gptg_takahashi.py` | `gptg` exact lognormal limit, gradients, speed, and 5 arcmin convergence PDF, moments, peaks and minima against Takahashi et al. (2017) `zs16` | [`gptg`](../docs/tools/gptg.md) |
 | `plot_lognormal.py` | Figures for the `lognormal` page and the lightcone-engine benchmark | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/benchmarks.md) |
 | `validate_spectra.py` | Tomographic spectra against the N5K benchmark, CCL (including TATT and one-loop bias) and CAMB, and against lognormal mocks | [`spectra`](../docs/tools/spectra.md) |
 | `bench_spectra.py`, `bench_spectra.sh`, `bench_spectra_limberjack.jl` | Data-vector and Jacobian wall time, memory and N5K accuracy against CCL, LimberJack and the other codes | [angular power spectra](../docs/tools/spectra.md) |
