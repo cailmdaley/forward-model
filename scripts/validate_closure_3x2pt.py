@@ -3,7 +3,7 @@
 Validates that the forward-modeling tools compose from cosmology to discrete
 tomographic lens and source catalogues on a cut sky with spatially varying
 depth, through an external pseudo-C_l estimator (NaMaster catalog fields),
-back to recovered cosmological and nuisance parameters through `narcissus.spectra`
+back to recovered cosmological and nuisance parameters through `narcissus.cosmology.spectra`
 with JAX gradients (MAP + Laplace and BlackJAX NUTS).
 
 Subcommands (run from repository root via `slurm/run.sh` with `pymaster` and
@@ -53,7 +53,10 @@ from scipy.stats import chi2 as chi2_dist, kstest
 jax.config.update("jax_enable_x64", True)
 
 import pymaster as nmt
-from narcissus import alignments, catalog, galaxies, lensing, lognormal, selection, sht, spectra, theory
+from narcissus.cosmology import spectra, theory
+from narcissus.fields import alignments, lensing, lognormal, sht
+from narcissus.galaxies import catalog, clustering
+from narcissus.survey import selection
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = Path(os.environ.get("CLOSURE_SCRATCH", "/scratch/cdaley/narcissus-campaign/closure"))
@@ -202,7 +205,7 @@ def build_survey_maps() -> dict[str, np.ndarray]:
         s_lens_maps.append(raw)
     s_lens_maps = np.stack(s_lens_maps)
 
-    # Source selection modulated by standardized depth via narcissus.selection.template_selection
+    # Source selection modulated by standardized depth via narcissus.survey.selection.template_selection
     t_std = np.asarray(selection.standardize_templates(jnp.asarray(depth_r[None]), jnp.asarray(mask_bin)))
     s_src_raw = np.asarray(selection.template_selection(jnp.asarray(t_std), jnp.array([0.12]), form="exponential"))
     s_src = np.where(in_m, s_src_raw / s_src_raw[in_m].mean(), 0.0)
@@ -601,16 +604,16 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
         n_lens_counts = []
         for i in range(N_LENS):
             alpha_i = 2.5 * S_LENS_TRUE[i]
-            a_bin, bin_win = galaxies.project_shells(delta_alm, shells, Z_GRID, nz_lens[i])
+            a_bin, bin_win = clustering.project_shells(delta_alm, shells, Z_GRID, nz_lens[i])
             d_bin = np.asarray(sht.alm2map(jnp.asarray(a_bin[0]), NSIDE, lmax=LMAX, nthreads=NTHREADS))[None]
-            cat_pre = galaxies.sample_galaxies(
+            cat_pre = clustering.sample_galaxies(
                 d_bin, bin_win, Z_GRID, nz_lens[i], ngal=float(NGAL_LENS[i]),
                 key=jax.random.key(100_000 + 10 * m + i),
                 bias=float(B_LENS_TRUE[i]), visibility=boost_maps[i], delta_alm=a_bin, nthreads=NTHREADS,
             )
             pix_pre = hp.ang2pix(NSIDE, np.radians(90.0 - cat_pre.dec), np.radians(cat_pre.ra))
             b_pre = boost_maps[i][pix_pre]
-            lensed = galaxies.lens_galaxies(cat_pre.ra, cat_pre.dec, cat_pre.z, kappa_shell_alm, shells, n_iter=1, nthreads=NTHREADS)
+            lensed = clustering.lens_galaxies(cat_pre.ra, cat_pre.dec, cat_pre.z, kappa_shell_alm, shells, n_iter=1, nthreads=NTHREADS)
             rng_f = np.random.default_rng(200_000 + 10 * m + i)
             u_f = rng_f.uniform(1e-12, 1.0, size=len(cat_pre.ra))
             f_true = (b_pre ** (-1.0 / alpha_i)) * (u_f ** (-1.0 / alpha_i))
@@ -633,7 +636,7 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
                 for s in range(S)
             ])
             alpha_1 = 2.5 * S_LENS_TRUE[1]
-            cat_ps = galaxies.sample_galaxies(
+            cat_ps = clustering.sample_galaxies(
                 d_hpx, shells, Z_GRID, nz_lens[1], ngal=float(NGAL_LENS[1]),
                 key=jax.random.key(900_000 + m), bias=float(B_LENS_TRUE[1]),
                 visibility=boost_maps[1], delta_alm=delta_alm, nthreads=NTHREADS,
@@ -641,7 +644,7 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
             del d_hpx
             pix_pre_ps = hp.ang2pix(NSIDE, np.radians(90.0 - cat_ps.dec), np.radians(cat_ps.ra))
             b_pre_ps = boost_maps[1][pix_pre_ps]
-            len_ps = galaxies.lens_galaxies(cat_ps.ra, cat_ps.dec, cat_ps.z, kappa_shell_alm, shells, n_iter=1, nthreads=NTHREADS)
+            len_ps = clustering.lens_galaxies(cat_ps.ra, cat_ps.dec, cat_ps.z, kappa_shell_alm, shells, n_iter=1, nthreads=NTHREADS)
             rng_ps = np.random.default_rng(950_000 + m)
             f_ps = (b_pre_ps ** (-1.0 / alpha_1)) * (rng_ps.uniform(1e-12, 1.0, size=len(cat_ps.ra)) ** (-1.0 / alpha_1))
             pix_ps = hp.ang2pix(NSIDE, np.radians(90.0 - len_ps.dec), np.radians(len_ps.ra))
@@ -663,7 +666,7 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
         n_src_counts = []
         for j in range(N_SRC):
             win_s = [theory.RadialWindow(za=jnp.asarray(Z_GRID), wa=jnp.asarray(nz_src[j]), zeff=float(np.trapezoid(Z_GRID * nz_src[j], Z_GRID)))]
-            cat_s = galaxies.sample_galaxies(
+            cat_s = clustering.sample_galaxies(
                 zeros_1, win_s, Z_GRID, nz_src[j], ngal=float(NGAL_SRC[j]),
                 key=jax.random.key(300_000 + 10 * m + j), bias=0.0, visibility=S_src, nthreads=NTHREADS,
             )

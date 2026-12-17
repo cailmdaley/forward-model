@@ -21,17 +21,17 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
-| `validate_galaxies.py`, `bench_galaxies.py`, `bench_galaxies.sh`, `plot_galaxies.py` | Clustered galaxy positions (exact sub-pixel vs uniform), quadratic/tidal bias, HOD, RSD, per-galaxy lensing magnification, and survey-scale CPU/GPU benchmarks against GLASS, FLASK and CoLoRe | [`galaxies`](../docs/tools/galaxies.md), [galaxy sampling](../docs/validation/landscape/galaxies.md) |
+| `validate_galaxies.py`, `bench_galaxies.py`, `bench_galaxies.sh`, `plot_galaxies.py` | Clustered galaxy positions (exact sub-pixel vs uniform), quadratic/tidal bias, HOD, RSD, per-galaxy lensing magnification, and survey-scale CPU/GPU benchmarks against GLASS, FLASK and CoLoRe | [`clustering`](../docs/tools/clustering.md), [galaxy sampling](../docs/validation/landscape/galaxies.md) |
 | `validate_redshift_clustering.py` | Clustering redshifts against `yet_another_wizz` and 12-sky mock closure with bias, magnification and scale-cut ablations | [`redshift_clustering`](../docs/tools/redshift_clustering.md) |
 | `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
 | `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
-| `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`pixel`](../docs/tools/pixel.md) |
-| `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`pixel`](../docs/tools/pixel.md) |
-| `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`pixel`](../docs/tools/pixel.md) |
-| `plot_render.py` | Figures for the rendering section | [`pixel`](../docs/tools/pixel.md) |
+| `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`images`](../docs/tools/images.md) |
+| `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`images`](../docs/tools/images.md) |
+| `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`images`](../docs/tools/images.md) |
+| `plot_render.py` | Figures for the rendering section | [`images`](../docs/tools/images.md) |
 | `validate_blending.py` | Parity against `sp_validation`, synthetic `(m, n_eff(z))` recovery, jackknife pulls and tile scaling | [`blending`](../docs/tools/blending.md), [`sampling`](../docs/tools/sampling.md) |
-| `validate_redshift.py` | SOMs, direct & two-SOM calibration, 3sDir, cosmic-shear $C_\ell$ and WL-modes against `sp_validation`, `sompz_y6`, CAMB and closed-form mocks | [`redshift`](../docs/tools/redshift.md) |
-| `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`redshift`](../docs/tools/redshift.md) |
+| `validate_redshift.py` | SOMs, direct & two-SOM calibration, 3sDir, cosmic-shear $C_\ell$ and WL-modes against `sp_validation`, `sompz_y6`, CAMB and closed-form mocks | [`calibration`](../docs/tools/calibration.md) |
+| `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`calibration`](../docs/tools/calibration.md) |
 | `run_desy6_som.py`, `validate_desy6.py` | DES Y6 public-data SOMPZ reproduction, 18 ablations, 3sDir/ZPU/RU uncertainty budget and WL-modes | [DES Y6](../docs/validation/des-y6.md) |
 | `validate_unions_photometry.py` | UNIONS DR6 `ugriz` + CANFAR `zensus/20261122` SOM direct calibration, ZP autodiff, WL-modes, and SDSS/DESI clustering-redshift ablations | [UNIONS photometry](../docs/validation/unions-photometry.md) |
 | `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |

@@ -10,7 +10,7 @@ The output feeds [`lognormal`](lognormal.md), so gradients run from cosmological
 ## Use it
 
 ```python
-from narcissus import theory
+from narcissus.cosmology import theory
 
 cosmo = theory.Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649,
                          sigma_8=0.811, A_s=None, w0=-1.0, m_nu=0.06)

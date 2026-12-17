@@ -2,7 +2,7 @@
 
 ## What it does
 
-`narcissus.fullshape.mocks` generates end-to-end differentiable 3D redshift-space galaxy mocks in both periodic-box (plane-parallel) and full lightcone (radial / wide-angle) geometry, reusing `narcissus.nbody` and `narcissus.theory` cosmology and unit conventions (Mpc, Mpc$^{-1}$, km/s, degrees):
+`narcissus.fullshape.mocks` generates end-to-end differentiable 3D redshift-space galaxy mocks in both periodic-box (plane-parallel) and full lightcone (radial / wide-angle) geometry, reusing `narcissus.fields.nbody` and `narcissus.cosmology.theory` cosmology and unit conventions (Mpc, Mpc$^{-1}$, km/s, degrees):
 
 - **Gravity & peculiar-velocity models:** Zel'dovich (`"za"`), 2LPT (`"2lpt"`), FastPM particle-mesh (`"pm"`), and a positive-definite 3D lognormal + Zel'dovich baseline (`lognormal_za_fields`).
 - **Exact RSD displacement:** $\mathbf{s} = \mathbf{x} + \hat{n}(\mathbf{v}\cdot\hat{n})/(aH) = \mathbf{x} + \hat{n}(\frac{d\mathbf{x}}{d\ln a}\cdot\hat{n})$ for plane-parallel (`los="x"|"y"|"z"` or 3-vector) and radial lightcone (`los="radial"`) geometry, with optional reparameterized Finger-of-God dispersion.
@@ -14,7 +14,8 @@
 
 ```python
 import jax, jax.numpy as jnp, numpy as np
-from narcissus import nbody, theory
+from narcissus.cosmology import theory
+from narcissus.fields import nbody
 from narcissus.fullshape import mocks
 
 cosmo = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.677, n_s=0.966, sigma_8=0.81, A_s=None, m_nu=0.0)

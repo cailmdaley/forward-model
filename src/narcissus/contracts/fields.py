@@ -12,7 +12,7 @@ from enum import StrEnum
 
 import jax
 
-from .. import sht
+from ..fields import sht
 from .truth import Spin2Convention
 
 

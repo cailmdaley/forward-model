@@ -5,7 +5,7 @@ Combines 3D redshift-space galaxy clustering multipoles (`P_ell(k)`, `xi_ell(s)`
 power spectra (`C_ell^{gg}`, `C_ell^{g kappa}`, `C_ell^{kappa kappa}`) under a
 single pure-JAX differentiable parameterization:
 
-- Shared flat w0CDM cosmology (`narcissus.theory.Cosmology`)
+- Shared flat w0CDM cosmology (`narcissus.cosmology.theory.Cosmology`)
 - Shared Eulerian nonlinear galaxy bias (`b1`, `b2`, `bs2`, `b3nl`)
 - Shared intrinsic alignment parameters (`A_IA`, `eta_IA`, optional TATT `A_2`, `b_ta`)
 - Optional radial photo-z / spectrophotometric smearing (`sigma_z0`, `f_out`,
@@ -15,7 +15,7 @@ single pure-JAX differentiable parameterization:
 
 All distances are in Mpc, wavenumbers in Mpc^-1, 3D power spectra in Mpc^3, and
 surface mass densities `DeltaSigma(R)` in comoving Msun / pc^2 (matching
-`narcissus.theory` Mpc conventions).
+`narcissus.cosmology.theory` Mpc conventions).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from scipy.optimize import minimize
 from scipy.special import jv
 
 from narcissus.fullshape.eft import coevolution_bias, sigma3_sq
-from narcissus.theory import (
+from narcissus.cosmology.theory import (
     C_KMS,
     Cosmology,
     _leggauss_cached,

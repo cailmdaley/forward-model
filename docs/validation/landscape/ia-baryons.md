@@ -27,7 +27,7 @@ Every row, with its command, is in `results/landscape/ia-baryons.json`.
 | `narcissus` | BCemu2025 in JAX, $A_{\rm mod}$, any $S(k,z)$ on any $P(k)$, shell filter | BCemu fit 0.10%–0.69% rms; $A_{\rm mod}$ 2.4%–4.6% | 0.95 ms (2.1 ms with gradient) | yes |
 | BCemu 2.0.6 (NumPy backend) | BCemu2025, BCemu2021 | same model; `narcissus` reproduces it to $4\times10^{-16}$ | 45 ms | Flax and Torch backends |
 | CAMB 2.0.5 HMcode-2020 | one parameter, $\log T_{\rm AGN}$ | 0.63%–0.89% rms on BAHAMAS without fitting | 0.97 s (full $P(k)$) | no |
-| cloelib (in `narcissus.theory`) | HMcode-2020 in JAX | within $2.2\times10^{-3}$ of CAMB's response | 4.3 ms (full $P(k)$) | yes |
+| cloelib (in `narcissus.cosmology.theory`) | HMcode-2020 in JAX | within $2.2\times10^{-3}$ of CAMB's response | 4.3 ms (full $P(k)$) | yes |
 | BaryonForge 1.0.0 (not run) | baryonification of N-body maps and snapshots around haloes | | | no |
 
 **Wins.** The JAX BCemu is exact and 47 times faster than BCemu's NumPy backend, and its gradients let a seven-parameter fit to one simulation converge in 2–24 s; the suppression carried through 65 shells reproduces CCL's convergence-spectrum suppression to $5\times10^{-4}$.

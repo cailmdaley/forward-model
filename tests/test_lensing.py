@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import lensing, lognormal, sht
+from narcissus.fields import lensing, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -291,7 +291,7 @@ def test_camb_matter_shell_cls_total_matter_removes_cdm_and_neutrino_bias():
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     """Verify checkpointed streaming Born matches stacked born_lensing in value and gradients."""
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)
@@ -477,7 +477,7 @@ def test_born_quadrature_weights():
 @pytest.mark.parametrize("grid", ["healpix", "GL"])
 def test_born_quadrature_stacked_vs_streaming_both_grids(grid: str):
     """Quadrature weights give the same maps and gradients stacked and streamed, on HEALPix and GL."""
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)
@@ -557,7 +557,7 @@ def _latents_from_key(key: jax.Array, n_shells: int, lmax: int, dtype) -> jax.Ar
 def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
     """Exact parity of `stream_born_lensing_from_key` against `correlate_latents` + `stream_born_lensing`."""
     import narcissus
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     assert narcissus.stream_born_lensing_from_key is lensing.stream_born_lensing_from_key
     ncorr, l_cut = ncorr_cfg
@@ -639,7 +639,7 @@ def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
 @pytest.mark.parametrize("quadrature", [True, False])
 def test_stream_born_lensing_from_key_gen_lmax_and_quadrature(grid: str, quadrature: bool):
     """Parity for `gen_lmax > lmax`, `quadrature=True/False`, default last-shell mode, and 1D/2D convergence."""
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     n_shells, nside, l_out, l_gen = 5, 16, 16, 24
     ncorr, l_cut = 2, 8

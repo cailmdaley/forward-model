@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from narcissus import nbody, theory
+from narcissus.cosmology import theory
+from narcissus.fields import nbody
 
 jax.config.update("jax_enable_x64", True)
 

@@ -27,7 +27,9 @@ import numpy as np
 import pyccl as ccl
 import treecorr
 
-from narcissus import alignments, lensing, lognormal, sht, sources, theory
+from narcissus.cosmology import theory
+from narcissus.fields import alignments, lensing, lognormal, sht
+from narcissus.galaxies import sources
 
 LMAX = 768
 N_MOCK = 10

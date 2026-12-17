@@ -1,6 +1,6 @@
-# `narcissus.frostz` — Differentiable Template-Fitting Photo-z Forward Model
+# `narcissus.redshift.frostz` — Differentiable Template-Fitting Photo-z Forward Model
 
-`narcissus.frostz` is a pure-JAX implementation of the **`frostz`** (formerly `zsed`) likelihood-based template-fitting photometric redshift forward model. It makes the entire chain **photometry $\to P(z \mid f, m) \to$ tomographic $n(z) \to$ 2D/3D clustering** end-to-end differentiable with respect to fluxes, per-band zero-points, error parameters, template basis corrections, and redshift priors.
+`narcissus.redshift.frostz` is a pure-JAX implementation of the **`frostz`** (formerly `zsed`) likelihood-based template-fitting photometric redshift forward model. It makes the entire chain **photometry $\to P(z \mid f, m) \to$ tomographic $n(z) \to$ 2D/3D clustering** end-to-end differentiable with respect to fluxes, per-band zero-points, error parameters, template basis corrections, and redshift priors.
 
 ## The Six-Equation Forward Model
 
@@ -33,7 +33,7 @@
 ```python
 import jax
 import jax.numpy as jnp
-from narcissus import frostz
+from narcissus.redshift import frostz
 
 # Build grid from rest-frame templates and filter transmission curves
 grid = frostz.build_grid(wave_um, t0_templates, filters, n_groups=6)
@@ -62,7 +62,7 @@ jac_g = jax.jacrev(mean_z_from_zp)(params.g)
 
 Benchmarked on Nibi Slurm (job `30300801`, 4 CPU cores, `JAX 0.11.1`) against standalone PyTorch `frostz` (`p3_deep_akl`, `spec_learnt.parquet`) on **50,000 real UNIONS validation galaxies** (36,040 DESI; $K=1000$ templates, $n_z=188$, 6 bands `u g r i z z2`, 53 log-wavelength knots):
 
-| Check | `narcissus.frostz` (JAX) | Standalone `frostz` (PyTorch) | Agreement / Note |
+| Check | `narcissus.redshift.frostz` (JAX) | Standalone `frostz` (PyTorch) | Agreement / Note |
 |---|---:|---:|---|
 | Median $\lvert z_{50,\text{JAX}} - z_{50,\text{Torch}} \rvert$ | — | — | **$7.75 \times 10^{-7}$** (p99 $1.81 \times 10^{-5}$) |
 | Median $\lvert z_{\text{mean,JAX}} - z_{\text{mean,Torch}} \rvert$ | — | — | **$5.51 \times 10^{-7}$** (p99 $2.15 \times 10^{-5}$) |

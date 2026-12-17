@@ -1,4 +1,4 @@
-"""Tests for tomographic angular power spectra and their real-space transforms (`narcissus.spectra`)."""
+"""Tests for tomographic angular power spectra and their real-space transforms (`narcissus.cosmology.spectra`)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.special import eval_jacobi, eval_legendre, lpmv, spherical_jn
 
-from narcissus import spectra, theory
+from narcissus.cosmology import spectra, theory
 
 jax.config.update("jax_enable_x64", True)
 

@@ -11,7 +11,7 @@ Three second-order effects enter every cosmic-shear and galaxy-galaxy-lensing an
 
 `source_shear_maps` forms the number-weighted mean shape of each bin in every pixel,
 $\bar e_b = \sum_s n_{bs} e_s / \sum_s n_{bs}$ with $n_{bs} = p_{bs}\max(1 + b_s\delta_s, 0)\max(1 + 2(\alpha_b - 1)\kappa_s, 0)$ and $e_s = g_s + \gamma^I_s$, each effect switchable, and optionally with the intrinsic-alignment shear $\gamma^I_s$ of [`alignments`](alignments.md).
-It is the expectation of a catalogue drawn with [`galaxies.sample_galaxies`](galaxies.md) (same bias and slope) and lensed per galaxy, where magnification acts on fluxes and sizes and the flux cut produces the bias; on maps it has no Poisson noise, which is what the two-point signatures below need.
+It is the expectation of a catalogue drawn with [`clustering.sample_galaxies`](clustering.md) (same bias and slope) and lensed per galaxy, where magnification acts on fluxes and sizes and the flux cut produces the bias; on maps it has no Poisson noise, which is what the two-point signatures below need.
 It is map algebra on any grid and differentiable with respect to every input.
 
 On lognormal mocks (65 shells to $z = 3$, $\ell \le 768$, three Gaussian source bins at $z = 0.4, 0.75, 1.1$), in a per-pixel mean shear map at $\ell \approx 665$: reduced shear raises $C_\ell^{EE}$ by 0.21%–0.23%; source clustering with $b = 1$ lowers it by 2.3% in the lowest bin, 0.28% and 0.08% in the others, and makes B modes at 0.12% of E in the lowest bin; magnification bias with $\alpha = 2$ changes it by less than 0.05%.
@@ -21,7 +21,8 @@ Which estimator measures the field matters: a per-pixel average divides out a co
 
 ```python
 import jax.numpy as jnp
-from narcissus import alignments, lensing, sht, sources
+from narcissus.fields import alignments, lensing, sht
+from narcissus.galaxies import sources
 
 # kappa_alm: (S, nalm) convergence of sources on each shell plane, from the Born weight matrix
 w_shell = lensing.born_weights(chi, z_eff, w_lens, chi, h_over_h0, omega_m)      # (S, S)
@@ -63,7 +64,7 @@ sbatch --account=<account> --cpus-per-task=8 --mem=64G --time=01:00:00 slurm/run
 
 ## Limits
 
-- **Expectation, not a catalogue.** The output is the mean shape per pixel; shape noise and Poisson sampling of the sources come from a catalogue ([`galaxies`](galaxies.md), [`catalog`](catalog.md)).
+- **Expectation, not a catalogue.** The output is the mean shape per pixel; shape noise and Poisson sampling of the sources come from a catalogue ([`clustering`](clustering.md), [`catalog`](catalog.md)).
 - **Thin-shell source clustering.** Sources are weighted by the density of their own shell, so clustering along the line of sight inside a shell is absent; the weight is only correlated with the shear through shells in front.
 - **Linear in $\kappa$ for magnification** and linear bias clipped at $1 + b\delta \geq 0$; no size or flux response (that is the catalogue's job, through the fluxes and sizes of the sources).
 - **Born shear.** Lens-lens coupling and other post-Born terms are not included ([`lensing`](lensing.md)).

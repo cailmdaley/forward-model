@@ -3,7 +3,7 @@
 GLASS's CAMB helper, `glass.ext.camb.matter_cls`, returns shell spectra of the cold dark matter density alone, and lensing those shells with total $\Omega_m$ puts the mock's lensing power above total-matter theory.
 For $\sum m_\nu = 0.06$ eV the excess in shell power is +1.11% at $z = 0.20$ rising to +1.66% at $z = 5.00$: +0.916% is the neutrino fraction, $(1 - f_\nu)^{-2} - 1$, and the rest is baryons lagging behind dark matter, which is present even for massless neutrinos.
 
-`narcissus.lensing.camb_matter_shell_cls(..., target="delta_tot")` returns total-matter shell spectra from CAMB and removes both parts to 0.02%.
+`narcissus.fields.lensing.camb_matter_shell_cls(..., target="delta_tot")` returns total-matter shell spectra from CAMB and removes both parts to 0.02%.
 
 ## Who is affected
 
@@ -16,11 +16,11 @@ That is why a UNIONS comparison of 200 GLASS mocks against their own projected t
 ## The fix
 
 Ask CAMB for the density you lens.
-`camb_matter_shell_cls` takes the same CAMB parameters and GLASS-style shells as `glass.ext.camb.matter_cls` and returns the symmetric `(S, S, lmax + 1)` array that `glass` and `narcissus.lognormal` consume:
+`camb_matter_shell_cls` takes the same CAMB parameters and GLASS-style shells as `glass.ext.camb.matter_cls` and returns the symmetric `(S, S, lmax + 1)` array that `glass` and `narcissus.fields.lognormal` consume:
 
 ```python
 import camb
-from narcissus import lensing
+from narcissus.fields import lensing
 
 pars = camb.CAMBparams()   # your cosmology, with massive neutrinos
 cls = lensing.camb_matter_shell_cls(pars, lmax, shells, target="delta_tot")   # total matter, for lensing

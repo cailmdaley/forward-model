@@ -29,7 +29,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus import lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
 
 ROOT = Path(__file__).resolve().parent.parent
 LMAX, NSIDE, NCORR, DX, ZMAX = 8192, 4096, 3, 120.0, 3.0

@@ -1,8 +1,8 @@
 # Galaxy population landscape benchmark
 
-Head-to-head comparison of `narcissus.population` against six public survey-population, noise, and density codes on a common benchmark: generating every galaxy with true CFHT MegaCam $r < 24.5$ over 1 and 10 deg² in the five UNIONS bands (`cfht_megacam-u`, `hsc2017-g`, `cfht_megacam-r`, `panstarrs-i`, `hsc2017-z`), plus photometric noise on $10^6$ objects and colour fidelity against 190.1 deg² of UNIONS DR6 (`results/landscape/population.json`).
+Head-to-head comparison of `narcissus.galaxies.population` against six public survey-population, noise, and density codes on a common benchmark: generating every galaxy with true CFHT MegaCam $r < 24.5$ over 1 and 10 deg² in the five UNIONS bands (`cfht_megacam-u`, `hsc2017-g`, `cfht_megacam-r`, `panstarrs-i`, `hsc2017-z`), plus photometric noise on $10^6$ objects and colour fidelity against 190.1 deg² of UNIONS DR6 (`results/landscape/population.json`).
 
-**Headline result.** On an A100 GPU, `narcissus.population` generates 10 deg² (521,026 galaxies with $r < 24.5$) in **1.84 s** (**282k gal/s**), **58× faster per galaxy** than `diffsky+dsps` on the same GPU (4.9k gal/s, 314 s, 1,433 s compile) and **6× faster** than `skypy` on 4 CPUs (47k gal/s, 31.8 s). On 4 CPUs, `narcissus` leads every competitor at 1 deg² (7.6 s vs 12.1 s for `skypy` and 17.9 s for `galsbi`), but is **1.56× slower than `skypy` at 10 deg²** (49.6 s vs 31.8 s) because `narcissus` oversamples 6.8× in `float64` to guarantee completeness across all five SED templates. For photometric noise on $10^6$ objects, `narcissus.population.observe` runs at **3.09M obj/s on 4 CPUs** (3.0× faster than `photerr` at 1.03M obj/s) and **579M obj/s on an A100 GPU**. Tuned by gradient descent on UNIONS DR6, `narcissus` achieves the lowest total variation distance to the observed photometry of every code tested across all four colour-colour and colour-magnitude planes.
+**Headline result.** On an A100 GPU, `narcissus.galaxies.population` generates 10 deg² (521,026 galaxies with $r < 24.5$) in **1.84 s** (**282k gal/s**), **58× faster per galaxy** than `diffsky+dsps` on the same GPU (4.9k gal/s, 314 s, 1,433 s compile) and **6× faster** than `skypy` on 4 CPUs (47k gal/s, 31.8 s). On 4 CPUs, `narcissus` leads every competitor at 1 deg² (7.6 s vs 12.1 s for `skypy` and 17.9 s for `galsbi`), but is **1.56× slower than `skypy` at 10 deg²** (49.6 s vs 31.8 s) because `narcissus` oversamples 6.8× in `float64` to guarantee completeness across all five SED templates. For photometric noise on $10^6$ objects, `narcissus.galaxies.population.observe` runs at **3.09M obj/s on 4 CPUs** (3.0× faster than `photerr` at 1.03M obj/s) and **579M obj/s on an A100 GPU**. Tuned by gradient descent on UNIONS DR6, `narcissus` achieves the lowest total variation distance to the observed photometry of every code tested across all four colour-colour and colour-magnitude planes.
 
 ## Throughput, memory, and capabilities
 
@@ -27,12 +27,12 @@ All timings are steady-state after compilation (`compile` reported separately) o
 
 | Code (version) | Task | Hardware | Wall time (s) | Throughput | Peak RSS (MB) |
 |---|---|---|---:|---:|---:|
-| **`narcissus.population.observe`** | **5-band aperture noise + radius ($10^6$ obj)** | **A100 GPU** | **0.0017** | **579M obj/s** | **1,713** |
-| **`narcissus.population.observe`** | **5-band aperture noise + radius ($10^6$ obj)** | **4 CPUs** | **0.32** | **3.09M obj/s** | **1,550** |
+| **`narcissus.galaxies.population.observe`** | **5-band aperture noise + radius ($10^6$ obj)** | **A100 GPU** | **0.0017** | **579M obj/s** | **1,713** |
+| **`narcissus.galaxies.population.observe`** | **5-band aperture noise + radius ($10^6$ obj)** | **4 CPUs** | **0.32** | **3.09M obj/s** | **1,550** |
 | `photerr` 1.6.0 | 5-band UNIONS-depth error model ($10^6$ obj) | 4 CPUs | 0.98 | 1.03M obj/s | 588 |
 | `pzflow` 4.0.0 | Sample $10^6$ rows of $(z, u, g, r, i, z)$ | 4 CPUs | 15.6 (+73 s train) | 64.1k rows/s | 3,170 |
 
-**Gradient timing (`narcissus.population`).** One full gradient of a 65-bin importance-weighted $r$-band number-count objective with respect to all galaxy parameters takes **5.2 ms** on A100 GPU (0.13 s on 4 CPUs) for 354k draws (1 deg²) and **56 ms** on A100 GPU (1.48 s on 4 CPUs) for 3.53M draws (10 deg²). None of `galsbi`, `skypy`, or `photerr` exposes gradients; `diffsky+dsps` is differentiable but requires full SPS evaluation per halo, and `pzflow` is a non-physical flow trained on an existing catalogue.
+**Gradient timing (`narcissus.galaxies.population`).** One full gradient of a 65-bin importance-weighted $r$-band number-count objective with respect to all galaxy parameters takes **5.2 ms** on A100 GPU (0.13 s on 4 CPUs) for 354k draws (1 deg²) and **56 ms** on A100 GPU (1.48 s on 4 CPUs) for 3.53M draws (10 deg²). None of `galsbi`, `skypy`, or `photerr` exposes gradients; `diffsky+dsps` is differentiable but requires full SPS evaluation per halo, and `pzflow` is a non-physical flow trained on an existing catalogue.
 
 ## Photometric fidelity against UNIONS DR6
 

@@ -3,7 +3,7 @@
 ## What it does
 
 Gas expelled from haloes by active galactic nuclei lowers the matter power spectrum by 10% to 25% at $k \approx 5$–$10\,h\,{\rm Mpc}^{-1}$ in current hydrodynamical simulations, which moves cosmic-shear spectra by several percent at $\ell \gtrsim 1000$.
-`baryons` applies a feedback suppression $S(k, z) = P_{\rm hydro}/P_{\rm DMO}$ to the matter power spectrum `pk_fn(cosmo, k, z)` that [`theory`](theory.md) projects onto shells, so every downstream field ([`lognormal`](lognormal.md) shells, [`lensing`](lensing.md) convergence and shear, [`galaxies`](galaxies.md)) carries it and gradients flow from the feedback parameters to the maps.
+`baryons` applies a feedback suppression $S(k, z) = P_{\rm hydro}/P_{\rm DMO}$ to the matter power spectrum `pk_fn(cosmo, k, z)` that [`theory`](theory.md) projects onto shells, so every downstream field ([`lognormal`](lognormal.md) shells, [`lensing`](lensing.md) convergence and shear, [`clustering`](clustering.md)) carries it and gradients flow from the feedback parameters to the maps.
 
 Three models, all in JAX and differentiable:
 
@@ -20,7 +20,8 @@ Fitted by gradient descent, it matches the suppression of 15 hydrodynamical simu
 
 ```python
 import jax.numpy as jnp
-from narcissus import baryons, theory
+from narcissus.cosmology import theory
+from narcissus.fields import baryons
 
 emu = baryons.load_bcemu(bcemu_dir)            # BCemu2025_meta.json and the 21 weight files
 params = jnp.array([0.3, 13.1, 1.0, 6.0, 0.10, 0.22, 0.028, 0.159])   # order of baryons.BCEMU_PARAMS

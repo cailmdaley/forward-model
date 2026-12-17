@@ -6,7 +6,7 @@
 From a white-noise field and a linear power spectrum it draws Gaussian initial conditions in a periodic box, displaces a particle lattice with second-order Lagrangian perturbation theory (2LPT), and either stops there or evolves the particles with a particle-mesh (PM) N-body integrator.
 The integrator is the kick-drift-kick scheme of FastPM (Feng et al. 2016), whose step factors make every step exact for linear growth, so a few steps already reach the right large-scale amplitude.
 The observer sits at the origin of the box tiled periodically, so a box of side $L$ fills a lightcone many times deeper than $L/2$; each particle image moves along its trajectory to the time at which its distance equals the lightcone radius $\chi(a)$ and is painted there, with bilinear HEALPix weights, onto the shell that contains it.
-Shell $s$ is the surface-density contrast $\Sigma/\bar\Sigma - 1$ of the matter between comoving distances `chi_edges[s]` and `chi_edges[s+1]`, the definition N-body lightcone products use; `shell_windows` gives the same shells as redshift windows, so [`theory`](theory.md) and [`lognormal`](lognormal.md) model them on the same footing and [`lensing`](lensing.md), [`galaxies`](galaxies.md) and [`condition`](condition.md) take the maps unchanged.
+Shell $s$ is the surface-density contrast $\Sigma/\bar\Sigma - 1$ of the matter between comoving distances `chi_edges[s]` and `chi_edges[s+1]`, the definition N-body lightcone products use; `shell_windows` gives the same shells as redshift windows, so [`theory`](theory.md) and [`lognormal`](lognormal.md) model them on the same footing and [`lensing`](lensing.md), [`clustering`](clustering.md) and [`condition`](condition.md) take the maps unchanged.
 
 Everything is a JAX function of the white noise, the linear power spectrum and the cosmology ($\Omega_m$, $w_0$, $h$), and reverse-mode gradients with respect to all of them cost memory independent of the number of steps: painting has a hand-written adjoint, and the PM adjoint reconstructs earlier particle states by running the integrator backwards (as in `pmwd`, Li et al. 2022) rather than storing the trajectory.
 
@@ -18,7 +18,8 @@ Against the full-sky N-body lightcones of Takahashi et al. (2017), with $512^3$ 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from narcissus import lensing, nbody, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, nbody
 
 cosmo = theory.Cosmology(omega_m=0.279, omega_b=0.046, h=0.7, n_s=0.97, sigma_8=0.82, A_s=None, m_nu=0.0)
 k = jnp.geomspace(1e-4, 50.0, 1024)                                    # Mpc^-1

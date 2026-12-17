@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import condition, lognormal, sht
+from narcissus.fields import condition, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 

@@ -16,9 +16,9 @@ calculation from the matter model:
   cmb      ray tracing to the last-scattering surface (z = 1100) through all 42 shells at
            nside 2048: CMB-lensing convergence, rotation and curl against Born and against
            the published rotation map;
-  pm       particle-mesh lightcone shells (`narcissus.nbody.pm_shells`, true frame) on the same
+  pm       particle-mesh lightcone shells (`narcissus.fields.nbody.pm_shells`, true frame) on the same
            150 Mpc/h edges and cosmology, 25 shells to z = 2.05, nside 2048           [GPU];
-  lognormal  lognormal shells (`narcissus.lognormal`) on the same edges from CAMB halofit spectra;
+  lognormal  lognormal shells (`narcissus.fields.lognormal`) on the same edges from CAMB halofit spectra;
   trueframe  Born against ray tracing through true-frame shells (PM or lognormal): convergence
            power, skewness, PDF and peaks at z_s = 1.03 and 2.05, and the painting-position test;
   scatter  Born against ray tracing in several realisations (power, skewness, PDF and peaks at
@@ -139,7 +139,7 @@ def stage_born(realisation: int) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing
+    from narcissus.fields import lensing
 
     shells = shells_memmap(realisation)
     chi, z_eff, h_over_h0, w_lens, edges, _ = geometry(shell_redshifts(realisation))
@@ -169,7 +169,7 @@ def stage_trace(realisation: int, nthreads: int, deflect_rays: bool) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import raytrace
+    from narcissus.fields import raytrace
 
     shells = shells_memmap(realisation)
     chi, z_eff, h_over_h0, w_lens, _, _ = geometry(shell_redshifts(realisation))
@@ -452,7 +452,7 @@ TF_LMAX = 2 * TF_NSIDE
 
 
 def _tf_cosmology():
-    from narcissus import theory
+    from narcissus.cosmology import theory
 
     return theory.Cosmology(omega_m=OMEGA_M, omega_b=0.046, h=0.7, n_s=0.97, sigma_8=0.82, A_s=None, m_nu=0.0, w0=-1.0)
 
@@ -463,7 +463,7 @@ def stage_pm(seed: int) -> None:
     import jax.numpy as jnp
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import nbody
+    from narcissus.fields import nbody
 
     h = 0.7
     k, pk = np.loadtxt(DATA.parent / "linear_matter_pk.txt", unpack=True)
@@ -490,7 +490,7 @@ def stage_lognormal(seed: int, nthreads: int) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing, lognormal, nbody, sht
+    from narcissus.fields import lensing, lognormal, nbody, sht
 
     h = 0.7
     pars = camb.set_params(H0=100 * h, ombh2=0.046 * h**2, omch2=(OMEGA_M - 0.046) * h**2, mnu=0.0,
@@ -520,7 +520,7 @@ def stage_trueframe(name: str, nthreads: int) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing, raytrace
+    from narcissus.fields import lensing, raytrace
 
     shells = np.load(WORK / "trueframe" / f"{name}.npy")
     shells -= shells.mean(axis=1, keepdims=True)  # sample-variance monopoles of the nearest shells
@@ -709,7 +709,7 @@ def stage_cmb(realisation: int, nthreads: int) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing, raytrace
+    from narcissus.fields import lensing, raytrace
 
     shells = shells_memmap(realisation)
     chi, z_eff, h_over_h0, w_lens, edges, _ = geometry(shell_redshifts(realisation))
@@ -807,7 +807,7 @@ def stage_tracebins(realisation: int, nthreads: int) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import raytrace
+    from narcissus.fields import raytrace
 
     shells = shells_memmap(realisation)
     chi, z_eff, h_over_h0, w_lens, _, chi_planes, z_cells = _tomography_geometry(realisation)
@@ -829,7 +829,7 @@ def stage_bins(realisation: int) -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import lensing
+    from narcissus.fields import lensing
 
     shells = shells_memmap(realisation)
     chi, z_eff, h_over_h0, w_lens, edges, chi_planes, z_cells = _tomography_geometry(realisation)

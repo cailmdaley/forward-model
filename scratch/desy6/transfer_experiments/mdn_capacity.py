@@ -3,7 +3,7 @@ import sys, time, json, numpy as np, jax
 sys.path.insert(0, "scripts")
 from validate_transfer import *
 from validate_transfer import _columns, _chunked, conditional_quantiles
-from narcissus import transfer
+from narcissus.survey import transfer
 tr = np.load(WORK / "train.npz"); te = np.load(WORK / "test.npz")
 det, ydet = tr["detected"], te["detected"]
 xin = {k: v[det] for k, v in _columns(tr, INPUTS).items()}

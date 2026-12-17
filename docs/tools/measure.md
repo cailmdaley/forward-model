@@ -15,8 +15,8 @@ It does not reimplement any measurement: it calls the code the survey uses, insi
 ## Use it
 
 ```python
-from narcissus.measure import run_sextractor, run_shapepipe, ShapePipeConfig, match
 from narcissus.contracts import TruthCatalog
+from narcissus.measure import run_sextractor, run_shapepipe, ShapePipeConfig, match
 
 baseline = run_sextractor("CFIS.253.246.r.fits", "CFIS.253.246.r.weight.fits")  # un-injected tile
 measured = run_sextractor(tile.science_path, tile.weight_path, segmap_path="seg.fits")
@@ -30,7 +30,7 @@ matched = match(truth, measured, baseline_real_cat=baseline)        # MatchedTab
 detected = matched["detected"]; blend = matched["blend_flag"]; near_real = matched["has_real_within_1p5"]
 ```
 
-`tile` here is the `CoaddSet` that [`pixel.coadd`](pixel.md) returns.
+`tile` here is the `CoaddSet` that [`images.coadd`](images.md) returns.
 `SExtractorConfig` sets the band, zeropoint, container and SExtractor parameter overrides; `ShapePipeConfig` sets the workflow choices (PSF model, blend handling, detection source) and resources.
 
 ## Checked against

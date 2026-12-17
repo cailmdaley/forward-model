@@ -1,8 +1,8 @@
-"""Validation suite for `narcissus.redshift`.
+"""Validation suite for `narcissus.redshift.calibration`.
 
-Checks every part of `narcissus.redshift` against established reference codes
+Checks every part of `narcissus.redshift.calibration` against established reference codes
 and closed-form expectations, using a clustered multi-band mock built from
-`narcissus.theory` and `narcissus.lognormal`:
+`narcissus.cosmology.theory` and `narcissus.fields.lognormal`:
 
   1. Single-SOM Euclidean training, assignment, Ward grouping, gold selection,
      and weighted n(z) against `CosmoStat/sp_validation` (`src/sp_validation/nz/calibration.py`).
@@ -11,7 +11,7 @@ and closed-form expectations, using a clustered multi-band mock built from
      `functions_sompz.py`).
   3. Differentiable soft assignment (Euclidean, asinh, `fuzzy_prob`) zero-point
      Jacobians against central finite differences.
-  4. Clustered lightcone mock (`narcissus.theory` + `narcissus.lognormal`) with
+  4. Clustered lightcone mock (`narcissus.cosmology.theory` + `narcissus.fields.lognormal`) with
      known truth per colour cell: 1-SOM and 2-SOM recovery (weighted vs unweighted),
      empirical patch sample variance vs `sample_variance_lambda`, and 3sDir ensemble
      mean/variance against exact closed-form Dirichlet moments.
@@ -42,7 +42,9 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import lognormal, redshift as rz, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lognormal, sht
+from narcissus.redshift import calibration as rz
 
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
@@ -554,7 +556,7 @@ def validate_lightcone_mock_and_3sdir():
     )
     est_mean_1som = np.asarray(res_1som.mean_z)
 
-    # ---- 3sDir closed-form variance test with realistic sample variance from narcissus.theory ----
+    # ---- 3sDir closed-form variance test with realistic sample variance from narcissus.cosmology.theory ----
     z_edges_3s = np.linspace(0.1, 1.7, 17)
     z_mid_3s = 0.5 * (z_edges_3s[:-1] + z_edges_3s[1:])
     counts_cz = np.zeros((n_deep_cells, len(z_mid_3s)), dtype=np.float64)

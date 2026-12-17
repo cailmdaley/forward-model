@@ -12,7 +12,9 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 
-from narcissus import catalog, lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
+from narcissus.galaxies import catalog
 
 t0 = time.perf_counter()
 nside, lmax = 128, 255

@@ -1,4 +1,4 @@
-"""Validate `narcissus.alignments` (NLA and TATT on shells) against CCL with FAST-PT.
+"""Validate `narcissus.fields.alignments` (NLA and TATT on shells) against CCL with FAST-PT.
 
 Three checks, all sharing one nonlinear matter power spectrum (CCL with CAMB
 HMcode-2020), so the comparison isolates the intrinsic-alignment construction:
@@ -33,7 +33,8 @@ from cosmology.compat.camb import Cosmology as CambCosmology
 from glass.galaxies import _kappa_ia_nla
 from UFalcon import probe_weights
 
-from narcissus import alignments, lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import alignments, lensing, lognormal, sht
 
 LMAX = 1500
 LMAX_MOCK = 768

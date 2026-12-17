@@ -1,11 +1,11 @@
-"""Unit tests for `narcissus.surveys.stars` (Gaia + survey point-source truth stars)."""
+"""Unit tests for `narcissus.survey.surveys.stars` (Gaia + survey point-source truth stars)."""
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-from narcissus.surveys import stars
+from narcissus.survey.surveys import stars
 
 
 def test_sky_stars_filters_gaia_galaxies_keeps_binaries_and_uses_survey_mag():

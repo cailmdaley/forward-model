@@ -20,7 +20,7 @@ The conventions that matter most:
 - **Spin-2 sign.** `Spin2Convention.IAU` (GalSim, ShapePipe, metadetect, TreeCorr) has $\epsilon_2 = -\gamma_{2,\rm HEALPix}$; `Spin2Convention.HEALPIX` is native to `ducc0`, healpy and GLASS.
 - **Ellipticity.** `EllipticityType.SHEAR` is the reduced-shear ellipticity $|\epsilon| = (1-q)/(1+q)$ with $\langle\epsilon\rangle = g$; `DISTORTION` is $|\chi| = (1-q^2)/(1+q^2)$.
 - **Units.** Coordinates are ICRS degrees stored as `float64`; fluxes are linear AB nanomaggies in one `flux_<band>` column per band ($m_{\rm AB} = 22.5 - 2.5\log_{10}F$); radii are circularised $\sqrt{ab}$ in arcsec.
-- **Lensing is applied once.** `e1_int`, `e2_int`, fluxes and radii in a `TruthCatalog` are pre-lensing; [`pixel`](pixel.md) applies shear and magnification from the `gamma1`, `gamma2`, `kappa` columns.
+- **Lensing is applied once.** `e1_int`, `e2_int`, fluxes and radii in a `TruthCatalog` are pre-lensing; [`images`](images.md) applies shear and magnification from the `gamma1`, `gamma2`, `kappa` columns.
 - **Tangent frame.** Positions are sheared in the gnomonic `(West, North)` tangent plane, the frame of GalSim's `CelestialCoord.project` and FITS WCS.
 
 The column lists, dtypes and flag bits live in the `*_FIELDS` constants and enums of `src/narcissus/contracts/truth.py` and `conditions.py`.

@@ -1,6 +1,6 @@
 # Particle lightcones and particle-mesh codes: the field
 
-`narcissus.nbody` against the differentiable particle-mesh (PM) codes we could install (JaxPM, `pmwd`, DISCO-DJ, `jax-fli`), the C code FastPM, and lognormal shells, on Narval: one A100-40GB for the JAX codes, a 64-core node for FastPM.
+`narcissus.fields.nbody` against the differentiable particle-mesh (PM) codes we could install (JaxPM, `pmwd`, DISCO-DJ, `jax-fli`), the C code FastPM, and lognormal shells, on Narval: one A100-40GB for the JAX codes, a 64-core node for FastPM.
 On a periodic box, `narcissus` takes 0.65 to 1.14 times the time of `pmwd` and 0.80 to 1.08 times that of DISCO-DJ, and runs 4.2 to 4.8 times faster than JaxPM; its gradient needs the least memory of the four (60% of `pmwd`'s and 49% of DISCO-DJ's at $256^3$), which makes it the only one that differentiates $448^3$ particles on one A100, but at $256^3$ it is 1.5 times slower than `pmwd`.
 For the full-sky lightcone, the problem this package needs, `narcissus` paints 20 shells to $z = 1.42$ at `nside` 2048 from $512^3$ particles in 24 s, 22 times faster than `jax-fli` on the one problem both can run ($256^3$ particles); `jax-fli` runs out of memory at $512^3$, and only `narcissus` and FastPM tile the box as deep as the lightcone needs (`jax-fli`'s 27 replicas reach $1.5\,L$).
 Where `narcissus` loses: DISCO-DJ's BullFrog integrator is more accurate at 10 steps than the FastPM scheme every other code uses, and at $256^3$ `pmwd`'s gradient is 1.5 times faster.
@@ -67,7 +67,7 @@ GLASS 2026.5 cannot make lognormal shells from these N-body shell spectra: its s
 
 - **FlowPM** (TensorFlow 2 with Mesh-TensorFlow): superseded by JaxPM by the same group; not installed.
 - **L-PICOLA, PINOCCHIO**: C/MPI codes producing snapshots, lightcone particles or halo catalogues rather than differentiable shells; not built here. FastPM stands in for the CPU PM codes.
-- **FLASK**: lognormal, benchmarked against `narcissus.lognormal` on the [lightcone-engine page](engine.md).
+- **FLASK**: lognormal, benchmarked against `narcissus.fields.lognormal` on the [lightcone-engine page](engine.md).
 - **CosmoGridV1 / UFalcon**: UFalcon builds shells from PKDGRAV3 lightcone outputs; without running PKDGRAV3 there is nothing to time. Takahashi et al. (2017) is used as the N-body reference instead.
 
 ## Reproduce

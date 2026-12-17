@@ -140,7 +140,7 @@ def landscape_figure():
     names.append("dustmaps")
     x = np.arange(len(labels))
     fig, ax = plt.subplots(figsize=(7, 3.6))
-    ax.bar(x - 0.2, ours, 0.4, label="narcissus.skymaps (1 process)")
+    ax.bar(x - 0.2, ours, 0.4, label="narcissus.survey.skymaps (1 process)")
     ax.bar(x + 0.2, theirs, 0.4, label="competitor (decasu: 8 processes)")
     for xi, n, t in zip(x, names, theirs):
         ax.annotate(n, (xi + 0.2, t), ha="center", va="bottom")

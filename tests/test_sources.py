@@ -1,4 +1,4 @@
-"""Tests for the number-weighted shear of a source sample (`narcissus.sources`)."""
+"""Tests for the number-weighted shear of a source sample (`narcissus.galaxies.sources`)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import sources
+from narcissus.galaxies import sources
 
 jax.config.update("jax_enable_x64", True)
 

@@ -1,4 +1,4 @@
-"""Unit tests for narcissus.population."""
+"""Unit tests for narcissus.galaxies.population."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from scipy import integrate
 
-from narcissus import population as pop
 from narcissus.contracts.truth import ObjectType, TruthCatalog
+from narcissus.galaxies import population as pop
 
 jax.config.update("jax_enable_x64", True)
 

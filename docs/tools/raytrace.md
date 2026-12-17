@@ -16,7 +16,7 @@ Reverse-mode gradients through the ray positions use a custom derivative of the 
 
 ```python
 import numpy as np
-from narcissus import lensing, raytrace
+from narcissus.fields import lensing, raytrace
 
 # Shells as for lensing.born_lensing: delta (S, npix), z_eff, w_lens, chi (D_M / D_H), h_over_h0
 res = raytrace.raytrace(delta, z_eff, w_lens, chi, h_over_h0, cosmo.omega_m,
@@ -37,7 +37,7 @@ Shells are HEALPix `(S, npix)` or Gauss-Legendre `(S, ntheta, nphi)`; any array 
 The shear follows `lensing.kappa_to_shear` (HEALPix spin-2 convention), so the Born limit of `raytrace` is `kappa_to_shear` of the Born convergence; the distortion matrix is $A = \begin{pmatrix} 1 - \kappa + \gamma_1 & \gamma_2 - \omega \\ \gamma_2 + \omega & 1 - \kappa - \gamma_1 \end{pmatrix}$.
 `deflect_rays=False` propagates the distortion matrix but evaluates every plane along the undeflected direction. Use it for shells that are already in the image frame, holding the density each observed ray met rather than the true-space density: the published Takahashi et al. (2017) shells are of that kind ([validation](../validation/raytrace.md)), and deflecting rays through them applies the remapping twice. On true-frame shells it isolates lens-lens coupling.
 
-**Which positions to paint shear at.** A source drawn at its true position $\boldsymbol\beta$ (as [`galaxies`](galaxies.md) draws them from the shells) and an observer's catalogue at $\boldsymbol\theta$ describe the same galaxy.
+**Which positions to paint shear at.** A source drawn at its true position $\boldsymbol\beta$ (as [`clustering`](clustering.md) draws them from the shells) and an observer's catalogue at $\boldsymbol\theta$ describe the same galaxy.
 Paint the field at the position you place the galaxy: Born shear at the drawn position, or ray-traced shear at the observed position.
 Painting the shear of $\boldsymbol\beta$ and then moving the galaxy to $\boldsymbol\theta$ (`lens_positions`) raises the shear power by up to 0.6% on large scales and 1–2% at $\ell \approx 1000$–3000, $\Delta\chi^2 = 2.5$–2.7 for one Stage-IV bin at $z = 1$ and 10–15 at $z = 2$ (true-frame particle-mesh and lognormal shells); evaluating the shear where the galaxy sits matches the ray-traced spectrum to $\Delta\chi^2 \le 0.007$ ([validation](../validation/raytrace.md#which-positions-to-paint-shear-at)).
 

@@ -19,7 +19,7 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import lensing, sht
+from narcissus.fields import lensing, sht
 
 
 def _vmhwm_kib() -> int:

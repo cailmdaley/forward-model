@@ -1,4 +1,4 @@
-"""Unit tests for `narcissus.psf` (focal-plane `fp6`, `gp8`, Piff/PSFEx wrappers, physical `psf_true`)."""
+"""Unit tests for `narcissus.images.psf` (focal-plane `fp6`, `gp8`, Piff/PSFEx wrappers, physical `psf_true`)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from narcissus.contracts import PsfField, PsfStamp, RenderMode, StampOrigin
-from narcissus.psf import (
+from narcissus.images.psf import (
     AtmosphereConfig,
     FocalPlaneLayout,
     Gp8Hyperparams,
@@ -270,7 +270,7 @@ def test_physical_psf_helpers_and_field():
 
 
 def test_gp8_residual_grids_recover_a_smooth_field():
-    from narcissus.psf.star_residuals import GRID_NX, GRID_NY, gp8_residual_grids
+    from narcissus.images.psf.star_residuals import GRID_NX, GRID_NY, gp8_residual_grids
 
     rng = np.random.default_rng(3)
     centers = np.array([[-3.2, 0.0], [3.2, 0.0]])
@@ -295,7 +295,7 @@ def test_gp8_residual_grids_recover_a_smooth_field():
 
 
 def test_static_residual_grids_recover_a_fixed_pattern():
-    from narcissus.psf.star_residuals import ccd_grid, interp_grid, static_residual_grids
+    from narcissus.images.psf.star_residuals import ccd_grid, interp_grid, static_residual_grids
 
     rng = np.random.default_rng(5)
     n = 20000
@@ -314,7 +314,7 @@ def test_static_residual_grids_recover_a_fixed_pattern():
 
 def test_gridded_psf_field_interpolation_and_physical_render():
     from astropy.io import fits
-    from narcissus.psf import GriddedPsfField, render_physical_psf_grid
+    from narcissus.images.psf import GriddedPsfField, render_physical_psf_grid
 
     s = 21
     g00 = render_gaussian_psf_stamp(0.0, 0.0, 0.30, pixel_scale=0.1857, stamp_size=s).image

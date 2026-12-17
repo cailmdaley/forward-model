@@ -1,6 +1,6 @@
 # Transfer-function emulators compared on DES Y6 Balrog
 
-On 1 million held-out DES Y6 Balrog injections, `narcissus.transfer` gives the best-calibrated detection probability of the four codes run (expected calibration error 0.0015 against 0.020 for edelweiss, the ETH GalSBI emulator) and the smallest conditional errors on the measured quantities. It transfers 0.72 million objects per second on 16 CPU cores (24 times edelweiss) in 0.57 GB, and 31 million per second on an A100 slice. It loses on CPU training time of the detection layer (XGBoost is 5 times faster), on CPU throughput against the analytic photerr model (1.9 times faster, but it cannot model this measurement) and on memory against a lookup table (0.29 GB).
+On 1 million held-out DES Y6 Balrog injections, `narcissus.survey.transfer` gives the best-calibrated detection probability of the four codes run (expected calibration error 0.0015 against 0.020 for edelweiss, the ETH GalSBI emulator) and the smallest conditional errors on the measured quantities. It transfers 0.72 million objects per second on 16 CPU cores (24 times edelweiss) in 0.57 GB, and 31 million per second on an A100 slice. It loses on CPU training time of the detection layer (XGBoost is 5 times faster), on CPU throughput against the analytic photerr model (1.9 times faster, but it cannot model this measurement) and on memory against a lookup table (0.29 GB).
 
 ## The problem
 
@@ -10,7 +10,7 @@ CPU rows ran on 16 cores of one Narval node (AMD EPYC 7532) with thread counts m
 
 The codes:
 
-- **`narcissus.transfer`**: calibrated MLP detection + mixture density network, pure JAX (this package).
+- **`narcissus.survey.transfer`**: calibrated MLP detection + mixture density network, pure JAX (this package).
 - **edelweiss** (ETH, `gitlab.com/cosmology-ethz/edelweiss` at `0e88749`, with pzflow 4.0.0): the GalSBI emulator, an isotonic-calibrated XGBoost classifier and a pzflow rational-quadratic-spline conditional normalising flow, quantile-scaled. The flow was trained for 30 epochs on 1 million detected objects (its training time is the binding cost).
 - **photerr** 1.6.0 (Crenshaw et al. 2024; the engine of the LSST DESC RAIL `LSSTErrorModel` and `ObsCondition` degraders): analytic point-source flux errors from per-object 5σ depth, with detection as an $i$-band $S/N$ threshold tuned to the training detected fraction. It predicts magnitudes and errors only.
 - **Binned lookup**: the way DES uses Balrog for SOMPZ and many analyses use completeness tables: the detected fraction in cells of true $i$ magnitude (0.2 mag), depth margin (0.5 mag) and size, with measured quantities resampled jointly from detected training injections in the same cell.
@@ -42,7 +42,7 @@ The full fit uses the larger mixture of the [`transfer`](../../tools/transfer.md
 
 ## Capability
 
-| | `narcissus.transfer` | edelweiss | photerr / RAIL | binned lookup | Balrog (pixels) |
+| | `narcissus.survey.transfer` | edelweiss | photerr / RAIL | binned lookup | Balrog (pixels) |
 |---|---|---|---|---|---|
 | Calibrated detection probability | yes (Platt) | yes (isotonic) | step at an $S/N$ threshold | per cell | measured |
 | Conditions on survey-property maps per object | yes | yes | depth only | through the cell axes | real images |

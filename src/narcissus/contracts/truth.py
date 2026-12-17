@@ -568,7 +568,7 @@ class TruthCatalog(_ColumnarCatalog):
 
     Photometry (`flux_<band>`) and circularized half-light radii (`hlr`, `bulge_hlr`)
     are pre-magnification quantities, matching pre-shear `e1_int` and `e2_int`;
-    `pixel.render` applies both shear and magnification from `(gamma1, gamma2, kappa)`.
+    `images.rendering` applies both shear and magnification from `(gamma1, gamma2, kappa)`.
     """
 
     table: pa.Table
@@ -697,7 +697,7 @@ class TruthCatalog(_ColumnarCatalog):
         """Return a paired magnification arm with `dkappa` added to extragalactic `kappa`.
 
         Stars (`object_type == ObjectType.STAR`) are left untouched. Fluxes and
-        half-light radii remain pre-magnification so `pixel.render` applies
+        half-light radii remain pre-magnification so `images.rendering` applies
         `mu = [(1 - kappa)^2 - |gamma|^2]^{-1}` exactly once without double-counting.
         When `magnify_positions=True`, extragalactic positions dilate radially around
         `tangent_center` by `1 / (1 - dkappa)` and pre-lensing coordinates are saved in

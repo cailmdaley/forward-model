@@ -1,6 +1,6 @@
 # Gradients
 
-Every differentiable function in `narcissus` is checked in `float64` by one parametrised test, `tests/test_gradients.py`: 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer` and `pixel.render(backend="jax")`.
+Every differentiable function in `narcissus` is checked in `float64` by one parametrised test, `tests/test_gradients.py`: 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer` and `images.rendering(backend="jax")`.
 Each case passes three checks:
 
 1. **Forward against reverse mode.** $\langle J\,dx, u \rangle = \langle dx, J^{\sf T} u \rangle$ for random $dx$ and $u$, to $10^{-12}$.
@@ -17,7 +17,7 @@ Each case passes three checks:
 | `catalog` (`paint_sources`, `inject_systematics`) | 4 | 7.6e-15 | 8.6e-12 | 8.1e-11 |
 | `theory` (analytic, `PowerSpectrumCorrection`, `cloelib`) | 7 | 4.6e-15 | 7.5e-11 | 1.8e-10 |
 | `transfer` (`apply`, expected-weight mode, all four layers) | 1 | 8.7e-16 | 7.4e-11 | 4.3e-10 |
-| `pixel.render` (`backend="jax"`, Gaussian & interpolated PSFs) | 3 | 2.2e-15 | 2.8e-11 | 5.8e-11 |
+| `images.rendering` (`backend="jax"`, Gaussian & interpolated PSFs) | 3 | 2.2e-15 | 2.8e-11 | 5.8e-11 |
 
 Numbers are the maximum relative error in each module; the medians over all cases are 4.5e-16, 3.1e-12 and 2.2e-11.
 
@@ -41,5 +41,5 @@ Three things made correct derivatives look wrong, and the test avoids them:
 
 ## Not covered
 
-- `pixel.render` with `Moffat` PSFs: `jax_galsim`'s `Moffat` uses a `custom_vjp`, so it supports reverse mode only (not `jax.jvp`) and has a known upstream `beta`-gradient bug; `Gaussian` and `InterpolatedImage` PSFs are covered in `tests/test_gradients.py`.
+- `images.rendering` with `Moffat` PSFs: `jax_galsim`'s `Moffat` uses a `custom_vjp`, so it supports reverse mode only (not `jax.jvp`) and has a known upstream `beta`-gradient bug; `Gaussian` and `InterpolatedImage` PSFs are covered in `tests/test_gradients.py`.
 - Sign convention when comparing with `jax-fli`: `narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do; `jax-fli` uses the opposite sign.

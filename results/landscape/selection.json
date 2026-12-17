@@ -1,7 +1,7 @@
 [
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 256, lmax_out 512, window lmax 767, 1 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -13,7 +13,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 256, lmax_out 512, window lmax 767, 1 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -61,7 +61,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 256, lmax_out 512, window lmax 767, 20 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -73,7 +73,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 256, lmax_out 512, window lmax 767, 20 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -109,7 +109,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 512, lmax_out 1024, window lmax 1535, 1 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -121,7 +121,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 512, lmax_out 1024, window lmax 1535, 1 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -169,7 +169,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 512, lmax_out 1024, window lmax 1535, 20 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -181,7 +181,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 512, lmax_out 1024, window lmax 1535, 20 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -217,7 +217,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 1024, lmax_out 2048, window lmax 3071, 1 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -229,7 +229,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 1024, lmax_out 2048, window lmax 3071, 1 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -277,7 +277,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 1024, lmax_out 2048, window lmax 3071, 20 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -289,7 +289,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 1024, lmax_out 2048, window lmax 3071, 20 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -325,7 +325,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 2048, lmax_out 4096, window lmax 6143, 1 shell(s), DR9 south footprint",
   "metric": "wall time",
@@ -337,7 +337,7 @@
  },
  {
   "stage": "expected pseudo-spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "nside 2048, lmax_out 4096, window lmax 6143, 1 shell(s), DR9 south footprint",
   "metric": "peak memory",
@@ -457,7 +457,7 @@
  },
  {
   "stage": "photometric noise",
-  "code": "narcissus.selection.flux_error",
+  "code": "narcissus.survey.selection.flux_error",
   "version": "branch selection",
   "problem": "DR9 south, 266030 pixels: sigma(0.45 arcsec exp galaxy) / sigma(point source) vs DR9 GALDEPTH",
   "metric": "median model/data ratio (16-84 percentile)",
@@ -505,7 +505,7 @@
  },
  {
   "stage": "photometric noise",
-  "code": "narcissus.selection.observe_fluxes",
+  "code": "narcissus.survey.selection.observe_fluxes",
   "version": "branch selection",
   "problem": "1000000 galaxies, 3 bands, per-object depth, extended sources",
   "metric": "wall time",
@@ -529,7 +529,7 @@
  },
  {
   "stage": "physical selection",
-  "code": "narcissus.selection.selection_function",
+  "code": "narcissus.survey.selection.selection_function",
   "version": "branch selection",
   "problem": "20000 galaxies x 2048 pixels x 8 noise draws, 3 bands, smooth cut",
   "metric": "throughput",
@@ -541,7 +541,7 @@
  },
  {
   "stage": "physical selection",
-  "code": "narcissus.selection.selection_function",
+  "code": "narcissus.survey.selection.selection_function",
   "version": "branch selection",
   "problem": "20000 galaxies x 2048 pixels x 8 noise draws, 3 bands, smooth cut",
   "metric": "throughput",
@@ -553,7 +553,7 @@
  },
  {
   "stage": "selection forward model",
-  "code": "narcissus.selection",
+  "code": "narcissus.survey.selection",
   "version": "",
   "problem": "capability survey",
   "metric": "capability",
@@ -1465,7 +1465,7 @@
  },
  {
   "stage": "variable n(z) spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "anisotropic Gaussian n(z), mean-z shift rms 0.01, nside 128, l in [50, 256]",
   "metric": "wall time",
@@ -1489,7 +1489,7 @@
  },
  {
   "stage": "selection forward model",
-  "code": "narcissus.selection",
+  "code": "narcissus.survey.selection",
   "version": "",
   "problem": "capability survey",
   "metric": "capability",
@@ -2401,7 +2401,7 @@
  },
  {
   "stage": "variable n(z) spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "anisotropic Gaussian n(z), mean-z shift rms 0.01, nside 128, l in [50, 256]",
   "metric": "wall time",
@@ -2425,7 +2425,7 @@
  },
  {
   "stage": "selection forward model",
-  "code": "narcissus.selection",
+  "code": "narcissus.survey.selection",
   "version": "",
   "problem": "capability survey",
   "metric": "capability",
@@ -3337,7 +3337,7 @@
  },
  {
   "stage": "variable n(z) spectrum",
-  "code": "narcissus.selection.expected_cls",
+  "code": "narcissus.survey.selection.expected_cls",
   "version": "branch selection",
   "problem": "anisotropic Gaussian n(z), mean-z shift rms 0.01, nside 128, l in [50, 256]",
   "metric": "wall time",

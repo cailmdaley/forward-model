@@ -59,8 +59,8 @@ def main() -> None:
 
     compare = json.loads((WORK / "compare.json").read_text())
     code_map = {
-        "narcissus (tuned)": ("narcissus", "narcissus.population 0.1.0 (UNIONS-tuned)"),
-        "narcissus (initial)": ("narcissus-initial", "narcissus.population 0.1.0 (GalSBI-based initial)"),
+        "narcissus (tuned)": ("narcissus", "narcissus.galaxies.population 0.1.0 (UNIONS-tuned)"),
+        "narcissus (initial)": ("narcissus-initial", "narcissus.galaxies.population 0.1.0 (GalSBI-based initial)"),
         "GalSBI": ("galsbi", "galsbi 0.3.0"),
         "SkyPy": ("skypy", "skypy 0.5.5"),
         "Diffsky": ("dsps", "diffsky 0.4.0, dsps 0.4.8"),

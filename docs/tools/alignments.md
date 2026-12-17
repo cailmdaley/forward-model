@@ -19,7 +19,8 @@ Building NLA intrinsic-shear maps for 40 shells and 4 bins at `nside = 1024` tak
 
 ```python
 import jax, jax.numpy as jnp
-from narcissus import alignments, catalog
+from narcissus.fields import alignments
+from narcissus.galaxies import catalog
 
 z_eff = jnp.array([s.zeff for s in shells])
 p = alignments.shell_nz_weights(shells, z, nz)                       # (B, S): fraction of each bin in each shell
@@ -40,7 +41,7 @@ painted = catalog.paint_sources(ra, dec, e_mod, kappa_alm=kappa_alm, tomo_bin=to
                                 intrinsic_shear=(g1_i, g2_i))
 ```
 
-**One field per bin or per shell.** With `weights`, each bin gets $\kappa^I_b = \sum_s p_{bs}C_{1,s}\delta_s$, whose II and GI spectra equal those of galaxies spread over the shells with probabilities $p_{bs}$; without, one field per shell, for catalogues that know each galaxy's shell (`galaxies.GalaxyCatalog.shell`), so source clustering and alignment share the same density.
+**One field per bin or per shell.** With `weights`, each bin gets $\kappa^I_b = \sum_s p_{bs}C_{1,s}\delta_s$, whose II and GI spectra equal those of galaxies spread over the shells with probabilities $p_{bs}$; without, one field per shell, for catalogues that know each galaxy's shell (`clustering.GalaxyCatalog.shell`), so source clustering and alignment share the same density.
 
 **At survey scale.** The rows `p * f` are just more shell weights: stacked under the Born source weights and passed to `lensing.stream_born_convergence`, they give every bin's lensing and intrinsic convergence in the same streaming pass.
 

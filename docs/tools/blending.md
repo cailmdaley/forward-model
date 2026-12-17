@@ -12,7 +12,8 @@ When galaxies at different redshifts overlap on the sky, the measured shear of a
 
 ```python
 import numpy as np
-from narcissus import blending, sampling
+from narcissus.images import sampling
+from narcissus.measure import blending
 
 z_slices = blending.UNIONS_Z_SLICES                              # (0, 0.38, 0.55, 0.75, 1.05, 3.0)
 truth_arms = sampling.make_zslice_arms(

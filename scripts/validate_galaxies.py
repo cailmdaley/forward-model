@@ -1,4 +1,4 @@
-"""Validation of narcissus.galaxies against theory, analytic results and GLASS.
+"""Validation of narcissus.galaxies.clustering against theory, analytic results and GLASS.
 
 Sections (run one with `--section`, or all):
 
@@ -48,7 +48,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats
 
-from narcissus import galaxies, lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
+from narcissus.galaxies import clustering
 
 jax.config.update("jax_enable_x64", True)
 
@@ -128,12 +130,12 @@ def section_clustering():
     nz = (z_grid / 0.45) ** 2 * np.exp(-((z_grid / 0.45) ** 1.5))
     bz = lambda z: 1.0 + 0.8 * z
     ngal = 0.3  # arcmin^-2 over all shells
-    b_s = np.asarray(galaxies.shell_average(bz, shells, z_grid, nz))
-    nbar_s = np.asarray(galaxies._shell_densities(shells, z_grid, nz, ngal))
+    b_s = np.asarray(clustering.shell_average(bz, shells, z_grid, nz))
+    nbar_s = np.asarray(clustering._shell_densities(shells, z_grid, nz, ngal))
     # second tracer: narrower n(z), different bias
     nz_b = np.exp(-0.5 * ((z_grid - 0.7) / 0.15) ** 2)
     bz_b = lambda z: 2.0 + 0.0 * z
-    b_s_b = np.asarray(galaxies.shell_average(bz_b, shells, z_grid, nz_b))
+    b_s_b = np.asarray(clustering.shell_average(bz_b, shells, z_grid, nz_b))
 
     methods = ("uniform", "exact", "glass")
     ell = np.arange(lmax + 1)
@@ -147,12 +149,12 @@ def section_clustering():
         field[k] = np.array([cl(a) for a in alm])
         key = jax.random.key(1000 + k)
         t0 = time.perf_counter()
-        cat_u = galaxies.sample_galaxies(d_band, shells, z_grid, nz, ngal, key, bias=bz, nthreads=NTHREADS)
+        cat_u = clustering.sample_galaxies(d_band, shells, z_grid, nz, ngal, key, bias=bz, nthreads=NTHREADS)
         timing["uniform"].append(time.perf_counter() - t0)
         with warnings.catch_warnings(record=True) as rec:
             warnings.simplefilter("always")
             t0 = time.perf_counter()
-            cat_e = galaxies.sample_galaxies(
+            cat_e = clustering.sample_galaxies(
                 d_band, shells, z_grid, nz, ngal, key, bias=bz, delta_alm=alm, nthreads=NTHREADS
             )
             timing["exact"].append(time.perf_counter() - t0)
@@ -166,7 +168,7 @@ def section_clustering():
             )]
             glass_pos.append(np.concatenate(parts))
         timing["glass"].append(time.perf_counter() - t0)
-        cat_b = galaxies.sample_galaxies(
+        cat_b = clustering.sample_galaxies(
             d_band, shells, z_grid, nz_b, 0.1, jax.random.key(3000 + k), bias=bz_b, delta_alm=alm, nthreads=NTHREADS
         )
         for s in range(n_shells):
@@ -207,7 +209,7 @@ def section_clustering():
 
     # redshifts: exact target vs narcissus vs GLASS
     zeros = np.zeros((n_shells, 12 * nside**2))
-    cat_nz = galaxies.sample_galaxies(zeros, shells, z_grid, nz, 0.04, jax.random.key(777), nthreads=NTHREADS)
+    cat_nz = clustering.sample_galaxies(zeros, shells, z_grid, nz, 0.04, jax.random.key(777), nthreads=NTHREADS)
     w_sum = sum(np.interp(z_grid, np.asarray(sh.za), np.asarray(sh.wa), left=0.0, right=0.0) for sh in shells)
     target = nz * w_sum
     cdf = np.concatenate([[0.0], np.cumsum(0.5 * (target[:-1] + target[1:]) * np.diff(z_grid))])
@@ -365,19 +367,19 @@ def section_bias():
         alm = np.sqrt(c_g[l_idx] / 2.0) * (re + 1j * im)
         alm[m_idx == 0] = np.sqrt(c_g[l_idx[m_idx == 0]]) * re[m_idx == 0]
         g = np.asarray(sht.alm2map(jnp.asarray(alm), nside, lmax=lmax, nthreads=NTHREADS))
-        s2 = np.asarray(galaxies.tidal_field(jnp.asarray(alm), nside, nthreads=NTHREADS))
+        s2 = np.asarray(clustering.tidal_field(jnp.asarray(alm), nside, nthreads=NTHREADS))
         for k, (b2, bs2) in configs.items():
-            field[k][r] = hp.anafast(galaxies.quadratic_bias(g, b1, b2, bs2, s2=s2), lmax=lmeas, iter=3)
+            field[k][r] = hp.anafast(clustering.quadratic_bias(g, b1, b2, bs2, s2=s2), lmax=lmeas, iter=3)
         if r >= n_gal:
             continue
-        cat = galaxies.sample_galaxies(
+        cat = clustering.sample_galaxies(
             g[None], shells, z_grid, nz, 1.0, jax.random.key(r), bias=(b1, *configs["b2+bs2"]),
             bias_model="quadratic", tidal=s2[None], nthreads=NTHREADS,
         )
         counts = np.bincount(hp.ang2pix(nside, cat.ra, cat.dec, lonlat=True), minlength=g.size)
         gal_q[r] = hp.anafast(counts / counts.mean() - 1.0, lmax=lmeas, iter=3) - 4 * math.pi / cat.size
         d_ln = np.expm1(g - 0.5 * 0.3**2)  # lognormal field from the same Gaussian
-        cat = galaxies.sample_galaxies(
+        cat = clustering.sample_galaxies(
             d_ln[None], shells, z_grid, nz, 1.0, jax.random.key(100 + r), bias=b_ll,
             bias_model="loglinear", nthreads=NTHREADS,
         )
@@ -457,8 +459,8 @@ def nfw_u(k, mass, z, h):
     """Fourier transform of the NFW profile truncated at r_200m, normalised to 1 at k = 0."""
     from scipy.special import sici
 
-    c = galaxies._duffy_concentration(mass, z, h)
-    rho_m = COSMO.omega_m * galaxies._RHO_CRIT_H2 * h**2
+    c = clustering._duffy_concentration(mass, z, h)
+    rho_m = COSMO.omega_m * clustering._RHO_CRIT_H2 * h**2
     r200 = (3.0 * mass / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
     x = k * r200 / c
     si1, ci1 = sici((1.0 + c) * x)
@@ -470,7 +472,7 @@ def nfw_u(k, mass, z, h):
 def tinker_tables(log10_mass, z_halo):
     """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`, shape `(Z, M)`."""
     h = float(COSMO.h)
-    rho_m = float(COSMO.omega_m) * galaxies._RHO_CRIT_H2 * h**2
+    rho_m = float(COSMO.omega_m) * clustering._RHO_CRIT_H2 * h**2
     k = np.geomspace(1e-4, 100.0, 4000)
     lnm = np.log(10**log10_mass)
     radius = (3 * np.exp(lnm) / (4 * math.pi * rho_m)) ** (1 / 3)
@@ -507,7 +509,7 @@ def section_hod():
     ell = np.arange(lmax + 1)
 
     # analytic angular halo model with the same ingredients
-    chi, _, _, hc = galaxies._background(COSMO, z_halo)
+    chi, _, _, hc = clustering._background(COSMO, z_halo)
     cover = sum(np.interp(z_halo, np.asarray(sh.za), np.asarray(sh.wa), left=0, right=0) for sh in shells)
     mass = 10**log10_mass
     p_c = 0.5 * (1 + erf((log10_mass - hod["log10_m_min"]) / hod["sigma_log10_m"]))
@@ -530,7 +532,7 @@ def section_hod():
     meas = []
     n_meas = []
     for r in range(n_real):
-        cat = galaxies.sample_halo_galaxies(zeros, shells, COSMO, z_halo, log10_mass, dens, bias, jax.random.key(r), nthreads=NTHREADS, **hod)
+        cat = clustering.sample_halo_galaxies(zeros, shells, COSMO, z_halo, log10_mass, dens, bias, jax.random.key(r), nthreads=NTHREADS, **hod)
         meas.append(cl(point_alm(cat.ra, cat.dec, lmax)) - 4 * math.pi / cat.size)
         n_meas.append(cat.size)
         print("unclustered", r, cat.size, flush=True)
@@ -539,7 +541,7 @@ def section_hod():
     # clustered: large-scale bias per shell against the halo-model effective bias
     nside_c, lmax_c = 256, 512
     alm, d_band = next(lognormal_skies(shells, nside_c, lmax_c, 1, 900))
-    cat = galaxies.sample_halo_galaxies(d_band, shells, COSMO, z_halo, log10_mass, dens, bias, jax.random.key(99), delta_alm=alm, nthreads=NTHREADS, **hod)
+    cat = clustering.sample_halo_galaxies(d_band, shells, COSMO, z_halo, log10_mass, dens, bias, jax.random.key(99), delta_alm=alm, nthreads=NTHREADS, **hod)
     b_meas, b_pred = [], []
     lc = np.arange(lmax_c + 1)
     for s, sh in enumerate(shells):
@@ -641,15 +643,15 @@ def section_rsd():
         # the mocks' own projection: galaxies in bin j come from shell s with weight int n_j W_s dz;
         # to first order the velocities move (1 + z_e) v(z_e) / (z2 - z1) of the bin across each edge z_e
         kern = np.zeros((lmax + 1, len(shells), len(shells)))
-        kern[: lmax_v + 1] = galaxies._velocity_kernel(shells, COSMO, lmax_v)
+        kern[: lmax_v + 1] = clustering._velocity_kernel(shells, COSMO, lmax_v)
         proj, pred_rsd = [], []
         for lo, hi in bins:
             nz_j = nz * ((z_grid >= lo) & (z_grid < hi))
-            w = np.array([np.trapezoid(*galaxies.restrict_nz(z_grid, nz_j, sh)[::-1]) for sh in shells])
+            w = np.array([np.trapezoid(*clustering.restrict_nz(z_grid, nz_j, sh)[::-1]) for sh in shells])
             w /= w.sum()
             edge = np.zeros(len(shells))
             for z_e, sign in ((lo, 1.0), (hi, -1.0)):
-                for t, (idx, bt) in enumerate(galaxies._radial_basis(shells, np.array([z_e]))):
+                for t, (idx, bt) in enumerate(clustering._radial_basis(shells, np.array([z_e]))):
                     if idx.size:
                         edge[t] += sign * (1 + z_e) * bt[0] / (hi - lo)
             a = b * w[None, :] + np.einsum("t,lti->li", edge, kern)
@@ -659,10 +661,10 @@ def section_rsd():
         c_obs = np.zeros((n_real, len(bins), lmax + 1))
         t_vel = []
         for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 500, cls=cls, ncorr=None)):
-            cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, 0.3, jax.random.key(r), bias=b, delta_alm=alm, nthreads=NTHREADS)
+            cat = clustering.sample_galaxies(d_band, shells, z_grid, nz, 0.3, jax.random.key(r), bias=b, delta_alm=alm, nthreads=NTHREADS)
             t0 = time.perf_counter()
-            v_alm = galaxies.shell_velocities(alm, shells, COSMO, lmax=lmax_v)
-            z_obs = galaxies.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=NTHREADS)
+            v_alm = clustering.shell_velocities(alm, shells, COSMO, lmax=lmax_v)
+            z_obs = clustering.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=NTHREADS)
             t_vel.append(time.perf_counter() - t0)
             for j, (lo, hi) in enumerate(bins):
                 for zz, out in ((cat.z, c_true), (z_obs, c_obs)):
@@ -744,13 +746,13 @@ def section_magnification():
     for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 700)):
         kappa = np.asarray(lensing.born_convergence(jnp.asarray(d_band), z_eff, w_lens, chi, theory.hubble_e(COSMO, z_eff), COSMO.omega_m))
         k_alm = np.stack([np.asarray(sht.map2alm(jnp.asarray(k), lmax, niter=3, nthreads=NTHREADS)) for k in kappa])
-        cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, n_deep, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
+        cat = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
         flux = np.random.default_rng(r).random(cat.size) ** (-1.0 / alpha)
         t0 = time.perf_counter()
-        lensed = galaxies.lens_galaxies(cat.ra, cat.dec, cat.z, k_alm, shells, nthreads=NTHREADS)
+        lensed = clustering.lens_galaxies(cat.ra, cat.dec, cat.z, k_alm, shells, nthreads=NTHREADS)
         t_lens.append(time.perf_counter() - t0)
         w = np.zeros(len(shells))
-        for i, (idx, wt) in enumerate(galaxies._radial_basis(shells, cat.z)):
+        for i, (idx, wt) in enumerate(clustering._radial_basis(shells, cat.z)):
             w[i] = wt.sum() / cat.size
         k_eff = (w[:, None] * k_alm).sum(0)
         cut = 2.0
@@ -762,9 +764,9 @@ def section_magnification():
             "flux_only": point_alm(cat.ra[observed], cat.dec[observed], lmax) - base,
             "deflection_only": point_alm(lensed.ra, lensed.dec, lmax) - point_alm(cat.ra, cat.dec, lmax),
         }
-        cat_m = galaxies.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm,
+        cat_m = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm,
                                          kappa_shells=kappa, mag_alpha=alpha, nthreads=NTHREADS)
-        cat_0 = galaxies.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
+        cat_0 = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
         maps["counts_level"] = point_alm(cat_m.ra, cat_m.dec, lmax) - point_alm(cat_0.ra, cat_0.dec, lmax)
         ckk = cl(k_eff)
         for v in variants:
@@ -807,7 +809,7 @@ def section_wtheta():
     wt = np.sin(np.radians(sub / 60.0)) * np.gradient(sub, axis=1)
     w_theory = np.sum(w_sub * wt, axis=1) / np.sum(wt, axis=1)
     out = {}
-    rand_ra, rand_dec, _ = galaxies.sample_uniform_randoms(5 * ngal, jax.random.key(9), nthreads=NTHREADS)
+    rand_ra, rand_dec, _ = clustering.sample_uniform_randoms(5 * ngal, jax.random.key(9), nthreads=NTHREADS)
     corr = dict(min_sep=1.0, max_sep=200.0, nbins=20, sep_units="arcmin", bin_slop=0.02, num_threads=NTHREADS)
     rr = treecorr.NNCorrelation(**corr)
     rcat = treecorr.Catalog(ra=rand_ra, dec=rand_dec, ra_units="deg", dec_units="deg")
@@ -815,7 +817,7 @@ def section_wtheta():
     for name, kw in (("uniform", {}), ("exact", dict(delta_alm=alm))):
         ws = []
         for r in range(4):
-            cat = galaxies.sample_galaxies(d_band, shells, z_grid, nz, ngal, jax.random.key(70 + r), bias=b, nthreads=NTHREADS, **kw)
+            cat = clustering.sample_galaxies(d_band, shells, z_grid, nz, ngal, jax.random.key(70 + r), bias=b, nthreads=NTHREADS, **kw)
             dcat = treecorr.Catalog(ra=cat.ra, dec=cat.dec, ra_units="deg", dec_units="deg")
             dd = treecorr.NNCorrelation(**corr)
             dr = treecorr.NNCorrelation(**corr)
