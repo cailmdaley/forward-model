@@ -7,7 +7,7 @@ back to recovered cosmological and nuisance parameters through `narcissus.cosmol
 with JAX gradients (MAP + Laplace and BlackJAX NUTS).
 
 Subcommands (run from repository root via `slurm/run.sh` with `pymaster` and
-`blackjax` on `PYTHONPATH`):
+the `narcissus[inference]` extra installed):
 
 - `setup`: build the synthetic UNIONS-like footprint (~3,600 deg^2 with bright-
   star holes and spatially varying depth), 94 top-hat 60-Mpc matter shells,
@@ -52,10 +52,14 @@ from scipy.stats import chi2 as chi2_dist, kstest
 
 jax.config.update("jax_enable_x64", True)
 
-import pymaster as nmt
+try:
+    import pymaster as nmt
+except ImportError:
+    nmt = None
 from narcissus.cosmology import spectra, theory
 from narcissus.fields import alignments, lensing, lognormal, sht
 from narcissus.galaxies import catalog, clustering
+from narcissus.inference import sample, unconstrain
 from narcissus.observe import selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -827,127 +831,50 @@ def make_theory_predictor(
     return jax.jit(predict)
 
 
-def _rhat_and_ess(chains: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Split-chain Gelman-Rubin R-hat and bulk ESS for chains of shape (n_chains, n_draws, n_params)."""
-    m, n, d = chains.shape
-    half = n // 2
-    split = np.concatenate([chains[:, :half, :], chains[:, half : 2 * half, :]], axis=0)  # (2m, half, d)
-    ms, ns, _ = split.shape
-    c_means = split.mean(axis=1)
-    c_vars = split.var(axis=1, ddof=1)
-    w = c_vars.mean(axis=0)
-    b = ns * c_means.var(axis=0, ddof=1)
-    var_hat = ((ns - 1.0) / ns) * w + b / ns
-    rhat = np.sqrt(np.maximum(var_hat / np.maximum(w, 1e-30), 1.0))
+def make_closure_fitter(inv_cov: np.ndarray, predict_fn):
+    """Build a MAP+Laplace and BlackJAX NUTS fitter for the 7-parameter 3x2pt likelihood."""
+    inv_cov_np = np.asarray(inv_cov, dtype=np.float64)
+    inv_cov_j = jnp.asarray(inv_cov_np)
 
-    # Geyer initial positive sequence ESS estimate from FFT autocorrelation
-    ess = np.zeros(d, dtype=np.float64)
-    for p in range(d):
-        rho_sum = 0.0
-        max_lag = min(ns // 2, 200)
-        ac_mean = np.zeros(max_lag)
-        for c in range(ms):
-            x = split[c, :, p] - split[c, :, p].mean()
-            v = float(np.dot(x, x) / ns)
-            if v <= 0:
-                continue
-            f = np.fft.rfft(x, n=2 * ns)
-            ac = np.fft.irfft(f * np.conj(f))[:max_lag] / (ns * v)
-            ac_mean += ac / ms
-        # Pairwise positive sum
-        for k in range(1, max_lag - 1, 2):
-            pair = ac_mean[k] + ac_mean[k + 1]
-            if pair <= 0:
-                break
-            rho_sum += pair
-        tau = max(1.0, 1.0 + 2.0 * rho_sum)
-        ess[p] = (ms * ns) / tau
-    return rhat, ess
+    def neg_log_like(theta: jax.Array, d_j: jax.Array) -> jax.Array:
+        r = d_j - predict_fn(theta)
+        return 0.5 * jnp.dot(r, inv_cov_j @ r)
 
-
-class ClosureFitter:
-    """JIT-compiled MAP+Laplace and preconditioned BlackJAX NUTS fitter (compiled once per configuration)."""
-
-    def __init__(self, inv_cov: np.ndarray, predict_fn):
-        self.inv_cov_np = np.asarray(inv_cov, dtype=np.float64)
-        self.inv_cov = jnp.asarray(self.inv_cov_np)
-        self.predict_fn = predict_fn
-        self.lo_j = jnp.asarray(PRIOR_LO)
-        self.hi_j = jnp.asarray(PRIOR_HI)
-
-        inv_c = self.inv_cov
-
-        def neg_log_like(theta: jax.Array, d_j: jax.Array) -> jax.Array:
-            r = d_j - predict_fn(theta)
-            return 0.5 * jnp.dot(r, inv_c @ r)
-
-        self.neg_log_like = jax.jit(neg_log_like)
-        self.val_and_grad = jax.jit(jax.value_and_grad(neg_log_like, argnums=0))
-        self.jac_fn = jax.jit(jax.jacfwd(predict_fn))
-        self._nuts_runners: dict[tuple[int, int, int], callable] = {}
-
-    def _get_nuts_runner(self, n_chains: int, n_warmup: int, n_draws: int):
-        key_cfg = (n_chains, n_warmup, n_draws)
-        if key_cfg in self._nuts_runners:
-            return self._nuts_runners[key_cfg]
-
-        import blackjax
-
-        lo_j, hi_j = self.lo_j, self.hi_j
-        nll_fn = self.neg_log_like
-
-        def run_one_chain(d_j: jax.Array, tm_j: jax.Array, L_j: jax.Array, rng_key: jax.Array):
-            def logprob_u(u: jax.Array) -> jax.Array:
-                th = tm_j + L_j @ u
-                in_prior = jnp.all((th > lo_j) & (th < hi_j))
-                th_safe = jnp.clip(th, lo_j + 1e-4, hi_j - 1e-4)
-                return jnp.where(in_prior, -nll_fn(th_safe, d_j), -jnp.inf)
-
-            k_init, k_warm, k_samp = jax.random.split(rng_key, 3)
-            u0 = 0.25 * jax.random.normal(k_init, shape=(len(THETA_TRUE),))
-            # Whitened coordinates already have unit covariance; adapt step size + fine diagonal mass matrix
-            adapt = blackjax.window_adaptation(
-                blackjax.nuts, logprob_u, initial_step_size=0.6, target_acceptance_rate=0.85
-            )
-            (state, params), _ = adapt.run(k_warm, u0, num_steps=n_warmup)
-            step_fn = blackjax.nuts(logprob_u, **params).step
-
-            def one_step(st, rk):
-                st, info = step_fn(rk, st)
-                return st, (st.position, info.is_divergent)
-
-            _, (u_draws, divs) = jax.lax.scan(one_step, state, jax.random.split(k_samp, n_draws))
-            th_draws = tm_j[None, :] + (u_draws @ L_j.T)
-            return th_draws, divs
-
-        run_chains = jax.jit(jax.vmap(run_one_chain, in_axes=(None, None, None, 0)))
-        self._nuts_runners[key_cfg] = run_chains
-        return run_chains
+    neg_log_like_jit = jax.jit(neg_log_like)
+    val_and_grad = jax.jit(jax.value_and_grad(neg_log_like, argnums=0))
+    jac_fn = jax.jit(jax.jacfwd(predict_fn))
 
     def fit(
-        self,
         data_vec: np.ndarray,
         *,
         run_nuts: bool = True,
         seed: int = 0,
         n_chains: int = 2,
-        n_warmup: int = 120,
+        n_warmup: int = 200,
         n_draws: int = 500,
     ) -> dict:
         d_j = jnp.asarray(data_vec, dtype=jnp.float64)
 
         t0 = time.perf_counter()
+
         def obj(x):
-            v, g = self.val_and_grad(jnp.asarray(x, dtype=jnp.float64), d_j)
+            v, g = val_and_grad(jnp.asarray(x, dtype=jnp.float64), d_j)
             return float(v), np.asarray(g, dtype=np.float64)
 
         bounds = list(zip(PRIOR_LO, PRIOR_HI))
-        res = minimize(obj, THETA_TRUE.copy(), method="L-BFGS-B", jac=True, bounds=bounds, options=dict(ftol=1e-12, gtol=1e-7))
+        res = minimize(
+            obj,
+            THETA_TRUE.copy(),
+            method="L-BFGS-B",
+            jac=True,
+            bounds=bounds,
+            options=dict(ftol=1e-12, gtol=1e-7),
+        )
         theta_map = np.asarray(res.x, dtype=np.float64)
         chi2_map = 2.0 * float(res.fun)
 
-        J_map = np.asarray(self.jac_fn(jnp.asarray(theta_map)))
-        F_map = J_map.T @ self.inv_cov_np @ J_map
+        J_map = np.asarray(jac_fn(jnp.asarray(theta_map)))
+        F_map = J_map.T @ inv_cov_np @ J_map
         cov_laplace = np.linalg.inv(0.5 * (F_map + F_map.T))
         std_laplace = np.sqrt(np.diag(cov_laplace))
         t_laplace = time.perf_counter() - t0
@@ -964,13 +891,34 @@ class ClosureFitter:
             return out
 
         t0 = time.perf_counter()
-        L = np.linalg.cholesky(cov_laplace)
-        run_chains = self._get_nuts_runner(n_chains, n_warmup, n_draws)
-        chain_keys = jax.random.split(jax.random.key(700_000 + seed), n_chains)
-        th_chains, divs = run_chains(d_j, jnp.asarray(theta_map), jnp.asarray(L), chain_keys)
-        chains = np.asarray(th_chains)
-        n_div_total = int(np.sum(np.asarray(divs)))
-        rhat, ess = _rhat_and_ess(chains)
+        log_density_u, to_theta, to_u = unconstrain(
+            lambda theta: -neg_log_like_jit(theta, d_j),
+            (PRIOR_LO, PRIOR_HI),
+            THETA_TRUE,
+        )
+        u_map = to_u(theta_map)
+        # Map Laplace covariance to unconstrained logit coordinates for dense mass-matrix init.
+        jac_u = np.asarray(jax.jacfwd(to_theta)(u_map))
+        inv_jac_u = np.linalg.inv(jac_u)
+        cov_u = inv_jac_u @ cov_laplace @ inv_jac_u.T
+        cov_u = 0.5 * (cov_u + cov_u.T)
+
+        u_chains, diag = sample(
+            log_density_u,
+            u_map,
+            jax.random.key(700_000 + seed),
+            method="nuts",
+            num_warmup=n_warmup,
+            num_samples=n_draws,
+            num_chains=n_chains,
+            is_mass_matrix_diagonal=False,
+            initial_inverse_mass_matrix=jnp.asarray(cov_u),
+            target_acceptance_rate=0.85,
+        )
+        chains = np.asarray(to_theta(u_chains))
+        rhat = np.asarray(diag["rhat"])
+        ess = np.asarray(diag["ess"])
+        n_div_total = int(diag["divergences"])
         samples = chains.reshape(-1, len(THETA_TRUE))
         s8_draws = samples[:, 1] * np.sqrt(samples[:, 0] / 0.3)
         all_draws = np.column_stack([samples, s8_draws])
@@ -1003,13 +951,15 @@ class ClosureFitter:
         )
         return out
 
+    return fit, val_and_grad, jac_fn
+
 
 # ---------------------------------------------------------------------------
 # Subcommand: fit
 # ---------------------------------------------------------------------------
 
 
-def cmd_fit(mode: str, start: int, count: int, *, nuts: bool = True, n_chains: int = 2, n_warmup: int = 120, n_draws: int = 500) -> None:
+def cmd_fit(mode: str, start: int, count: int, *, nuts: bool = True, n_chains: int = 2, n_warmup: int = 200, n_draws: int = 500) -> None:
     out_dir = FIT_DIR / mode
     out_dir.mkdir(parents=True, exist_ok=True)
     setup = np.load(DATA_DIR / "setup.npz")
@@ -1023,17 +973,17 @@ def cmd_fit(mode: str, start: int, count: int, *, nuts: bool = True, n_chains: i
     predict_fn = make_theory_predictor(nz_lens, nz_src, bpw_use, sel_idx, with_mag=with_mag)
 
     cov_sel = cov_d["cov_mat"][np.ix_(sel_idx, sel_idx)]
-    fitter = ClosureFitter(np.linalg.inv(cov_sel), predict_fn)
+    fit_fn, val_and_grad, jac_fn = make_closure_fitter(np.linalg.inv(cov_sel), predict_fn)
 
     # Warm up JIT once before timing mocks
-    _ = fitter.val_and_grad(jnp.asarray(THETA_TRUE), jnp.zeros(len(sel_idx)))
-    _ = fitter.jac_fn(jnp.asarray(THETA_TRUE)).block_until_ready()
+    _ = val_and_grad(jnp.asarray(THETA_TRUE), jnp.zeros(len(sel_idx)))
+    _ = jac_fn(jnp.asarray(THETA_TRUE)).block_until_ready()
 
     for m in range(start, start + count):
         md = np.load(MOCK_DIR / f"mock_{m:03d}.npz")
         cl_arr = md["cl_bad"] if mode == "badmask" else md["cl_fid"]
         d_vec = cl_arr.reshape(-1)[sel_idx]
-        res = fitter.fit(
+        res = fit_fn(
             d_vec, run_nuts=nuts, seed=m,
             n_chains=n_chains, n_warmup=n_warmup, n_draws=n_draws,
         )
@@ -1073,13 +1023,13 @@ def cmd_scalecuts(n_mocks: int, which: str = "all") -> None:
         sel = select_indices(lmax_g, lmax_e)
         pred = make_theory_predictor(nz_lens, nz_src, bpw_d["bpw_fid"], sel, with_mag=True)
         cov_s = cov_d["cov_mat"][np.ix_(sel, sel)]
-        fitter = ClosureFitter(np.linalg.inv(cov_s), pred)
-        _ = fitter.val_and_grad(jnp.asarray(THETA_TRUE), jnp.zeros(len(sel)))
-        _ = fitter.jac_fn(jnp.asarray(THETA_TRUE)).block_until_ready()
+        fit_fn, val_and_grad, jac_fn = make_closure_fitter(np.linalg.inv(cov_s), pred)
+        _ = val_and_grad(jnp.asarray(THETA_TRUE), jnp.zeros(len(sel)))
+        _ = jac_fn(jnp.asarray(THETA_TRUE)).block_until_ready()
 
         maps_all, stds_all, chi2s = [], [], []
         for m in range(n_mocks):
-            r = fitter.fit(mocks[m, sel], run_nuts=False, seed=m)
+            r = fit_fn(mocks[m, sel], run_nuts=False, seed=m)
             # Append derived S_8 (delta method for Laplace)
             th = r["theta_map"]
             cov_p = r["cov_laplace"]
@@ -1456,7 +1406,7 @@ def main() -> None:
     pf.add_argument("--count", type=int, default=4)
     pf.add_argument("--laplace-only", action="store_true")
     pf.add_argument("--chains", type=int, default=2)
-    pf.add_argument("--warmup", type=int, default=120)
+    pf.add_argument("--warmup", type=int, default=200)
     pf.add_argument("--draws", type=int, default=500)
 
     ps = sub.add_parser("scalecuts")

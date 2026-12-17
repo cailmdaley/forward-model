@@ -12,6 +12,7 @@ The subpackages follow the stages of the model:
 - `observe`: true catalogue to measured catalogue (pixel oracle, transfer emulator, selection, closure).
 - `redshift`: redshift distributions from photometry and from clustering.
 - `fullshape`: three-dimensional redshift-space clustering.
+- `inference`: optional samplers, parameter transforms, and neural posterior estimation.
 
 Subpackages and their modules load on first use, so each needs only its own optional dependencies.
 """
@@ -20,5 +21,5 @@ from ._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["contracts", "cosmology", "fields", "fullshape", "galaxies", "images", "measure", "observe", "redshift", "survey"],
+    ["contracts", "cosmology", "fields", "fullshape", "galaxies", "images", "inference", "measure", "observe", "redshift", "survey"],
 )
