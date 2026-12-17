@@ -6,7 +6,7 @@ held-out test subset (sky regions never seen in training) built by
 that peak memory is its own:
 
   data        draw the common training and test subsets
-  narcissus   `narcissus.transfer` (MLP detection + mixture density network)
+  narcissus   `narcissus.survey.transfer` (MLP detection + mixture density network)
   edelweiss   ETH edelweiss: isotonic-calibrated XGBoost classifier + pzflow conditional flow
   photerr     photerr analytic error model with per-object depth and an S/N detection threshold
   lookup      binned Balrog lookup: detection fraction and resampled measured outputs per cell
@@ -89,7 +89,7 @@ def _apply_memory(model_file: Path, chunk_size: int) -> float:
 def apply_memory(model_file: str, chunk_size: int) -> None:
     import jax
 
-    from narcissus import transfer
+    from narcissus.survey import transfer
 
     def status(field):
         for line in Path("/proc/self/status").read_text().splitlines():
@@ -108,7 +108,7 @@ def apply_memory(model_file: str, chunk_size: int) -> None:
 def run_narcissus(gpu: bool, full: bool, steps: int, chunk_size: int) -> None:
     import jax
 
-    from narcissus import transfer
+    from narcissus.survey import transfer
     from validate_transfer import model_path
 
     code = "narcissus-full" if full else ("narcissus-gpu" if gpu else "narcissus")

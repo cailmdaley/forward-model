@@ -1,4 +1,4 @@
-"""Real-data validation of narcissus.redshift and narcissus.redshift_clustering on UNIONS DR6 + CANFAR HATS zensus/20261122.
+"""Real-data validation of narcissus.redshift.calibration and narcissus.redshift.redshift_clustering on UNIONS DR6 + CANFAR HATS zensus/20261122.
 
 Stages (--part):
   - prep  : clean UNIONS DR6 galaxy selection, 1" cross-match to zensus/20261122,
@@ -39,9 +39,9 @@ from scipy.spatial import cKDTree
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import redshift as rz
-from narcissus import redshift_clustering as wz
-from narcissus import theory
+from narcissus.cosmology import theory
+from narcissus.redshift import calibration as rz
+from narcissus.redshift import redshift_clustering as wz
 
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
@@ -429,7 +429,7 @@ def run_prep() -> dict:
 
 def run_som(asinh_train_max: int = 120_000, asinh_assign_max: int = 400_000) -> dict:
     t0 = time.perf_counter()
-    print("=== Stage 2: narcissus.redshift SOM calibration & diagnostics ===", flush=True)
+    print("=== Stage 2: narcissus.redshift.calibration SOM calibration & diagnostics ===", flush=True)
     print(f"JAX devices: {jax.devices()}", flush=True)
 
     src = np.load(WORK_DIR / "unions_sources.npz")
@@ -965,7 +965,7 @@ def run_som(asinh_train_max: int = 120_000, asinh_assign_max: int = 400_000) -> 
 
 
 # ---------------------------------------------------------------------------
-# Stage 3: Clustering redshifts (narcissus.redshift_clustering)
+# Stage 3: Clustering redshifts (narcissus.redshift.redshift_clustering)
 # ---------------------------------------------------------------------------
 
 
@@ -1030,7 +1030,7 @@ def run_wz(num_threads: int = 16, n_patch: int = 48, only_sdss: bool = False) ->
     import treecorr
 
     t0 = time.perf_counter()
-    print(f"=== Stage 3: narcissus.redshift_clustering (threads={num_threads}, n_patch={n_patch}, only_sdss={only_sdss}) ===", flush=True)
+    print(f"=== Stage 3: narcissus.redshift.redshift_clustering (threads={num_threads}, n_patch={n_patch}, only_sdss={only_sdss}) ===", flush=True)
 
     src = np.load(WORK_DIR / "unions_sources.npz")
     som = np.load(WORK_DIR / "som_results.npz")

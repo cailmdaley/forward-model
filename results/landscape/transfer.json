@@ -2,7 +2,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_auc",
   "value": 0.9692769272333914,
@@ -14,7 +14,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_brier",
   "value": 0.06251248717308044,
@@ -26,7 +26,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_ece",
   "value": 0.0014713782444068318,
@@ -38,7 +38,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "photometry_energy_distance",
   "value": 0.0005457401275634766,
@@ -50,7 +50,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "all_outputs_energy_distance",
   "value": 0.0007932186126708984,
@@ -62,7 +62,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "dmag_i_ks",
   "value": 0.0010394567214480066,
@@ -74,7 +74,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "log_s2n_ks",
   "value": 0.0014678265812633831,
@@ -86,7 +86,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "throughput",
   "value": 723672.0398670569,
@@ -98,7 +98,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "apply_time_1M",
   "value": 1.3818414211273193,
@@ -110,7 +110,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "train_time",
   "value": 3006.871085166931,
@@ -122,7 +122,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "peak_rss",
   "value": 3.294664,
@@ -134,7 +134,7 @@
  {
   "stage": "transfer",
   "code": "narcissus",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "apply_memory_1M",
   "value": 0.566892,
@@ -146,7 +146,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_auc",
   "value": 0.9692760524999731,
@@ -158,7 +158,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_brier",
   "value": 0.06251198798418045,
@@ -170,7 +170,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_ece",
   "value": 0.001476831687132104,
@@ -182,7 +182,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "photometry_energy_distance",
   "value": 0.0003731250762939453,
@@ -194,7 +194,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "all_outputs_energy_distance",
   "value": 0.000545501708984375,
@@ -206,7 +206,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "dmag_i_ks",
   "value": 0.0011612680559927036,
@@ -218,7 +218,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "log_s2n_ks",
   "value": 0.0015327926263538835,
@@ -230,7 +230,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "throughput",
   "value": 30728852.550295252,
@@ -242,7 +242,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "apply_time_1M",
   "value": 0.03254270553588867,
@@ -254,7 +254,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "train_time",
   "value": 82.10055327415466,
@@ -266,7 +266,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-gpu",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 4,000,000 injections, test 1,000,000 held-out injections",
   "metric": "peak_rss",
   "value": 2.322,
@@ -278,7 +278,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_auc",
   "value": 0.9696837803074819,
@@ -290,7 +290,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_brier",
   "value": 0.06209614872932434,
@@ -302,7 +302,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "detection_ece",
   "value": 0.0012176254486519933,
@@ -314,7 +314,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "photometry_energy_distance",
   "value": 0.0002346038818359375,
@@ -326,7 +326,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "all_outputs_energy_distance",
   "value": 0.0004603862762451172,
@@ -338,7 +338,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "dmag_i_ks",
   "value": 0.0009014038756306464,
@@ -350,7 +350,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "log_s2n_ks",
   "value": 0.001350075624536859,
@@ -362,7 +362,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "throughput",
   "value": 396326.13216660253,
@@ -374,7 +374,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "apply_time_1M",
   "value": 2.523174524307251,
@@ -386,7 +386,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "train_time",
   "value": 309.4371600151062,
@@ -398,7 +398,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "peak_rss",
   "value": 1.742316,
@@ -410,7 +410,7 @@
  {
   "stage": "transfer",
   "code": "narcissus-full",
-  "version": "narcissus.transfer",
+  "version": "narcissus.survey.transfer",
   "problem": "DES Y6 Balrog metadetect, train 20,000,000 injections, test 1,000,000 held-out injections",
   "metric": "apply_memory_1M",
   "value": 0.7115199999999999,

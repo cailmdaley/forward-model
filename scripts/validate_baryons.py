@@ -1,4 +1,4 @@
-"""Validate `narcissus.baryons` against BCemu, CAMB HMcode-2020, hydrodynamical simulations and CCL.
+"""Validate `narcissus.fields.baryons` against BCemu, CAMB HMcode-2020, hydrodynamical simulations and CCL.
 
 1. The JAX BCemu2025 port against BCemu's own NumPy backend, over random parameters.
 2. Suppression S(k, z) of BCemu (fitted by gradient descent), HMcode-2020 (CAMB and
@@ -32,7 +32,8 @@ import pyccl as ccl
 from BCemu.datasets import HydroSimDataSk
 from scipy.optimize import minimize
 
-from narcissus import baryons, lensing, theory
+from narcissus.cosmology import theory
+from narcissus.fields import baryons, lensing
 
 BCEMU_DIR = "/scratch/cdaley/narcissus-campaign/ia-baryons/pkgs/BCemu/input_data"
 emu = baryons.load_bcemu(BCEMU_DIR)

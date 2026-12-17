@@ -31,7 +31,7 @@ import numpy as np
 
 from narcissus import population as pop
 from narcissus import spectra
-from narcissus.theory import Cosmology, nonlinear_matter_power
+from narcissus.cosmology.theory import Cosmology, nonlinear_matter_power
 
 __all__ = [
     "UNIONS_BANDS",

@@ -1,5 +1,5 @@
 site_name: narcissus
-site_description: Differentiable JAX forward-modeling toolbox for galaxy surveys
+site_description: A toolbox for forward-modeling any piece of a cosmology analysis
 site_url: https://cailmdaley.github.io/narcissus/
 repo_url: https://github.com/cailmdaley/narcissus
 repo_name: cailmdaley/narcissus
@@ -40,6 +40,25 @@ extra_javascript:
   - javascripts/mathjax.js
   - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
 
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: numpy
+            filters: public
+            show_submodules: true
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: true
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            separate_signature: true
+            show_signature_annotations: true
+            members_order: source
+
 markdown_extensions:
   - tables
   - attr_list
@@ -59,63 +78,76 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Benchmarks and references: benchmarks.md
   - Design: design.md
   - Tools:
-      - theory: tools/theory.md
-      - spectra: tools/spectra.md
-      - lognormal: tools/lognormal.md
-      - nbody: tools/nbody.md
-      - lensing: tools/lensing.md
-      - raytrace: tools/raytrace.md
-      - alignments: tools/alignments.md
-      - baryons: tools/baryons.md
-      - sources: tools/sources.md
-      - cmb: tools/cmb.md
-      - condition: tools/condition.md
-      - galaxies: tools/galaxies.md
-      - population: tools/population.md
-      - selection: tools/selection.md
-      - transfer: tools/transfer.md
-      - catalog: tools/catalog.md
-      - redshift: tools/redshift.md
-      - frostz: tools/frostz.md
-      - redshift_clustering: tools/redshift_clustering.md
-      - fullshape (3D clustering overview): fullshape.md
-      - fullshape.eft: tools/fullshape_eft.md
-      - fullshape.window: tools/fullshape_window.md
-      - fullshape.estimators & covariance: tools/fullshape-estimators.md
-      - fullshape.mocks: tools/fullshape-mocks.md
-      - sampling: tools/sampling.md
-      - psf: tools/psf.md
-      - pixel: tools/pixel.md
-      - measure: tools/measure.md
-      - blending: tools/blending.md
-      - sht: tools/sht.md
-      - contracts: tools/contracts.md
-      - surveys: tools/surveys.md
-      - skymaps: tools/skymaps.md
-  - Validation:
-      - Against the field:
-          - Overview: validation/landscape.md
-          - Lightcone engines and transforms: validation/landscape/engine.md
-          - Particle lightcones: validation/landscape/beyond-lognormal.md
-          - Angular power spectra: validation/landscape/spectra.md
-          - Survey-property maps: validation/landscape/survey-maps.md
-          - Clustering-systematics selection: validation/landscape/selection.md
-          - Ray tracing: validation/landscape/raytrace.md
-          - Transfer-function emulator: validation/landscape/transfer.md
-          - Intrinsic alignments, baryons and source effects: validation/landscape/ia-baryons.md
-          - Galaxy sampling: validation/landscape/galaxies.md
-          - Galaxy populations: validation/landscape/population.md
-      - Core checks:
-          - Against GLASS: validation/glass.md
-          - Speed: validation/speed.md
-          - Scaling: validation/scaling.md
-          - Gradients: validation/gradients.md
-          - Massive neutrinos: validation/neutrinos.md
-          - Born against ray tracing: validation/raytrace.md
-      - Survey data:
-          - DES Y6 source redshifts: validation/des-y6.md
-          - UNIONS photometry & HATS spec-z: validation/unions-photometry.md
-          - Selection on the DESI Legacy Imaging footprint: validation/selection.md
+      - Contracts:
+          - contracts: tools/contracts.md
+      - Cosmology:
+          - theory: tools/theory.md
+          - spectra: tools/spectra.md
+      - Fields:
+          - sht: tools/sht.md
+          - lognormal: tools/lognormal.md
+          - gptg: tools/gptg.md
+          - extend: tools/extend.md
+          - nbody: tools/nbody.md
+          - condition: tools/condition.md
+          - lensing: tools/lensing.md
+          - raytrace: tools/raytrace.md
+          - alignments: tools/alignments.md
+          - baryons: tools/baryons.md
+          - baryonify: tools/baryonify.md
+          - cmb: tools/cmb.md
+          - cmb_hardening: tools/cmb_hardening.md
+      - Galaxies:
+          - clustering: tools/clustering.md
+          - population: tools/population.md
+          - sources: tools/sources.md
+          - halo_alignments: tools/halo_alignments.md
+          - catalog: tools/catalog.md
+      - Survey:
+          - skymaps: tools/skymaps.md
+          - selection: tools/selection.md
+          - transfer: tools/transfer.md
+          - surveys: tools/surveys.md
+      - Images:
+          - sampling: tools/sampling.md
+          - psf: tools/psf.md
+          - rendering, injection & coaddition: tools/images.md
+      - Measure:
+          - measure: tools/measure.md
+          - neighbours: tools/neighbours.md
+          - response: tools/response.md
+          - blending: tools/blending.md
+      - Redshift:
+          - calibration: tools/calibration.md
+          - redshift_clustering: tools/redshift_clustering.md
+          - frostz: tools/frostz.md
+      - Full shape:
+          - Overview: fullshape.md
+          - eft: tools/fullshape_eft.md
+          - window: tools/fullshape_window.md
+          - estimators & covariance: tools/fullshape-estimators.md
+          - mocks: tools/fullshape-mocks.md
+  - API:
+      - contracts: api/contracts.md
+      - cosmology: api/cosmology.md
+      - fields: api/fields.md
+      - galaxies: api/galaxies.md
+      - survey: api/survey.md
+      - images: api/images.md
+      - measure: api/measure.md
+      - redshift: api/redshift.md
+      - fullshape: api/fullshape.md
+  - Studies:
+      - 3x2pt closure to cosmology: studies/closure.md
+      - DES Y6 source redshifts: studies/des-y6.md
+      - UNIONS photometry & spec-z: studies/unions-photometry.md
+      - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
+      - Born against ray tracing: studies/born-vs-raytrace.md
+      - Intrinsic alignments beyond two points: studies/ia-higher-order.md
+      - Lagrangian operators: studies/lagrangian-operators.md
+      - Massive neutrinos: studies/neutrinos.md
+      - Gradients: studies/gradients.md
   - Development: development.md

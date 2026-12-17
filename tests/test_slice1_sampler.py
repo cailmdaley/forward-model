@@ -20,14 +20,14 @@ from narcissus.contracts import (
     Spin2Convention,
     TruthCatalog,
 )
-from narcissus.sampling import (
+from narcissus.images.sampling import (
     DEFAULT_BALROG_TIERS,
     ab_mag_to_nanomaggies,
     make_paired_arms,
     sample_tile_balrog,
     with_zero_flux,
 )
-from narcissus.surveys.unions_tiles import (
+from narcissus.survey.surveys.unions_tiles import (
     Q_MAX,
     Q_MIN,
     SERSIC_N_MAX,

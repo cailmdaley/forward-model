@@ -1,4 +1,4 @@
-"""Benchmark `narcissus.skymaps` against decasu, HealSparse and dustmaps on the same inputs.
+"""Benchmark `narcissus.survey.skymaps` against decasu, HealSparse and dustmaps on the same inputs.
 
 Problems (Legacy Surveys DR9 BASS r band, 66,741 CCDs passing `ccd_cuts`):
 
@@ -48,7 +48,7 @@ MAPS = ("nexp_sum", "exptime_sum", "maglim_wmean", "fwhm_wmean", "fwhm_min", "fw
 
 
 def load():
-    from narcissus.surveys.legacy_surveys import read_legacy_ccds
+    from narcissus.survey.surveys.legacy_surveys import read_legacy_ccds
 
     return read_legacy_ccds(str(TABLE), band=BAND)
 
@@ -153,7 +153,7 @@ def narcissus_worker(problem, nside, nside_render, out):
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import skymaps
+    from narcissus.survey import skymaps
 
     cols, ra, dec = load()
     rows = patch_rows(ra, dec)[0] if problem == "patch" else np.arange(ra.shape[0])
@@ -236,7 +236,7 @@ def bench_randoms():
     import hpgeom as hpg
     import jax
 
-    from narcissus import skymaps
+    from narcissus.survey import skymaps
 
     nside = 4096
     pixels = np.sort(hpg.query_box(nside, 150.0, 190.0, 30.0, 60.0, nest=True))
@@ -269,7 +269,7 @@ def bench_dust():
     from dustmaps.sfd import SFDQuery
     import hpgeom as hpg
 
-    from narcissus import skymaps
+    from narcissus.survey import skymaps
 
     ngp, sgp = str(DATA / "dust" / "SFD_dust_4096_ngp.fits"), str(DATA / "dust" / "SFD_dust_4096_sgp.fits")
     nside = 1024
@@ -329,22 +329,22 @@ def landscape_rows(summary):
                     f"{NCPU} worker processes"),
                 row("decasu", summary["decasu_version"], problem, "peak memory", s["decasu_rss_mb"], "MB", cmd,
                     "largest single process"),
-                row("narcissus.skymaps", "survey-maps", problem, "wall time", s["narcissus_wall_s"], "s", cmd,
+                row("narcissus.survey.skymaps", "survey-maps", problem, "wall time", s["narcissus_wall_s"], "s", cmd,
                     "single process"),
-                row("narcissus.skymaps", "survey-maps", problem, "peak memory", s["narcissus_rss_mb"], "MB", cmd, "")]
+                row("narcissus.survey.skymaps", "survey-maps", problem, "peak memory", s["narcissus_rss_mb"], "MB", cmd, "")]
     for name in MAPS:
         a = p["accuracy"][name]
-        out.append(row("narcissus.skymaps vs decasu", "survey-maps", "patch, nside 32768", f"max |diff| {name}",
+        out.append(row("narcissus.survey.skymaps vs decasu", "survey-maps", "patch, nside 32768", f"max |diff| {name}",
                        a["max_abs"], "map units", cmd, f"{a['n_common']} common pixels"))
     r = summary["randoms"]
     prob = f"1e7 uniform randoms in a {r['area_deg2']:.0f} deg2 nside-4096 footprint"
-    out += [row("narcissus.skymaps", "survey-maps", prob, "wall time", r["narcissus_s"], "s", cmd, "exact equal-area in-pixel sampling"),
+    out += [row("narcissus.survey.skymaps", "survey-maps", prob, "wall time", r["narcissus_s"], "s", cmd, "exact equal-area in-pixel sampling"),
             row("healsparse", summary["healsparse_version"], prob, "wall time", r["healsparse_fast_s"], "s", cmd, "make_uniform_randoms_fast"),
             row("healsparse", summary["healsparse_version"], prob, "wall time", r["healsparse_exact_s_extrapolated"], "s", cmd,
                 "make_uniform_randoms, timed on 1e6 and scaled by 10")]
     d = summary["dust"]
     prob = "full-sky SFD E(B-V) at nside 1024, mean of 2x2 sub-pixels"
-    out += [row("narcissus.skymaps", "survey-maps", prob, "wall time", d["narcissus_s"], "s", cmd, ""),
+    out += [row("narcissus.survey.skymaps", "survey-maps", prob, "wall time", d["narcissus_s"], "s", cmd, ""),
             row("dustmaps", "1.0.14", prob, "wall time", d["dustmaps_s"], "s", cmd,
                 f"same sub-pixel centres; max |diff| {d['max_abs_diff']:.1e} mag")]
     return out

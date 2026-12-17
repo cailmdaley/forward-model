@@ -82,6 +82,8 @@ dev = [
 docs = [
     "mkdocs<2",
     "mkdocs-material",
+    "mkdocstrings[python]",
+    "ruff",
     "pymdown-extensions",
 ]
 
@@ -89,7 +91,7 @@ docs = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-narcissus = ["data/*.npz"]
+"narcissus.galaxies" = ["data/*.npz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

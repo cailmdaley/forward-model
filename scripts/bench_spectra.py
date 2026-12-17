@@ -84,7 +84,7 @@ def bench_narcissus(inp: dict, *, ell_limber: int) -> list[dict]:
     import jax.numpy as jnp
 
     import narcissus
-    from narcissus import spectra
+    from narcissus.cosmology import spectra
 
     jax.config.update("jax_enable_x64", True)
     device = jax.devices()[0].platform
@@ -214,7 +214,7 @@ def bench_pylevin(inp: dict, *, ell_max: int = 200) -> list[dict]:
     import jax
     import pylevin
 
-    from narcissus import spectra
+    from narcissus.cosmology import spectra
 
     jax.config.update("jax_enable_x64", True)
     cosmo = inp["cosmo"]
@@ -390,7 +390,7 @@ def bench_narcissus_sources(inp: dict) -> list[dict]:
     import camb
     import jax
 
-    from narcissus import spectra, theory
+    from narcissus.cosmology import spectra, theory
 
     jax.config.update("jax_enable_x64", True)
     c, b = SOURCES_COSMO, SOURCES_BINS
@@ -409,7 +409,7 @@ def bench_narcissus_sources(inp: dict) -> list[dict]:
     acc = _sources_accuracy(np.asarray(cl))
     print(f"narcissus sources: {steady * 1e3:.1f} ms, max dev {acc:.2e}", flush=True)
     timings = {"wall_time_data_vector": (steady, "s"), "max_abs_diff_over_sqrt_auto_vs_camb_boost2": (acc, "dimensionless")}
-    note = "narcissus.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells"
+    note = "narcissus.cosmology.spectra on CAMB's linear P(k, z) table (the Boltzmann solve is not timed); exact projection at all ells"
     return rows_for("narcissus", "spectra branch", timings, None, note, problem=SOURCES)
 
 

@@ -1,4 +1,4 @@
-"""Tests for `narcissus.transfer` on synthetic data with known answers."""
+"""Tests for `narcissus.survey.transfer` on synthetic data with known answers."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import transfer
+from narcissus.survey import transfer
 
 jax.config.update("jax_enable_x64", True)
 

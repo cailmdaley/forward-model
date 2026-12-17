@@ -1,38 +1,17 @@
 # `spectra`: tomographic angular power spectra
 
-## What it does
+`spectra` computes the theory data vector of a 3×2pt or 6×2pt analysis: every auto- and cross-spectrum $C_\ell^{ab}$ of galaxy number counts, cosmic shear, and CMB lensing convergence in tomographic bins.
+It's a JAX function of the cosmology, galaxy bias (linear or one-loop), magnification, intrinsic alignments (the nonlinear-alignment model, NLA, or tidal alignment and tidal torquing, TATT), and the redshift distributions $n(z)$, so gradients reach every parameter.
+`spectra` projects the nonlinear spectrum with the Limber approximation.
+Below `ell_limber` (default 800), it replaces the Limber projection of the linear spectrum with the exact projection, which it computes by FFTLog.
+This is the split of Fang et al. (2020) that CCL adopted.
+`correlation` turns the spectra into curved-sky, bin-averaged $w(\theta)$, $\gamma_t(\theta)$, and $\xi_\pm(\theta)$.
 
-`spectra` computes the theory data vector of a 3×2pt or 6×2pt analysis: every auto- and cross-spectrum $C_\ell^{ab}$ of galaxy number counts, cosmic shear and CMB lensing convergence in tomographic bins, as a JAX function of the cosmology, the galaxy bias, magnification and intrinsic-alignment parameters, and the redshift distributions $n(z)$ themselves.
-On the LSST DESC N5K non-Limber challenge (10 lens and 5 source bins, LSST Y10 errors) it reaches a spurious $\Delta\chi^2$ of 0.54 against the brute-force benchmark, below the challenge's target of 1, in 43 ms on one CPU core and 4.3 ms on a 1/7 slice of an A100; its Jacobian with respect to 25 nuisance parameters takes 2.1 s and 54 ms.
-Intrinsic alignments in the TATT model and one-loop galaxy bias agree with CCL's perturbation-theory spectra to $0.01\sigma$ of Stage-IV errors in the lensing blocks, and their one-loop templates are computed in JAX, so they are differentiable with respect to the cosmology too.
-
-Each observed field is a sum of terms with a radial kernel $K(\chi)$ per unit comoving distance $\chi$:
-
-- **number counts**, $\delta_g = b\,\delta + \tfrac12 b_2\,\delta^2 + \tfrac12 b_s\,s^2 + \delta_{\rm RSD} + (5s - 2)\,\kappa$: galaxy bias to second order in the matter overdensity $\delta$ and its tidal field $s_{ij}$ ($s^2 = s_{ij}s_{ij}$), linear (Kaiser) redshift-space distortions, and lensing magnification with the slope $s = {\rm d}\log_{10} N / {\rm d}m$ of the cumulative counts;
-- **cosmic shear** (E-mode), with intrinsic alignments in the tidal alignment and tidal torquing (TATT) model of Blazek et al. (2019): the intrinsic shear is $C_1 s_{ij} + C_{1\delta}\,\delta\,s_{ij} + C_2\,(s_{ik}s_{kj} - \tfrac13\delta_{ij}s^2)$, with $C_1 = -A_1\bar C_1\rho_{\rm crit}\Omega_m/D(z)\,[(1+z)/(1+z_{\rm pivot})]^{\eta_1}$, $C_{1\delta}$ the same with $A_{1\delta}$, and $C_2 = 5A_2\bar C_1\rho_{\rm crit}\Omega_m/D(z)^2\,[(1+z)/(1+z_{\rm pivot})]^{\eta_2}$ (CCL's and DES's normalisation, $\bar C_1\rho_{\rm crit} = 0.0139$); the $C_1$ term alone is the nonlinear-alignment (NLA) model;
-- **CMB lensing convergence**, with the source plane at the last-scattering surface.
-
-A term enters the spectrum through $\Delta_\ell(k) = F(\ell)\int {\rm d}\chi\,K(\chi)\,J_\ell(k\chi)$, where $J_\ell$ is the spherical Bessel function $j_\ell$ (density), its second derivative $j_\ell''$ (redshift-space distortions) or $j_\ell/x^2$ (lensing and alignments, through the Poisson equation), and $F(\ell)$ is 1, $\ell(\ell+1)$ (convergence) or $\sqrt{(\ell+2)!/(\ell-2)!}$ (shear); then $C_\ell^{ab} = (2/\pi)\int {\rm d}k\,k^2 P(k)\,\Delta^a_\ell \Delta^b_\ell$, with the power at two times taken as $\sqrt{P(k,z_1)P(k,z_2)}$.
-These are CCL's conventions (Chisari et al. 2019).
-
-The Limber approximation evaluates this at every multipole with the full nonlinear $P(k,z)$.
-Below `ell_limber` (default 800), `spectra` adds the difference between the exact projection and Limber for the linear power spectrum, whose time dependence factorises, $P_{\rm lin}(k,z) = D(z)^2 P_{\rm lin}(k,0)$; each term's exact projection is then one FFTLog, the kernel expanded in powers $\chi^{i\eta}$ whose Bessel integrals are analytic.
-This is the split of Fang et al. (2020), the FKEM method CCL adopted after N5K.
-What makes it accurate to $\ell = 800$ is that the subtracted Limber integral is evaluated on the FFTLog grid with the same interpolated kernels as the exact one, so the correction carries no quadrature difference; computed on separate grids, the error of the correction above $\ell \approx 300$ is as large as the correction itself.
-
-The quadratic fields ($\delta^2$, $s^2$, $\delta\,s_{ij}$ and the tidal torque) correlate with the matter and with each other through one-loop perturbation-theory spectra, which grow as $D(z)^4$ and so do not factorise like $\sqrt{P(z_1)P(z_2)}$; they are added to the Limber integral as separate terms, with the coefficients of CCL's `EulerianPTCalculator`.
-`one_loop_pk` computes their thirteen templates from $P_{\rm lin}(k, 0)$ with the FAST-PT algorithm (McEwen et al. 2016; Fang et al. 2017), written in JAX: each template is a sum of convolutions of the Fourier coefficients of $P_{\rm lin}$ on a log-spaced grid, so it is differentiable with respect to $P_{\rm lin}$, and through it with respect to the cosmology.
-The quadratic bias fields also correlate with the $C_1$ alignment term, as they do with the matter, since the linear tidal field is a linear function of $\delta$; CCL leaves this term out.
-
-`correlation` turns spectra into the real-space statistics analyses use, curved-sky and averaged over angular bins: $w(\theta)$, $\gamma_t(\theta)$ and $\xi_\pm(\theta)$ through Wigner $d^\ell_{00}$, $d^\ell_{20}$, $d^\ell_{2\pm2}$.
-`bandpower_windows` gives top-hat band-power windows.
-
-## Use it
+## Usage
 
 ```python
-import jax
 import numpy as np
-from narcissus import spectra, theory
+from narcissus.cosmology import spectra, theory
 
 cosmo = theory.Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.81, A_s=None,
                          w0=-1.0, m_nu=0.06, log10_T_AGN=7.8)
@@ -44,113 +23,46 @@ tracers = [
     spectra.WeakLensing(z, nz_src, a1=a1, eta1=eta1),                           # NLA; nz_src: (n_src, n_z)
     spectra.CMBLensing(),
 ]
-ell = np.arange(2, 3001)
-cls = spectra.angular_cls(cosmo, tracers, ell, pk, pk_lin_fn=pk_lin)   # (N, N, n_ell), N = n_lens + n_src + 1
-
-theta = np.geomspace(2.5, 250, 21) / 60                                 # bin edges in degrees
-cl_all = spectra.angular_cls(cosmo, tracers, np.arange(30001), pk, pk_lin_fn=pk_lin)
-xi_p = spectra.correlation(cl_all[n_lens, n_lens], theta, "xi_plus")   # also "xi_minus", "gamma_t", "w"
+cls = spectra.angular_cls(cosmo, tracers, np.arange(2, 3001), pk, pk_lin_fn=pk_lin)  # (N, N, n_ell)
+xi_p = spectra.correlation(cl_every_ell, theta_edges_deg, "xi_plus")   # also "xi_minus", "gamma_t", "w"
 ```
 
-The tracers are JAX pytrees, so `jax.jit`, `jax.grad` and `jax.jacfwd` differentiate with respect to their arrays as well as the cosmology.
-A redshift shift is `NumberCounts(z + dz, nz, ...)`; `shift_stretch_nz(z, nz, shift=..., stretch=...)` shifts and stretches distributions about their means; any perturbation of `nz` itself works too.
-`bias` and `magnification_slope` are scalars, per-bin arrays or functions of redshift sampled on `z`.
-Without `pk_lin_fn`, every multipole is Limber.
+The tracers are JAX pytrees, so `jax.grad` and `jax.jacfwd` differentiate with respect to their arrays as well as the cosmology.
+If you omit `pk_lin_fn`, `spectra` uses Limber at every multipole.
+For TATT, pass `a1delta`, `a2`, and `eta2` to the same tracers; for one-loop bias, pass `b2`, `bs`, `b3nl`, `bk2`, and `p_shot`.
+`spectra` computes the one-loop templates in JAX with the FAST-PT algorithm.
+`coevolution_bias(b)` returns the local-Lagrangian $b_s$ and $b_{3\rm nl}$.
+We normalize $b_{3\rm nl}$ as Saito et al. (2014) do, $b_{3\rm nl} = \frac{32}{315}(b-1)$; codes built on FAST-PT use $b_{3\rm nl} = b - 1$ for the same prediction.
+The spectra exclude Poisson shot noise: add $1/\bar n$, or use [`frostz.shot_noise_matrix`](frostz.md) for bins that share galaxies.
 
-TATT alignments and second-order bias are further arguments of the same tracers; their one-loop terms need `pk_lin_fn`:
+## Validation
 
-```python
-tracers = [
-    spectra.NumberCounts(z, nz_lens, bias=b, b2=b2, bs=-4 / 7 * (b - 1)),
-    spectra.WeakLensing(z, nz_src, a1=0.7, a1delta=0.7, a2=-1.36, eta1=-1.7, eta2=-2.5, z_pivot=0.62),
-]
-cls = spectra.angular_cls(cosmo, tracers, ell, pk, pk_lin_fn=pk_lin)
-templates = spectra.one_loop_pk(k, pk_lin0)   # the z = 0 templates on a log-spaced k grid, by name
-```
+Our main benchmark is the LSST DESC N5K non-Limber challenge: 120 spectra of 10 lens and 5 source bins, $2 \le \ell \le 2000$.
+The challenge scores each code by its spurious $\Delta\chi^2$ against a brute-force benchmark with LSST Y10 Gaussian errors, and sets a target of $\Delta\chi^2 < 1$.
 
-`a1delta` is $b_{\rm TA}A_1$ in DES's parametrisation; `a1`, `a1delta`, `a2`, `b2` and `bs` left at `None` drop their terms, so `WeakLensing(z, nz, a1=a1)` is NLA.
-`ell_limber=-1` makes every multipole Limber while keeping `pk_lin_fn` for the one-loop terms.
-`pk_cb_fn` gives the density and redshift-space-distortion terms the power spectrum of cold dark matter and baryons (what galaxies trace when neutrinos are massive), with $\sqrt{P_{cb}P}$ in cross-spectra with lensing.
-`pk_fn` can be any $P(k,z)$ with the [`theory`](theory.md) contract; `theory.TabulatedPowerSpectrum(k, z, pk)` interpolates a table, differentiably in its values.
-Above the power spectrum's `z_max` (CMB lensing reaches $z = 1090$) $P$ is extrapolated with the linear growth.
+| What | Reference | Agreement |
+|---|---|---|
+| N5K data vector | brute-force non-Limber benchmark | $\Delta\chi^2$ = 0.54 (Limber: 80.3), in 43 ms on one core and 4.3 ms on a 1/7 slice of an A100 |
+| Limber 6×2pt spectra (N5K bins with magnification, alignments, CMB lensing) | CCL 3.3.0, same $P(k,z)$ table | within $0.022\sigma$ of Stage-IV errors at every multipole |
+| TATT and one-loop bias on the N5K bins | CCL 3.3.0 with FAST-PT 4.1.1 | cosmic shear $0.0021\sigma$, galaxy-galaxy lensing $0.0096\sigma$, clustering $0.06\sigma$ |
+| Number counts with redshift-space distortions and magnification, $\ell \le 300$ | CAMB line-of-sight sources | 0.1% to 0.2% median; 0.8% and 1.6% at $\ell = 2$ |
+| Jacobian of a 6×2pt data vector, 12 parameters | central finite differences | $2.6\times10^{-5}$ of the derivative's scale for $h$, $1.4\times10^{-6}$ or better for the others |
 
-## Checked against
+On N5K (one core, after compilation), CCL 3.3.0 with its exact projection below $\ell = 200$ reaches $\Delta\chi^2$ = 11.2 in 7.5 s.
+The only other code under the target, the challenge's Levin entry, reaches 0.66 in 68 s.
+`scripts/bench_spectra.sh` measures speed and accuracy, and `scripts/validate_spectra.py` measures accuracy.
 
-| What | Reference | Agreement | Source |
-|---|---|---|---|
-| 120 spectra of the N5K challenge, $2 \le \ell \le 2000$ | brute-force non-Limber benchmark | spurious $\Delta\chi^2$ = 0.54 for LSST Y10 (Limber: 80.3; exact only below $\ell = 200$: 5.2) | `results/spectra_validation.json` |
-| Exact projection of density, redshift-space distortions, magnification, shear, alignments and CMB lensing, $\ell$ = 2 to 40 | direct Bessel quadrature | $2\times10^{-3}$ of each spectrum or $10^{-3}$ of $\sqrt{C^{aa}C^{bb}}$; single terms $10^{-4}$ (lensing terms at $\ell = 2$: $10^{-3}$) | `tests/test_spectra.py` |
-| Limber spectra of a 6×2pt set-up (N5K bins with magnification, alignments, CMB lensing), same $P(k,z)$ table | CCL 3.3.0 Limber | within $0.022\sigma$ of Stage-IV Gaussian errors for every block and multipole $2 \le \ell \le 2000$, spurious $\Delta\chi^2$ = 1.2 over all 1999 multipoles; auto-spectra $1.1\times10^{-5}$ median | same |
-| Same, with redshift-space distortions | CCL 3.3.0 Limber | up to $1\sigma$ below $\ell = 100$: the two codes use different Limber forms of the $j_\ell''$ term, both replaced by the exact projection below `ell_limber` | same |
-| TATT alignments (DES Y3-like: $A_1 = A_{1\delta} = 0.7$, $A_2 = -1.36$, $\eta_1 = -1.7$, $\eta_2 = -2.5$) and one-loop bias ($b_2$ from Lazeyras et al. 2016, $b_s = -\tfrac47(b-1)$) on the N5K bins, same $P(k,z)$ tables | CCL 3.3.0 `EulerianPTCalculator` with FAST-PT 4.1.1 | cosmic shear $0.0013\sigma$, galaxy-galaxy lensing $0.0093\sigma$, clustering $0.06\sigma$ (CCL's own resampling of $P$ onto its 20-per-decade grid: without it, $0.002\sigma$); the alignment terms GI, II and galaxy-intrinsic to $6.5\times10^{-4}$, $3.8\times10^{-3}$, $5.7\times10^{-5}$ of their largest value, their one-loop parts to $4.8\times10^{-3}$, $4.6\times10^{-3}$, $2.1\times10^{-4}$ | `results/spectra_validation.json` (`tatt`) |
-| The 13 one-loop templates at $z = 0$ | FAST-PT 4.1.1 as CCL calls it | alignment templates to $10^{-8}$ of their maximum, bias templates to $10^{-14}$, except $P_{d1d2}$ and $P_{d1s2}$ ($4\times10^{-4}$, $5\times10^{-4}$: FAST-PT evaluates their $J_{1,-1,\ell}$ integrals with a different FFT bias); the five bias templates against direct two-dimensional integration, within 1.5% at $k$ = 0.01, 0.1 and 1 Mpc$^{-1}$ (FAST-PT itself: the same) | same; `tests/test_spectra.py` |
-| Number counts with redshift-space distortions and magnification, two Gaussian bins and CMB lensing, $\ell \le 300$ | CAMB line-of-sight sources on the same linear $P(k)$ | 0.1% to 0.2% median; at $\ell = 2$, 0.8% and 1.6% (CAMB's general-relativistic terms); Limber off by up to 66% | same |
-| Lognormal mocks (48 skies, `nside` 256, 100-Mpc shells): two lens bins with bias and magnification, two source bins, CMB lensing | the shells' own projection | $\chi^2$ = 123 for 150 band powers | same |
-| $w(\theta)$, $\gamma_t(\theta)$, 2.5' to 250' | direct Legendre and associated-Legendre sums | $8\times10^{-6}$, $10^{-6}$ (CCL's Legendre method: 1.2%, 1.8%) | same |
-| $\xi_\pm(\theta)$ below 1° | flat-sky Bessel sum at $(\ell+\tfrac12)\theta$ | $6\times10^{-4}$, $8\times10^{-6}$, the flat-sky error; closed-form $d^\ell_{2\pm2}$ to $10^{-4}$ in `tests/test_spectra.py` | same |
-| Jacobian of a 6×2pt data vector, 12 parameters (cosmology with `cloelib`, baryons, neutrino mass, bias, magnification, alignments, a redshift shift) | central finite differences | $2.6\times10^{-5}$ of the derivative's scale for $h$, $1.4\times10^{-6}$ or better for the others; the Jacobian takes 2.5 s on 8 cores | same |
-| Jacobian of the N5K data vector with TATT and one-loop bias, 9 parameters ($\Omega_m$, $\sigma_8$ through `cloelib`'s linear and HMCode-2020 spectra, $A_1$, $A_{1\delta}$, $A_2$, $\eta_1$, $\eta_2$, $b_2$, $b_s$) | central finite differences | $5\times10^{-7}$ of the derivative's scale or better; the Jacobian takes 1.3 to 2.4 s on one core of a shared node | same (`tatt`) |
+![Wall time against N5K accuracy for narcissus and other codes](../figures/spectra_landscape.png)
 
-![N5K accuracy](../figures/spectra_n5k.png)
+*Time per N5K data vector against its spurious $\Delta\chi^2$: only narcissus with its exact projection (teal) and the challenge's Levin entry (black) reach the target (gray line), the Levin entry at 1600 times the cost.*
 
-*Left: the largest deviation from the N5K benchmark in each block of spectra, in units of its LSST Y10 Gaussian error, for Limber (dashed) and narcissus (solid). Right: the spurious $\Delta\chi^2$ accumulated up to each multipole; the grey line is the challenge's target of 1. Exact projection to $\ell = 200$ leaves the Limber error of $\ell$ = 200 to 500 in the data vector; to $\ell = 800$ it does not.*
+## Limitations
 
-![Mock closure](../figures/spectra_mocks.png)
-
-*Spectra measured on 48 lognormal skies (points, error of the mean), over the non-Limber theory. The mocks follow the projection of their own 100-Mpc shells (dashed), which broadens the lens bins ($\sigma_z = 0.08$) and lowers their auto-spectra by 1.8% and 3.0% at every $\ell$; cross-spectra and lensing are unaffected. Below $\ell \approx 20$ the mocks follow the exact projection, not Limber (orange).*
-
-![CCL comparison](../figures/spectra_ccl.png)
-
-*Limber spectra of the 6×2pt set-up against CCL from the same power-spectrum table: the largest deviation in each block, in units of its Stage-IV Gaussian error. Without redshift-space distortions (left) every block agrees to $0.022\sigma$; with them (right) clustering differs by up to $0.65\sigma$ near $\ell = 20$, where the two codes' different Limber forms of the $j_\ell''$ term are both replaced by the exact projection in narcissus. Isolated spikes are single multipoles of CCL's adaptive integration.*
-
-![TATT against CCL](../figures/spectra_tatt.png)
-
-*Left: the galaxy-intrinsic (GI, negative) and intrinsic-intrinsic (II) alignment terms of the auto-spectrum of N5K source bin 3, for TATT (solid) and its NLA part alone (dashed), from narcissus (lines) and CCL with FAST-PT (circles). Right: the largest difference to CCL in each block of the N5K data vector with TATT and one-loop bias, in units of its Stage-IV Gaussian error; the dotted line is the correlation of the quadratic bias with the $C_1$ alignment term, which narcissus includes and CCL does not (here added to CCL for the comparison). The clustering difference is CCL's resampling of $P$ for its perturbation-theory spectra.*
-
-![Real space](../figures/spectra_real.png)
-
-*Real-space statistics against direct sums of their series: Legendre for $w$, associated Legendre for $\gamma_t$, and the flat-sky Bessel sum for $\xi_\pm$, whose own error grows as $\theta^2$ (the reference is used below 1°, grey line). Dotted: CCL's Legendre and Bessel methods, which resample $C_\ell$ and land at $10^{-3}$ to $2.5\times10^{-2}$.*
-
-**Baryons and massive neutrinos** enter only through $P(k,z)$, so they are as differentiable as the power spectrum.
-With `cloelib`'s HMCode-2020 feedback spectrum on the N5K bins, the derivative of the data vector by `jax.jvp` matches central finite differences to $2.2\times10^{-6}$ for $\log_{10} T_{\rm AGN}$ and $3\times10^{-8}$ for $\sum m_\nu$ (at fixed $\sigma_8$).
-Raising $\log_{10} T_{\rm AGN}$ from 7.8 to 8.1 lowers the source-bin-5 shear spectrum by 4.7% at $\ell = 1000$ and moves single spectra by up to $26\sigma$ of Stage-IV errors; raising $\sum m_\nu$ from 0.06 to 0.15 eV moves them by up to $1.2\sigma$ (`python scripts/validate_spectra.py --part physics`).
-
-![Baryons and neutrinos](../figures/spectra_physics.png)
-
-*Logarithmic derivative of three spectra with respect to the AGN heating temperature (left) and the neutrino mass sum at fixed $\sigma_8$ (right): lines by automatic differentiation, points by central finite differences.*
-
-Command: `sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=3:00:00 slurm/run.sh python scripts/validate_spectra.py` with `N5K_DIR` pointing at a clone of the N5K repository and CCL (with FAST-PT, for `--part tatt`) on `PYTHONPATH`; figures from `python scripts/plot_spectra.py`.
-
-## Speed
-
-On the N5K problem, steady state after compilation:
-
-| Code | $\Delta\chi^2$ | Data vector, 1 core | GPU slice | Jacobian (25 nuisance parameters), 1 core |
-|---|---|---|---|---|
-| narcissus, exact below $\ell = 800$ | 0.54 | 43 ms | 4.3 ms | 2.1 s |
-| narcissus, Limber | 80.3 | 13 ms | 2.9 ms | 0.25 s |
-| CCL 3.3.0, FKEM below $\ell = 200$ | 11.2 | 7.5 s | | 381 s (finite differences) |
-| CCL 3.3.0, Limber | 80.1 | 0.79 s | | 41 s (finite differences) |
-| jax-cosmo 0.1.0, Limber | 81.4 | 125 ms | | 1.4 s |
-| LimberJack.jl 0.1.6, Limber | 84.4 | 0.98 s | | fails for tracer parameters alone |
-
-Peak memory is the one loss: 1.1 to 1.7 GB, against 0.2 GB for CCL and 0.6 GB for LimberJack.jl.
-
-Reproduce with `scripts/bench_spectra.sh` (command in the [landscape page](../validation/landscape/spectra.md)).
-
-The one-loop terms roughly double the cost of a data vector: on the N5K bins, exact below $\ell = 800$, on one core of a shared node, it takes 41 to 59 ms with NLA alignments, 68 to 117 ms with TATT, and 83 to 142 ms with TATT and one-loop galaxy bias (three runs of `python scripts/validate_spectra.py --part tatt`; the last is in `results/spectra_validation.json`). The thirteen templates themselves take 4.4 ms; the rest is the Limber integral of the extra field pairs.
-
-The [landscape page](../validation/landscape/spectra.md) has every code, the memory and the capability comparison.
-
-## Limits
-
-- **The nonlinear part is Limber.** Only the linear power is projected exactly; with a geometric-mean unequal-time spectrum this is what N5K measured, to $\Delta\chi^2$ below 1. Non-separable linear growth (massive neutrinos) enters the correction with $D(z)$ alone, a second-order error.
-- **`ell_limber` at most about 1000.** The FFTLog grid reaches $k = 48$ Mpc$^{-1}$; above $\ell \approx 1000$ low-redshift lensing kernels need more, and the correction degrades (N5K $\Delta\chi^2$ = 8.8 with `ell_limber=2000`). Above 1000 the Limber error is far below Stage-IV errors.
-- **Kernels below 10 Mpc are Limber** in the exact projection (they are tapered to avoid aliasing), which costs $10^{-3}$ of lensing spectra at $\ell = 2$.
-- **No relativistic or gauge terms** in number counts: CAMB's line-of-sight counts include them, about 1% at $\ell \le 4$ for $z \lesssim 1$.
-- **Bias to second order and Kaiser redshift-space distortions**: no third-order bias ($b_{3\rm nl}$), no $k^2$ (higher-derivative) bias, no fingers of God, and no one-loop redshift-space terms. The Limber form of the redshift-space term is a choice (three Bessel orders at their own distances); it matters only above `ell_limber`, where the term is negligible.
-- **One-loop terms are Limber, in standard perturbation theory**, with templates $D(z)^4 P_{\rm 1loop}(k, 0)$ from `pk_lin_fn` at $z = 0$ (scale-dependent growth from massive neutrinos is ignored in them), the linear terms on the nonlinear $P$ as in CCL, and no low-$k$ $\sigma^4$ subtraction. The templates are FAST-PT's, which match direct integration to about 1%.
-- **The quadratic bias fields do not correlate with the quadratic alignment fields** ($C_{1\delta}$, $C_2$ terms): those one-loop templates (FAST-PT 4.1's galaxy-bias-alignment terms) are not built, as in CCL. Their correlation with the $C_1$ term is included, unlike in CCL; on the N5K set-up above it reaches $0.43\sigma$ of the Stage-IV error of galaxy-galaxy lensing.
-- **Redshift distributions are truncated at `z_max`** (default 4) and interpolated with cubic Hermite polynomials, which ring slightly at the edges of top-hat bins.
-- **Real-space transforms need $C_\ell$ at every $\ell$ up to the band limit**; `angular_cls` evaluates long $\ell$ lists on log-spaced nodes and interpolates (to $2\times10^{-4}$), and the monopole and dipole are Limber.
-- **Flat cosmologies only**, as in [`theory`](theory.md).
+- `spectra` projects only the linear power exactly; it uses Limber for the nonlinear remainder at every multipole.
+- `ell_limber` works up to about 1000.
+  Above that, the FFTLog grid runs out of $k$ for low-redshift lensing kernels (N5K $\Delta\chi^2$ = 8.8 with `ell_limber=2000`).
+- Number counts leave out relativistic and gauge terms, which contribute about 1% at $\ell \le 4$ for $z \lesssim 1$.
+- Redshift-space distortions are linear (Kaiser), with no fingers of God.
+- One-loop terms are Limber, in standard perturbation theory, and are valid for $k \lesssim 0.3\,h$ Mpc$^{-1}$.
+- Peak memory is 1.1 to 1.7 GB, against 0.2 GB for CCL, and the first call compiles for 2 to 8 s.
+- `spectra` supports flat cosmologies only, as [`theory`](theory.md) does.

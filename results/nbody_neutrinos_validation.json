@@ -1,0 +1,64 @@
+{
+  "linear_response": {
+    "mnu_0.060": {
+      "z0_max_abs_err": 0.00028780093563807174,
+      "z1_max_abs_err": 0.00022609011045371386,
+      "z3_max_abs_err": 0.0003441168866301636
+    },
+    "mnu_0.150": {
+      "z0_max_abs_err": 0.0007101070508187535,
+      "z1_max_abs_err": 0.00044919503725815435,
+      "z3_max_abs_err": 0.0005367749116446108
+    },
+    "mnu_0.315": {
+      "z0_max_abs_err": 0.00132482205044393,
+      "z1_max_abs_err": 0.0007659889221940386,
+      "z3_max_abs_err": 0.0008750675497709581
+    }
+  },
+  "pm_boxes": {
+    "n": 64,
+    "mesh_factor": 2,
+    "n_steps": 16,
+    "a_init": 0.05,
+    "L1000": {
+      "mnu_0.150": {
+        "max_abs_vs_camb_lin_k_le_0p1": 0.0036244618061225253,
+        "max_abs_vs_camb_nl": 0.006564525978211111,
+        "max_abs_no_nu_vs_camb_nl": 0.060213722473515086,
+        "r_on_min": 0.9205841563193201,
+        "r_nl_min": 0.914019630341109
+      },
+      "mnu_0.315": {
+        "max_abs_vs_camb_lin_k_le_0p1": 0.011531311808071876,
+        "max_abs_vs_camb_nl": 0.018241184823188594,
+        "max_abs_no_nu_vs_camb_nl": 0.11788556940425499,
+        "r_on_min": 0.8338220016128618,
+        "r_nl_min": 0.8155808167896732
+      }
+    },
+    "L400": {
+      "mnu_0.150": {
+        "max_abs_vs_camb_lin_k_le_0p1": 0.003226864106292693,
+        "max_abs_vs_camb_nl": 0.005752646292102481,
+        "max_abs_no_nu_vs_camb_nl": 0.06682401055247289,
+        "r_on_min": 0.9030268655675094,
+        "r_nl_min": 0.897274219275407
+      },
+      "mnu_0.315": {
+        "max_abs_vs_camb_lin_k_le_0p1": 0.009973287367399775,
+        "max_abs_vs_camb_nl": 0.015686306394497862,
+        "max_abs_no_nu_vs_camb_nl": 0.13001121762586687,
+        "r_on_min": 0.7944503713412191,
+        "r_nl_min": 0.7787640649467212
+      }
+    }
+  },
+  "gradients_and_speed": {
+    "grad_pm_particles_mnu_rel_err": 2.8937353259633703e-08,
+    "grad_pm_shells_mnu_rel_err": 3.193927668309213e-08,
+    "speed_64_m2_s10_off_s": 1.7049,
+    "speed_64_m2_s10_on_s": 1.9334,
+    "speed_ratio": 1.134
+  }
+}

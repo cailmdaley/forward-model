@@ -301,7 +301,7 @@ def cmd_raw(args: argparse.Namespace) -> dict:
         import jax.numpy as jnp
 
         jax.config.update("jax_enable_x64", True)
-        from narcissus import sht
+        from narcissus.fields import sht
 
         sync = lambda x: x.block_until_ready()
 
@@ -369,7 +369,7 @@ def cmd_jaxbind_overhead(args: argparse.Namespace) -> dict:
     from jaxbind.contrib.jaxducc0 import get_healpix_sht
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import sht
+    from narcissus.fields import sht
 
     nside = args.nside
     lmax = args.lmax
@@ -434,7 +434,7 @@ def cmd_jaxbind_overhead(args: argparse.Namespace) -> dict:
     # 2. Timed tiers for spin-0 synthesis:
     #    (a) direct ducc0 with preallocated map
     #    (b) jaxbind get_healpix_sht on realalm (includes _realalm2alm inside callback)
-    #    (c) narcissus.sht.alm2map on complex alm (includes complex_alm_to_real + jaxbind + _realalm2alm)
+    #    (c) narcissus.fields.sht.alm2map on complex alm (includes complex_alm_to_real + jaxbind + _realalm2alm)
     alm_np = (rng.standard_normal((1, nalm)) + 1j * rng.standard_normal((1, nalm))).astype(np.complex128)
     alm_np[:, : lmax + 1].imag = 0.0
     map_buf = np.empty((1, npix), dtype=np.float64)
@@ -665,7 +665,7 @@ def cmd_stages(args: argparse.Namespace) -> dict:
         import jax.numpy as jnp
 
         jax.config.update("jax_enable_x64", True)
-        from narcissus import lensing, lognormal, sht
+        from narcissus.fields import lensing, lognormal, sht
 
         out["ducc0_version"] = ducc0.__version__
         cls_mat = jnp.asarray(data["cls_mat"])
@@ -822,7 +822,7 @@ def cmd_grad(args: argparse.Namespace) -> dict:
     jax.config.update("jax_enable_x64", True)
     rdtype = jnp.float32 if use_f32 else jnp.float64
 
-    from narcissus import lensing, lognormal, sht
+    from narcissus.fields import lensing, lognormal, sht
 
     nside = args.nside
     lmax = args.lmax

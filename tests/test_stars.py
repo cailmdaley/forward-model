@@ -1,18 +1,18 @@
-"""Unit tests for `narcissus.surveys.stars` (Gaia + survey point-source truth stars)."""
+"""Unit tests for `narcissus.survey.surveys.stars` (Gaia + survey point-source truth stars)."""
 
 from __future__ import annotations
 
 import numpy as np
-import pandas as pd
 
-from narcissus.surveys import stars
+from narcissus.survey.surveys import stars
 
 
 def test_sky_stars_filters_gaia_galaxies_keeps_binaries_and_uses_survey_mag():
     # 0: isolated bright star; 1 & 2: resolved binary pair (1" apart, one low star prob);
     # 3: isolated Gaia galaxy (low star prob -> dropped); 4: faint star biased bright in Gaia r
-    gaia = pd.DataFrame(
-        dict(
+    gaia = {
+        name: np.array(column)
+        for name, column in dict(
             source_id=[10, 11, 12, 13, 14],
             ra=[150.00, 150.01, 150.01 + 1.0 / 3600.0, 150.02, 150.03],
             dec=[30.00, 30.00, 30.00, 30.00, 30.00],
@@ -21,8 +21,8 @@ def test_sky_stars_filters_gaia_galaxies_keeps_binaries_and_uses_survey_mag():
             phot_g_mean_mag=[16.5, 19.0, 19.5, 20.5, 20.4],
             bp_rp=[1.0] * 5,
             classprob_dsc_combmod_star=[0.99, 0.95, 0.20, 0.10, 0.90],
-        )
-    )
+        ).items()
+    }
     # Survey point sources: matches 0 (brighter than survey_mag_min=17.5), matches 4 (true r=20.7),
     # plus an unmatched faint star at 21.5
     pts_ra = np.array([150.00, 150.03, 150.04])

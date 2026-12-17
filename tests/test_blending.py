@@ -1,11 +1,11 @@
-"""Unit tests for redshift-sliced sampling and `narcissus.blending`."""
+"""Unit tests for redshift-sliced sampling and `narcissus.measure.blending`."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from narcissus import blending
+from narcissus.measure import blending
 from narcissus.contracts import (
     CatalogMetadata,
     EllipticityType,
@@ -17,14 +17,14 @@ from narcissus.contracts import (
     TruthCatalog,
 )
 from narcissus.measure import match
-from narcissus.sampling import (
+from narcissus.images.sampling import (
     assign_shear_slices,
     make_paired_arms,
     make_zslice_arms,
     sample_tile_balrog,
     with_slice_shear,
 )
-from narcissus.surveys.unions_tiles import (
+from narcissus.survey.surveys.unions_tiles import (
     Q_MAX,
     Q_MIN,
     SERSIC_N_MAX,

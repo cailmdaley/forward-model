@@ -61,7 +61,8 @@ from narcissus import (
     theory,
     unified_mirror as um,
 )
-from narcissus.surveys.unions_sky import HealpixSkyConditions
+from narcissus.contracts.conditions import HealpixSkyConditions
+from narcissus.survey.surveys.unions_sky import load_unions_maps_npz
 
 # --- Strictly Blinded Paths (mask + shape-noise variance + synthetic Balrog injections ONLY) ---
 MAPS_NPZ_PATH = Path("/project/6001537/cmurray/unions_shear_systematics/out/maps_v2.0.0.npz")
@@ -681,7 +682,7 @@ def run_prep(args: argparse.Namespace) -> None:
     n_shells = int(args.n_shells)
 
     print(f"[PREP] Loading UNIONS v2.0.0 mask & noise (strictly blind) -> nside={nside}...")
-    sky = HealpixSkyConditions.from_unions_maps_npz(MAPS_NPZ_PATH)
+    sky = load_unions_maps_npz(MAPS_NPZ_PATH)
     assert not any(k in sky.maps for k in ("we1", "we2", "e1", "e2", "g1", "g2")), "BLINDING VIOLATION!"
     mask_src, mask_lens, fp_lo, sig_e1_bin, sig_e2_bin, los_vec, area_unions, area_overlap = (
         degrade_unions_mask_and_noise(sky, target_nside=nside)

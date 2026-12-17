@@ -1,4 +1,4 @@
-"""Unit tests for narcissus.redshift_clustering."""
+"""Unit tests for narcissus.redshift.redshift_clustering."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from narcissus import galaxies, lensing, lognormal, redshift_clustering as wz, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
+from narcissus.galaxies import clustering
+from narcissus.redshift import redshift_clustering as wz
 
 jax.config.update("jax_enable_x64", True)
 
@@ -310,10 +313,10 @@ def test_measure_clustering_matches_yet_another_wizz(tmp_path):
     nz_ref = np.ones_like(z_g)
     nz_unk = np.exp(-0.5 * ((z_g - 0.60) / 0.12) ** 2)
 
-    cat_ref = galaxies.sample_galaxies(deltas, shells, z_g, nz_ref, ngal=0.002, key=jax.random.key(4), bias=1.5, visibility=vis)
-    cat_unk = galaxies.sample_galaxies(deltas, shells, z_g, nz_unk, ngal=0.002, key=jax.random.key(5), bias=1.3, visibility=vis)
-    ra_rr, dec_rr, z_rr = galaxies.sample_uniform_randoms(0.008, jax.random.key(6), visibility=vis, z_nz=z_g, nz=nz_ref)
-    ra_ru, dec_ru, _ = galaxies.sample_uniform_randoms(0.008, jax.random.key(7), visibility=vis)
+    cat_ref = clustering.sample_galaxies(deltas, shells, z_g, nz_ref, ngal=0.002, key=jax.random.key(4), bias=1.5, visibility=vis)
+    cat_unk = clustering.sample_galaxies(deltas, shells, z_g, nz_unk, ngal=0.002, key=jax.random.key(5), bias=1.3, visibility=vis)
+    ra_rr, dec_rr, z_rr = clustering.sample_uniform_randoms(0.008, jax.random.key(6), visibility=vis, z_nz=z_g, nz=nz_ref)
+    ra_ru, dec_ru, _ = clustering.sample_uniform_randoms(0.008, jax.random.key(7), visibility=vis)
 
     # Build shared TreeCorr k-means patches so both codes use identical patches
     n_patch = 8

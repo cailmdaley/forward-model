@@ -2,7 +2,7 @@
 
 Builds 3D matter density and peculiar-velocity fields from Zel'dovich (1LPT),
 second-order Lagrangian perturbation theory (2LPT), FastPM particle-mesh gravity
-(reusing `narcissus.nbody`), and a lognormal + Zel'dovich baseline. Applies exact
+(reusing `narcissus.fields.nbody`), and a lognormal + Zel'dovich baseline. Applies exact
 redshift-space distortion (RSD) displacements
 
     s = x + n_hat * (v . n_hat) / (a H(a)) = x + n_hat * (dx / dln a . n_hat)
@@ -12,7 +12,7 @@ geometry, followed by differentiable Lagrangian/Eulerian galaxy bias, Zheng07 HO
 satellite/central population, angular footprint masks, radial `n(z)` selection,
 SPHEREx/photo-z radial scatter, and fiber-collision incompleteness.
 
-Units match `narcissus.nbody` and `narcissus.theory`:
+Units match `narcissus.fields.nbody` and `narcissus.cosmology.theory`:
 - comoving coordinates, box sizes, and RSD displacements in Mpc;
 - wavenumbers `k` in Mpc^-1 and power spectra `P(k)` in Mpc^3;
 - physical peculiar velocities `v = a H(a) dx/dln a` in km/s;
@@ -28,8 +28,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import nbody
-from ..theory import C_KMS, Cosmology
+from ..fields import nbody
+from ..cosmology.theory import C_KMS, Cosmology
 
 __all__ = [
     "ParticleField",
@@ -250,7 +250,7 @@ def box_particles(
     """Evolve a 3D periodic-box particle lattice to redshift `z`.
 
     Supports Zel'dovich (`"za"`), second-order LPT (`"2lpt"`), and FastPM
-    particle-mesh (`"pm"`, delegating to `narcissus.nbody.pm_particles`).
+    particle-mesh (`"pm"`, delegating to `narcissus.fields.nbody.pm_particles`).
     Differentiable with respect to `cosmo` and `delta`.
 
     Parameters

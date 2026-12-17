@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from narcissus import nbody, theory
+from narcissus.cosmology import theory
+from narcissus.fields import nbody
 
 jax.config.update("jax_enable_x64", True)
 
@@ -141,11 +142,13 @@ def test_shells_mass_and_gradients(steps):
     loss = lambda lat, om: jnp.sum(weights * shells(lat, om))  # noqa: E731
     g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
     direction = jax.random.normal(jax.random.key(5), latents.shape)
-    eps = 1e-4
+    # Steps of 1e-4 move particles across pixel boundaries and finite differences fail;
+    # at 1e-6 they converge to the adjoint.
+    eps = 1e-6
     fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
-    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=2e-2)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-3)
     fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
-    np.testing.assert_allclose(g_om, fd_om, rtol=2e-2)
+    np.testing.assert_allclose(g_om, fd_om, rtol=1e-3)
 
 
 def test_pm_particles_gradient():
@@ -181,3 +184,143 @@ def test_pm_force_adjoint():
     eps = 1e-6
     fd = (loss(x + eps * d) - loss(x - eps * d)) / (2 * eps)
     np.testing.assert_allclose(jnp.vdot(g, d), fd, rtol=1e-6)
+
+
+def test_lagrangian_fields_plane_waves():
+    """Every column for one and for two crossed plane waves, against the analytic values."""
+    n, box = 16, 100.0
+    k = 2 * 2 * np.pi / box
+    g = np.arange(n) * box / n
+    x, y, _ = np.meshgrid(g, g, g, indexing="ij")
+    delta = 0.1 * np.cos(k * x)
+    f = np.asarray(nbody.lagrangian_fields(jnp.asarray(delta), box))
+    assert f.shape[-1] == 19
+    np.testing.assert_allclose(f[..., 0], delta, atol=1e-12)
+    np.testing.assert_allclose(f[..., 1], delta**2 - (delta**2).mean(), atol=1e-12)
+    s2 = (4 / 9 + 1 / 9 + 1 / 9) * delta**2
+    np.testing.assert_allclose(f[..., 2], s2 - s2.mean(), atol=1e-12)
+    np.testing.assert_allclose(f[..., 3], -k**2 * delta, atol=1e-12)
+    s = np.stack([2 / 3 * delta, -1 / 3 * delta, 0 * delta, 0 * delta, 0 * delta], axis=-1)
+    np.testing.assert_allclose(f[..., 4:9], s, atol=1e-12)
+    np.testing.assert_allclose(f[..., 9:14], 0.0, atol=1e-12)  # G_2 vanishes for one plane wave
+    np.testing.assert_allclose(f[..., 14:19], -k**2 * s, atol=1e-12)
+    # G_2 = -2 a b for a = A cos kx, b = B cos ky, so t_xx = t_yy = -(2/21) a b and t_xy = (2/7) A B sin kx sin ky
+    A, B = 0.1, 0.05
+    delta = A * np.cos(k * x) + B * np.cos(k * y)
+    t = np.asarray(nbody.lagrangian_fields(jnp.asarray(delta), box, ("t",)))
+    cc, ss = A * B * np.cos(k * x) * np.cos(k * y), A * B * np.sin(k * x) * np.sin(k * y)
+    np.testing.assert_allclose(t, np.stack([-2 / 21 * cc, -2 / 21 * cc, 2 / 7 * ss, 0 * cc, 0 * cc], axis=-1), atol=1e-12)
+    assert nbody.lagrangian_fields(jnp.asarray(delta), box, ("1", "delta_s")).shape[-1] == 6
+    assert nbody.lagrangian_fields(jnp.asarray(delta), box, ("1",)).shape == (n, n, n, 0)
+
+
+def test_operator_channels_growth_and_projection():
+    """Each channel is its operator times D1(a)^order at the crossing; tensors project as the shear of their density."""
+    bg = nbody.background(COSMO)
+    ops = nbody.SCALAR_OPERATORS + nbody.SPIN2_OPERATORS
+    rng = np.random.default_rng(1)
+    lag = jnp.asarray(rng.normal(size=(5, 19)))
+    a = jnp.asarray([0.3, 0.5, 0.7, 0.9, 1.0])
+    # On the z, x and y axes, then two generic directions.
+    r = jnp.asarray([[0.0, 0.0, 500.0], [500.0, 0.0, 0.0], [0.0, 500.0, 0.0], [300.0, -200.0, 350.0], [-120.0, -410.0, -250.0]])
+    w = np.asarray(nbody._operator_channels(ops, lambda p: p)(lag, bg, r, a))
+    d = np.asarray(bg.at(bg.d1, a))
+    lag, r = np.asarray(lag), np.asarray(r)
+    np.testing.assert_allclose(w[:, 0], 1.0)
+    for j, (col, order) in enumerate([(0, 1), (1, 2), (2, 2), (3, 1)]):
+        np.testing.assert_allclose(w[:, 1 + j], d**order * lag[:, col], rtol=1e-12)
+
+    def matrix(col):
+        xx, yy, xy, xz, yz = lag[:, col : col + 5].T
+        return np.stack([[xx, xy, xz], [xy, yy, yz], [xz, yz, -xx - yy]]).transpose(2, 0, 1)
+
+    s = matrix(4)
+    tensors = {"s": (s, 1), "delta_s": (lag[:, 0, None, None] * s, 2), "s_s": (s @ s, 2), "t": (matrix(9), 2), "nabla2s": (matrix(14), 1)}
+    # Sky basis built independently: e_phi along z x r (e_y on the pole, where phi = 0), e_theta = e_phi x r.
+    rhat = r / np.linalg.norm(r, axis=1, keepdims=True)
+    e_p = np.cross([0.0, 0.0, 1.0], rhat)
+    norm = np.linalg.norm(e_p, axis=1, keepdims=True)
+    e_p = np.where(norm > 0, e_p / np.where(norm > 0, norm, 1.0), [0.0, 1.0, 0.0])
+    e_t = np.cross(e_p, rhat)
+    np.testing.assert_allclose(e_t[:3], [[1, 0, 0], [0, 0, -1], [0, 0, -1]], atol=1e-15)
+    np.testing.assert_allclose(e_p[:3], [[0, 1, 0], [0, 1, 0], [-1, 0, 0]], atol=1e-15)
+    for i, name in enumerate(nbody.SPIN2_OPERATORS):
+        o, order = tensors[name]
+        pair = w[:, 5 + 2 * i : 7 + 2 * i] / d[:, None] ** order
+        quad = lambda u, v: np.einsum("ma,mab,mb->m", u, o, v)  # noqa: E731
+        np.testing.assert_allclose(pair[:, 0], quad(e_p, e_p) - quad(e_t, e_t), rtol=1e-10, atol=1e-12, err_msg=name)
+        np.testing.assert_allclose(pair[:, 1], -2 * quad(e_t, e_p), rtol=1e-10, atol=1e-12, err_msg=name)
+        # (O_phiphi - O_thetatheta, -2 O_thetaphi) on the z, x and y axes
+        expect = [(o[0, 1, 1] - o[0, 0, 0], -2 * o[0, 0, 1]), (o[1, 1, 1] - o[1, 2, 2], 2 * o[1, 1, 2]),
+                  (o[2, 0, 0] - o[2, 2, 2], -2 * o[2, 0, 2])]
+        np.testing.assert_allclose(pair[:3], expect, rtol=1e-10, atol=1e-12, err_msg=name)
+
+
+def test_tidal_shell_shears_like_lensing():
+    """The painted `s` shell's E mode anticorrelates with the `delta` shell, as the shear of a convergence does."""
+    from narcissus.fields import lensing
+
+    cosmo = theory.Cosmology(omega_m=0.3, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
+    n, box, nside = 32, 500.0, 32
+    k = np.logspace(-3, 1, 200)
+    pk = 2e4 * (k / 0.02) / (1 + (k / 0.02) ** 2.5)
+    delta = nbody.linear_field(jax.random.normal(jax.random.key(7), (n, n, n)), box, jnp.asarray(k), jnp.asarray(pk))
+    basis = nbody.lpt_shells(cosmo, delta, box_size=box, chi_edges=np.array([350.0, 450.0]), nside=nside, n_blocks=4,
+                             margin=40.0, chunk_particles=2**15, operators=("1", "delta", "s"))
+    lmax = 2 * nside
+    s, dens = np.asarray(basis["s"])[0], np.asarray(basis["delta"])[0]
+    e_alm = hp.map2alm(np.array([0 * dens, s[0], s[1]]), lmax=lmax, pol=True)[1]
+    d_alm = hp.map2alm(dens, lmax=lmax)
+    shear_e = np.asarray(lensing.kappa_alm_to_shear_alm(jnp.asarray(d_alm), lmax=lmax))[0]
+    # E x delta is negative at every multipole (correlation about -0.95), like E x kappa.
+    for e in (e_alm, shear_e):
+        assert np.all(hp.alm2cl(e, d_alm)[2:] < 0)
+
+
+@pytest.mark.parametrize("steps", [None, 2])
+def test_operator_shells_and_gradients(steps):
+    """The "1" basis shell is the matter shell, and gradients through every operator match finite differences."""
+    n, box, nside = 16, 400.0, 8
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(3), (n, n, n))
+    edges = np.array([100.0, 300.0, 600.0])
+    ops = nbody.SCALAR_OPERATORS + nbody.SPIN2_OPERATORS
+
+    def shells(latents, omega_m, operators):
+        cosmo = theory.Cosmology(omega_m=omega_m, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
+        delta = nbody.linear_field(latents, box, jnp.asarray(k), jnp.asarray(pk))
+        kw = dict(box_size=box, chi_edges=edges, nside=nside, n_blocks=2, margin=40.0, operators=operators)
+        if steps is None:
+            return nbody.lpt_shells(cosmo, delta, **kw)
+        return nbody.pm_shells(cosmo, delta, n_steps_init=steps, mesh_factor=1, **kw)
+
+    basis = shells(latents, 0.3, ops)
+    np.testing.assert_allclose(basis["1"] - 1.0, shells(latents, 0.3, None), atol=1e-6)
+    assert basis["s"].shape == (2, 2, 12 * nside**2)
+    weights = {o: jax.random.normal(jax.random.key(20 + i), v.shape) for i, (o, v) in enumerate(basis.items())}
+    loss = lambda lat, om: sum(jnp.sum(weights[o] * v) for o, v in shells(lat, om, ops).items())  # noqa: E731
+    g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
+    direction = jax.random.normal(jax.random.key(5), latents.shape)
+    # Steps of 1e-4 move particles across pixel boundaries and finite differences fail;
+    # at 1e-6 they converge to the adjoint.
+    eps = 1e-6
+    fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-3)
+    fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
+    np.testing.assert_allclose(g_om, fd_om, rtol=1e-3)
+
+
+def test_combinations_need_their_operators():
+    """A nonzero coefficient of an operator that was not painted raises instead of dropping the term."""
+    from narcissus.fields import alignments
+    from narcissus.galaxies import clustering
+
+    basis = {"1": jnp.ones((2, 12)), "delta": jnp.zeros((2, 12)), "s": jnp.zeros((2, 2, 12 * 4**2))}
+    clustering.hybrid_bias(basis, b1=1.0, b2=0.0, bs=np.zeros(2))
+    with pytest.raises(ValueError, match="s2"):
+        clustering.hybrid_bias(basis, b1=1.0, bs=-0.3)
+    with pytest.raises(ValueError, match="delta2"):
+        jax.jit(lambda b2: clustering.hybrid_bias(basis, b2=b2))(0.0)
+    alignments.lagrangian_intrinsic_shear_alm(basis, 1.0, lmax=7)
+    with pytest.raises(ValueError, match="'t'"):
+        alignments.lagrangian_intrinsic_shear_alm(basis, 1.0, c_t=0.5, lmax=7)

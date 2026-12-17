@@ -221,7 +221,7 @@ for (px, py), col, nz, fd in zip(np.stack([gx.ravel(), gy.ravel()], 1), colour, 
 svg.append(f'<line x1="0" y1="{WATER}" x2="{W}" y2="{WATER}" stroke="{TEAL}" stroke-width="1" opacity="0.7"/>')
 for _ in range(16):
     x, y, L = rng.uniform(0, W), rng.uniform(WATER + 8, H - 10), rng.uniform(30, 160)
-    if x < 740 and y < WATER + 60:  # keep ripples off the subtitle
+    if x < 740 and y < WATER + 60:  # keep ripples clear of the wordmark
         continue
     svg.append(f'<line x1="{x:.0f}" y1="{y:.0f}" x2="{x + L:.0f}" y2="{y:.0f}" stroke="{TEAL}" '
                f'stroke-width="1" opacity="{rng.uniform(0.12, 0.35):.2f}"/>')
@@ -230,8 +230,6 @@ serif = "'Iowan Old Style','Palatino Linotype',Palatino,'Book Antiqua',Georgia,s
 svg += [
     f'<text x="88" y="{WATER - 22}" font-family="{serif}" font-size="92" font-style="italic" '
     f'letter-spacing="1" fill="{IVORY}">narcissus</text>',
-    f'<text x="92" y="{WATER + 44}" font-family="{serif}" font-size="21" letter-spacing="0.6" '
-    f'fill="{IVORY}" opacity="0.72">a differentiable forward model of the sky conditioned on the image</text>',
     "</svg>",
 ]
 Path(__file__).with_name("header.svg").write_text("\n".join(svg))

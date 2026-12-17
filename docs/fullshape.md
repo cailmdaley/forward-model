@@ -1,60 +1,61 @@
 # Full-shape 3D redshift-space galaxy clustering (`narcissus.fullshape`)
 
-`narcissus.fullshape` extends `narcissus` beyond 2D angular projections to a pure-JAX, end-to-end differentiable 3D redshift-space galaxy clustering stack for spectroscopic surveys (DESI, Euclid), spectrophotometric / narrow-band 3D surveys (SPHEREx, LSx, higher-$z$ $\sigma_{\rm NMAD} \sim 0.01$ samples), and joint 3D full-shape × 2D weak-lensing analyses.
+`narcissus.fullshape` models and measures 3D redshift-space galaxy clustering, the full shape of the power-spectrum and correlation-function multipoles, in JAX and differentiable end to end.
+Use it for spectroscopic surveys such as DESI and Euclid, for surveys with precise photometric redshifts ($\sigma_{\rm NMAD} \sim 0.01$, as from SPHEREx), and for joint analyses of 3D clustering with 2D weak lensing.
+It has four parts, each with its own page, plus a module for the joint analysis:
 
-## Modules
+- [`eft`](tools/fullshape_eft.md): one-loop effective-field-theory (EFTofLSS) predictions of $P_\ell(k)$, $\xi_\ell(s)$, and $w_p(r_p)$.
+- [`window`](tools/fullshape_window.md): what the survey does to those predictions: window convolution, integral constraints, wide-angle terms, fiber assignment, and photometric-redshift smearing.
+- [`estimators` and `covariance`](tools/fullshape-estimators.md): power-spectrum and correlation-function estimators on catalogs, and analytic covariances.
+- [`mocks`](tools/fullshape-mocks.md): differentiable 3D mock catalogs in boxes and lightcones.
+- `joint`: full-shape clustering with galaxy-galaxy lensing and 3×2pt, with one shared cosmology and bias model (see the [`fullshape` API reference](api/fullshape.md)).
 
-| Module | What it provides | Tool page |
-| --- | --- | --- |
-| `narcissus.fullshape.eft` | 1-loop Eulerian EFTofLSS $P_\ell(k)$ ($\ell = 0, 2, 4$), IR resummation, Alcock–Paczynski distortions, FFTLog $\xi_\ell(s)$, and projected $w_p(r_p)$ | [`tools/fullshape_eft.md`](tools/fullshape_eft.md) |
-| `narcissus.fullshape.window` | 3D survey window matrix $W_{\ell\ell'}(k,k')$, global/radial integral constraints, Yamamoto wide-angle expansion, fiber assignment / $\theta$-cuts / PIP, and photo-$z$ radial smearing (Gaussian, Lorentzian, double-Gaussian, Cauchy, catastrophic outliers) | [`tools/fullshape_window.md`](tools/fullshape_window.md) |
-| `narcissus.fullshape.estimators` | Differentiable NGP/CIC/TSC/PCS painting, periodic and cut-sky Yamamoto FKP $P_\ell(k)$ (15-FFT factorization), and Landy–Szalay $\xi_\ell(s)$ / $w_p(r_p)$ | [`tools/fullshape-estimators.md`](tools/fullshape-estimators.md) |
-| `narcissus.fullshape.covariance` | Differentiable analytic Gaussian + SSC + window-coupled multipole covariances $C_{\ell\ell'}(k_i, k_j)$ and $C_{\ell\ell'}(s_i, s_j)$ | [`tools/fullshape-estimators.md`](tools/fullshape-estimators.md) |
-| `narcissus.fullshape.mocks` | Differentiable 3D RSD box & lightcone forward mocks (ZA, 2LPT, FastPM, lognormal+ZA), Lagrangian/Eulerian bias, smooth Zheng07 HOD, masks, $n(z)$, photo-$z$ scatter/outliers, and fiber collisions | [`tools/fullshape-mocks.md`](tools/fullshape-mocks.md) |
-| `narcissus.fullshape.joint` | Joint 3D full-shape clustering × 2D weak lensing ($\Delta\Sigma$, $\gamma_t$, 3×2pt) bridge with shared cosmology, 1-loop bias, NLA IA, photo-$z$ smearing, analytic 3D×2D cross-covariance, and Fisher/likelihood tools | [`src/narcissus/fullshape/joint.py`](https://github.com/cailmdaley/narcissus/blob/main/src/narcissus/fullshape/joint.py) |
-
-Submodules are loaded lazily on attribute access (`from narcissus import fullshape; fullshape.eft`, etc.), and the core EFT symbols are also re-exported directly on `narcissus.fullshape`.
-
-## Quickstart
+## Usage
 
 ```python
 import jax.numpy as jnp
-from narcissus.theory import Cosmology
-from narcissus.fullshape import eft, window, estimators, covariance, mocks, joint
+from narcissus.cosmology.spectra import coevolution_bias
+from narcissus.cosmology.theory import Cosmology
+from narcissus.fullshape import eft, window, covariance
 
 cosmo = Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, sigma_8=0.8111)
-b1 = 1.85
-bs2, b3nl = eft.coevolution_bias(b1)
-params = eft.EFTParams(b1=b1, b2=-0.45, bs2=bs2, b3nl=b3nl, c0=-2.5, c2=-6.0, P_shot=3000.0)
+bs2, b3nl = coevolution_bias(1.85)
+params = eft.EFTParams(b1=1.85, b2=-0.45, bs2=bs2, b3nl=b3nl, c0=-2.5, c2=-6.0, P_shot=3000.0)
 
-# 1. 1-loop EFTofLSS multipoles P_0, P_2, P_4 (k in h/Mpc)
-k_obs = jnp.linspace(0.01, 0.25, 49)
-pk_ells = eft.eft_multipoles_from_cosmology(cosmo, z=0.5, k_obs=k_obs, params=params)
+k = jnp.linspace(0.01, 0.25, 49)                                   # h/Mpc
+pk_ells = eft.eft_multipoles_from_cosmology(cosmo, z=0.5, k_obs=k, params=params)  # P_0, P_2, P_4
 
-# 2. Apply photo-z radial smearing (e.g. sigma_NMAD = 0.01 at z = 1.0)
 sigma_r = window.sigma_r_from_sigma_nmad(sigma_nmad=0.01, z=1.0, H_z=178.0)
-S_pz = window.photoz_multipole_matrix(k_obs, sigma_r, f_cat=0.02)
-pk_smeared = window.apply_photoz_smearing(pk_ells, S_pz)
-
-# 3. Analytic Gaussian multipole covariance
-k_edges = jnp.linspace(0.0075, 0.2525, 50)
-cov = covariance.multipole_covariance(pk_smeared, k_edges, space="pk", volume=1e9, shot_noise=3000.0)
+pk_obs = window.apply_photoz_smearing(pk_ells, window.photoz_multipole_matrix(k, sigma_r, f_cat=0.02))
+cov = covariance.multipole_covariance(pk_obs, jnp.linspace(0.0075, 0.2525, 50), space="pk",
+                                      volume=1e9, shot_noise=3000.0)
 ```
 
-## Validation summary
+## Validation
 
-Each module was benchmarked against external reference codes, analytic limits, finite-difference gradients, and real-sky data:
+Each sub-page lists its own checks; these are the headlines:
 
-| Component | Reference / check | Headline result |
-| --- | --- | --- |
-| `eft` | `FOLPS-nu` parity ($z=0.5$, with/without AP) + finite-diff `jax.grad` | $<0.022\%$ (no AP) and $<0.091\%$ (with AP) across $P_0, P_2, P_4$; $>30\times$ faster under JIT; `jax.grad` agrees to $\le 2.1 \times 10^{-8}$ |
-| `window` | Wilson (2017) / `pypower` conventions, exact Gaussian-Bessel & strong-damping $k\sigma_r \le 50$ limits | Gaunt $<10^{-14}$, photo-$z$ smearing $<10^{-11}$ up to $k\sigma_r = 50$, full-pipeline autodiff $<10^{-4}$ |
-| `estimators` & `covariance` | `cosmodesi/pypower`, `Corrfunc`, `scipy.integrate.quad` + 200 mocks | Periodic $P_\ell$ matches `pypower` to $4.7 \times 10^{-14}$ ($1.9\times$ faster); cut-sky Yamamoto to $0.3\%$; $\xi_\ell, w_p$ match `Corrfunc` to $\sim 2 \times 10^{-15}$ |
-| `mocks` | 3-axis LOS-averaged $f\sigma_8$ closure (12 mocks) + lightcone benchmark + autodiff | Recovers $f\sigma_8$ to $-2.3\%$ in the high-$z$ $\sigma_{\rm NMAD} = 0.01, f_{\rm cat}=2\%$ regime; 2LPT forward+grad in 13 ms ($32^3$) |
-| `joint` | Shared-bias 3D×2D Fisher forecasts + real-sky DESI DR1 LRG NGC (UNIONS shear blinded) | Tightens $S_8$ by $4.8\times$ (DESI spec-$z$) and $\sim 13\times$ ($\sigma_{\rm NMAD}=0.01$ / LSx); recovers DESI DR1 LRG $b_1 = 2.03 \pm 0.20$ |
+- `eft` matches the public `FOLPS-nu` code to 0.022% without and 0.091% with Alcock–Paczynski distortions, across $P_0$, $P_2$, and $P_4$.
+- `estimators` matches `pypower` on periodic boxes to $4.7 \times 10^{-14}$, and `Corrfunc` on $\xi_\ell$ to about $2 \times 10^{-15}$.
+- On `mocks` catalogs, we recover $f\sigma_8$ to $-2.3\%$ at $\sigma_{\rm NMAD} = 0.01$ with 2% catastrophic outliers.
+- With `joint`, we forecast that adding lensing tightens $S_8$ over clustering alone by $4.8\times$ for a DESI-like sample and $12$ to $13\times$ for $\sigma_{\rm NMAD} \approx 0.01$ samples.
 
-Run the combined full-shape test suite with:
+On real data, we fit 346,761 luminous red galaxies (LRGs) of DESI DR1 (North Galactic Cap, $0.4 < z < 0.6$) with a window-convolved model at fixed Planck 2018 shape.
+The fit gives $f\sigma_8 = 0.442 \pm 0.029$, $1.2\sigma$ below Planck's 0.477.
+The window matters: the catalog's normalization is 1.38 times the survey's own ($Q_0(s \to 0) = 0.726$).
+Without the window, that offset looks like low amplitude, and the fit gives $f\sigma_8 = 0.358 \pm 0.032$, $3.7\sigma$ below Planck.
+`scripts/fit_desi_dr1_lrg.py` produces these numbers.
 
-```bash
-pytest -v tests/test_fullshape_*.py
-```
+![DESI DR1 LRG multipoles with and without the window, and the window multipoles](figures/desi_dr1_lrg_window.png)
+
+*DESI DR1 LRG monopole and quadrupole with fits with and without the survey window (left), and the window multipoles measured from the randoms (right).*
+
+![Forecast constraints on galaxy bias and clustering amplitude](figures/fullshape_joint_contours.png)
+
+*Forecast 68% and 95% contours: clustering and lensing depend differently on bias and $\sigma_8$, so combining them constrains both much better than either alone.*
+
+## Limitations
+
+- Our DESI fit uses one cap, a Kaiser-plus-Lorentzian model with $b_2$ fixed, a Gaussian covariance, and no radial integral constraint.
+- Below 25 Mpc, we extrapolate the fit's window along a straight line; a different extrapolation changes $f\sigma_8$ by about $0.7\sigma$.
+- The EFT predictions are valid to $k \lesssim 0.25$–$0.30\,h\,\mathrm{Mpc}^{-1}$; each sub-page lists its own limitations.

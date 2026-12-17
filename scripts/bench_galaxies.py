@@ -68,7 +68,8 @@ def main():
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    from narcissus import galaxies, theory
+    from narcissus.cosmology import theory
+    from narcissus.galaxies import clustering
 
     lmax = 2 * a.nside
     delta, alm = delta_map(a.nside, lmax, a.nthreads)
@@ -77,14 +78,14 @@ def main():
     shells = theory.linear_windows(zb)
     z = np.linspace(0.0, 1.5, 600)
     nz = np.exp(-0.5 * ((z - 0.7) / 0.3) ** 2)
-    ngal = a.ngal_total / galaxies.ARCMIN2_SPHERE
-    nbar_s = np.asarray(galaxies._shell_densities(shells, z, nz, ngal))
+    ngal = a.ngal_total / clustering.ARCMIN2_SPHERE
+    nbar_s = np.asarray(clustering._shell_densities(shells, z, nz, ngal))
     alms = np.broadcast_to(alm, (a.shells, alm.size)) if a.code == "narcissus-exact" else None
     device = jax.devices("gpu")[0] if a.code == "narcissus-gpu" else None
 
     def run(key):
         if a.code.startswith("narcissus"):
-            cat = galaxies.sample_galaxies(deltas, shells, z, nz, ngal, jax.random.key(key), bias=1.5,
+            cat = clustering.sample_galaxies(deltas, shells, z, nz, ngal, jax.random.key(key), bias=1.5,
                                            delta_alm=alms, nthreads=a.nthreads, device=device)
             return cat.size
         import glass
@@ -134,7 +135,8 @@ def run_external(a):
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
 
-    from narcissus import galaxies, theory
+    from narcissus.cosmology import theory
+    from narcissus.galaxies import clustering
 
     cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
     run = Path(os.environ.get("GALAXIES_BENCH_DIR", "/tmp")) / f"{a.code}_{a.nside}_{a.ngal_total:.0e}_{a.shells}_{a.colore_ngrid}"
@@ -143,7 +145,7 @@ def run_external(a):
     zmax, bias = 1.5, 1.5
     z = np.linspace(0.0, zmax, 601)
     nz = np.exp(-0.5 * ((z - 0.7) / 0.3) ** 2)
-    nz_arcmin2 = a.ngal_total / galaxies.ARCMIN2_SPHERE * nz / np.trapezoid(nz, z)  # dN/dz/arcmin^2
+    nz_arcmin2 = a.ngal_total / clustering.ARCMIN2_SPHERE * nz / np.trapezoid(nz, z)  # dN/dz/arcmin^2
 
     if a.code == "flask":
         zb = np.linspace(0.0, zmax, a.shells + 1)

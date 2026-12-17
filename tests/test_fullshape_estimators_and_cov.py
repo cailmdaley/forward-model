@@ -507,3 +507,33 @@ def test_empirical_ensemble_pk_covariance_closure():
     np.testing.assert_allclose(np.diag(cov_emp[n_k:, n_k:]), np.diag(blocks_th[1, 1]), rtol=0.30)
     # Cross-block C_02 diagonal agrees within 35%
     np.testing.assert_allclose(np.diag(cov_emp[:n_k, n_k:]), np.diag(blocks_th[0, 1]), rtol=0.35)
+
+
+def test_window_multipoles_slab_matches_analytic():
+    """Uniform randoms in an a x a x b slab far along z: Q_l(s) = (2l+1) < prod_i (1 - |s_i|/a_i) L_l(s_hat_z) >.
+
+    Shells below 86 Mpc (25 cells) come from pair counts, the rest from the mesh.
+    """
+    from narcissus.fullshape.estimators import window_multipoles
+
+    a, b, z0 = 400.0, 150.0, 1.0e6
+    rng = np.random.default_rng(3)
+    n = 1_000_000
+    pos = np.column_stack([rng.uniform(-a / 2, a / 2, n), rng.uniform(-a / 2, a / 2, n), z0 + rng.uniform(-b / 2, b / 2, n)])
+    nbar = n / (a * a * b)
+    edges = np.linspace(20.0, 140.0, 13)
+    win = window_multipoles(pos, s_edges=edges, norm=nbar**2 * a * a * b, alpha=1.0, nmesh=256, boxsize=2.2 * a,
+                            boxcenter=(0.0, 0.0, z0), ells=(0, 2, 4))
+
+    u, wu = np.polynomial.legendre.leggauss(64)
+    phi = np.linspace(0, 2 * np.pi, 128, endpoint=False)
+    mu, ph = np.meshgrid(u, phi, indexing="ij")
+    st = np.sqrt(1 - mu**2)
+    leg = {0: np.ones_like(mu), 2: 0.5 * (3 * mu**2 - 1), 4: (35 * mu**4 - 30 * mu**2 + 3) / 8}
+    for i, ell in enumerate((0, 2, 4)):
+        expect = []
+        for s in win.s:
+            f = np.clip(1 - np.abs(s * st * np.cos(ph)) / a, 0, None) * np.clip(1 - np.abs(s * st * np.sin(ph)) / a, 0, None) \
+                * np.clip(1 - np.abs(s * mu) / b, 0, None)
+            expect.append((2 * ell + 1) * np.sum(wu[:, None] * f * leg[ell]) / (2 * len(phi)))
+        np.testing.assert_allclose(win.poles[i], expect, atol=0.01, err_msg=f"Q_{ell}")

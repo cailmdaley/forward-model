@@ -16,7 +16,6 @@ from scipy.special import erf
 from narcissus.fullshape.eft import (
     EFTParams,
     ap_parameters,
-    coevolution_bias,
     eft_loop_table,
     eft_multipoles,
     eft_multipoles_from_cosmology,
@@ -28,7 +27,8 @@ from narcissus.fullshape.eft import (
     split_wiggle_nowiggle,
     xi_to_wp,
 )
-from narcissus.theory import Cosmology, linear_matter_power
+from narcissus.cosmology.spectra import coevolution_bias
+from narcissus.cosmology.theory import Cosmology, linear_matter_power
 
 
 @pytest.fixture(scope="module")

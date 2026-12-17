@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import lensing, lognormal, sht
+from narcissus.fields import lensing, lognormal, sht
 
 jax.config.update("jax_enable_x64", True)
 
@@ -191,6 +191,34 @@ def test_kappa_to_shear_matches_glass(discretized: bool):
     assert rel_err_ours < 1e-5, f"Expected <1e-5 RMS error vs exact truth, got {rel_err_ours}"
 
 
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+def test_shear_to_kappa_matches_healpy_and_separates_modes(grid: str):
+    """Recover kappa_E and kappa_B from a shear map synthesised by healpy (or on a GL grid)."""
+    nside, lmax = 32, 64
+    rng = np.random.default_rng(11)
+    ell, m = sht.alm_ell_m(lmax)
+    alm = (rng.standard_normal((2, len(ell))) + 1j * rng.standard_normal((2, len(ell)))) / (ell + 5.0) ** 1.5
+    alm[:, m == 0] = alm[:, m == 0].real
+    alm[:, ell < 2] = 0.0
+    factor = -np.sqrt((ell + 2.0) * (ell - 1.0) / np.maximum(ell * (ell + 1.0), 1.0) * (ell >= 2))
+    if grid == "healpix":
+        shear = np.stack(hp.alm2map_spin(list(factor * alm), nside, 2, lmax))
+        expected = np.stack([hp.alm2map(a, nside, lmax=lmax, pol=False) for a in alm])
+        kappa = lensing.shear_to_kappa(jnp.asarray(shear), lmax=lmax, niter=6, weights="uniform")
+        atol = 1e-6
+    else:
+        shear = sht.alm2map_gl(jnp.asarray(factor * alm), lmax, spin=2)
+        expected = np.stack([sht.alm2map_gl(jnp.asarray(a), lmax) for a in alm])
+        kappa = lensing.shear_to_kappa(shear)
+        atol = 1e-12
+    np.testing.assert_allclose(kappa, expected, atol=atol * expected.std())
+
+    direction = jnp.asarray(rng.standard_normal(shear.shape))
+    f = lambda t: jnp.sum(lensing.shear_to_kappa(shear + t * direction, lmax=lmax)[0] ** 3)
+    h = 1e-4 * float(expected.std())
+    np.testing.assert_allclose(jax.grad(f)(0.0), (f(h) - f(-h)) / (2 * h), rtol=1e-5)
+
+
 def test_lensing_end_to_end_grad_vs_fd():
     """Verify gradients through Born convergence -> kappa_to_shear -> masked bandpower."""
     nside, lmax, n_shells = 16, 24, 4
@@ -291,7 +319,7 @@ def test_camb_matter_shell_cls_total_matter_removes_cdm_and_neutrino_bias():
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     """Verify checkpointed streaming Born matches stacked born_lensing in value and gradients."""
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)
@@ -477,7 +505,7 @@ def test_born_quadrature_weights():
 @pytest.mark.parametrize("grid", ["healpix", "GL"])
 def test_born_quadrature_stacked_vs_streaming_both_grids(grid: str):
     """Quadrature weights give the same maps and gradients stacked and streamed, on HEALPix and GL."""
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)
@@ -556,10 +584,8 @@ def _latents_from_key(key: jax.Array, n_shells: int, lmax: int, dtype) -> jax.Ar
 @pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 10), (0, 0), (None, 0)])
 def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
     """Exact parity of `stream_born_lensing_from_key` against `correlate_latents` + `stream_born_lensing`."""
-    import narcissus
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
-    assert narcissus.stream_born_lensing_from_key is lensing.stream_born_lensing_from_key
     ncorr, l_cut = ncorr_cfg
     n_shells, nside, lmax = 6, 16, 24
     gls = jnp.asarray(_toy_gls(n_shells, lmax), dtype=jnp.float64)
@@ -639,7 +665,7 @@ def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
 @pytest.mark.parametrize("quadrature", [True, False])
 def test_stream_born_lensing_from_key_gen_lmax_and_quadrature(grid: str, quadrature: bool):
     """Parity for `gen_lmax > lmax`, `quadrature=True/False`, default last-shell mode, and 1D/2D convergence."""
-    from narcissus import lognormal
+    from narcissus.fields import lognormal
 
     n_shells, nside, l_out, l_gen = 5, 16, 16, 24
     ncorr, l_cut = 2, 8

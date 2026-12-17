@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""Real-sky DESI DR1 3D full-shape validation & joint 3D x 2D lensing benchmark.
+"""Joint 3D full-shape x 2D lensing degeneracy-breaking benchmark.
 
-Runs:
-  1. Yamamoto FKP 3D power-spectrum multipole measurement (P_0, P_2) on public
-     DESI DR1 LRG_NGC (0.4 < z < 0.6) from LSScats-v1.5, plus MAP/MCMC fit
-     using `narcissus.fullshape.joint`.
-  2. Joint 3D full-shape x 2D galaxy-galaxy lensing (DeltaSigma) + 3x2pt
-     Fisher & MCMC degeneracy-breaking benchmarks across three regimes:
-       - Spec-z DESI-like (z=0.51, sigma_NMAD=0)
-       - High-z precise photo-z (z=0.70, sigma_NMAD=0.01, f_out=0.02)
-       - Low-z LSx SPHEREx x Legacy Surveys (z=0.30, sigma_NMAD=0.008, f_out=0.02)
-     All 2D lensing benchmarks are synthetic/forecast (any real UNIONS shear
-     stays strictly blinded and untouched).
-  3. Saves summary JSON and diagnostic PNGs to `--out-dir`.
+Fisher and MCMC constraints from 3D clustering alone, galaxy-galaxy lensing (DeltaSigma)
+and 3x2pt alone, and their combination, in three regimes:
+  - Spec-z DESI-like (z=0.51, sigma_NMAD=0)
+  - High-z precise photo-z (z=0.70, sigma_NMAD=0.01, f_out=0.02)
+  - Low-z LSx SPHEREx x Legacy Surveys (z=0.30, sigma_NMAD=0.008, f_out=0.02)
+All inputs are synthetic forecasts. The fit to real DESI DR1 LRGs is `scripts/fit_desi_dr1_lrg.py`.
+
+    sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=01:00:00 \
+        slurm/run.sh python scripts/benchmark_fullshape_joint.py
+
+Writes `results/fullshape_joint.json` and `docs/figures/fullshape_joint_contours.png`.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 from pathlib import Path
@@ -26,7 +24,6 @@ import jax
 import jax.numpy as jnp
 import matplotlib
 import numpy as np
-from astropy.io import fits
 from matplotlib.patches import Ellipse
 
 matplotlib.use("Agg")
@@ -34,240 +31,8 @@ import matplotlib.pyplot as plt
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.cosmology.theory import Cosmology, comoving_distance
 from narcissus.fullshape import joint
-from narcissus.theory import Cosmology, comoving_distance
-
-
-# ---------------------------------------------------------------------------
-# Fast Yamamoto FKP 3D multipole estimator (CIC mesh assignment)
-# ---------------------------------------------------------------------------
-
-
-def _radec_z_to_xyz_mpc(
-    ra_deg: np.ndarray,
-    dec_deg: np.ndarray,
-    z: np.ndarray,
-    cosmo: Cosmology,
-) -> np.ndarray:
-    """Convert (RA, DEC, z) to Cartesian comoving coordinates in Mpc."""
-    z_grid = np.linspace(0.0, float(np.max(z)) + 0.05, 512)
-    chi_grid = np.asarray(comoving_distance(cosmo, jnp.asarray(z_grid)), dtype=np.float64)
-    chi = np.interp(z, z_grid, chi_grid)
-    ra = np.deg2rad(ra_deg)
-    dec = np.deg2rad(dec_deg)
-    cos_dec = np.cos(dec)
-    x = chi * cos_dec * np.cos(ra)
-    y = chi * cos_dec * np.sin(ra)
-    zc = chi * np.sin(dec)
-    return np.column_stack([x, y, zc])
-
-
-def _cic_paint(
-    pos: np.ndarray,
-    weights: np.ndarray,
-    origin: np.ndarray,
-    box_size: float,
-    n_grid: int,
-) -> np.ndarray:
-    """Cloud-In-Cell (CIC) weighted mesh assignment on a periodic cubic box."""
-    grid = np.zeros((n_grid, n_grid, n_grid), dtype=np.float64)
-    scaled = (pos - origin[None, :]) * (n_grid / box_size)
-    idx0 = np.floor(scaled).astype(np.int64)
-    frac = scaled - idx0
-    i0 = idx0[:, 0] % n_grid
-    j0 = idx0[:, 1] % n_grid
-    k0 = idx0[:, 2] % n_grid
-    i1 = (i0 + 1) % n_grid
-    j1 = (j0 + 1) % n_grid
-    k1 = (k0 + 1) % n_grid
-    dx0, dx1 = 1.0 - frac[:, 0], frac[:, 0]
-    dy0, dy1 = 1.0 - frac[:, 1], frac[:, 1]
-    dz0, dz1 = 1.0 - frac[:, 2], frac[:, 2]
-
-    for ix, wx in ((i0, dx0), (i1, dx1)):
-        for iy, wy in ((j0, dy0), (j1, dy1)):
-            wxy = weights * wx * wy
-            for iz, wz in ((k0, dz0), (k1, dz1)):
-                np.add.at(grid, (ix, iy, iz), wxy * wz)
-    return grid
-
-
-def measure_desi_dr1_lrg_pk(
-    desi_dir: Path,
-    cosmo: Cosmology,
-    *,
-    z_min: float = 0.4,
-    z_max: float = 0.6,
-    n_grid: int = 256,
-    k_edges: np.ndarray | None = None,
-) -> dict[str, object]:
-    """Measure Yamamoto FKP P_0(k) and P_2(k) on DESI DR1 LRG_NGC."""
-    dat_path = desi_dir / "LRG_NGC_clustering.dat.fits"
-    ran_paths = [
-        desi_dir / "LRG_NGC_0_clustering.ran.fits",
-        desi_dir / "LRG_NGC_1_clustering.ran.fits",
-    ]
-
-    with fits.open(dat_path, memmap=True) as hdul:
-        d = hdul[1].data
-        sel = (d["Z"] >= z_min) & (d["Z"] < z_max)
-        ra_g = np.asarray(d["RA"][sel], dtype=np.float64)
-        dec_g = np.asarray(d["DEC"][sel], dtype=np.float64)
-        z_g = np.asarray(d["Z"][sel], dtype=np.float64)
-        w_comp_g = np.asarray(d["WEIGHT"][sel], dtype=np.float64)
-        w_fkp_g = np.asarray(d["WEIGHT_FKP"][sel], dtype=np.float64)
-        nx_g = np.asarray(d["NX"][sel], dtype=np.float64)
-
-    ra_r_list, dec_r_list, z_r_list, w_comp_r_list, w_fkp_r_list, nx_r_list = [], [], [], [], [], []
-    for rp in ran_paths:
-        with fits.open(rp, memmap=True) as hdul:
-            r = hdul[1].data
-            sel = (r["Z"] >= z_min) & (r["Z"] < z_max)
-            ra_r_list.append(np.asarray(r["RA"][sel], dtype=np.float64))
-            dec_r_list.append(np.asarray(r["DEC"][sel], dtype=np.float64))
-            z_r_list.append(np.asarray(r["Z"][sel], dtype=np.float64))
-            w_comp_r_list.append(np.asarray(r["WEIGHT"][sel], dtype=np.float64))
-            w_fkp_r_list.append(np.asarray(r["WEIGHT_FKP"][sel], dtype=np.float64))
-            nx_r_list.append(np.asarray(r["NX"][sel], dtype=np.float64))
-
-    ra_r = np.concatenate(ra_r_list)
-    dec_r = np.concatenate(dec_r_list)
-    z_r = np.concatenate(z_r_list)
-    w_comp_r = np.concatenate(w_comp_r_list)
-    w_fkp_r = np.concatenate(w_fkp_r_list)
-    nx_r = np.concatenate(nx_r_list)
-
-    # Verify DESI NX units: WEIGHT_FKP == 1 / (1 + NX * 1e4) => NX is in (h/Mpc)^3
-    fkp_check = 1.0 / (1.0 + nx_g * 1e4)
-    nx_is_h3 = bool(np.median(np.abs(fkp_check - w_fkp_g) / np.maximum(w_fkp_g, 1e-6)) < 0.05)
-    h = float(cosmo.h)
-    nx_r_mpc3 = nx_r * (h**3) if nx_is_h3 else nx_r
-
-    w_g = w_comp_g * w_fkp_g
-    w_r = w_comp_r * w_fkp_r
-    alpha = float(np.sum(w_g) / np.sum(w_r))
-    z_eff = float(np.sum(w_g * z_g) / np.sum(w_g))
-
-    # FKP normalization I_2 = alpha * sum_r (w_comp_r * w_fkp_r^2 * n_r(r))
-    # Note: in DESI, w_r = w_comp_r * w_fkp_r, and dN_r * alpha = n_g dV => sum_r alpha * w_r * w_fkp_r * n_r = int n^2 w_fkp^2 dV
-    # Accounting for completeness weights: I_2 = alpha * sum_r (w_comp_r * w_fkp_r^2 * nx_r_mpc3)
-    i2 = float(alpha * np.sum(w_comp_r * (w_fkp_r**2) * nx_r_mpc3))
-    shot_num = float(np.sum(w_g**2) + (alpha**2) * np.sum(w_r**2))
-    p_shot = shot_num / i2
-
-    # Effective number density and FKP effective volume V_FKP = I_2^2 / I_4 in Mpc units
-    nbar_eff = float(np.sum(w_comp_r * (w_fkp_r**2) * (nx_r_mpc3**2)) / np.sum(w_comp_r * (w_fkp_r**2) * nx_r_mpc3))
-    i4 = float(alpha * np.sum(w_comp_r * (w_fkp_r**4) * (nx_r_mpc3**3)))
-    v_eff = float((i2 * i2) / max(i4, 1e-30))
-
-    # 3D Cartesian positions in Mpc
-    pos_g = _radec_z_to_xyz_mpc(ra_g, dec_g, z_g, cosmo)
-    pos_r = _radec_z_to_xyz_mpc(ra_r, dec_r, z_r, cosmo)
-
-    # Bounding box with generous padding
-    pos_min = np.minimum(pos_g.min(axis=0), pos_r.min(axis=0))
-    pos_max = np.maximum(pos_g.max(axis=0), pos_r.max(axis=0))
-    span = pos_max - pos_min
-    box_size = float(np.max(span) * 1.25)
-    origin = 0.5 * (pos_min + pos_max) - 0.5 * box_size
-
-    # FKP weighted density field F(r) = n_g(r) - alpha n_r(r)
-    f_grid = _cic_paint(pos_g, w_g, origin, box_size, n_grid) - alpha * _cic_paint(
-        pos_r, w_r, origin, box_size, n_grid
-    )
-
-    # FFT for A_0(k)
-    a0_k = np.fft.rfftn(f_grid)
-
-    # Cell-center line-of-sight unit vectors r_hat for Yamamoto A_2(k) (Bianchi+2015)
-    cell = box_size / n_grid
-    coords_1d = origin[:, None] + (np.arange(n_grid) + 0.5)[None, :] * cell
-    rx, ry, rz = np.meshgrid(coords_1d[0], coords_1d[1], coords_1d[2], indexing="ij")
-    r_norm = np.sqrt(rx * rx + ry * ry + rz * rz)
-    r_hat = (rx / r_norm, ry / r_norm, rz / r_norm)
-
-    # k-grid in Mpc^-1
-    kx = 2.0 * math.pi * np.fft.fftfreq(n_grid, d=cell)
-    ky = 2.0 * math.pi * np.fft.fftfreq(n_grid, d=cell)
-    kz = 2.0 * math.pi * np.fft.rfftfreq(n_grid, d=cell)
-    kxx, kyy, kzz = np.meshgrid(kx, ky, kz, indexing="ij")
-    k_mag = np.sqrt(kxx * kxx + kyy * kyy + kzz * kzz)
-    k_safe = np.where(k_mag > 0.0, k_mag, 1.0)
-    k_hat = (kxx / k_safe, kyy / k_safe, kzz / k_safe)
-
-    # CIC window deconvolution W_CIC(k) = prod_i sinc(k_i * cell / (2 pi))^2
-    # numpy.sinc(x) = sin(pi x) / (pi x)
-    w_cic = (
-        np.sinc(kxx * cell / (2.0 * math.pi)) ** 2
-        * np.sinc(kyy * cell / (2.0 * math.pi)) ** 2
-        * np.sinc(kzz * cell / (2.0 * math.pi)) ** 2
-    )
-    inv_w = 1.0 / np.maximum(w_cic, 0.2)
-
-    # Compute A_2(k) = (3/2) sum_{i,j} k_hat_i k_hat_j FFT[r_hat_i r_hat_j F(r)] - (1/2) A_0(k)
-    a2_sum = np.zeros_like(a0_k)
-    for i in range(3):
-        for j in range(i, 3):
-            mult = 1.0 if i == j else 2.0
-            q_ij = np.fft.rfftn(f_grid * r_hat[i] * r_hat[j])
-            a2_sum += mult * k_hat[i] * k_hat[j] * q_ij
-    a2_k = 1.5 * a2_sum - 0.5 * a0_k
-
-    # Deconvolve CIC window
-    a0_k *= inv_w
-    a2_k *= inv_w
-
-    # Real-to-complex FFT mode weights (kz == 0 and kz == nyquist count once, interior twice)
-    mode_w = np.full(a0_k.shape, 2.0, dtype=np.float64)
-    mode_w[:, :, 0] = 1.0
-    if n_grid % 2 == 0:
-        mode_w[:, :, -1] = 1.0
-
-    p0_3d = (np.abs(a0_k) ** 2 - shot_num) / i2
-    p2_3d = 5.0 * np.real(a0_k * np.conj(a2_k)) / i2
-
-    if k_edges is None:
-        k_edges = np.linspace(0.02, 0.20, 19)  # dk = 0.01 Mpc^-1
-    nk = k_edges.size - 1
-    k_eff = np.zeros(nk)
-    p0_bin = np.zeros(nk)
-    p2_bin = np.zeros(nk)
-    n_modes = np.zeros(nk)
-
-    k_flat = k_mag.ravel()
-    w_flat = mode_w.ravel()
-    p0_flat = p0_3d.ravel()
-    p2_flat = p2_3d.ravel()
-
-    for b in range(nk):
-        m = (k_flat >= k_edges[b]) & (k_flat < k_edges[b + 1])
-        ws = np.sum(w_flat[m])
-        n_modes[b] = ws
-        if ws > 0:
-            k_eff[b] = np.sum(w_flat[m] * k_flat[m]) / ws
-            p0_bin[b] = np.sum(w_flat[m] * p0_flat[m]) / ws
-            p2_bin[b] = np.sum(w_flat[m] * p2_flat[m]) / ws
-
-    return {
-        "n_gal": int(ra_g.size),
-        "n_ran": int(ra_r.size),
-        "alpha": alpha,
-        "z_min": z_min,
-        "z_max": z_max,
-        "z_eff": z_eff,
-        "nx_is_h3": nx_is_h3,
-        "i2": i2,
-        "p_shot": p_shot,
-        "nbar_eff_mpc3": nbar_eff,
-        "v_eff_mpc3": v_eff,
-        "box_size_mpc": box_size,
-        "k_nyquist": math.pi * n_grid / box_size,
-        "k_edges": k_edges.tolist(),
-        "k_eff": k_eff.tolist(),
-        "P0": p0_bin.tolist(),
-        "P2": p2_bin.tolist(),
-        "n_modes": n_modes.tolist(),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -467,93 +232,13 @@ def _plot_ellipse(ax, mean, cov2, *, color, ls="-", lw=2.0, label=None, fill_alp
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--desi-dir",
-        type=Path,
-        default=Path("/project/6001537/cdaley/desi-dr1/LSScats-v1.5"),
-    )
-    parser.add_argument(
-        "--out-dir",
-        type=Path,
-        default=Path("/project/6001537/cmurray/shared_narcissus_data/fullshape_joint"),
-    )
-    parser.add_argument("--n-grid", type=int, default=384)
-    args = parser.parse_args()
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+    plt.style.use("docs/assets/narcissus.mplstyle")
 
     cosmo_fid = Cosmology(
         omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.811, A_s=None, w0=-1.0, m_nu=0.06
     )
 
-    print("=== 1. Measuring DESI DR1 LRG_NGC (0.4 < z < 0.6) Yamamoto FKP P_0, P_2 ===")
-    desi = measure_desi_dr1_lrg_pk(args.desi_dir, cosmo_fid, z_min=0.4, z_max=0.6, n_grid=args.n_grid)
-    print(
-        f"  N_gal={desi['n_gal']:,}, N_ran={desi['n_ran']:,}, z_eff={desi['z_eff']:.4f}, "
-        f"V_eff={desi['v_eff_mpc3']/1e9:.3f} Gpc^3, nbar={desi['nbar_eff_mpc3']:.3e} Mpc^-3, "
-        f"P_shot={desi['p_shot']:.1f} Mpc^3, k_Nyq={desi['k_nyquist']:.3f} Mpc^-1"
-    )
-
-    k_all = np.asarray(desi["k_eff"])
-    p0_all = np.asarray(desi["P0"])
-    p2_all = np.asarray(desi["P2"])
-    # Fit range: k in [0.025, 0.16] Mpc^-1 (well below k_Nyq ~ 0.30 Mpc^-1 and above window-dominated modes)
-    fit_mask = (k_all >= 0.025) & (k_all <= 0.16)
-    k_fit = k_all[fit_mask]
-    dk_fit = float(np.median(np.diff(np.asarray(desi["k_edges"]))))
-    data_desi = np.concatenate([p0_all[fit_mask], p2_all[fit_mask]])
-
-    # Analytic Gaussian covariance at fiducial DESI LRG1 params
-    fid_lrg = joint.JointParams(
-        cosmo=cosmo_fid,
-        bias=joint.GalaxyBiasParams.coevolution(b1=2.0, b2=0.3, sigma_v=4.0),
-    )
-    cov_desi = joint.cov_pk_multipoles_3d(
-        fid_lrg,
-        k_fit,
-        dk_fit,
-        desi["z_eff"],
-        nbar_3d=desi["nbar_eff_mpc3"],
-        v_eff=desi["v_eff_mpc3"],
-        ells=(0, 2),
-    )
-
-    # Fit (sigma_8, b1, sigma_v, c0, p_shot) to DESI DR1 LRG_NGC
-    def _unpack_desi(theta):
-        s8, b1, sv, c0, pshot = theta
-        return joint.JointParams(
-            cosmo=Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=s8, A_s=None),
-            bias=joint.GalaxyBiasParams.coevolution(b1=b1, b2=0.3, c0=c0, sigma_v=sv, p_shot=pshot),
-        )
-
-    def _model_desi(theta):
-        pk = joint.pk_multipoles_3d(_unpack_desi(theta), jnp.asarray(k_fit), desi["z_eff"], fiducial_cosmo=cosmo_fid, ells=(0, 2))
-        return jnp.concatenate([pk[0], pk[2]])
-
-    spec_desi = joint.ParameterSpec(
-        names=("sigma_8", "b1", "sigma_v", "c0", "p_shot"),
-        fiducial=np.array([0.811, 2.0, 4.0, 0.0, 0.0]),
-        unpack_fn=_unpack_desi,
-        prior_sigma=np.array([0.3, 1.0, 5.0, 50.0, 2500.0]),
-        bounds=((0.4, 1.3), (0.8, 3.5), (0.0, 15.0), (-200.0, 200.0), (-8000.0, 8000.0)),
-    )
-    fit_desi = joint.fit_map_lbfgs(_model_desi, data_desi, cov_desi, spec_desi)
-    f_desi, _ = joint.fisher_matrix(_model_desi, fit_desi["theta"], cov_desi, prior_sigma=spec_desi.prior_sigma)
-    sig_desi, _ = joint.marginalized_errors(f_desi)
-
-    best_cosmo = _unpack_desi(jnp.asarray(fit_desi["theta"])).cosmo
-    fs8_best = float(joint.fsigma8(best_cosmo, desi["z_eff"]))
-    fs8_planck = float(joint.fsigma8(cosmo_fid, desi["z_eff"]))
-    fs8_err = fs8_best * (sig_desi[0] / fit_desi["theta"][0])
-    print(
-        f"  DESI DR1 LRG1 fit: chi2={fit_desi['chi2']:.2f} / dof={fit_desi['dof']} | "
-        f"b1={fit_desi['theta'][1]:.3f}+/-{sig_desi[1]:.3f}, "
-        f"sigma_8={fit_desi['theta'][0]:.3f}+/-{sig_desi[0]:.3f}, "
-        f"fsigma8={fs8_best:.3f}+/-{fs8_err:.3f} (Planck18: {fs8_planck:.3f}), "
-        f"sigma_v={fit_desi['theta'][2]:.2f} Mpc"
-    )
-
-    print("\n=== 2. Joint 3D x 2D Lensing Degeneracy-Breaking Benchmarks ===")
+    print("=== Joint 3D x 2D Lensing Degeneracy-Breaking Benchmarks ===")
     regimes = [
         run_joint_regime_benchmark(
             "specz_desi_lrg",
@@ -610,61 +295,11 @@ def main():
 
     # Save JSON summary
     summary = {
-        "desi_dr1_lrg1": {
-            "measurement": desi,
-            "fit": {
-                "names": list(fit_desi["names"]),
-                "theta": fit_desi["theta"].tolist(),
-                "sigma": sig_desi.tolist(),
-                "chi2": fit_desi["chi2"],
-                "dof": fit_desi["dof"],
-                "fsigma8_best": fs8_best,
-                "fsigma8_err": fs8_err,
-                "fsigma8_planck18": fs8_planck,
-                "k_fit": k_fit.tolist(),
-                "model": fit_desi["model"].tolist(),
-            },
-        },
         "joint_regimes": regimes,
     }
-    (args.out_dir / "fullshape_joint_benchmark.json").write_text(json.dumps(summary, indent=2))
+    Path("results/fullshape_joint.json").write_text(json.dumps(summary, indent=1) + "\n")
 
-    # --- Figure 1: DESI DR1 LRG1 real-sky fit ---
-    nk_fit = k_fit.size
-    err_desi = np.sqrt(np.diag(cov_desi))
-    m_p0, m_p2 = fit_desi["model"][:nk_fit], fit_desi["model"][nk_fit:]
-    d_p0, d_p2 = data_desi[:nk_fit], data_desi[nk_fit:]
-    e_p0, e_p2 = err_desi[:nk_fit], err_desi[nk_fit:]
-
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8.2, 6.2), sharex=True, gridspec_kw={"height_ratios": [3, 1.2]})
-    ax1.errorbar(k_fit, k_fit * d_p0, yerr=k_fit * e_p0, fmt="o", ms=5, color="#1f77b4", label=r"DESI DR1 LRG NGC $P_0(k)$")
-    ax1.plot(k_fit, k_fit * m_p0, "-", lw=2.0, color="#1f77b4", label=r"Model $P_0(k)$")
-    ax1.errorbar(k_fit, k_fit * d_p2, yerr=k_fit * e_p2, fmt="s", ms=5, color="#d62728", label=r"DESI DR1 LRG NGC $P_2(k)$")
-    ax1.plot(k_fit, k_fit * m_p2, "--", lw=2.0, color="#d62728", label=r"Model $P_2(k)$")
-    ax1.axhline(0.0, color="0.6", lw=0.8)
-    ax1.set_ylabel(r"$k\, P_\ell(k)\;[\mathrm{Mpc}^2]$")
-    ax1.set_title(
-        f"DESI DR1 LRG NGC ($0.4 < z < 0.6$, $z_{{\\rm eff}}={desi['z_eff']:.3f}$) — "
-        f"$b_1={fit_desi['theta'][1]:.2f}\\pm{sig_desi[1]:.2f}$, "
-        f"$f\\sigma_8={fs8_best:.3f}\\pm{fs8_err:.3f}$, "
-        f"$\\chi^2/\\mathrm{{dof}}={fit_desi['chi2']:.1f}/{fit_desi['dof']}$"
-    )
-    ax1.legend(frameon=False, ncol=2, fontsize=9)
-    ax1.grid(alpha=0.25)
-
-    ax2.axhline(0.0, color="0.5", lw=0.8)
-    ax2.axhspan(-1, 1, color="0.9", zorder=0)
-    ax2.plot(k_fit, (d_p0 - m_p0) / e_p0, "o-", ms=4, color="#1f77b4", label=r"$P_0$")
-    ax2.plot(k_fit, (d_p2 - m_p2) / e_p2, "s--", ms=4, color="#d62728", label=r"$P_2$")
-    ax2.set_xlabel(r"$k\;[\mathrm{Mpc}^{-1}]$")
-    ax2.set_ylabel(r"$(d - m) / \sigma$")
-    ax2.set_ylim(-3.5, 3.5)
-    ax2.grid(alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(args.out_dir / "desi_dr1_lrg1_pk_fit.png", dpi=180)
-    plt.close(fig)
-
-    # --- Figure 2: Joint degeneracy-breaking contours (Spec-z vs sigma_NMAD=0.01) ---
+    # --- Figure: Joint degeneracy-breaking contours (Spec-z vs sigma_NMAD=0.01) ---
     fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.8))
     for ax, reg, title in zip(
         axes,
@@ -697,44 +332,8 @@ def main():
         ax.grid(alpha=0.25)
 
     fig.tight_layout()
-    fig.savefig(args.out_dir / "joint_degeneracy_breaking_contours.png", dpi=180)
+    fig.savefig("docs/figures/fullshape_joint_contours.png")
     plt.close(fig)
-
-    # --- Figure 3: Photo-z radial damping vs invariant DeltaSigma + 3D x 2D cross-correlation ---
-    fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(11.5, 4.6))
-    k_plot = jnp.geomspace(0.01, 0.25, 64)
-    for sz, col in [(0.0, "#1f77b4"), (0.005, "#2ca02c"), (0.01, "#ff7f0e"), (0.02, "#d62728")]:
-        par = joint.JointParams(
-            cosmo=cosmo_fid,
-            bias=joint.GalaxyBiasParams.coevolution(b1=1.8, b2=0.3, sigma_v=3.5),
-            photoz=joint.PhotoZSmearingParams(sigma_z0=sz, f_out=0.02 if sz > 0 else 0.0),
-        )
-        pk_p = joint.pk_multipoles_3d(par, k_plot, 0.70, ells=(0, 2))
-        lbl = rf"$\sigma_{{\rm NMAD}}={sz:.3f}$" if sz > 0 else r"Spec-$z$ ($\sigma_z=0$)"
-        ax_l.plot(np.asarray(k_plot), np.asarray(k_plot) * np.asarray(pk_p[0]), color=col, lw=2.0, label=lbl)
-        ax_l.plot(np.asarray(k_plot), np.asarray(k_plot) * np.asarray(pk_p[2]), color=col, lw=1.4, ls="--")
-    ax_l.axhline(0.0, color="0.5", lw=0.8)
-    ax_l.set_xlabel(r"$k\;[\mathrm{Mpc}^{-1}]$")
-    ax_l.set_ylabel(r"$k\, P_\ell(k)\;[\mathrm{Mpc}^2]$ (solid $P_0$, dashed $P_2$)")
-    ax_l.set_title(r"Radial photo-$z$ damping at $z=0.70$ ($f_{\rm out}=0.02$)")
-    ax_l.legend(frameon=False, fontsize=8.5)
-    ax_l.grid(alpha=0.25)
-
-    corr_block = np.asarray(regimes[1]["corr_3d2d_block"])  # (2*nk, nr)
-    vmax = max(float(np.max(np.abs(corr_block))), 1e-3)
-    im = ax_r.imshow(corr_block, aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax)
-    nk_r = len(regimes[1]["k_bins"])
-    ax_r.axhline(nk_r - 0.5, color="k", lw=1.0)
-    ax_r.set_yticks([nk_r // 2, nk_r + nk_r // 2])
-    ax_r.set_yticklabels([r"$P_0(k)$", r"$P_2(k)$"])
-    ax_r.set_xlabel(r"$\Delta\Sigma(R)$ radial bin index ($1.5 \to 45\,\mathrm{Mpc}$)")
-    ax_r.set_title(r"3D $P_\ell(k)$ $\times$ 2D $\Delta\Sigma(R)$ correlation ($\sigma_{\rm NMAD}=0.01$)")
-    fig.colorbar(im, ax=ax_r, label=r"Correlation $\rho$")
-
-    fig.tight_layout()
-    fig.savefig(args.out_dir / "photoz_smearing_and_crosscov.png", dpi=180)
-    plt.close(fig)
-    print(f"\nSaved benchmark JSON and 3 figures to {args.out_dir}")
 
 
 if __name__ == "__main__":
