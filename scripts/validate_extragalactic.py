@@ -17,6 +17,7 @@ the Websky maps from https://mocks.cita.utoronto.ca/data/websky/v0.0/.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import os
@@ -67,6 +68,26 @@ def pksc(start=0, stop=None, step=1):
 
 def n_halos():
     return int(np.fromfile(DATA / "websky" / "halos.pksc", count=1, dtype=np.int32)[0])
+
+
+def _rss_mb():
+    return int(next(l for l in open("/proc/self/status") if l.startswith("VmRSS")).split()[1]) // 1024
+
+
+def paint_bucketed(nside, flux_fn, src, pix):
+    """The intensity map (Jy/sr) of `paint_points(nside, pix, flux_fn(src))`, in NumPy, chunk by chunk.
+
+    Eager JAX caches one executable per array shape, so the fluxes are computed on arrays padded to a
+    power of two: the chunks of a long loop then share a handful of shapes and memory stays flat.
+    """
+    n = pix.size
+    m = max(1 << 16, 1 << (n - 1).bit_length())
+    pad = lambda a: np.pad(a, [(0, m - n)] + [(0, 0)] * (a.ndim - 1), mode="edge")
+    fields = {f.name: pad(getattr(src, f.name)) for f in dataclasses.fields(src)
+              if isinstance(getattr(src, f.name), np.ndarray) and getattr(src, f.name).shape[:1] == (n,)}
+    flux = np.asarray(flux_fn(dataclasses.replace(src, **fields)))[:n]
+    npix = 12 * nside**2
+    return np.bincount(pix, flux, npix) * (npix / (4 * math.pi))
 
 
 def write(name, results):
@@ -236,13 +257,13 @@ WS_FREQS = (143, 353, 545)
 def section_websky():
     """Paint the CIB at 143, 353 and 545 GHz and radio sources at 143 GHz from all Websky halos (nside 2048)."""
     n = n_halos()
-    # chunks of about 5e6 CIB sources: the most massive halos come first and carry the most satellites
-    R = np.asarray(np.memmap(DATA / "websky" / "halos.pksc", dtype=np.float32, mode="r", offset=12, shape=(n, 10))[::1000, 6])
+    # chunks of about 2.5e6 CIB sources: the most massive halos come first and carry the most satellites
+    R = np.array(np.memmap(DATA / "websky" / "halos.pksc", dtype=np.float32, mode="r", offset=12, shape=(n, 10))[::1000, 6])
     lnmu, n_above = eg._shmf_cumulative(eg.JIANG14_SHMF)
     M_s = 4 * math.pi / 3 * RHO_M * R.astype(np.float64) ** 3
     per = 1000 * (1 + np.interp(np.log(eg.JIANG14_SHMF["m_min"] / M_s), lnmu, n_above))
-    edges = np.unique(np.concatenate([[0], np.searchsorted(np.cumsum(per), np.arange(5e6, per.sum(), 5e6)) * 1000, [n]]))
-    edges = np.unique(np.concatenate([edges, np.arange(0, n, 2_000_000), [n]]))
+    edges = np.unique(np.concatenate([[0], np.searchsorted(np.cumsum(per), np.arange(2.5e6, per.sum(), 2.5e6)) * 1000, [n]]))
+    edges = np.unique(np.concatenate([edges, np.arange(0, n, 1_000_000), [n]]))
     z_of_chi = websky_z_of_chi()
     maps = {f"cib_{nu}": np.zeros(12 * NSIDE_WS**2, np.float32) for nu in WS_FREQS}
     maps["radio_143"] = np.zeros(12 * NSIDE_WS**2, np.float32)
@@ -257,16 +278,16 @@ def section_websky():
         src = eg.cib_sources(key, COSMO, th, ph, z, M, chi=chi)
         pix = eg.point_pixels(NSIDE_WS, src.theta, src.phi)
         for nu in WS_FREQS:
-            maps[f"cib_{nu}"] += np.asarray(eg.paint_points(NSIDE_WS, pix, eg.cib_flux(eg.CIB_PARAMS, src, nu)))
+            maps[f"cib_{nu}"] += paint_bucketed(NSIDE_WS, lambda s: eg.cib_flux(eg.CIB_PARAMS, s, nu), src, pix)
         n_sat += src.theta.size - src.n_cen
         if M[0] > eg.RADIO_PARAMS["min_mass"]:
             rs = eg.radio_sources(key, COSMO, th, ph, z, M, chi=chi)
             rpix = eg.point_pixels(NSIDE_WS, rs.theta, rs.phi)
-            maps["radio_143"] += np.asarray(eg.paint_points(NSIDE_WS, rpix, eg.radio_flux(eg.RADIO_PARAMS, rs, 143)))
+            maps["radio_143"] += paint_bucketed(NSIDE_WS, lambda s: eg.radio_flux(eg.RADIO_PARAMS, s, 143), rs, rpix)
             n_radio += rs.theta.size
         del src
         print(f"{start + M.size} / {n} halos, {n_sat} satellites, {n_radio} radio sources, "
-              f"{time.perf_counter() - t0:.0f} s", flush=True)
+              f"{time.perf_counter() - t0:.0f} s, {_rss_mb()} MB", flush=True)
     np.savez(DATA / "websky_narcissus_maps.npz", **{k: v.astype(np.float32) for k, v in maps.items()})
     write("websky_paint", {"n_halos": n, "n_satellites": n_sat, "n_radio": n_radio,
                            "time_s": time.perf_counter() - t0, "nside": NSIDE_WS})
@@ -329,6 +350,7 @@ def section_tsz():
         pairs = bfy.halo_pairs(COSMO, NSIDE_WS, th, ph, z, Mc, epsilon_max=5.0, min_pixels=0)
         ymap += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(z), jnp.asarray(Mc), jnp.asarray(c), field="y"))
         del pairs
+        jax.clear_caches()  # every chunk has its own array sizes; cached executables would pile up
         print(f"{start + Mm.size} / {n_use} halos, {time.perf_counter() - t0:.0f} s", flush=True)
     np.save(DATA / "websky_narcissus_y.npy", ymap.astype(np.float32))
     write("tsz_paint", {"n_halos": n_use, "m200m_min": m_min, "time_table_s": t_table,
