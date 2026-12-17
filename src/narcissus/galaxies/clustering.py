@@ -111,12 +111,18 @@ class HaloGalaxyCatalog(GalaxyCatalog):
     v_los
         Line-of-sight virial velocity in units of `c` (zero for centrals),
         shape `(N,)`; pass to `observed_redshifts` for fingers of god.
+    host_ra, host_dec
+        Position of the host halo's centre in degrees, shape `(N,)`; the
+        satellites' radial alignment template is
+        `halo_alignments.satellite_radial_unit(ra, dec, host_ra, host_dec)`.
     """
 
     central: np.ndarray
     halo: np.ndarray
     halo_mass: np.ndarray
     v_los: np.ndarray
+    host_ra: np.ndarray
+    host_dec: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -1573,6 +1579,8 @@ def sample_halo_galaxies(
                 halo=n_haloes + np.concatenate([cen, host]),
                 halo_mass=np.full(cen.size + host.size, mass),
                 v_los=np.concatenate([np.zeros(cen.size), v_s]),
+                host_ra=np.concatenate([haloes.ra[cen], haloes.ra[host]]),
+                host_dec=np.concatenate([haloes.dec[cen], haloes.dec[host]]),
             )
         )
         n_haloes += nh
@@ -1581,7 +1589,7 @@ def sample_halo_galaxies(
     if cols is None:
         empty = np.empty(0)
         cols = dict(ra=empty, dec=empty, z=empty, shell=np.empty(0, np.int32), central=np.empty(0, bool),
-                    halo=np.empty(0, np.int64), halo_mass=empty, v_los=empty)
+                    halo=np.empty(0, np.int64), halo_mass=empty, v_los=empty, host_ra=empty, host_dec=empty)
     return HaloGalaxyCatalog(
         shell_counts=np.bincount(cols["shell"], minlength=len(shells)).astype(np.int64),
         **cols,

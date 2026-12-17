@@ -8,7 +8,7 @@ it as spin-2 harmonic coefficients, in the same convention as the lensing
 shear of `narcissus.fields.lensing`, so a catalogue can add it to the intrinsic
 ellipticity of each galaxy before lensing (`catalog.paint_sources`).
 
-Two models are provided.
+Three models are provided.
 
 - **NLA** (non-linear alignment): $\\gamma^I = C_1(z)\\, s_{ij}$, with $s_{ij}$
   the trace-free tidal tensor of the non-linear matter field. On a shell this
@@ -23,6 +23,10 @@ Two models are provided.
   one-loop TATT spectra projected onto the shells. NLA remains the
   deterministic linear part, so with $C_{1\\delta} = C_2 = 0$ TATT reduces
   exactly to NLA.
+- **Infusion** (Harnois-Deraps et al. 2026): the density-weighted NLA and
+  tidal-torquing terms formed as products of shell fields,
+  $\\gamma^I = [C_1 + (C_{1\\delta} + C_2/3)\\,\\delta]\\,\\gamma[\\delta]$, which keeps
+  their non-Gaussian structure but misses the radial modes shorter than a shell.
 
 Conventions follow CCL (`pyccl.nl_pt.translate_IA_norm`):
 $C_1 = -A_1 \\bar C_1 \\rho_{\\rm crit} \\Omega_m / D(z)$,
@@ -54,6 +58,7 @@ __all__ = [
     "tatt_shell_spectra",
     "tatt_intrinsic_shear_alm",
     "intrinsic_shear_at",
+    "infusion_intrinsic_shear",
 ]
 
 # 5e-14 h^-2 Msun^-1 Mpc^3 times rho_crit,0 = 2.77536627e11 h^2 Msun Mpc^-3 (CCL's constant).
@@ -561,3 +566,61 @@ def intrinsic_shear_at(
     if amplitude is not None:
         g = g * jnp.asarray(amplitude, dtype=g.dtype)[None, :]
     return g[0], g[1]
+
+
+def infusion_intrinsic_shear(
+    delta: jax.Array,
+    tidal_shear: jax.Array,
+    c1: jax.Array,
+    c1delta: jax.Array,
+    c2: jax.Array,
+    *,
+    weights: jax.Array | None = None,
+) -> jax.Array:
+    """Density-weighted NLA and tidal-torquing intrinsic shear as products of shell fields.
+
+    The "infusion" models of Harnois-Deraps et al. (2026, arXiv:2509.25166) on
+    projected shells: $\\delta$NLA, $C_1(1 + b_{\\rm TA}\\delta)\\,s_{ij}$, and TT,
+    $C_2(s_{ik}s_{kj} - \\delta_{ij}s^2/3)$, with $s_{ij}$ the tidal tensor of the
+    shell's density restricted to the sky. That tensor has trace $\\delta/3$, so
+    the traceless part of $s_{ik}s_{kj}$ is $(\\delta/3)$ times the traceless part
+    of $s_{ij}$ (their Eq. B6), and both terms are a density-weighted NLA:
+
+    $$\\gamma^I = [C_1 + (C_{1\\delta} + C_2/3)\\,\\delta]\\,\\gamma[\\delta],$$
+
+    with $\\gamma[\\delta]$ the shear of a convergence equal to $\\delta$, so
+    $C_1\\gamma[\\delta]$ is NLA. On a shell the tidal-torquing term therefore adds
+    no new spatial pattern, only a second amplitude with the $D(z)^{-2}$
+    scaling of $C_2$. Evaluate $\\delta$ and $\\gamma[\\delta]$ from the same
+    (smoothed) shell; elementwise, so it works on maps and on values at galaxy
+    positions. With `c1delta = c2 = 0` it is NLA exactly. Differentiable with
+    respect to every input.
+
+    Parameters
+    ----------
+    delta
+        Shell overdensities, `(S, ...)` (HEALPix maps, or values at points).
+    tidal_shear
+        `[gamma1, gamma2]` of each shell, `(S, 2, ...)`, from
+        `lensing.kappa_to_shear` of `delta` (maps) or `intrinsic_shear_at`
+        with unit amplitude (points).
+    c1, c1delta, c2
+        Per-shell coefficients from `tatt_amplitudes`, each `(S,)`.
+    weights
+        Optional `(B, S)` source weights from `shell_nz_weights`, summing the
+        shells into source bins (for maps, uniform source weighting).
+
+    Returns
+    -------
+    `(S, 2, ...)`, or `(B, 2, ...)` with `weights`, in the lensing convention.
+    """
+    delta = jnp.asarray(delta)
+    tidal_shear = jnp.asarray(tidal_shear)
+    extra = (1,) * (delta.ndim - 1)
+    a = jnp.asarray(c1).reshape(-1, *extra) + (
+        jnp.asarray(c1delta).reshape(-1, *extra) + jnp.asarray(c2).reshape(-1, *extra) / 3.0
+    ) * delta
+    out = a[:, None] * tidal_shear
+    if weights is None:
+        return out
+    return jnp.tensordot(jnp.asarray(weights, dtype=out.dtype), out, axes=(1, 0))
