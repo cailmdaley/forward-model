@@ -1,0 +1,490 @@
+"""Validate the Lagrangian operator basis painted by `nbody` against hybrid-EFT spectrum codes and theory.
+
+Subcommands (scratch files go to `$LAGOPS_WORK`, default `/mnt/cail/tmp/narcissus-builds/lagrangian-operators/work`):
+
+- `box`: particle-mesh box at z = 0.5 with fixed-amplitude initial conditions; the
+  particles carry the operators of `nbody.lagrangian_fields` (the same weights the
+  lightcone painter uses) and are painted on a mesh; all auto- and cross-spectra of
+  `1, delta, delta2, s2, nabla2delta` are measured. Writes `box.npz`.
+- `reference`: run with a Python that has `aemulus_heft` and `velocileptors`: the
+  Aemulus-nu HEFT emulator (N-body) and one-loop LPT (velocileptors RKECLEFT) basis
+  spectra at the same cosmology and redshift. Writes `reference.npz`.
+- `lightcone`: particle-mesh lightcone at nside 256 with every operator painted;
+  checks the linear bias and alignment shells against `spectra`/`alignments`, and the
+  skewness of the quadratic alignment terms against the Gaussian TATT draw.
+  Writes `lightcone.npz`.
+- `bench`: wall time and peak memory of `pm_shells` with and without operators.
+- `plot`: `docs/figures/lagrangian_operators.png` and `results/lagrangian_operators.json`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+WORK = Path(os.environ.get("LAGOPS_WORK", "/mnt/cail/tmp/narcissus-builds/lagrangian-operators/work"))
+ROOT = Path(__file__).resolve().parents[1]
+
+# Aemulus-nu central-ish cosmology: (ombh2, omch2, w0, ns, 1e9 As, H0, mnu)
+EMU_COSMO = [0.0223, 0.12, -1.0, 0.97, 2.1, 67.0, 0.06]
+H = EMU_COSMO[5] / 100.0
+Z_BOX = 0.5
+N_BOX, L_BOX = 192, 384.0  # particles per side, Mpc/h (2 Mpc/h spacing)
+SCALARS = ("1", "delta", "delta2", "s2", "nabla2delta")
+# aemulus_heft spectrum index of each pair (cb field for "1")
+EMU_INDEX = {
+    ("1", "1"): 2, ("delta", "1"): 4, ("delta", "delta"): 5, ("delta2", "1"): 7, ("delta2", "delta"): 8,
+    ("delta2", "delta2"): 9, ("s2", "1"): 11, ("s2", "delta"): 12, ("s2", "delta2"): 13, ("s2", "s2"): 14,
+}
+
+
+def camb_results():
+    import camb
+
+    ombh2, omch2, w0, ns, As, H0, mnu = EMU_COSMO
+    pars = camb.set_params(H0=H0, ombh2=ombh2, omch2=omch2, mnu=mnu, ns=ns, As=As * 1e-9, w=w0, WantTransfer=True,
+                           kmax=50.0, redshifts=sorted(set(np.linspace(0.0, 2.0, 41)) | {Z_BOX}, reverse=True),
+                           halofit_version="mead2020")
+    return camb.get_results(pars)
+
+
+def camb_linear_cb():
+    """Linear power of CDM + baryons at z = 0 (k in h/Mpc, P in (Mpc/h)^3) and Omega_m."""
+    ombh2, omch2, w0, ns, As, H0, mnu = EMU_COSMO
+    res = camb_results()
+    pk = res.get_matter_power_interpolator(nonlinear=False, var1="delta_nonu", var2="delta_nonu", hubble_units=True, k_hunit=True)
+    k = np.geomspace(1e-4, 40.0, 2000)
+    return k, pk.P(0.0, k), pk.P(Z_BOX, k), (ombh2 + omch2) / H**2 + mnu / 93.14 / H**2
+
+
+# ----------------------------------------------------------------------------- box
+
+
+def _power(fields: dict, box: float, n_mesh: int, k_edges: np.ndarray):
+    """Auto- and cross-spectra of real mesh fields, CIC window deconvolved."""
+    import jax.numpy as jnp
+
+    kf = 2 * np.pi / box
+    k1 = np.fft.fftfreq(n_mesh, 1.0 / n_mesh) * kf
+    kz = np.fft.rfftfreq(n_mesh, 1.0 / n_mesh) * kf
+    kk = np.sqrt(k1[:, None, None] ** 2 + k1[None, :, None] ** 2 + kz[None, None, :] ** 2)
+    w = 1.0
+    for kc in (k1[:, None, None], k1[None, :, None], kz[None, None, :]):
+        w = w * np.sinc(kc * box / n_mesh / (2 * np.pi)) ** 2
+    mult = np.full(kz.size, 2.0)
+    mult[0] = 1.0
+    if n_mesh % 2 == 0:
+        mult[-1] = 1.0
+    mult = np.broadcast_to(mult[None, None, :], kk.shape)
+    idx = np.digitize(kk.ravel(), k_edges) - 1
+    good = (idx >= 0) & (idx < len(k_edges) - 1)
+    nb = len(k_edges) - 1
+    counts = np.bincount(idx[good], weights=mult.ravel()[good], minlength=nb)
+    kmean = np.bincount(idx[good], weights=(mult * kk).ravel()[good], minlength=nb) / counts
+    fk = {name: np.asarray(jnp.fft.rfftn(jnp.asarray(f))) / w for name, f in fields.items()}
+    vol = box**3 / n_mesh**6
+    out = {}
+    names = list(fields)
+    for i, a in enumerate(names):
+        for b in names[i:]:
+            p = (fk[a] * np.conj(fk[b])).real * mult * vol
+            out[(b, a)] = np.bincount(idx[good], weights=p.ravel()[good], minlength=nb) / counts
+    return kmean, out, counts
+
+
+def cmd_box():
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    import jax.numpy as jnp
+
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
+
+    k_h, p0_h, pz_h, om = camb_linear_cb()
+    cosmo = theory.Cosmology(omega_m=om, omega_b=EMU_COSMO[0] / H**2, h=H, n_s=EMU_COSMO[3], sigma_8=0.8, A_s=None, m_nu=0.0)
+    box = L_BOX / H
+    n = N_BOX
+    # Fixed-amplitude white noise: every Fourier mode has unit modulus and a random phase.
+    lat = jax.random.normal(jax.random.key(42), (n,) * 3, dtype=jnp.float32)
+    lk = jnp.fft.rfftn(lat)
+    lat = jnp.fft.irfftn(lk / jnp.maximum(jnp.abs(lk), 1e-30) * n**1.5, s=lat.shape).astype(jnp.float32)
+    bg = nbody.background(cosmo)
+    a = 1.0 / (1.0 + Z_BOX)
+    d1 = float(bg.at(bg.d1, jnp.asarray(a)))
+    k_edges = np.arange(0.5, n // 2, 1.0) * 2 * np.pi / box
+    runs = []
+    # Paired fixed: the two runs have opposite phases, so their mean cancels the
+    # realisation scatter of the odd (bispectrum) terms that fixed amplitudes leave.
+    for sign in (1.0, -1.0):
+        delta = nbody.linear_field(sign * lat, box, jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3))
+        t0 = time.time()
+        x, _ = nbody.pm_particles(cosmo, delta, box_size=box, a_final=a, a_init=0.05, n_steps=20, mesh_factor=2)
+        x = jnp.mod(x, box).block_until_ready()
+        print(f"PM {time.time() - t0:.1f} s, D1(z={Z_BOX}) = {d1:.4f}", flush=True)
+        lag = nbody.lagrangian_fields(delta, box).reshape(-1, 9)
+        weights = {"1": jnp.ones_like(lag[:, 0]), "delta": d1 * lag[:, 0], "delta2": d1**2 * lag[:, 1],
+                   "s2": d1**2 * lag[:, 2], "nabla2delta": d1 * lag[:, 3]}
+        fields = {name: np.asarray(nbody._cic_paint(x, w, n, box / n).reshape((n,) * 3)) for name, w in weights.items()}
+        fields["1"] = fields["1"] - 1.0
+        del x, lag
+        kmean, spec, counts = _power(fields, box, n, k_edges)
+        runs.append(spec)
+    WORK.mkdir(parents=True, exist_ok=True)
+    np.savez(WORK / "box.npz", k=kmean / H, counts=counts, k_lin=k_h, plin_z=pz_h, d1=d1,
+             **{f"{a_}__{b_}": 0.5 * (runs[0][(a_, b_)] + runs[1][(a_, b_)]) * H**3 for (a_, b_) in runs[0]},
+             **{f"half_diff__{a_}__{b_}": 0.5 * (runs[0][(a_, b_)] - runs[1][(a_, b_)]) * H**3 for (a_, b_) in runs[0]})
+    print("wrote", WORK / "box.npz")
+
+
+def cmd_reference():
+    from aemulus_heft.heft_emu import NNHEFTEmulator
+    from scipy.interpolate import interp1d
+    from velocileptors.EPT.cleft_kexpanded_resummed_fftw import RKECLEFT
+
+    box = np.load(WORK / "box.npz")
+    k = box["k"]
+    emu = NNHEFTEmulator()
+    k_nn, spec = emu.predict(np.atleast_2d(EMU_COSMO + [Z_BOX]))
+    spec = np.squeeze(spec)
+    emu_k = np.geomspace(max(k_nn.min(), k.min()), min(k_nn.max(), 1.0), 200)
+    emu_spec = interp1d(k_nn, spec, kind="cubic", axis=-1)(emu_k)
+    # one-loop LPT basis spectra, as aemulus_heft.utils._cleft_pk
+    kt, pt = box["k_lin"], box["plin_z"]
+    sel = (kt > 1e-3) & (kt < 10.0)
+    cleft = RKECLEFT(kt[sel], pt[sel])
+    cleft.make_ptable(D=1, kmin=1e-3, kmax=1.0, nk=300)
+    tab = cleft.pktable.T.copy()
+    tab[2] /= 2
+    tab[6] /= 0.25
+    tab[7] /= 2
+    tab[8] /= 2
+    np.savez(WORK / "reference.npz", emu_k=emu_k, emu=emu_spec, lpt_k=tab[0], lpt=tab[1:11])
+    print("wrote", WORK / "reference.npz")
+
+
+# ----------------------------------------------------------------------------- lightcone
+
+NSIDE, LMAX = 256, 511
+N_LC, L_LC = 192, 600.0  # particles per side, Mpc/h
+CHI_EDGES_H = np.arange(0, 1300.1, 100.0)  # Mpc/h; 13 shells to z ~ 0.47
+OPS = ("1", "delta", "delta2", "s2", "nabla2delta", "s", "delta_s", "s_s")
+if os.environ.get("LAGOPS_QUICK"):  # a smoke run of the whole pipeline
+    NSIDE, LMAX, N_LC = 32, 63, 32
+
+
+def _lightcone_setup():
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    import jax.numpy as jnp
+
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
+
+    k_h, p0_h, _, om = camb_linear_cb()
+    cosmo = theory.Cosmology(omega_m=om, omega_b=EMU_COSMO[0] / H**2, h=H, n_s=EMU_COSMO[3], sigma_8=0.8, A_s=None, m_nu=0.0)
+    k, pk = jnp.asarray(k_h * H), jnp.asarray(p0_h / H**3)
+    lat = jax.random.normal(jax.random.key(7), (N_LC,) * 3, dtype=jnp.float32)
+    delta = nbody.linear_field(lat, L_LC / H, k, pk)
+    kw = dict(box_size=L_LC / H, chi_edges=CHI_EDGES_H / H, nside=NSIDE, n_steps_init=4, n_blocks=8, chunk_particles=2**21)
+    return cosmo, delta, kw, (k_h, p0_h)
+
+
+def cmd_lightcone():
+    import jax
+    import jax.numpy as jnp
+
+    from narcissus.cosmology import spectra, theory
+    from narcissus.fields import alignments, lensing, nbody, sht
+
+    cosmo, delta, kw, (k_h, p0_h) = _lightcone_setup()
+    t0 = time.time()
+    basis = nbody.pm_shells(cosmo, delta, operators=OPS, **kw)
+    basis = {k_: np.asarray(v) for k_, v in basis.items()}
+    print(f"lightcone painted in {time.time() - t0:.0f} s", flush=True)
+    S = basis["1"].shape[0]
+    alm = {}
+    for name in nbody.SCALAR_OPERATORS:
+        f = basis[name] - (1.0 if name == "1" else 0.0)
+        alm[name] = np.stack([np.asarray(sht.map2alm(jnp.asarray(m), LMAX, nthreads=2)) for m in f])
+    for name in nbody.SPIN2_OPERATORS:
+        alm[name] = np.stack([np.asarray(sht.map2alm(jnp.asarray(m), LMAX, spin=2, nthreads=2)) for m in basis[name]])
+    cl = {}
+    names = list(alm)
+    for i, a in enumerate(names):
+        for b in names[i:]:
+            x, y = alm[a], alm[b]
+            if x.ndim == 2 and y.ndim == 2:
+                cl[f"{a}__{b}"] = np.stack([np.asarray(sht.alm2cl(x[s], y[s])) for s in range(S)])
+            else:
+                xe = x if x.ndim == 2 else x[:, 0]
+                ye = y if y.ndim == 2 else y[:, 0]
+                cl[f"{a}__{b}__E"] = np.stack([np.asarray(sht.alm2cl(xe[s], ye[s])) for s in range(S)])
+                if x.ndim == 3 and y.ndim == 3:
+                    cl[f"{a}__{b}__B"] = np.stack([np.asarray(sht.alm2cl(x[s, 1], y[s, 1])) for s in range(S)])
+    # NLA from the painted matter shells, through the existing Kaiser-Squires construction
+    windows = nbody.shell_windows(cosmo, kw["chi_edges"])
+    zeff = np.array([w.zeff for w in windows])
+    nla_alm = np.stack([np.asarray(alignments.intrinsic_shear_alm(jnp.asarray(alm["1"][s : s + 1]), jnp.ones(1), lmax=LMAX)[0])
+                        for s in range(S)])
+    cl["nla__s__E"] = np.stack([np.asarray(sht.alm2cl(nla_alm[s, 0], alm["s"][s, 0])) for s in range(S)])
+    cl["nla__nla__E"] = np.stack([np.asarray(sht.alm2cl(nla_alm[s, 0], nla_alm[s, 0])) for s in range(S)])
+    # theory: linear and nonlinear shell spectra
+    k_tab = jnp.asarray(k_h * H)
+    p_tab = jnp.asarray(p0_h / H**3)
+
+    def pk_lin_fn(c, k, z):
+        d = theory.linear_growth(c, jnp.atleast_1d(z))
+        p = jnp.exp(jnp.interp(jnp.log(k), jnp.log(k_tab), jnp.log(p_tab)))
+        return p * jnp.reshape(d, (-1,) + (1,) * (jnp.ndim(k) - 1)) ** 2
+
+    ell = np.arange(2, LMAX + 1)
+    tracers = [spectra.NumberCounts(z=jnp.asarray(w.za), nz=jnp.asarray(w.wa)[None], bias=1.0) for w in windows]
+    cl_lin = np.asarray(spectra.angular_cls(cosmo, tracers, ell, pk_lin_fn, pk_lin_fn=pk_lin_fn))
+    # one-loop Eulerian bias for a Lagrangian (b1, b2, bs) = (1, 0.5, -0.3) sample
+    b1l, b2l, bsl = 1.0, 0.5, -0.3
+    dg = basis["1"] - 1 + b1l * basis["delta"] + 0.5 * b2l * basis["delta2"] + bsl * basis["s2"]
+    alm_g = np.stack([np.asarray(sht.map2alm(jnp.asarray(m), LMAX, nthreads=2)) for m in dg])
+    cl["g__g"] = np.stack([np.asarray(sht.alm2cl(alm_g[s])) for s in range(S)])
+    cl["g__1"] = np.stack([np.asarray(sht.alm2cl(alm_g[s], alm["1"][s])) for s in range(S)])
+    nl = camb_results().get_matter_power_interpolator(nonlinear=True, var1="delta_nonu", var2="delta_nonu",
+                                                       hubble_units=False, k_hunit=False)
+    z_tab = np.linspace(0.0, 2.0, 81)
+    k_nl = np.geomspace(1e-4, 30.0, 600)
+    lnp_nl = jnp.asarray(np.log(nl.P(z_tab, k_nl)))
+
+    def pk_nl(c, k, z):
+        """CAMB HMcode-2020 P_cb(k, z), bilinear in (z, ln k) of ln P."""
+        z = jnp.atleast_1d(z)
+        k = jnp.broadcast_to(k, (z.shape[0],) + jnp.shape(k)[-1:])
+        t = jnp.clip(z / (z_tab[1] - z_tab[0]), 0, len(z_tab) - 1.001)
+        i = jnp.floor(t).astype(int)
+        rows = (1.0 - (t - i))[:, None] * lnp_nl[i] + (t - i)[:, None] * lnp_nl[i + 1]
+        return jnp.exp(jax.vmap(lambda kk, r: jnp.interp(jnp.log(kk), jnp.log(jnp.asarray(k_nl)), r))(k, rows))
+
+    tr_g = [spectra.NumberCounts(z=jnp.asarray(w.za), nz=jnp.asarray(w.wa)[None], bias=1.0 + b1l, b2=b2l + 8 / 21 * b1l,
+                                 bs=2 * bsl - 4 / 7 * b1l) for w in windows]
+    tr_m = [spectra.NumberCounts(z=jnp.asarray(w.za), nz=jnp.asarray(w.wa)[None], bias=1.0) for w in windows]
+    cl_gg = np.asarray(spectra.angular_cls(cosmo, tr_g, ell, pk_nl, pk_lin_fn=pk_lin_fn))
+    cl_gm = np.asarray(spectra.angular_cls(cosmo, tr_g + tr_m, ell, pk_nl, pk_lin_fn=pk_lin_fn))
+    cl_mm = np.asarray(spectra.angular_cls(cosmo, tr_m, ell, pk_nl, pk_lin_fn=pk_lin_fn))
+    # skewness of the E-mode maps of the quadratic alignment terms, against Gaussian draws
+    import healpy as hp
+
+    skew = {}
+    rng_seed = 3
+    lmax_s, nside_s = NSIDE - 1, NSIDE // 2
+    for name in nbody.SPIN2_OPERATORS:
+        vals, gauss = [], []
+        for s in range(S):
+            e = _truncate(alm[name][s, 0], LMAX, lmax_s)
+            vals.append(_skew(np.asarray(sht.alm2map(jnp.asarray(e), nside_s, lmax=lmax_s, nthreads=2))))
+            np.random.seed(rng_seed + s)
+            gauss.append(_skew(hp.synfast(np.asarray(sht.alm2cl(jnp.asarray(e))), nside_s, lmax=lmax_s)))
+        skew[name] = np.array(vals)
+        skew[name + "__gaussian"] = np.array(gauss)
+    # TATT of `alignments` on the same matter shells, with only the quadratic term switched on:
+    # its quadratic part is the shell-density-correlated piece plus a Gaussian draw
+    k_pt = np.logspace(-4.0, 2.0, 120)
+    basis_pk = alignments.tatt_basis_pk(k_pt, pk_lin_fn(cosmo, jnp.asarray(k_pt), 0.0))
+    basis_cls = alignments.tatt_shell_spectra(cosmo, windows, LMAX, k_pt, basis_pk)
+    cls_mm = np.stack([np.stack([np.asarray(sht.alm2cl(alm["1"][i], alm["1"][j])) for j in range(S)]) for i in range(S)])
+    zero, one = jnp.zeros(S), jnp.ones(S)
+    for name, (c1d, c2) in {"delta_s": (one, zero), "s_s": (zero, one)}.items():
+        t_alm = np.asarray(alignments.tatt_intrinsic_shear_alm(jnp.asarray(alm["1"]), jnp.asarray(cls_mm), basis_cls, zero, c1d, c2,
+                                                               jax.random.key(11)))
+        skew[name + "__tatt"] = np.array([_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(t_alm[s, 0], LMAX, lmax_s)), nside_s,
+                                                                         lmax=lmax_s, nthreads=2))) for s in range(S)])
+        cl[f"tatt_{name}__E"] = np.stack([np.asarray(sht.alm2cl(t_alm[s, 0])) for s in range(S)])
+    skew["matter"] = np.array([_skew(np.asarray(sht.alm2map(jnp.asarray(_truncate(alm["1"][s], LMAX, lmax_s)), nside_s,
+                                                              lmax=lmax_s, nthreads=2))) for s in range(S)])
+    np.savez(WORK / "lightcone.npz", ell=ell, zeff=zeff, cl_lin=np.stack([cl_lin[s, s] for s in range(S)]),
+             cl_gg=np.stack([cl_gg[s, s] for s in range(S)]), cl_gm=np.stack([cl_gm[s, S + s] for s in range(S)]),
+             cl_mm=np.stack([cl_mm[s, s] for s in range(S)]),
+             **cl, **{f"skew__{k_}": v for k_, v in skew.items()})
+    print("wrote", WORK / "lightcone.npz")
+
+
+def _truncate(alm, lmax, lmax_new):
+    from narcissus.fields import sht
+
+    ell, m = sht.alm_ell_m(lmax)
+    keep = (ell <= lmax_new)
+    return np.asarray(alm)[keep]
+
+
+def _skew(m):
+    m = m - m.mean()
+    return float(np.mean(m**3) / np.mean(m**2) ** 1.5)
+
+
+# ----------------------------------------------------------------------------- bench
+
+
+def cmd_bench():
+    import resource
+
+    import jax
+
+    cosmo, delta, kw, _ = _lightcone_setup()
+    from narcissus.fields import nbody
+
+    ops = None if sys.argv[2] == "none" else tuple(sys.argv[2].split(","))
+    f = jax.jit(lambda d: nbody.pm_shells(cosmo, d, operators=ops, **kw))
+    t0 = time.time()
+    jax.block_until_ready(f(delta))
+    t1 = time.time()
+    jax.block_until_ready(f(delta))
+    t2 = time.time()
+    if sys.argv[3:] == ["grad"]:
+        loss = jax.jit(jax.grad(lambda d: sum(jax.numpy.sum(v**2) for v in jax.tree_util.tree_leaves(
+            nbody.pm_shells(cosmo, d, operators=ops, **kw)))))
+        jax.block_until_ready(loss(delta))
+        t3 = time.time()
+        jax.block_until_ready(loss(delta))
+        t4 = time.time()
+    else:
+        t3 = t4 = t2
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2
+    rec = dict(operators=sys.argv[2], n=N_LC, nside=NSIDE, shells=len(CHI_EDGES_H) - 1, compile_and_run_s=t1 - t0,
+               run_s=t2 - t1, grad_run_s=t4 - t3 if t4 > t3 else None, peak_rss_gb=rss)
+    print(json.dumps(rec))
+    with open(WORK / "bench.jsonl", "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+# ----------------------------------------------------------------------------- plot
+
+LPT_INDEX = {pair: i for i, pair in enumerate(EMU_INDEX)}
+AUTO = {"1": ("1", "1"), "delta": ("delta", "delta"), "delta2": ("delta2", "delta2"), "s2": ("s2", "s2")}
+LABEL = {"1": "1", "delta": r"\delta", "delta2": r"\delta^2", "s2": r"s^2"}
+
+
+def _binned(ell, cl, edges):
+    i = np.digitize(ell, edges) - 1
+    w = 2 * ell + 1
+    return np.array([np.sum((w * cl)[i == b]) / np.sum(w[i == b]) for b in range(len(edges) - 1)])
+
+
+def cmd_plot():
+    import matplotlib.pyplot as plt
+
+    plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
+    box, ref, lc = np.load(WORK / "box.npz"), np.load(WORK / "reference.npz"), np.load(WORK / "lightcone.npz")
+    k = box["k"]
+    emu = {pair: np.interp(k, ref["emu_k"], ref["emu"][j]) for pair, j in EMU_INDEX.items()}
+    lpt = {pair: np.interp(k, ref["lpt_k"], ref["lpt"][LPT_INDEX[pair]]) for pair in EMU_INDEX}
+
+    def measured(a, b):
+        return box[f"{a}__{b}"] if f"{a}__{b}" in box else box[f"{b}__{a}"]
+
+    def scatter(a, b):
+        return np.abs(box[f"half_diff__{a}__{b}"] if f"half_diff__{a}__{b}" in box else box[f"half_diff__{b}__{a}"])
+
+    summary = {"box": {}, "lightcone": {}}
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8.5))
+    sel = (k > 0.015) & (k < 1.0)
+    # (a) basis spectra
+    ax = axes[0, 0]
+    for pair in [("1", "1"), ("delta", "1"), ("delta2", "1"), ("s2", "1"), ("delta2", "delta2"), ("s2", "s2")]:
+        line, = ax.loglog(k[sel], np.abs(measured(*pair))[sel], label=rf"${LABEL[pair[0]]}\times{LABEL[pair[1]]}$")
+        ax.loglog(k[sel], np.abs(emu[pair])[sel], "--", color=line.get_color(), lw=1)
+        ax.loglog(k[sel], np.abs(lpt[pair])[sel], ":", color=line.get_color(), lw=1)
+    ax.set(xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$", ylabel=r"$|P_{ij}|\,[(h^{-1}{\rm Mpc})^3]$",
+           title=f"(a) basis spectra, box at z = {Z_BOX}: PM (solid), Aemulus-nu (dashed), LPT (dotted)")
+    ax.legend(fontsize=7, ncol=2)
+    # (b) difference against the emulator in units of the auto-spectra
+    ax = axes[0, 1]
+    for pair in EMU_INDEX:
+        norm = np.sqrt(emu[AUTO[pair[0]]] * emu[AUTO[pair[1]]])
+        d = (measured(*pair) - emu[pair]) / norm
+        ax.plot(k[sel], d[sel], lw=1, label=rf"${LABEL[pair[0]]}\times{LABEL[pair[1]]}$")
+        summary["box"]["_".join(pair)] = {
+            f"k<{kmax}": float(np.sqrt(np.mean(d[(k > 0.02) & (k < kmax)] ** 2))) for kmax in (0.3, 0.6, 1.0)
+        }
+    floor = scatter("1", "1") / emu[("1", "1")]
+    ax.fill_between(k[sel], -floor[sel], floor[sel], color="0.85", label="pair half-difference, matter")
+    ax.axhline(0, color="k", lw=0.5)
+    ax.set(xscale="log", ylim=(-0.25, 0.25), xlabel=r"$k\,[h\,{\rm Mpc}^{-1}]$",
+           ylabel=r"$(P^{\rm PM}_{ij} - P^{\rm emu}_{ij}) / \sqrt{P^{\rm emu}_{ii} P^{\rm emu}_{jj}}$",
+           title="(b) against Aemulus-nu, 2 Mpc/h particle spacing")
+    ax.legend(fontsize=6, ncol=2)
+    # (c) lightcone: linear operator against linear theory
+    ell = lc["ell"]
+    edges = np.unique(np.geomspace(2, ell[-1], 20).astype(int))
+    eb = np.sqrt(edges[1:] * edges[:-1])
+    ax = axes[0, 2]
+    zeff = lc["zeff"]
+    shells = [3, 6, 10]
+    for s in shells:
+        lin = lc["cl_lin"][s]
+        r1 = _binned(ell, lc["delta__delta"][s][2:] / lin, edges)
+        r2 = _binned(ell, lc["1__delta"][s][2:] / lin, edges)
+        line, = ax.semilogx(eb, r1, label=rf"$\delta_L\times\delta_L$, z = {zeff[s]:.2f}")
+        ax.semilogx(eb, r2, "--", color=line.get_color(), label=rf"$1\times\delta_L$")
+        low = (ell >= 10) & (ell <= 60)
+        summary["lightcone"][f"delta_delta_over_linear_l10-60_z{zeff[s]:.2f}"] = float(np.mean((lc["delta__delta"][s][2:] / lin)[low]))
+        summary["lightcone"][f"one_delta_over_linear_l10-60_z{zeff[s]:.2f}"] = float(np.mean((lc["1__delta"][s][2:] / lin)[low]))
+    ax.axhline(1, color="k", lw=0.5)
+    ax.set(ylim=(0.6, 1.4), xlabel=r"$\ell$", ylabel=r"$C_\ell / C_\ell^{\rm lin}$",
+           title="(c) lightcone shells: linear operator vs linear theory")
+    ax.legend(fontsize=7)
+    # (d) hybrid bias vs one-loop Eulerian
+    ax = axes[1, 0]
+    for s in shells:
+        rg = _binned(ell, lc["g__g"][s][2:] / lc["cl_gg"][s], edges)
+        rm = _binned(ell, lc["1__1"][s][2:] / lc["cl_mm"][s], edges)
+        line, = ax.semilogx(eb, rg, label=rf"$C^{{gg}}$, z = {zeff[s]:.2f}")
+        ax.semilogx(eb, rm, ":", color=line.get_color(), label=r"$C^{mm}$")
+        low = (ell >= 10) & (ell <= 100)
+        summary["lightcone"][f"gg_over_oneloop_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["g__g"][s][2:] / lc["cl_gg"][s])[low]))
+        summary["lightcone"][f"mm_over_hmcode_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["1__1"][s][2:] / lc["cl_mm"][s])[low]))
+    ax.axhline(1, color="k", lw=0.5)
+    ax.set(ylim=(0.6, 1.4), xlabel=r"$\ell$", ylabel="painted / theory",
+           title=r"(d) hybrid bias $(b_1, b_2, b_s) = (1, 0.5, -0.3)$ vs one-loop Eulerian")
+    ax.legend(fontsize=7)
+    # (e) Lagrangian NLA term vs the NLA of the painted matter
+    ax = axes[1, 1]
+    for s in shells:
+        amp = _binned(ell, lc["nla__s__E"][s][2:] / lc["nla__nla__E"][s][2:], edges)
+        corr = _binned(ell, lc["nla__s__E"][s][2:] / np.sqrt(lc["nla__nla__E"][s][2:] * lc["s__s__E"][s][2:]), edges)
+        bmode = _binned(ell, lc["s__s__B"][s][2:] / lc["s__s__E"][s][2:], edges)
+        line, = ax.semilogx(eb, amp, label=rf"amplitude NLA$\times s$ / NLA$\times$NLA, z = {zeff[s]:.2f}")
+        ax.semilogx(eb, corr, "--", color=line.get_color(), label="correlation")
+        ax.semilogx(eb, bmode, ":", color=line.get_color(), label=r"$B/E$ of $s$")
+        low = (ell >= 10) & (ell <= 100)
+        summary["lightcone"][f"s_vs_nla_amplitude_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["nla__s__E"][s][2:] / lc["nla__nla__E"][s][2:])[low]))
+        summary["lightcone"][f"s_B_over_E_l10-100_z{zeff[s]:.2f}"] = float(np.mean((lc["s__s__B"][s][2:] / lc["s__s__E"][s][2:])[low]))
+    ax.axhline(1, color="k", lw=0.5)
+    ax.set(ylim=(-0.05, 1.3), xlabel=r"$\ell$", title="(e) Lagrangian tidal term vs NLA of the same shells (E modes)")
+    ax.legend(fontsize=6, ncol=2)
+    # (f) skewness of the E maps of the quadratic terms
+    ax = axes[1, 2]
+    for name, marker in (("delta_s", "o"), ("s_s", "s")):
+        ax.plot(zeff, lc[f"skew__{name}"], marker, label=f"painted {name}")
+        ax.plot(zeff, lc[f"skew__{name}__tatt"], marker, mfc="none", label=f"Gaussian TATT, same term")
+        summary["lightcone"][f"skewness_{name}"] = lc[f"skew__{name}"].tolist()
+        summary["lightcone"][f"skewness_{name}_tatt"] = lc[f"skew__{name}__tatt"].tolist()
+    ax.plot(zeff, lc["skew__matter"], "k.", label="matter")
+    ax.axhline(0, color="k", lw=0.5)
+    ax.set(xlabel="shell redshift", ylabel="skewness of the E-mode map",
+           title=f"(f) one-point skewness at nside {NSIDE // 2}")
+    ax.legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "lagrangian_operators.png", dpi=130)
+    summary["zeff"] = zeff.tolist()
+    bench = WORK / "bench.jsonl"
+    if bench.exists():
+        summary["bench"] = [json.loads(line) for line in bench.read_text().splitlines()]
+    (ROOT / "results" / "lagrangian_operators.json").write_text(json.dumps(summary, indent=1))
+    print(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    {"box": cmd_box, "reference": cmd_reference, "lightcone": cmd_lightcone, "bench": cmd_bench, "plot": cmd_plot}[sys.argv[1]]()

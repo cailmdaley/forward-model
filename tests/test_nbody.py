@@ -182,3 +182,51 @@ def test_pm_force_adjoint():
     eps = 1e-6
     fd = (loss(x + eps * d) - loss(x - eps * d)) / (2 * eps)
     np.testing.assert_allclose(jnp.vdot(g, d), fd, rtol=1e-6)
+
+
+def test_lagrangian_fields_plane_wave():
+    """Tidal tensor, its square and the Laplacian of one plane wave, against the analytic values."""
+    n, box = 16, 100.0
+    k = 2 * 2 * np.pi / box
+    g = np.arange(n) * box / n
+    xx = np.meshgrid(g, g, g, indexing="ij")[0]
+    delta = 0.1 * np.cos(k * xx)
+    f = np.asarray(nbody.lagrangian_fields(jnp.asarray(delta), box))
+    np.testing.assert_allclose(f[..., 0], delta, atol=1e-12)
+    np.testing.assert_allclose(f[..., 3], -k**2 * delta, atol=1e-12)
+    np.testing.assert_allclose(f[..., 4], 2 / 3 * delta, atol=1e-12)  # s_xx
+    np.testing.assert_allclose(f[..., 5], -1 / 3 * delta, atol=1e-12)  # s_yy
+    np.testing.assert_allclose(f[..., 6:], 0.0, atol=1e-12)
+    s2 = (4 / 9 + 1 / 9 + 1 / 9) * delta**2
+    np.testing.assert_allclose(f[..., 2], s2 - s2.mean(), atol=1e-12)
+
+
+@pytest.mark.parametrize("steps", [None, 2])
+def test_operator_shells_and_gradients(steps):
+    """The "1" basis shell is the matter shell, and gradients through every operator match finite differences."""
+    n, box, nside = 16, 400.0, 8
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(3), (n, n, n))
+    edges = np.array([100.0, 300.0, 600.0])
+    ops = nbody.SCALAR_OPERATORS + nbody.SPIN2_OPERATORS
+
+    def shells(latents, omega_m, operators):
+        cosmo = theory.Cosmology(omega_m=omega_m, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
+        delta = nbody.linear_field(latents, box, jnp.asarray(k), jnp.asarray(pk))
+        kw = dict(box_size=box, chi_edges=edges, nside=nside, n_blocks=2, margin=40.0, operators=operators)
+        if steps is None:
+            return nbody.lpt_shells(cosmo, delta, **kw)
+        return nbody.pm_shells(cosmo, delta, n_steps_init=steps, mesh_factor=1, **kw)
+
+    basis = shells(latents, 0.3, ops)
+    np.testing.assert_allclose(basis["1"] - 1.0, shells(latents, 0.3, None), atol=1e-6)
+    assert basis["s"].shape == (2, 2, 12 * nside**2)
+    weights = {o: jax.random.normal(jax.random.key(20 + i), v.shape) for i, (o, v) in enumerate(basis.items())}
+    loss = lambda lat, om: sum(jnp.sum(weights[o] * v) for o, v in shells(lat, om, ops).items())  # noqa: E731
+    g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
+    direction = jax.random.normal(jax.random.key(5), latents.shape)
+    eps = 1e-4
+    fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=2e-2)
+    fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
+    np.testing.assert_allclose(g_om, fd_om, rtol=2e-2)

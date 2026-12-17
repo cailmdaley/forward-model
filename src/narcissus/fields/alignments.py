@@ -30,7 +30,7 @@ Three models are provided.
 
 - **Lagrangian alignments** (`lagrangian_intrinsic_shear_alm`, after HYMALAIA, Maion
   et al. 2024, and Kokron, Ivanov & Sullivan 2026): the shape field is a sum of tensor
-  operators of the linear field, $s_{ij}$, $\delta s_{ij}$ and $s_{ik}s_{kj}$, carried
+  operators of the linear field, $s_{ij}$, $\\delta s_{ij}$ and $s_{ik}s_{kj}$, carried
   by particles from their Lagrangian positions and painted on the lightcone by
   `nbody.pm_shells(..., operators=...)`. The quadratic terms are products in 3D,
   advected by the particle dynamics, so the field is non-Gaussian and density
@@ -535,19 +535,20 @@ def lagrangian_intrinsic_shear_alm(
 ) -> jax.Array:
     """Lagrangian intrinsic shear from painted tensor-operator shells, as spin-2 `[E, B]` coefficients.
 
-    $\gamma^I = c_s\,\Gamma_s + c_{\delta s}\,\Gamma_{\delta s} + c_{ss}\,\Gamma_{ss}$, where
-    each $\Gamma$ is the shell painted with particles carrying that tensor of the linear
+    $\\gamma^I = c_s\\,\\Gamma_s + c_{\\delta s}\\,\\Gamma_{\\delta s} + c_{ss}\\,\\Gamma_{ss}$, where
+    each $\\Gamma$ is the shell painted with particles carrying that tensor of the linear
     field at their Lagrangian position (times $D(a)$ or $D(a)^2$ at their crossing),
-    projected on the sky as $(O_{\theta\theta} - O_{\phi\phi}, 2 O_{\theta\phi})$
+    projected on the sky in the HEALPix convention as
+    $(O_{\\phi\\phi} - O_{\\theta\\theta}, -2 O_{\\theta\\phi})$
     (`nbody.pm_shells(..., operators=("s", "delta_s", "s_s"))`). The painted fields are
     particle (density) weighted, as a galaxy-averaged shape field is.
 
     In this projection the linear term is NLA: with $c_s$ equal to
     `nla_amplitude` it reproduces `intrinsic_shear_alm` on scales where the matter is
     linear (in the Limber limit). The coefficients are Lagrangian: density weighting
-    and advection supply the $\delta s_{ij}$ term of TATT with
-    $C_{1\delta} = C_1$ ($b_{\rm TA} = 1$) already, so on large scales
-    $C_{1\delta} \approx c_s + c_{\delta s}$ and $C_2 \approx c_{ss}$ in the CCL
+    and advection supply the $\\delta s_{ij}$ term of TATT with
+    $C_{1\\delta} = C_1$ ($b_{\\rm TA} = 1$) already, so on large scales
+    $C_{1\\delta} \\approx c_s + c_{\\delta s}$ and $C_2 \\approx c_{ss}$ in the CCL
     convention of `tatt_amplitudes`. Linear in the coefficients and differentiable.
 
     Parameters

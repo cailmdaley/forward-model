@@ -563,9 +563,10 @@ def _operator_channels(operators: Sequence[str], background_of: Callable):
 
     `lag` holds `lagrangian_fields` of the particles `(m, 9)`, `r` their crossing positions
     relative to the observer `(m, 3)` and `a` the scale factor there `(m,)`. A tensor `O`
-    projects on the sky basis `(e_theta, e_phi)` at `r` as
-    `(O_theta theta - O_phi phi, 2 O_theta phi)`, the normalisation in which the tidal
-    tensor of a thin shell gives the shear of a convergence equal to its density.
+    projects on the sky basis `(e_theta, e_phi)` at `r` as the HEALPix spin-2 pair
+    `(O_phi phi - O_theta theta, -2 O_theta phi)`: the sign and normalisation in which
+    the tidal tensor of a shell gives the shear of a convergence equal to its density
+    (`lensing.kappa_alm_to_shear_alm`), in the Limber limit.
     """
     for o in operators:
         if o not in _ORDER:
@@ -597,7 +598,7 @@ def _operator_channels(operators: Sequence[str], background_of: Callable):
                     + (u[0] * v[1] + u[1] * v[0]) * xy + (u[0] * v[2] + u[2] * v[0]) * xz + (u[1] * v[2] + u[2] * v[1]) * yz
                 )
 
-            return [quad(e_t, e_t) - quad(e_p, e_p), 2.0 * quad(e_t, e_p)]
+            return [quad(e_p, e_p) - quad(e_t, e_t), -2.0 * quad(e_t, e_p)]
 
         def tensor(name):
             if name == "s":

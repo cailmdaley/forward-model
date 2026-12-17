@@ -289,15 +289,15 @@ def diffuse_electron_shells(
 ) -> jax.Array:
     """Diffuse electron overdensity of particle shells, in the hybrid EFT of Raikman et al. (2026).
 
-    $\delta_e(\mathbf{k}) = \delta_m(\mathbf{k}) / (1 + c_f^2 k^2) + b_1\,[\delta_L]^{\rm ad}(\mathbf{k})$
+    $\\delta_e(\\mathbf{k}) = \\delta_m(\\mathbf{k}) / (1 + c_f^2 k^2) + b_1\\,[\\delta_L]^{\\rm ad}(\\mathbf{k})$
     (their Eq. 8): the matter is smoothed below the gas pressure scale $c_f$, and the
-    advected linear field $[\delta_L]^{\rm ad}$ (particles weighted by
-    $D(a)\,\delta_L(\mathbf{q})$, the `"delta"` basis shell of `nbody.pm_shells`) carries
+    advected linear field $[\\delta_L]^{\\rm ad}$ (particles weighted by
+    $D(a)\\,\\delta_L(\\mathbf{q})$, the `"delta"` basis shell of `nbody.pm_shells`) carries
     the linear Lagrangian bias of the gas, $b_{1,d}^L$. On each shell the filter is
-    applied in harmonic space with $k = (\ell + 1/2)/\chi$ (Limber), so the power is
-    $P_{mm}/(1 + c_f^2 k^2)^2 + 2 b_1 P_{m,\delta} + b_1^2 P_{\delta\delta}$ projected.
-    Raikman et al. fit FLAMINGO's diffuse gas to 1% up to $k = 1\,h$/Mpc at $z = 0.5$
-    and $1.5\,h$/Mpc at $z = 1$ with these two parameters per redshift.
+    applied in harmonic space with $k = (\\ell + 1/2)/\\chi$ (Limber), so the power is
+    $P_{mm}/(1 + c_f^2 k^2)^2 + 2 b_1 P_{m,\\delta} + b_1^2 P_{\\delta\\delta}$ projected.
+    Raikman et al. fit FLAMINGO's diffuse gas to 1% up to $k = 1\\,h$/Mpc at $z = 0.5$
+    and $1.5\\,h$/Mpc at $z = 1$ with these two parameters per redshift.
     Linear in `b1`, differentiable in every input.
 
     Parameters
