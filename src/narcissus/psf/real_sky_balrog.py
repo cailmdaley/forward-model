@@ -27,6 +27,7 @@ __all__ = [
     "PsfLeakageSummary",
     "PsfLeakageXiBudget",
     "RealSkyBalrogSummary",
+    "SplitCoaddBackground",
     "UbersegResult",
     "apply_chromatic_psf_size_shift",
     "apply_coshear_offset",
@@ -34,6 +35,7 @@ __all__ = [
     "build_uberseg_mask",
     "calibrate_genshear_real_sky",
     "calibrate_metacal_real_sky",
+    "combine_cross_coadd_genshear",
     "compute_balrog_arm_delta",
     "compute_coshear_mitigation",
     "compute_psf_leakage_delta",
@@ -41,6 +43,8 @@ __all__ = [
     "measure_psf_leakage_genshear_paired",
     "measure_psf_leakage_metacal_paired",
     "measure_windowed_centroid",
+    "simulate_external_band_centroid",
+    "split_coadd_background_orthogonal",
 ]
 
 
@@ -1437,4 +1441,192 @@ def compute_psf_leakage_xi_budget(
         r_ap_arcmin=rap,
         mx2_leakage=mx2_leak,
         mx2_total=mx2_tot,
+    )
+
+
+@dataclass(frozen=True)
+class SplitCoaddBackground:
+    """Exact orthogonal noise-split decomposition of a real-sky coadd stamp into disjoint sub-coadds."""
+
+    bg_a: np.ndarray
+    bg_b: np.ndarray
+    sigma_a: float
+    sigma_b: float
+    frac_a: float
+    frac_b: float
+
+
+def split_coadd_background_orthogonal(
+    bg_full: np.ndarray,
+    sigma_full: float,
+    frac_a: float,
+    rng: np.random.Generator,
+    *,
+    frac_b: float | None = None,
+    base_mask: np.ndarray | None = None,
+) -> SplitCoaddBackground:
+    """Split a real-sky coadd stamp into two noise-independent sub-coadd backgrounds.
+
+    Uses the exact orthogonal Gaussian noise-splitting identity so that:
+    1. Real astronomical background structure (neighbors, faint sky) is preserved
+       identically in both sub-coadds `bg_a` and `bg_b`.
+    2. Sky noise in `bg_a` and `bg_b` has exact variance `sigma_full^2 / frac_a`
+       and `sigma_full^2 / frac_b` and **zero covariance** `Cov(n_a, n_b) = 0`.
+    3. When `frac_a + frac_b == 1.0`, `frac_a * bg_a + frac_b * bg_b == bg_full`
+       to machine precision. When `frac_a + frac_b < 1.0` (e.g., symmetric `2+2`
+       out of 5 MegaCam exposures), an independent Gaussian noise field first
+       degrades the full coadd to `frac_ab = frac_a + frac_b` before the
+       orthogonal split.
+    """
+    arr = np.asarray(bg_full, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError(f"Expected 2D stamp, got shape {arr.shape}")
+    fa = float(frac_a)
+    fb = float(1.0 - fa) if frac_b is None else float(frac_b)
+    if fa <= 0.0 or fb <= 0.0 or (fa + fb) > 1.0 + 1e-12:
+        raise ValueError(f"Invalid exposure fractions: frac_a={fa}, frac_b={fb}")
+    sig = max(float(sigma_full), 1e-12)
+
+    f_ab = min(fa + fb, 1.0)
+    f_drop = max(0.0, 1.0 - f_ab)
+    if f_drop > 1e-12:
+        z_drop = rng.normal(0.0, sig, size=arr.shape)
+        bg_ab = arr + np.sqrt(f_drop / f_ab) * z_drop
+        sig_ab = sig / np.sqrt(f_ab)
+    else:
+        bg_ab = arr
+        sig_ab = sig
+
+    pa = fa / f_ab
+    pb = fb / f_ab
+    z_orth = rng.normal(0.0, sig_ab, size=arr.shape)
+    bg_a = bg_ab + np.sqrt(pb / pa) * z_orth
+    bg_b = bg_ab - np.sqrt(pa / pb) * z_orth
+
+    if base_mask is not None:
+        bmk = np.asarray(base_mask, dtype=bool)
+        bg_a = np.where(bmk, arr, bg_a)
+        bg_b = np.where(bmk, arr, bg_b)
+
+    return SplitCoaddBackground(
+        bg_a=bg_a.astype(np.float32),
+        bg_b=bg_b.astype(np.float32),
+        sigma_a=float(sig / np.sqrt(fa)),
+        sigma_b=float(sig / np.sqrt(fb)),
+        frac_a=fa,
+        frac_b=fb,
+    )
+
+
+def combine_cross_coadd_genshear(
+    gs_a_from_b: Mapping[str, np.ndarray],
+    gs_b_from_a: Mapping[str, np.ndarray],
+    *,
+    weight_a: float = 0.5,
+    weight_b: float = 0.5,
+) -> dict[str, np.ndarray]:
+    """Combine two cross-coadd `genshear` catalogs (`cen(B)->shape(A)` + `cen(A)->shape(B)`).
+
+    Forms the per-galaxy exposure-weighted average of the weighted ellipticity
+    `w * e` and shear response `Rw` from two disjoint, noise-independent half-coadds.
+    The returned catalog dictionary has the standard `genshear` keys
+    (`e1, e2, w, Rw11, Rw22, flags`) and plugs directly into
+    `calibrate_genshear_real_sky` and `measure_psf_leakage_genshear_paired`.
+    """
+    wa_coef = float(weight_a)
+    wb_coef = float(weight_b)
+    if wa_coef < 0.0 or wb_coef < 0.0 or (wa_coef + wb_coef) <= 0.0:
+        raise ValueError(f"Invalid cross-coadd weights: weight_a={wa_coef}, weight_b={wb_coef}")
+
+    def _valid(d: Mapping[str, np.ndarray]) -> np.ndarray:
+        return (
+            (d["flags"] == 0)
+            & np.isfinite(d["w"])
+            & (d["w"] > 0.0)
+            & np.isfinite(d["e1"])
+            & np.isfinite(d["e2"])
+            & np.isfinite(d["Rw11"])
+            & np.isfinite(d["Rw22"])
+        )
+
+    ok_a = _valid(gs_a_from_b)
+    ok_b = _valid(gs_b_from_a)
+    wa = np.where(ok_a, wa_coef * gs_a_from_b["w"], 0.0)
+    wb = np.where(ok_b, wb_coef * gs_b_from_a["w"], 0.0)
+    w_tot = wa + wb
+
+    we1 = wa * np.where(ok_a, gs_a_from_b["e1"], 0.0) + wb * np.where(ok_b, gs_b_from_a["e1"], 0.0)
+    we2 = wa * np.where(ok_a, gs_a_from_b["e2"], 0.0) + wb * np.where(ok_b, gs_b_from_a["e2"], 0.0)
+    rw11 = np.where(ok_a, wa_coef * gs_a_from_b["Rw11"], 0.0) + np.where(ok_b, wb_coef * gs_b_from_a["Rw11"], 0.0)
+    rw22 = np.where(ok_a, wa_coef * gs_a_from_b["Rw22"], 0.0) + np.where(ok_b, wb_coef * gs_b_from_a["Rw22"], 0.0)
+
+    has_any = w_tot > 0.0
+    e1 = np.where(has_any, we1 / np.where(has_any, w_tot, 1.0), np.nan)
+    e2 = np.where(has_any, we2 / np.where(has_any, w_tot, 1.0), np.nan)
+    flags = np.where(has_any, 0, 1).astype(np.int32)
+    return {
+        "e1": e1,
+        "e2": e2,
+        "w": w_tot,
+        "Rw11": rw11,
+        "Rw22": rw22,
+        "flags": flags,
+    }
+
+
+def simulate_external_band_centroid(
+    gal_im_ext: np.ndarray,
+    sigma_sky_r: float,
+    gain_r: float,
+    *,
+    snr_ratio: float,
+    astrom_sigma_px: float,
+    init_center: tuple[float, float],
+    rng: np.random.Generator,
+    detect_snr_thresh: float = 6.5,
+) -> CentroidResult:
+    """Simulate an independent-band (`u/g/i/z` or Euclid VIS) decoupled centroid.
+
+    Draws an independent sky+shot noise realization scaled by `1 / snr_ratio`
+    relative to the MegaCam `r`-band noise, measures an iterative round
+    Gaussian-windowed centroid, and adds an independent isotropic 2D Gaussian
+    astrometric/color-gradient registration jitter with per-axis RMS
+    `astrom_sigma_px`.
+    """
+    sr = float(snr_ratio)
+    if sr <= 0.0:
+        raise ValueError(f"snr_ratio must be > 0, got {sr}")
+    sig_ext = max(float(sigma_sky_r), 1e-12) / sr
+    gn_ext = max(float(gain_r), 1.0) * (sr * sr)
+    gal = np.asarray(gal_im_ext, dtype=np.float64)
+
+    sky_ext = rng.normal(0.0, sig_ext, size=gal.shape)
+    shot_ext = rng.normal(0.0, 1.0, size=gal.shape) * np.sqrt(np.maximum(gal, 0.0) / gn_ext)
+    comb_ext = (gal + sky_ext + shot_ext).astype(np.float32)
+
+    cres = measure_windowed_centroid(
+        comb_ext,
+        sig_ext,
+        init_center=init_center,
+        mode="round",
+        detect_snr_thresh=detect_snr_thresh,
+    )
+    ast = max(float(astrom_sigma_px), 0.0)
+    if ast > 0.0:
+        dy_ast = float(rng.normal(0.0, ast))
+        dx_ast = float(rng.normal(0.0, ast))
+    else:
+        dy_ast, dx_ast = 0.0, 0.0
+
+    cy = cres.cy + dy_ast
+    cx = cres.cx + dx_ast
+    cy0, cx0 = float(init_center[0]), float(init_center[1])
+    return CentroidResult(
+        cy=float(cy),
+        cx=float(cx),
+        dy=float(cy - cy0),
+        dx=float(cx - cx0),
+        snr_det=cres.snr_det,
+        detected=cres.detected,
+        converged=cres.converged,
     )
