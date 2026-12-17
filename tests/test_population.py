@@ -217,3 +217,54 @@ def test_truth_catalog_roundtrip(tmp_path, tables, params):
     back = TruthCatalog.read_parquet(tmp_path / "t.parquet")
     assert len(back) == n
     assert np.allclose(back["flux_r"], p.flux[:, 2].astype(np.float32))
+
+
+def test_sersic_morphology():
+    from narcissus.contracts.truth import Spin2Convention
+
+    r_maj = np.array([0.5, 0.8, 0.4, -99.0, 0.6, 0.5])
+    q = np.array([0.64, 0.25, 1.0, 0.5, 0.01, 0.5])
+    n_ser = np.array([1.0, 4.0, 2.0, 1.0, 1.5, 9.5])
+    pa_deg = np.array([0.0, 45.0, 30.0, 0.0, 0.0, 10.0])
+    r_flux = np.array([4.0, 4.0, 4.0, 4.0, 4.0, 4.0])
+    r_kron = np.array([12.0, 20.0, 16.0, 10.0, 10.0, 10.0])
+
+    # General converter has no arbitrary survey bounds: only negative r_maj fails
+    m_gen = pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg)
+    assert np.array_equal(m_gen.valid, np.array([True, True, True, False, True, True]))
+    assert np.isclose(m_gen.hlr[0], 0.5 * 0.8)
+    assert np.isclose(m_gen.hlr[1], 0.8 * 0.5)
+    assert np.isclose(m_gen.e_abs[0], 0.36 / 1.64)
+    assert np.isclose(m_gen.e_abs[1], 0.75 / 1.25)
+    assert np.isclose(m_gen.e_abs[2], 0.0)
+    # ccw_from_x IAU: pa=0 -> (+|e|, 0); pa=45 deg -> (0, +|e|)
+    assert np.isclose(m_gen.e1[0], m_gen.e_abs[0]) and np.isclose(m_gen.e2[0], 0.0, atol=1e-15)
+    assert np.isclose(m_gen.e1[1], 0.0, atol=1e-15) and np.isclose(m_gen.e2[1], m_gen.e_abs[1])
+    # Sersic index is preserved unclipped
+    assert np.isclose(m_gen.sersic_n[5], 9.5)
+    assert m_gen.hlr_flux is None and m_gen.concentration is None
+
+    # HEALPix spin-2 flips e2 relative to IAU
+    m_hp = pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg, spin2=Spin2Convention.HEALPIX)
+    assert np.allclose(m_hp.e1[m_hp.valid], m_gen.e1[m_gen.valid])
+    assert np.allclose(m_hp.e2[m_hp.valid], -m_gen.e2[m_gen.valid])
+
+    # east_of_north in IAU (West, North): PA=0 (North-South) -> e1=-|e|, PA=45 (NE-SW) -> e2=-|e|
+    m_eon = pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg, pa_convention="east_of_north")
+    assert np.isclose(m_eon.e1[0], -m_eon.e_abs[0]) and np.isclose(m_eon.e2[0], 0.0, atol=1e-15)
+    assert np.isclose(m_eon.e1[1], 0.0, atol=1e-15) and np.isclose(m_eon.e2[1], -m_eon.e_abs[1])
+
+    # pixel_scale is required when flux_radius_pix is given to the general converter
+    with pytest.raises(ValueError, match="pixel_scale"):
+        pop.sersic_morphology(r_maj, q, n_ser, flux_radius_pix=r_flux)
+
+    # Bounds, aperture radius and concentration
+    m_cut = pop.sersic_morphology(
+        r_maj, q, n_ser, flux_radius_pix=r_flux, kron_radius_pix=r_kron, pixel_scale=0.1, q_min=0.05,
+        sersic_range=(0.3, 8.0),
+    )
+    assert np.array_equal(m_cut.valid, np.array([True, True, True, False, False, False]))
+    assert np.isclose(m_cut.hlr_flux[0], 0.4)
+    assert np.isclose(m_cut.concentration[0], 3.0)
+    assert np.isnan(m_cut.hlr[3]) and np.isnan(m_cut.sersic_n[5])
+

@@ -1,54 +1,51 @@
-"""External survey-pipeline measurement adapters and baseline-aware truth matching.
+"""Measurement: from survey images to a measured catalogue matched to the truth.
 
-Submodules and symbols are imported lazily so container-isolated adapters such as
-`narcissus.measure.tractor.fit_tractor_stamp` work in environments without `pyarrow` or `jax`.
+- `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`: adapters that run a measurement
+  code and return a `MeasuredCatalog`.
+- `match`: the function joining measured objects to the truth catalogue.
+- `neighbours`: the neighbour mask, and the companions a detection catalogue failed to deblend.
+- `response`: shear response split into its shear and selection parts.
+- `blending`: shear bias and effective redshift distribution from matched catalogues.
+
+The adapters' functions are also available from the package itself. An adapter such as
+`narcissus.measure.tractor.fit_tractor_stamp` works in a container without `pyarrow` or `jax`.
 """
 
-from __future__ import annotations
+from .._lazy import lazy_exports
 
-import importlib
-from typing import Any
-
-_SUBMODULES = frozenset({"genshear", "metadetect", "sextractor", "shapepipe", "tractor"})
-
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "GenshearConfig": ("genshear", "GenshearConfig"),
-    "genshear_estimate_to_measured_catalog": ("genshear", "genshear_estimate_to_measured_catalog"),
-    "psf_matched_detect": ("genshear", "psf_matched_detect"),
-    "run_genshear": ("genshear", "run_genshear"),
-    "match": ("match", "match"),
-    "MetadetectConfig": ("metadetect", "MetadetectConfig"),
-    "build_metadetect_config": ("metadetect", "build_metadetect_config"),
-    "capped_recon_psf": ("metadetect", "capped_recon_psf"),
-    "make_ngmix_mbobs": ("metadetect", "make_ngmix_mbobs"),
-    "metadetect_results_to_measured_catalog": ("metadetect", "metadetect_results_to_measured_catalog"),
-    "patch_piff_header_wcs_loader": ("metadetect", "patch_piff_header_wcs_loader"),
-    "run_metadetect_cell": ("metadetect", "run_metadetect_cell"),
-    "SExtractorConfig": ("sextractor", "SExtractorConfig"),
-    "resolve_container": ("sextractor", "resolve_container"),
-    "run_sextractor": ("sextractor", "run_sextractor"),
-    "sextractor_fits_to_measured_catalog": ("sextractor", "sextractor_fits_to_measured_catalog"),
-    "ShapePipeConfig": ("shapepipe", "ShapePipeConfig"),
-    "run_shapepipe": ("shapepipe", "run_shapepipe"),
-    "shapepipe_cat_to_measured_catalog": ("shapepipe", "shapepipe_cat_to_measured_catalog"),
-    "TractorConfig": ("tractor", "TractorConfig"),
-    "TractorExposure": ("tractor", "TractorExposure"),
-    "fit_tractor_stamp": ("tractor", "fit_tractor_stamp"),
-    "run_tractor_stamp": ("tractor", "run_tractor_stamp"),
-    "tractor_sources_to_measured_catalog": ("tractor", "tractor_sources_to_measured_catalog"),
-}
-
-__all__ = sorted(_SUBMODULES | _EXPORTS.keys())
-
-
-def __getattr__(name: str) -> Any:
-    if name in _EXPORTS:
-        mod_name, attr = _EXPORTS[name]
-        mod = importlib.import_module(f".{mod_name}", __name__)
-        val = getattr(mod, attr)
-        if name == mod_name:
-            globals()[name] = val
-        return val
-    if name in _SUBMODULES:
-        return importlib.import_module(f".{name}", __name__)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__, __dir__, __all__ = lazy_exports(
+    __name__,
+    ["blending", "genshear", "metadetect", "neighbours", "response", "sextractor", "shapepipe", "tractor"],
+    {
+        "genshear": [
+            "GenshearConfig",
+            "genshear_estimate_to_measured_catalog",
+            "psf_matched_detect",
+            "run_genshear",
+        ],
+        "match": ["match"],
+        "metadetect": [
+            "MetadetectConfig",
+            "build_metadetect_config",
+            "capped_recon_psf",
+            "make_ngmix_mbobs",
+            "metadetect_results_to_measured_catalog",
+            "patch_piff_header_wcs_loader",
+            "run_metadetect_cell",
+        ],
+        "sextractor": [
+            "SExtractorConfig",
+            "resolve_container",
+            "run_sextractor",
+            "sextractor_fits_to_measured_catalog",
+        ],
+        "shapepipe": ["ShapePipeConfig", "run_shapepipe", "shapepipe_cat_to_measured_catalog"],
+        "tractor": [
+            "TractorConfig",
+            "TractorExposure",
+            "fit_tractor_stamp",
+            "run_tractor_stamp",
+            "tractor_sources_to_measured_catalog",
+        ],
+    },
+)

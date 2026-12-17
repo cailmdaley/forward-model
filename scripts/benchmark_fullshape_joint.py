@@ -12,7 +12,13 @@ Runs:
        - Low-z LSx SPHEREx x Legacy Surveys (z=0.30, sigma_NMAD=0.008, f_out=0.02)
      All 2D lensing benchmarks are synthetic/forecast (any real UNIONS shear
      stays strictly blinded and untouched).
-  3. Saves summary JSON and diagnostic PNGs to `--out-dir`.
+  3. Writes `results/fullshape_joint.json` and `docs/figures/fullshape_joint_*.png`.
+
+The DESI catalogues (LRG_NGC_clustering.dat.fits and LRG_NGC_{0,1}_clustering.ran.fits) are public:
+https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/LSS/iron/LSScats/v1.5/
+
+    sbatch --account=<account> --cpus-per-task=8 --mem=64G --time=02:00:00 \
+        slurm/run.sh python scripts/benchmark_fullshape_joint.py --desi-dir <directory>
 """
 
 from __future__ import annotations
@@ -468,19 +474,10 @@ def _plot_ellipse(ax, mean, cov2, *, color, ls="-", lw=2.0, label=None, fill_alp
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--desi-dir",
-        type=Path,
-        default=Path("/project/6001537/cdaley/desi-dr1/LSScats-v1.5"),
-    )
-    parser.add_argument(
-        "--out-dir",
-        type=Path,
-        default=Path("/project/6001537/cmurray/shared_narcissus_data/fullshape_joint"),
-    )
+    parser.add_argument("--desi-dir", type=Path, required=True)
     parser.add_argument("--n-grid", type=int, default=384)
     args = parser.parse_args()
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+    plt.style.use("docs/assets/narcissus.mplstyle")
 
     cosmo_fid = Cosmology(
         omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.811, A_s=None, w0=-1.0, m_nu=0.06
@@ -627,7 +624,7 @@ def main():
         },
         "joint_regimes": regimes,
     }
-    (args.out_dir / "fullshape_joint_benchmark.json").write_text(json.dumps(summary, indent=2))
+    Path("results/fullshape_joint.json").write_text(json.dumps(summary, indent=1) + "\n")
 
     # --- Figure 1: DESI DR1 LRG1 real-sky fit ---
     nk_fit = k_fit.size
@@ -661,7 +658,7 @@ def main():
     ax2.set_ylim(-3.5, 3.5)
     ax2.grid(alpha=0.25)
     fig.tight_layout()
-    fig.savefig(args.out_dir / "desi_dr1_lrg1_pk_fit.png", dpi=180)
+    fig.savefig("docs/figures/fullshape_joint_desi.png")
     plt.close(fig)
 
     # --- Figure 2: Joint degeneracy-breaking contours (Spec-z vs sigma_NMAD=0.01) ---
@@ -697,44 +694,8 @@ def main():
         ax.grid(alpha=0.25)
 
     fig.tight_layout()
-    fig.savefig(args.out_dir / "joint_degeneracy_breaking_contours.png", dpi=180)
+    fig.savefig("docs/figures/fullshape_joint_contours.png")
     plt.close(fig)
-
-    # --- Figure 3: Photo-z radial damping vs invariant DeltaSigma + 3D x 2D cross-correlation ---
-    fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(11.5, 4.6))
-    k_plot = jnp.geomspace(0.01, 0.25, 64)
-    for sz, col in [(0.0, "#1f77b4"), (0.005, "#2ca02c"), (0.01, "#ff7f0e"), (0.02, "#d62728")]:
-        par = joint.JointParams(
-            cosmo=cosmo_fid,
-            bias=joint.GalaxyBiasParams.coevolution(b1=1.8, b2=0.3, sigma_v=3.5),
-            photoz=joint.PhotoZSmearingParams(sigma_z0=sz, f_out=0.02 if sz > 0 else 0.0),
-        )
-        pk_p = joint.pk_multipoles_3d(par, k_plot, 0.70, ells=(0, 2))
-        lbl = rf"$\sigma_{{\rm NMAD}}={sz:.3f}$" if sz > 0 else r"Spec-$z$ ($\sigma_z=0$)"
-        ax_l.plot(np.asarray(k_plot), np.asarray(k_plot) * np.asarray(pk_p[0]), color=col, lw=2.0, label=lbl)
-        ax_l.plot(np.asarray(k_plot), np.asarray(k_plot) * np.asarray(pk_p[2]), color=col, lw=1.4, ls="--")
-    ax_l.axhline(0.0, color="0.5", lw=0.8)
-    ax_l.set_xlabel(r"$k\;[\mathrm{Mpc}^{-1}]$")
-    ax_l.set_ylabel(r"$k\, P_\ell(k)\;[\mathrm{Mpc}^2]$ (solid $P_0$, dashed $P_2$)")
-    ax_l.set_title(r"Radial photo-$z$ damping at $z=0.70$ ($f_{\rm out}=0.02$)")
-    ax_l.legend(frameon=False, fontsize=8.5)
-    ax_l.grid(alpha=0.25)
-
-    corr_block = np.asarray(regimes[1]["corr_3d2d_block"])  # (2*nk, nr)
-    vmax = max(float(np.max(np.abs(corr_block))), 1e-3)
-    im = ax_r.imshow(corr_block, aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax)
-    nk_r = len(regimes[1]["k_bins"])
-    ax_r.axhline(nk_r - 0.5, color="k", lw=1.0)
-    ax_r.set_yticks([nk_r // 2, nk_r + nk_r // 2])
-    ax_r.set_yticklabels([r"$P_0(k)$", r"$P_2(k)$"])
-    ax_r.set_xlabel(r"$\Delta\Sigma(R)$ radial bin index ($1.5 \to 45\,\mathrm{Mpc}$)")
-    ax_r.set_title(r"3D $P_\ell(k)$ $\times$ 2D $\Delta\Sigma(R)$ correlation ($\sigma_{\rm NMAD}=0.01$)")
-    fig.colorbar(im, ax=ax_r, label=r"Correlation $\rho$")
-
-    fig.tight_layout()
-    fig.savefig(args.out_dir / "photoz_smearing_and_crosscov.png", dpi=180)
-    plt.close(fig)
-    print(f"\nSaved benchmark JSON and 3 figures to {args.out_dir}")
 
 
 if __name__ == "__main__":

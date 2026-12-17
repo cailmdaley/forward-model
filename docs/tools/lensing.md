@@ -6,6 +6,7 @@
 It sums the shells into convergence $\kappa$ in the Born approximation for every shell, for tomographic source bins defined by their $n(z)$, and for the CMB last-scattering surface.
 By default it integrates the lensing kernel over each shell's radial cell with 16-node Gauss-Legendre quadrature truncated at the source distance, so sources inside a cell are lensed by the matter in front of them and continuous source distributions need not be snapped onto shell planes; `quadrature=False` reproduces GLASS's point-sampled multi-plane recurrence.
 It then converts convergence to shear $\gamma$ through the spin-2 Kaiser-Squires relation in harmonic space, $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/[\ell(\ell+1)]}\,\kappa_{\ell m}$, $B_{\ell m} = 0$.
+`shear_to_kappa` inverts that relation on the full sky and returns the convergence of the E and of the B modes, without monopole and dipole.
 Everything is differentiable with respect to the shells, the weights and $\Omega_m$.
 
 It also provides the CAMB shell spectra lensing needs: `camb_matter_shell_cls` returns total-matter shells, which GLASS's own CAMB helper does not ([neutrinos](../validation/neutrinos.md)).
@@ -29,6 +30,7 @@ kappa = res.kappa_sources                                                      #
 kappa_alm = lensing.kappa_to_alm(kappa, lmax=lmax)                             # HEALPix or GL map
 shear_alm = lensing.kappa_alm_to_shear_alm(kappa_alm, lmax=lmax)               # (2, nalm), [E, B]
 gamma = lensing.kappa_to_shear(kappa, lmax=lmax, nside=nside)                  # (2, npix), [gamma1, gamma2]
+kappa_e, kappa_b = lensing.shear_to_kappa(gamma, lmax=lmax)                    # back to convergence; kappa_b = 0 here
 ```
 
 `born_lensing` returns `kappa_shells` (each shell's convergence, unless `return_shells=False`), `kappa_sources` (one map per source bin) and `kappa_cmb` (when you pass `chi_cmb`, with optional `cl_cmb_full` and `shell_cls` for a power-matched high-redshift tail; see [`cmb`](cmb.md)).
@@ -55,6 +57,7 @@ Each shell's key seeds XLA's Philox generator through `lognormal.white_noise_lat
 | Born convergence (`quadrature=False`), `nside` 256 and 1024 | GLASS `MultiPlaneConvergence` | 5.8e-12 and 5.7e-12 relative RMS (CAMB's distance spline against flat $\chi_2 - \chi_1$) | [GLASS](../validation/glass.md#map-for-map) |
 | 16-node quadrature weights, ~150 Mpc and ~1600 Mpc shells | 512-node quadrature | $< 10^{-11}$ (150 Mpc) and 1.1e-8 (1600 Mpc, cubic Hermite knot at cell midpoint) | `tests/test_lensing.py` |
 | Shear with GLASS's quadrature (pixel weights, `niter = 0`) | `glass.from_convergence` | 5.9e-12 and 5.7e-12 | [GLASS](../validation/glass.md#map-for-map) |
+| `shear_to_kappa` at `nside = 1024`, $\ell \le 1500$ | input convergence, from a GLASS shear map and from an exact one (healpy synthesis) | 2.5e-12 and 1.1e-13 relative RMS; $\kappa_B$ below 4e-14 | `results/shear_to_kappa_validation.json` |
 | Convergence and shear spectra, B modes, over ensembles | GLASS; theory | ratio 1.0006 to 1.0007, within sample variance; $B/E < 10^{-13}$ | [GLASS](../validation/glass.md#in-ensembles) |
 | Shear accuracy of each analysis | exact bandlimited shear | GL 2.1e-13; pixel weights `niter = 1`, 9.3e-7 at `nside = 1024` | [speed](../validation/speed.md#accuracy-of-the-fast-modes) |
 | Gradient of a masked shear bandpower, 1.3 million latents | central finite differences | 1.0e-11 (amplitude) | [GLASS](../validation/glass.md#gradients) |
@@ -105,4 +108,5 @@ sbatch --account=<account> --cpus-per-task=4 --mem=16G --time=00:10:00 slurm/run
 - **Shell discretisation.** Representing a smooth lensing kernel by discrete shells still underestimates power slightly: at 120 Mpc linear shells, 16-node weights sit −0.53% below continuum theory at $z = 0.3$ and −0.15% at $z = 1.2$, converging as shells thin.
 - **Total matter in, total $\Omega_m$ weights.** The weights are exact only if the shells are total matter; CDM-only shells from `glass.ext.camb.matter_cls` bias lensing high by about 1%.
 - **You supply the background.** Curvature enters only through `omega_k0`; distances `chi` and Hubble rates come from you (for example from [`theory`](theory.md)), and `born_quadrature_weights` interpolates $z(D_M)$ by cubic Hermite through the origin and the shell centres you pass.
+- **`shear_to_kappa` assumes the full sky.** With shear set to zero outside a 5,000 deg² cap, the error of $\kappa_E$ is 38% of the convergence RMS within 0.25 deg of the edge, 8% at 1 to 2 deg and 2% at 8 to 12 deg, and the spurious $\kappa_B$ is of the same size up to about 5 deg ([figure](../figures/shear_to_kappa_validation.png), `scripts/validate_shear_to_kappa.py`). For a masked or noisy map use [`condition`](condition.md).
 - **HEALPix shear is approximate** at the $10^{-6}$ level with the default analysis; GL is exact.

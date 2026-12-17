@@ -2,8 +2,8 @@
 
 A shear catalogue averages the shapes of the galaxies it contains, so the
 measured field of a tomographic bin is not the plain projection
-$\\gamma_b = \\sum_s p_{bs}\\, \\gamma_s$ of the Born shear of each shell. Three
-second-order effects change it, each switchable here:
+$\\gamma_b = \\sum_s p_{bs}\\, \\gamma_s$ of the Born shear of each shell. Four
+effects change it, each switchable here:
 
 - **Reduced shear**: galaxy shapes respond to $g = \\gamma / (1 - \\kappa)$.
 - **Magnification bias**: lensing changes the number of sources above the
@@ -12,9 +12,11 @@ second-order effects change it, each switchable here:
 - **Source clustering**: sources sit where matter is, so the bin average is
   weighted by $1 + b\\,\\delta$ at each shell, correlating the weight with the
   shear of the matter in front.
+- **Multiplicative shear bias**: blending makes the measured shape respond to
+  shear by a factor $1 + m$ that varies on the sky with the density of objects.
 
 `source_shear_maps` forms the relative source number $N_b = \\sum_s n_{bs}$ and the
-number-weighted mean shape per pixel $\\bar e_b = \\sum_s n_{bs} e_s / N_b$, with
+number-weighted mean shape per pixel $\\bar e_b = \\sum_s n_{bs} (1 + m_{bs}) e_s / N_b$, with
 $n_{bs} = p_{bs} (1 + b_s\\delta_s)(1 + 2(\\alpha_b - 1)\\kappa_s)$ and
 $e_s = g_s + \\gamma^I_s$, which is the expectation of a catalogue painted with
 `catalog.paint_sources` from sources drawn by `clustering.sample_galaxies` with the
@@ -62,6 +64,7 @@ def source_shear_maps(
     bias: float | jax.Array | None = None,
     mag_alpha: float | jax.Array | None = None,
     intrinsic_shells: jax.Array | None = None,
+    shear_bias: float | jax.Array = 0.0,
 ) -> SourceShear:
     """Number-weighted mean shape and relative number of each source bin, with switchable higher-order terms.
 
@@ -89,6 +92,11 @@ def source_shear_maps(
         Optional intrinsic-alignment shear of each shell, `(S, 2, *map)`
         (from `alignments.intrinsic_shear_alm` synthesised per shell), added to
         the lensing shear of the sources on that shell.
+    shear_bias
+        Multiplicative bias $m$ of the measured shape, broadcast against `(B, S, *map)`. For a
+        bias that follows the local density of objects, pass $m_0 + m_1 x$ with $x$ the
+        overdensity `(*map)` of the objects that blend. A zero-mean $x$ keeps the mean bias in
+        $m_0$.
 
     Returns
     -------
@@ -116,5 +124,5 @@ def source_shear_maps(
         alpha = alpha.reshape(alpha.shape + extra)
         number = number * jnp.maximum(1.0 + 2.0 * (alpha - 1.0) * kappa[None], 0.0)
     total = jnp.sum(number, axis=1)  # (B, *map)
-    mean = jnp.einsum("bs...,sc...->bc...", number, shape_s)
+    mean = jnp.einsum("bs...,sc...->bc...", number * (1.0 + shear_bias), shape_s)
     return SourceShear(mean=mean / total[:, None], number=total)

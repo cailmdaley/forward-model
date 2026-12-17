@@ -365,6 +365,42 @@ def test_exact_jacrev_photometry_to_tomographic_nz():
     )
 
 
+def test_tomographic_weights_integrate_the_posterior_between_grid_points():
+    from scipy.stats import norm
+
+    zg = np.linspace(0.0, 2.0, 401)
+    mean, sigma = np.array([0.4, 0.71, 1.1]), np.array([0.05, 0.1, 0.2])
+    pz = norm.pdf(zg, mean[:, None], sigma[:, None])
+    edges = np.array([0.1013, 0.5027, 0.7041, 1.2999])  # off the grid, whose step is 0.005
+    weights = np.asarray(frostz.tomographic_weights(pz, zg, edges))
+    expected = np.diff(norm.cdf(edges, mean[:, None], sigma[:, None]), axis=1)
+    np.testing.assert_allclose(weights, expected, atol=3e-4)
+
+    # exact for a density that is linear between coarse grid points
+    coarse, triangle = np.array([0.0, 1.0, 2.0]), np.array([[0.0, 1.0, 0.0]])
+    np.testing.assert_allclose(frostz.tomographic_weights(triangle, coarse, [0.0, 0.5, 1.5, 2.0]), [[0.125, 0.75, 0.125]], atol=1e-14)
+
+    # the derivative with respect to an edge is the density there
+    slope = jax.jacfwd(lambda e: frostz.tomographic_weights(pz, zg, jnp.array([0.1013, e])))(0.5027)[:, 0]
+    np.testing.assert_allclose(slope, norm.pdf(0.5027, mean, sigma), rtol=1e-2)
+
+
+def test_shot_noise_matrix_is_the_covariance_of_weighted_poisson_counts():
+    """Variance of weighted overdensities of Poisson samples in cells of the sky, N_ab / cell area."""
+    rng = np.random.default_rng(3)
+    n_cells, n_gal = 20000, 400000
+    u = rng.uniform(size=n_gal)
+    weights = np.stack([u, 1.0 - u, (u > 0.5).astype(float)], axis=1)
+    cell = rng.integers(0, n_cells, n_gal)
+    delta = np.stack([np.bincount(cell, w, n_cells) for w in weights.T]) / (weights.sum(axis=0)[:, None] / n_cells) - 1.0
+    area = 0.3
+    noise = np.asarray(frostz.shot_noise_matrix(weights, area))
+    np.testing.assert_allclose(np.cov(delta) * area / n_cells, noise, atol=4 * np.sqrt(2 / n_cells) * noise.max())
+    assert noise[0, 1] > 0.2 * noise[0, 0]
+    hard = np.asarray(frostz.shot_noise_matrix(np.eye(2)[(u > 0.3).astype(int)], area))
+    np.testing.assert_allclose(hard, np.diag(area / np.bincount((u > 0.3).astype(int))), rtol=1e-12)
+
+
 def test_params_npz_roundtrip_and_batch_invariance(tmp_path):
     """params.npz roundtrip and batch_size invariance in evaluate_catalog."""
     grid, params, flux, err, ok, ref_mag, z_true, *_ = _synthetic_problem(seed=97, n_obj=11)

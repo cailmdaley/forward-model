@@ -20,7 +20,7 @@ A model with only a detection layer is a selection-function emulator: fitted wit
 
 ```python
 import jax
-from narcissus import transfer
+from narcissus.survey import transfer
 
 # Matched table: one row per injection, detected or not. `inputs` maps names to (N,) arrays.
 det = transfer.fit_detection(inputs, detected, key=jax.random.key(0))

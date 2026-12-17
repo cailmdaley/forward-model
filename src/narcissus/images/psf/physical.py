@@ -10,7 +10,9 @@ Models the true physical PSF entering a ground-based telescope (distinct from th
    refraction (`DcrPhotonOp`) displacing photons toward the local zenith.
 3. Field-dependent Noll Zernike optical aberrations (`OpticalScreen`), per-night piston and
    tilt, per-CCD defocus, and detector charge diffusion.
-4. Optional anisotropic zenith-directed PSF elongation scaling as $\\tan^2 z$.
+4. Optional anisotropic zenith-directed PSF elongation scaling as $\\tan^2 z$, and one
+   reduced shear per exposure (`PhysicalPsfConfig.exposure_ellipticity`, in the
+   `(+west, +north)` sky frame) for guiding and tracking errors.
 
 `PhysicalPsfField` conforms to `narcissus.contracts.PsfField` (`includes_pixel=True`,
 `StampOrigin.TRUE_CENTER`, unit-sum postage stamps).
@@ -23,6 +25,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+import zlib
 
 import numpy as np
 
@@ -358,6 +361,7 @@ class PhysicalPsfConfig:
     atmosphere: AtmosphereConfig = field(default_factory=AtmosphereConfig)
     optics: OpticsConfig = field(default_factory=OpticsConfig)
     j_dome: float = 0.0
+    exposure_ellipticity: tuple[float, float] = (0.0, 0.0)
     n_photons: int = 200_000
     stamp_size: int = 33
     seed: int = 0
@@ -415,6 +419,8 @@ class PhysicalPsfField:
         r0_lam0 = self._r0_500 * (site.lam0_nm / 500.0) ** 1.2
         self._kmax = atm.kcrit / r0_lam0
 
+        # GalSim draws a random seed when given 0, so the layers' seeds are at least 1.
+        seeds = 1 + np.random.SeedSequence(cfg.seed).generate_state(len(self._layers)) % (2**31 - 1)
         self._screens = [
             galsim.AtmosphericScreen(
                 screen_size=layer.screen_size_m,
@@ -424,9 +430,9 @@ class PhysicalPsfField:
                 L0=atm.outer_scale_m,
                 vx=layer.vx_west_mps,
                 vy=layer.vy_north_mps,
-                rng=galsim.BaseDeviate(cfg.seed + 17 * i),
+                rng=galsim.BaseDeviate(int(seed)),
             )
-            for i, layer in enumerate(self._layers)
+            for layer, seed in zip(self._layers, seeds)
         ]
         self._aper = galsim.Aperture(
             diam=site.diam_m,
@@ -542,6 +548,7 @@ class PhysicalPsfField:
             0.5 * float(cfg.optics.ccd_extra_T.get(ccd_id, 0.0)) if cfg.include_optics else 0.0
         )
         obj = galsim.Convolve(psf, galsim.Gaussian(sigma=np.sqrt(sig2))) if sig2 > 0.0 else psf
+        obj = obj.shear(g1=cfg.exposure_ellipticity[0], g2=cfg.exposure_ellipticity[1])
 
         ops: list[Any] = []
         if cfg.include_dcr:
@@ -553,11 +560,8 @@ class PhysicalPsfField:
             ops = [galsim.WavelengthSampler(sed, self._bandpass), self._dcr_op]
 
         # Deterministic per-position seed for common-random-number reproducibility.
-        pos_seed = (
-            abs(hash((cfg.seed, int(exp_id), int(ccd_id), band, round(ra, 7), round(dec, 7))))
-            % (2**31 - 1)
-            + 1
-        )
+        key = (cfg.seed, int(exp_id), int(ccd_id), band, round(float(ra), 7), round(float(dec), 7))
+        pos_seed = zlib.crc32(repr(key).encode()) % (2**31 - 1) + 1
         rng = galsim.BaseDeviate(pos_seed)
         offset = (0.0, 0.0)
         if render_mode is RenderMode.POSITION:

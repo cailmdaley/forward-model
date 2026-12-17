@@ -174,7 +174,7 @@ def _find_pixel_weights_file(nside: int, datapath: str | os.PathLike | None = No
     env_dp = os.environ.get("HEALPY_DATAPATH")
     if env_dp:
         candidates.append(Path(env_dp))
-    candidates.append(Path(__file__).resolve().parents[2] / ".healpy_data")
+    candidates.append(Path(__file__).resolve().parents[3] / ".healpy_data")
     candidates.append(Path.home() / ".healpy")
     for base in candidates:
         for rel in (Path("full_weights") / fname, Path(fname)):

@@ -1,0 +1,3 @@
+# Full shape
+
+::: narcissus.fullshape

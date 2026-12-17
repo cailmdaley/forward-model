@@ -1,8 +1,8 @@
-# `galaxies`: clustered galaxy catalogues from matter shells
+# `clustering`: clustered galaxy catalogues from matter shells
 
 ## What it does
 
-`galaxies` turns the matter shells of a `narcissus` lightcone into the galaxy samples of a 3×2pt analysis: the lens sample of galaxy clustering and galaxy-galaxy lensing, and the source sample whose shapes carry the shear.
+`narcissus.galaxies.clustering` turns the matter shells of a `narcissus` lightcone into the galaxy samples of a 3×2pt analysis: the lens sample of galaxy clustering and galaxy-galaxy lensing, and the source sample whose shapes carry the shear.
 
 **Expected counts.** Given HEALPix matter overdensity shells $\delta_s(\hat n)$ with radial windows $W_s(z)$, a redshift distribution $n(z)$, a bias model and a surface density $\bar n$, `expected_counts` returns the expected number of galaxies per pixel in each shell,
 

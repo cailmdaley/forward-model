@@ -1,13 +1,18 @@
-"""SWarp coaddition adapter for single-exposure injected images (`images.coadd`).
+"""Coaddition tools: SWarp single-exposure coaddition and coadd PSF stamp combining.
 
-Stages per-exposure multi-extension FITS files and SWarp resample intermediates inside
-node-local `$SLURM_TMPDIR` (or an explicit `workdir`), runs `SWarp` directly when on
-`PATH` or inside an Apptainer image passed as `container`, and produces coadd science + weight FITS
-matching the UNIONS tile geometry.
+- `coadd`: stages per-exposure multi-extension FITS files and SWarp resample
+  intermediates inside node-local `$SLURM_TMPDIR` (or an explicit `workdir`),
+  runs `SWarp` directly when on `PATH` or inside an Apptainer image passed as
+  `container`, and produces coadd science + weight FITS matching a tile geometry.
+- `coadd_psf_stamps`: the coadd's PSF at one position, as the weighted mean of the
+  exposures' PSF stamps, optionally resampled as SWarp does (Lanczos-3).
+
+Not differentiable: SWarp subprocess and GalSim stamp resampling.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -24,6 +29,7 @@ import numpy as np
 from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.images.injection import ImageSet, InjectedExposure
 
+__all__ = ["CoaddSet", "coadd", "coadd_psf_stamps", "resolve_swarp_launcher"]
 
 _SWARP_GEOMETRY_KEYS: tuple[str, ...] = (
     "NAXIS",
@@ -399,3 +405,57 @@ def coadd(
             "n_ccds": len(image_set.exposures),
         },
     )
+
+
+def coadd_psf_stamps(
+    stamps: Sequence[np.ndarray] | np.ndarray,
+    weights: np.ndarray,
+    *,
+    shifts_px: np.ndarray | None = None,
+    interpolant: str = "lanczos3",
+) -> np.ndarray:
+    """PSF of a coadd at one sky position: the weighted mean of its exposures' PSFs.
+
+    Parameters
+    ----------
+    stamps : sequence of np.ndarray or np.ndarray
+        One pixel-convolved PSF stamp per exposure, shape ``(n_exp, ny, nx)``, oriented and
+        scaled like the coadd's pixel grid. Each is normalised to unit sum first.
+    weights : np.ndarray
+        Coadd weight of each exposure at this position, shape ``(n_exp,)``, for example the
+        inverse sky variance; 0 for an exposure that does not cover it (chip gap, mask).
+    shifts_px : np.ndarray or None, optional
+        Shift ``(dx, dy)`` in pixels applied to each stamp by resampling, shape
+        ``(n_exp, 2)``. A stamp drawn at sub-pixel offset ``(ox, oy)``, as the star falls in
+        that exposure, returns to the stamp centre with ``(-ox, -oy)``; the result then
+        includes the size and shape change that the coadd's resampling causes.
+    interpolant : str, optional
+        GalSim interpolant for the shifts. The default matches SWarp's ``LANCZOS3``.
+
+    Returns
+    -------
+    np.ndarray
+        Unit-sum PSF stamp, shape ``(ny, nx)``.
+    """
+    stamps = np.asarray(stamps, dtype=np.float64)
+    weights = np.asarray(weights, dtype=np.float64)
+    if weights.shape != stamps.shape[:1] or not weights.sum() > 0.0:
+        raise ValueError("weights must have one entry per stamp and a positive sum")
+    stamps = stamps / stamps.sum(axis=(1, 2), keepdims=True)
+    if shifts_px is not None:
+        import galsim
+
+        ny, nx = stamps.shape[1:]
+        stamps = np.stack(
+            [
+                galsim.InterpolatedImage(
+                    galsim.Image(stamp, scale=1.0), x_interpolant=interpolant
+                )
+                .shift(dx, dy)
+                .drawImage(nx=nx, ny=ny, scale=1.0, method="no_pixel", dtype=np.float64)
+                .array
+                for stamp, (dx, dy) in zip(stamps, np.asarray(shifts_px, dtype=np.float64), strict=True)
+            ]
+        )
+    psf = np.einsum("e,eyx->yx", weights, stamps)
+    return psf / psf.sum()

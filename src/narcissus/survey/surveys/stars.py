@@ -199,8 +199,8 @@ def sky_stars(
     survey's own ``points_mag``, avoiding Gaia DR3's faint-end BP − RP magnitude bias."""
     g = gaia.to_pandas() if hasattr(gaia, "to_pandas") else gaia
     ra_g, dec_g = propagate(g["ra"], g["dec"], g["pmra"], g["pmdec"], mjd)
-    r_g = gaia_r_mag(g["phot_g_mean_mag"].to_numpy(), g["bp_rp"].to_numpy(), r_offset)
-    sid = g["source_id"].to_numpy(np.int64)
+    r_g = gaia_r_mag(np.asarray(g["phot_g_mean_mag"]), np.asarray(g["bp_rp"]), r_offset)
+    sid = np.asarray(g["source_id"], np.int64)
     if min_star_prob is not None and "classprob_dsc_combmod_star" in g:
         prob = np.asarray(g["classprob_dsc_combmod_star"], float)
         in_pair = pairs(ra_g, dec_g, 2.0) >= 0

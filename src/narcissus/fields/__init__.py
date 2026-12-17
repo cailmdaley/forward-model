@@ -1,0 +1,19 @@
+"""Fields on the sky: matter shells on the lightcone and everything they source before galaxies are drawn.
+
+- `sht`: spherical harmonic transforms on HEALPix maps, Gauss-Legendre grids and arbitrary points.
+- `lognormal`: correlated lognormal matter shells.
+- `nbody`: matter shells from Lagrangian perturbation theory and particle-mesh gravity.
+- `condition`: matter realisations constrained by observed maps.
+- `lensing`: Born convergence and shear.
+- `raytrace`: multi-plane ray tracing beyond the Born approximation.
+- `alignments`: intrinsic alignments of galaxy shapes.
+- `baryons`: baryonic feedback on power spectra and shells.
+- `cmb`: the observed CMB-lensing map.
+"""
+
+from .._lazy import lazy_exports
+
+__getattr__, __dir__, __all__ = lazy_exports(
+    __name__,
+    ["sht", "lognormal", "nbody", "condition", "lensing", "raytrace", "alignments", "baryons", "cmb"],
+)

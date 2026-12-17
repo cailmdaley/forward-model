@@ -12,6 +12,8 @@ The observed density is therefore the true density modulated by a *selection fun
 **Physically derived selection.** `selection_function` takes a galaxy population (true magnitudes, sizes, redshifts) and the conditions in each pixel. It averages a user-defined cut over realisations of the observation and returns the selected fraction $S(\hat n)$ and the selected $n(z\,|\,\hat n)$. The selection is then a consequence of the conditions, with no fitted coefficient, as in the Euclid visibility mask.
 - The default observation, `observe_photometry`, models sky-limited Gaussian photometry: bands dimmed by extinction, noise from the depth grown with the galaxy's size relative to the seeing, and an optional dereddening with a possibly wrong dust map.
 - Any other observation model with the signature `observe(key, truth, conditions) -> measured`, such as the transfer function learned from image injections by [`transfer`](transfer.md) (`transfer.observer(model, features)`), replaces it without changing anything downstream. Blending inputs enter as per-pixel neighbour summaries among the conditions.
+- `noise_from_maps` turns per-object depth, seeing FWHM and Galactic $E(B - V)$ maps (for example queried from [`HealpixSkyConditions`](contracts.md)) into a per-object [`population.NoiseModel`](population.md) and multiplicative dust transmission factor, in either absolute-depth (`flux_error`) or relative-depth mode.
+- `magnification_response` differentiates the selected count $\ln N(\kappa)$ with respect to lensing convergence $\kappa$ at $\kappa = 0$ through magnified fluxes $\mu F$, magnified sizes $\sqrt{\mu}\,r$ (`include_size=True`), any observation model, and any single- or multi-bin selection cut, returning `dlnN_dkappa`, $\alpha = \frac{1}{2}\,d\ln N/d\kappa$, $s = \frac{1}{5}\,d\ln N/d\kappa$, and $c_{\rm mag} = 2(\alpha - 1) = 5s - 2$. By default (`dkappa=None`) it evaluates exact forward-mode autodiff (`jax.jvp`) with fixed random keys; passing a positive `dkappa` switches to common-random-number central finite differences for hard (non-differentiable) cuts.
 
 **Spectra, mocks and randoms.**
 - `shell_visibility` turns $n(z\,|\,\hat n)$ into per-shell visibilities for [`clustering.sample_galaxies`](clustering.md).
@@ -71,6 +73,16 @@ ee_bb = selection.expected_cls(cls_ee, w_src, lmax=1000, spins=(2, 2))       # w
 cl_gE = selection.expected_cls(cls_dE, w, w_src, lmax=1000, spins=(0, 2))
 
 ra, dec, zr = selection.sample_randoms(1.0, key, visibility=frac_map, nz=nz_map, z_edges=z_edges)
+
+# Per-object NoiseModel from spatial sky maps, and exact magnification response through a cut.
+noise_map, dust_trans = selection.noise_from_maps(
+    depth_obj, snr=5.0, base_noise=base_noise, psf_fwhm=seeing_obj,
+    ebv=ebv_obj, extinction_coeffs=R_ext,
+)
+observe_mag = lambda k, f, r: pop.observe(f * dust_trans, r, k, noise_map, detection_band=2)
+resp = selection.magnification_response(
+    cut_bins, observe_mag, flux_true, jax.random.key(0), size=hlr_true,
+)  # resp.alpha, resp.s, resp.c_mag, resp.counts; pass dkappa=0.01 for hard cuts
 ```
 
 Depths are 5σ point-source limiting magnitudes, extinctions in magnitudes, sizes half-light radii and PSF sizes FWHM in arcsec, fluxes nanomaggies ($m = 22.5 - 2.5\log_{10}F$).
@@ -93,16 +105,22 @@ Depths are 5σ point-source limiting magnitudes, extinctions in magnitudes, size
 | Randoms from the forward-model selection, $w(\theta)$ vs clean twin | within 2σ (+1.7% / +2.9%); organised randoms +7.5% / +29% |
 | Mitigation closure with NaMaster, DES ISD and ElasticNet, regressis, SYSNet | on null mocks, linear methods remove ≤ 2% of large-scale power, random forest 13 ± 1%, SYSNet 18 ± 1%; on nonlinear contamination linear methods leave 2.4× the signal |
 | Gradients, depth → `selection_function` → `expected_cls` | $10^{-5}$ against finite differences |
+| `magnification_response` vs closed-form noisy power-law integral (50k objects, 32 draws) | within 0.14–0.84% for sigmoid width $\tau/F_{\rm cut} \le 0.0625$ ($3.6\times10^{-8}$ vs smooth FD); hard-cut FD +0.57% |
+| 5-bin tomographic `population` + `noise_from_maps` + `frostz` (70k galaxies, 8 draws) | AD vs smooth FD $8.3\times10^{-5}$ relative; AD vs hard-cut FD within $1.01\sigma$ in all 5 bins with 1.8–2.6× smaller SE; `noise_from_maps` sky noise matches `flux_error` to machine precision |
 
 The full account, with figures, is on the [validation page](../validation/selection.md); the comparison with the field's codes is on the [landscape page](../validation/landscape/selection.md).
-Reproduce with `python scripts/validate_selection.py {stage, closed-form, trend, sources-nz, variable-depth, shear, randoms, cardiac}` and `python scripts/validate_selection_mitigation.py`, through `slurm/run.sh`.
+Reproduce with `python scripts/validate_selection.py {stage, closed-form, trend, sources-nz, variable-depth, shear, randoms, cardiac}`, `python scripts/validate_selection_mitigation.py`, and `python scripts/validate_magnification_response.py` (`results/magnification_response_validation.json`, 8 CPUs / 32 GB via `slurm/run.sh`).
+
+![Magnification response closure against analytic flux cut and 5-bin population + frostz selection](../figures/magnification_response_validation.png)
+
+*Left: relative error of forward-mode autodiff `magnification_response` against the exact Gaussian-integral derivative on a noisy power-law sample as a function of sigmoid width $\tau/F_{\rm cut}$, compared with hard-cut finite differences ($\Delta\kappa = 0.01$). Right: 5-bin tomographic $\alpha_{\rm mag}(z)$ through `population.observe` (with `noise_from_maps`) and `frostz` photo-$z$ quality cuts, comparing smooth AD against hard-cut FD, flux-only magnification, and the naive single-band $i$-magnitude count slope.*
 The inputs are downloaded into `$SELECTION_SCRATCH/data`: the DR9 `pixweight-1-dark.fits` map (`data.desi.lbl.gov/public/ets/target/catalogs/dr9/1.1.1/pixweight/main/resolve/dark/`), the SFD and CSFD maps (Zenodo 8207175) and the COSMOS2020 CLASSIC catalogue. The external codes (`pymaster`, `sys_mapping`, `regressis`, `sysnet`, `cardiac`, `photerr`) go on `PYTHONPATH`.
 
 ## Limits
 
 - **Gaussian photometry by default.** Sky-limited Gaussian noise misses blending, sky-subtraction errors, Tractor's model choice and the non-Gaussian tails that image injection (Balrog, Obiwan) measures. That is why the DESI test reproduces the depth trend but not the seeing, stellar-density and extinction trends. A learned observation model plugs in through `observe`; template contamination covers effects not yet understood.
 - **Population.** The validation's population is one 1.6 deg² field (COSMOS2020), with HSC photometry used as DECam. Its predicted $n(z)$ carries that field's large-scale-structure spikes, and its ELG density is 27% above DESI's.
-- **Smooth cuts for gradients.** With hard cuts the Monte Carlo average is piecewise constant in the parameters; gradients need sigmoids, which bias the selection by the cut width squared.
+- **Smooth cuts for gradients.** With hard cuts the Monte Carlo average is piecewise constant in the parameters; gradients need sigmoids, which bias the selection and `magnification_response` by the cut width squared (keeping $\tau/F_{\rm cut} \lesssim 0.06$ keeps the magnification bias under 1%; pass `dkappa > 0` for hard cuts).
 - **Isotropic fields independent of the selection.** `expected_cls` assumes the selection does not correlate with the fields it modulates, so magnification and obscuration by the galaxies themselves are outside it. Shear B modes in the input are assumed zero.
 - **Pixel scale.** `expected_cls` describes the continuous product of weights and fields; on a HEALPix grid the two differ above $\ell \approx$ `nside` (shear BB +0.8% at $\ell > 300$ for `nside` 256, gone at `nside` 512). Use `nside` ≥ the largest multipole compared.
 - **Shell resolution.** Within a shell, galaxies keep the parent $n(z)$; shells must be narrower than the $n(z)$ features that vary.

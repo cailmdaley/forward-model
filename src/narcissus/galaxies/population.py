@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache, partial
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Callable, Literal, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
@@ -41,7 +41,7 @@ from jax.scipy.special import gammaln
 import numpy as np
 
 if TYPE_CHECKING:
-    from ..contracts.truth import TruthCatalog
+    from ..contracts.truth import Spin2Convention, TruthCatalog
 
 __all__ = [
     "bandpass_names",
@@ -65,6 +65,8 @@ __all__ = [
     "galaxy_log_density",
     "star_log_density",
     "fit",
+    "SersicMorphology",
+    "sersic_morphology",
     "truth_catalog",
 ]
 
@@ -804,6 +806,177 @@ def fit(
             params, m, v,
         )
     return params, history
+
+
+# ---------------------------------------------------------------------------
+# Sérsic-fit catalogue conversion
+# ---------------------------------------------------------------------------
+
+
+class SersicMorphology(NamedTuple):
+    """Sérsic-fit catalogue parameters converted to `population` conventions.
+
+    Attributes
+    ----------
+    hlr
+        Circularised half-light radius ``r_maj * sqrt(q)`` in arcsec, shape ``(N,)``,
+        ``NaN`` where `valid` is ``False``.
+    e_abs
+        Shear-type ellipticity magnitude ``(1 - q) / (1 + q)``, shape ``(N,)``,
+        ``NaN`` where `valid` is ``False``.
+    e1, e2
+        Shear-type ellipticity components in the requested `Spin2Convention`,
+        shape ``(N,)``, or ``None`` when no position angle was supplied.
+    sersic_n
+        Sérsic index ``n`` (unclipped), shape ``(N,)``, ``NaN`` where `valid` is ``False``.
+    hlr_flux
+        Circular-aperture flux radius in arcsec (``flux_radius_pix * pixel_scale``),
+        shape ``(N,)``, or ``None`` when `flux_radius_pix` was not supplied.
+    concentration
+        Kron-to-flux radius ratio ``kron_radius_pix / flux_radius_pix``, shape ``(N,)``,
+        or ``None`` unless both `flux_radius_pix` and `kron_radius_pix` were supplied.
+    valid
+        Boolean mask of rows passing all finiteness and range checks, shape ``(N,)``.
+    """
+
+    hlr: np.ndarray
+    e_abs: np.ndarray
+    e1: np.ndarray | None
+    e2: np.ndarray | None
+    sersic_n: np.ndarray
+    hlr_flux: np.ndarray | None
+    concentration: np.ndarray | None
+    valid: np.ndarray
+
+
+def sersic_morphology(
+    r_maj_arcsec: np.ndarray,
+    axis_ratio: np.ndarray,
+    sersic_n: np.ndarray,
+    *,
+    pa_deg: np.ndarray | None = None,
+    pa_convention: Literal["ccw_from_x", "east_of_north"] = "ccw_from_x",
+    spin2: Spin2Convention | None = None,
+    flux_radius_pix: np.ndarray | None = None,
+    kron_radius_pix: np.ndarray | None = None,
+    pixel_scale: float | None = None,
+    hlr_range: tuple[float, float] = (0.0, math.inf),
+    q_min: float = 0.0,
+    sersic_range: tuple[float, float] = (0.0, math.inf),
+) -> SersicMorphology:
+    """Convert semi-major Sérsic fits into `population` and `TruthCatalog` conventions.
+
+    Catalogue fitters such as SourceXtractor++, GALFIT and SKiLLS report the
+    semi-major half-light radius ``r_maj`` and axis ratio ``q = b / a``. This
+    converts them to the area-preserving circularised half-light radius
+    ``hlr = r_maj * sqrt(q)`` and reduced-shear ellipticity
+    ``|e| = (1 - q) / (1 + q)`` used by `population` and `images.injection`.
+    Sérsic indices are validated against `sersic_range` without clipping; note
+    that `population` samples ``n`` in ``[0.3, 6.0]`` and GalSim ``Sersic``
+    supports ``[0.3, 6.2]``.
+
+    Parameters
+    ----------
+    r_maj_arcsec
+        Semi-major half-light radius in arcsec, shape ``(N,)``.
+    axis_ratio
+        Axis ratio ``q = b / a`` in ``(0, 1]``, shape ``(N,)``.
+    sersic_n
+        Sérsic index ``n``, shape ``(N,)``.
+    pa_deg
+        Optional position angle in degrees, shape ``(N,)``.
+    pa_convention
+        Definition of `pa_deg`: ``"ccw_from_x"`` (counter-clockwise from the
+        tangent-plane ``+x`` axis, matching GalSim ``beta`` and SourceXtractor++
+        image angles) or ``"east_of_north"`` (North through East, where ``+x``
+        points West and ``+y`` points North).
+    spin2
+        Spin-2 sign convention for ``(e1, e2)``; defaults to
+        `Spin2Convention.IAU` (GalSim tangent frame, ``e2_HEALPIX = -e2_IAU``).
+    flux_radius_pix, kron_radius_pix
+        Optional circular-aperture half-light and Kron radii in pixels, shape ``(N,)``.
+    pixel_scale
+        Plate scale in arcsec/pixel; required when `flux_radius_pix` is given.
+    hlr_range
+        Exclusive ``(r_min, r_max)`` bounds in arcsec applied to `r_maj_arcsec`.
+    q_min
+        Exclusive lower bound on `axis_ratio` (upper bound is always ``1.0``).
+    sersic_range
+        Inclusive ``(n_min, n_max)`` bounds applied to `sersic_n`.
+
+    Returns
+    -------
+    SersicMorphology
+        NumPy arrays (`float64`, `bool`). Not differentiable.
+    """
+    from ..contracts.truth import Spin2Convention
+
+    r_maj = np.asarray(r_maj_arcsec, dtype=np.float64)
+    q = np.asarray(axis_ratio, dtype=np.float64)
+    n_ser = np.asarray(sersic_n, dtype=np.float64)
+    n_obj = r_maj.shape[0]
+
+    r_lo, r_hi = float(hlr_range[0]), float(hlr_range[1])
+    n_lo, n_hi = float(sersic_range[0]), float(sersic_range[1])
+
+    valid = (
+        np.isfinite(r_maj) & (r_maj > r_lo) & (r_maj < r_hi)
+        & np.isfinite(q) & (q > float(q_min)) & (q <= 1.0)
+        & np.isfinite(n_ser) & (n_ser >= n_lo) & (n_ser <= n_hi)
+    )
+    if pa_deg is not None:
+        pa = np.asarray(pa_deg, dtype=np.float64)
+        valid = valid & np.isfinite(pa)
+
+    hlr = np.full(n_obj, np.nan, dtype=np.float64)
+    e_abs = np.full(n_obj, np.nan, dtype=np.float64)
+    hlr[valid] = r_maj[valid] * np.sqrt(q[valid])
+    e_abs[valid] = (1.0 - q[valid]) / (1.0 + q[valid])
+
+    e1: np.ndarray | None = None
+    e2: np.ndarray | None = None
+    if pa_deg is not None:
+        conv = Spin2Convention.IAU if spin2 is None else spin2
+        if pa_convention == "ccw_from_x":
+            beta = np.radians(pa[valid])
+        elif pa_convention == "east_of_north":
+            # In the right-handed (West, North) tangent plane, +y is North (90 deg CCW from +x)
+            # and East is -x, so East of North increases beta CCW: beta = pi/2 + theta_EoN.
+            beta = 0.5 * math.pi + np.radians(pa[valid])
+        else:
+            raise ValueError(
+                f"pa_convention must be 'ccw_from_x' or 'east_of_north', got {pa_convention!r}"
+            )
+        e1 = np.full(n_obj, np.nan, dtype=np.float64)
+        e2 = np.full(n_obj, np.nan, dtype=np.float64)
+        e1[valid] = e_abs[valid] * np.cos(2.0 * beta)
+        sin2 = e_abs[valid] * np.sin(2.0 * beta)
+        e2[valid] = sin2 if conv is Spin2Convention.IAU else -sin2
+
+    hlr_flux: np.ndarray | None = None
+    if flux_radius_pix is not None:
+        if pixel_scale is None or float(pixel_scale) <= 0.0:
+            raise ValueError("A positive pixel_scale (arcsec/pixel) is required with flux_radius_pix.")
+        rf = np.asarray(flux_radius_pix, dtype=np.float64)
+        hlr_flux = np.where(np.isfinite(rf) & (rf > 0.0), rf * float(pixel_scale), np.nan)
+
+    concentration: np.ndarray | None = None
+    if flux_radius_pix is not None and kron_radius_pix is not None:
+        rf = np.asarray(flux_radius_pix, dtype=np.float64)
+        rk = np.asarray(kron_radius_pix, dtype=np.float64)
+        ok_c = np.isfinite(rf) & (rf > 0.0) & np.isfinite(rk) & (rk > 0.0)
+        concentration = np.where(ok_c, rk / np.where(ok_c, rf, 1.0), np.nan)
+
+    return SersicMorphology(
+        hlr=hlr,
+        e_abs=e_abs,
+        e1=e1,
+        e2=e2,
+        sersic_n=np.where(valid, n_ser, np.nan),
+        hlr_flux=hlr_flux,
+        concentration=concentration,
+        valid=valid,
+    )
 
 
 # ---------------------------------------------------------------------------

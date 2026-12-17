@@ -1,8 +1,8 @@
-# `redshift`: SOM calibration, 3sDir and weak-lensing modes
+# `calibration`: SOM calibration, 3sDir and weak-lensing modes
 
 ## What it does
 
-`redshift` provides survey-agnostic, array-level tools in JAX for photometric-redshift calibration, uncertainty propagation and likelihood-aware compression.
+`narcissus.redshift.calibration` provides survey-agnostic, array-level tools in JAX for photometric-redshift calibration, uncertainty propagation and likelihood-aware compression.
 `train_som` and `assign_som` train and assign self-organising maps under either a Euclidean metric or DES's noise-aware `NoiseSOM` asinh flux metric (`asinh_distance_sq`, `fuzzy_prob`, `soft_cell_weights`), with differentiable soft assignment so zero-point and selection derivatives flow cleanly through JAX autodiff.
 For single-SOM direct calibration, `group_som_cells` clusters map cells hierarchically, `gold_threshold` and `gold_selection` apply quality cuts, `deposit_nz` deposits redshifts conserving zeroth and first trapezoid moments, and `direct_cell_weights` / `direct_calibrate` produce tomographic $n(z)$.
 For two-SOM calibration (DES SOMPZ / Euclid), `transfer_matrix` builds deep-to-wide transfer weights from hard indices or soft probabilities, `deep_cell_nz` and `twosom_calibrate` form tomographic $n(z)$ with optional bin conditioning, `sample_variance_lambda` computes patch sample variance from [`theory`](theory.md), and `sample_3sdir` / `sample_3sdir_nz` draw three-step Dirichlet realisations separating sample variance from phenotype shot noise.

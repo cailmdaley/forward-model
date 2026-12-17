@@ -50,10 +50,20 @@ Tests that need real UNIONS data or SWarp skip where those are absent.
 
 ## Add a tool
 
-A tool is a plain function in `src/narcissus/` with explicit inputs (including random keys or latent arrays) and outputs; skip configuration layers and defensive code.
+A tool is a plain function with explicit inputs (including random keys or latent arrays) and outputs; skip configuration layers and defensive code.
+It lives in a module of the subpackage for its stage of the forward model ([package layout](design.md#package-layout)); add the module to that subpackage's `__init__.py`, which loads it on first use so its dependencies stay optional.
 Before anyone relies on it, check it against something real (an established code, an analytic result or data), put the script that does so in `scripts/` as `validate_<tool>.py`, and write its page in `docs/tools/` with the four parts every tool page has: what it does, use it, checked against, limits.
-Then add it to the tool table in `README.md` and the list in [`docs/index.md`](index.md).
+Then add it to its stage in the tool tables of `README.md`, the list in [`docs/index.md`](index.md) and the navigation in `mkdocs.yml`; the API reference picks it up from its docstrings.
 Tests are welcome but never block a push.
+
+## Build the documentation
+
+```bash
+pip install -e ".[docs]"
+mkdocs build --strict    # or: mkdocs serve
+```
+
+The API reference is read from the docstrings without importing the package, so the build needs none of its dependencies.
 
 ## Figures
 

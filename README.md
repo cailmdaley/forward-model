@@ -11,66 +11,107 @@ Built for UNIONS 3×2pt and Euclid × CMB lensing analyses, it composes freely f
 - **GLASS parity and gradients:** float64 map-for-map agreement ($10^{-14}$ to $10^{-11}$ relative RMS across shells, Born convergence, and shear) plus exact reverse-mode gradients through 1.3 million latent modes ([GLASS validation](https://cailmdaley.github.io/narcissus/validation/glass/)).
 - **Lightcone speed and memory:** 6.6× to 8.0× faster than GLASS from random seed to full-sky HEALPix shear maps at `nside` 1024 to 4096 on 32 CPU cores, and 11.6× to 14.3× faster in `float32` harmonic mode using 26% to 46% of GLASS's peak memory when streamed ([speed](https://cailmdaley.github.io/narcissus/validation/speed/)).
 - **Non-Limber angular spectra:** $\Delta\chi^2 = 0.54$ on the LSST DESC N5K benchmark (under the target of 1) in 43 ms on one CPU core and 4.3 ms on an NVIDIA A100 slice ([angular spectra](https://cailmdaley.github.io/narcissus/validation/landscape/spectra/)).
+- **3×2pt closure to cosmology:** 64 UNIONS-scale mock catalogues, measured with NaMaster and fitted with the differentiable `spectra` theory vector by NUTS, return all seven cosmological and nuisance parameters within $0.13\sigma$; the $S_8$ error is understated by 1.38× by the Gaussian covariance ([closure](https://cailmdaley.github.io/narcissus/validation/closure/)).
 - **Ten-stage field benchmark:** head-to-head accuracy, speed, and memory comparisons against GLASS, FLASK, CCL, NaMaster, Dorian, `pmwd`, `jax-fli`, `decasu`, GalSBI (`edelweiss`), SkyPy, and `diffsky` ([against the field](https://cailmdaley.github.io/narcissus/validation/landscape/)).
 
 ## Tools
 
-Each module composes without a rigid pipeline wrapper.
+The package has one subpackage per stage of the forward model, and each tool composes without a rigid pipeline wrapper.
 Full API usage, limits, and validation plots live on the [documentation site](https://cailmdaley.github.io/narcissus/).
 
-### Lightcone and lensing
+### Contracts (`narcissus.contracts`)
+
+The data formats the stages exchange.
+
+| Tool | Role | Differentiable | Checked against |
+|---|---|---|---|
+| [`contracts`](docs/tools/contracts.md) | Shared data formats (`SkyFields`, `TruthCatalog`, `SurveyConditions`, `MeasuredCatalog`, `MatchedTable`) | n/a | round-trip tests |
+
+### Cosmology (`narcissus.cosmology`)
+
+From cosmological parameters to power spectra.
 
 | Tool | Role | Differentiable | Checked against |
 |---|---|---|---|
 | [`theory`](docs/tools/theory.md) | Angular power spectra of matter shells, exact at low $\ell$ where Limber fails | yes | CAMB |
 | [`spectra`](docs/tools/spectra.md) | Tomographic 3×2pt and 6×2pt non-Limber spectra with TATT alignments and one-loop bias | yes | N5K challenge benchmark, CCL, CAMB |
+
+### Fields (`narcissus.fields`)
+
+Matter shells on the lightcone, and the lensing, alignment and CMB-lensing fields they source.
+
+| Tool | Role | Differentiable | Checked against |
+|---|---|---|---|
+| [`sht`](docs/tools/sht.md) | Spherical harmonic transforms via `ducc0` (and optional GPU SHTns), wrapped as JAX primitives with exact adjoints | yes | healpy, SHTns, `s2fft` |
 | [`lognormal`](docs/tools/lognormal.md) | Correlated lognormal matter shells on HEALPix or Gauss-Legendre grids | yes | GLASS, FLASK |
 | [`nbody`](docs/tools/nbody.md) | Matter shells from 2LPT or particle-mesh lightcones in a tiled periodic box | yes | Takahashi et al. (2017) lightcones, `pmwd`, DISCO-DJ, `jax-fli` |
+| [`condition`](docs/tools/condition.md) | Matter realisations constrained to agree with observed maps | yes | analytic Gaussian posterior |
 | [`lensing`](docs/tools/lensing.md) | Born convergence and shear for source bins and the CMB, including streamed shells | yes | GLASS, CAMB |
 | [`raytrace`](docs/tools/raytrace.md) | Full-sky multi-plane ray tracing through matter shells and lensed galaxy positions | yes | Takahashi et al. (2017) GRayTrix maps, Dorian |
 | [`alignments`](docs/tools/alignments.md) | NLA and TATT intrinsic alignments on matter shells and catalogues | yes | CCL + FAST-PT, GLASS, BornRaytrace, UFalcon |
 | [`baryons`](docs/tools/baryons.md) | Baryonic feedback suppression (`BCemu2025`, $A_{\rm mod}$, HMcode-2020) on spectra and shells | yes | `BCemu`, CAMB, CCL, 15 hydro simulations |
-| [`sources`](docs/tools/sources.md) | Reduced shear, magnification bias, and source clustering on source shear maps | yes | direct evaluation, paired mocks, TreeCorr |
 | [`cmb`](docs/tools/cmb.md) | Observed CMB-lensing map with filtering, beam, and reconstruction noise | yes | CAMB, GLASS, `lenspyx`, `pixell` |
-| [`condition`](docs/tools/condition.md) | Matter realisations constrained to agree with observed maps | yes | analytic Gaussian posterior |
 
-### Galaxies, catalogues, and systematics
+### Galaxies (`narcissus.galaxies`)
+
+Positions, properties and shapes of the objects on the lightcone.
 
 | Tool | Role | Differentiable | Checked against |
 |---|---|---|---|
-| [`galaxies`](docs/tools/galaxies.md) | Clustered galaxy positions and redshifts from matter shells (sub-pixel, bias, HOD, RSD, lensing) | expected counts | GLASS, FLASK, CoLoRe, input theory |
+| [`clustering`](docs/tools/clustering.md) | Clustered galaxy positions and redshifts from matter shells (sub-pixel, bias, HOD, RSD, lensing) | expected counts | GLASS, FLASK, CoLoRe, input theory |
 | [`population`](docs/tools/population.md) | Multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection | properties, noise, log-densities | UNIONS DR6 (8.1M galaxies), DES deep fields, GalSBI, SkyPy, `diffsky` |
+| [`sources`](docs/tools/sources.md) | Reduced shear, magnification bias, source clustering and density-dependent shear bias on source shear maps | yes | direct evaluation, paired mocks, TreeCorr |
+| [`catalog`](docs/tools/catalog.md) | Shear and convergence evaluated off-grid at galaxy positions, without a pixel window | yes | healpy, unit tests |
+
+### Survey (`narcissus.survey`)
+
+Observing conditions, the selection they cause, and the catalogue-level observation model.
+
+| Tool | Role | Differentiable | Checked against |
+|---|---|---|---|
+| [`skymaps`](docs/tools/skymaps.md) | Survey-property maps (depth, seeing, exposure) from CCD polygons, dust and star foregrounds, footprints, and randoms | property maps wrt per-CCD values | `decasu`, HealSparse, `dustmaps`, Legacy Surveys DR9 |
 | [`selection`](docs/tools/selection.md) | Photometric clustering systematics: templates, physical selection, spin-2 expected spectra, and randoms | template selection and expected spectra | NaMaster, CARDiAC, `photerr`, `sys_mapping`, `regressis`, DR9 mocks |
 | [`transfer`](docs/tools/transfer.md) | Pure-JAX emulator of detection, measured photometry, shapes, and shear response trained on injections | detection, shapes, expected apply | DES Y6 Balrog (143.9M injections), `edelweiss`, `photerr` |
-| [`catalog`](docs/tools/catalog.md) | Shear and convergence evaluated off-grid at galaxy positions, without a pixel window | yes | healpy, unit tests |
-| [`redshift`](docs/tools/redshift.md) | Self-organising maps (SOMs), single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | DES Y6 data, `sompz_y6`, CAMB, analytic 3sDir |
-| [`frostz`](docs/tools/frostz.md) | Differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$ | yes | standalone PyTorch `frostz` on 50k UNIONS+DESI galaxies, finite differences |
-| [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance, and DES Y6-style $n(z)$ likelihood | likelihood | `yet_another_wizz`, UNIONS DR6, 12-sky mocks |
+| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions, CADC/Maunakea site metadata, and PSFEx models | no | ShapePipe PSFEx interpolation, unit tests |
 
-### 3D full-shape clustering
+### Images (`narcissus.images`)
 
-| Tool | Role | Differentiable | Checked against |
-|---|---|---|---|
-| [`fullshape`](docs/fullshape.md) | 1-loop EFTofLSS (`eft`), 3D survey window and photo-$z$ smearing (`window`), Yamamoto/Landy-Szalay estimators and analytic covariance (`estimators`, `covariance`), 3D RSD mocks (`mocks`), and 3D×2D lensing (`joint`) | theory, window, covariance, continuous mocks | `FOLPS-nu`, `pypower`, `Corrfunc`, DESI DR1 LRG |
-
-### Image injection and measurement
+From a truth catalogue to survey pixels.
 
 | Tool | Role | Differentiable | Checked against |
 |---|---|---|---|
 | [`sampling`](docs/tools/sampling.md) | Paired truth catalogues for synthetic-source injection into survey tiles | no | astropy, GalSim |
 | [`psf`](docs/tools/psf.md) | Focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and physical phase-screen PSF models | no | real UNIONS stars, synthetic recoveries, GalSim |
-| [`pixel`](docs/tools/pixel.md) | Galaxy and star image rendering, single-exposure injection, and SWarp coaddition | with the JAX renderer | GalSim, real UNIONS exposures |
-| [`measure`](docs/tools/measure.md) | SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, matched back to truth | no | real UNIONS tiles, unit tests |
-| [`blending`](docs/tools/blending.md) | Joint calibration of multiplicative shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | synthetic matched tables |
+| [`images`](docs/tools/images.md) | Galaxy and star image rendering, single-exposure injection, and SWarp coaddition | with the JAX renderer | GalSim, real UNIONS exposures |
 
-### Core infrastructure
+### Measure (`narcissus.measure`)
+
+From pixels to a measured catalogue matched to the truth, and the calibration it gives.
 
 | Tool | Role | Differentiable | Checked against |
 |---|---|---|---|
-| [`sht`](docs/tools/sht.md) | Spherical harmonic transforms via `ducc0` (and optional GPU SHTns), wrapped as JAX primitives with exact adjoints | yes | healpy, SHTns, `s2fft` |
-| [`contracts`](docs/tools/contracts.md) | Shared data formats (`SkyFields`, `TruthCatalog`, `SurveyConditions`, `MeasuredCatalog`, `MatchedTable`) | n/a | round-trip tests |
-| [`surveys`](docs/tools/surveys.md) | UNIONS tile geometry, exposure conditions, CADC/Maunakea site metadata, and PSFEx models | no | ShapePipe PSFEx interpolation, unit tests |
-| [`skymaps`](docs/tools/skymaps.md) | Survey-property maps (depth, seeing, exposure) from CCD polygons, dust and star foregrounds, footprints, and randoms | property maps wrt per-CCD values | `decasu`, HealSparse, `dustmaps`, Legacy Surveys DR9 |
+| [`measure`](docs/tools/measure.md) | SExtractor, ShapePipe, metadetect, Tractor, and genshear adapters, matched back to truth | no | real UNIONS tiles, unit tests |
+| [`neighbours`](docs/tools/neighbours.md) | Neighbour masks from a segmentation map, and a census of undeblended companions | no | exhaustive search, astropy, SEP detections |
+| [`response`](docs/tools/response.md) | Shear response split into its shear and selection parts | no | closed-form selections, GalSim image simulations |
+| [`blending`](docs/tools/blending.md) | Joint calibration of multiplicative shear bias $m$ and effective $n(z)$ from redshift-sliced injections | no | synthetic matched tables |
+
+### Redshift (`narcissus.redshift`)
+
+Redshift distributions from photometry and from clustering.
+
+| Tool | Role | Differentiable | Checked against |
+|---|---|---|---|
+| [`calibration`](docs/tools/calibration.md) | Self-organising maps (SOMs), single- and two-SOM calibration, 3sDir, and weak-lensing modes | soft SOM, transfer, modes | DES Y6 data, `sompz_y6`, CAMB, analytic 3sDir |
+| [`redshift_clustering`](docs/tools/redshift_clustering.md) | Clustering-redshift pair counts, jackknife covariance, and DES Y6-style $n(z)$ likelihood | likelihood | `yet_another_wizz`, UNIONS DR6, 12-sky mocks |
+| [`frostz`](docs/tools/frostz.md) | Differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior, tomographic $n(z)$, and weights from the full $p(z)$ with their shot-noise matrix | yes | standalone PyTorch `frostz` on 50k UNIONS+DESI galaxies, healpy on mock catalogues, finite differences |
+
+### Full shape (`narcissus.fullshape`)
+
+Three-dimensional clustering in redshift space.
+
+| Tool | Role | Differentiable | Checked against |
+|---|---|---|---|
+| [`fullshape`](docs/fullshape.md) | 1-loop EFTofLSS (`eft`), 3D survey window and photo-$z$ smearing (`window`), Yamamoto/Landy-Szalay estimators and analytic covariance (`estimators`, `covariance`), 3D RSD mocks (`mocks`), and 3D×2D lensing (`joint`) | theory, window, covariance, continuous mocks | `FOLPS-nu`, `pypower`, `Corrfunc`, DESI DR1 LRG |
 
 ## Quickstart
 
@@ -79,7 +120,9 @@ Here `key` and `key2` are JAX random keys, and `ra` and `dec` are galaxy positio
 
 ```python
 import jax, jax.numpy as jnp
-from narcissus import catalog, lensing, lognormal, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, lognormal, sht
+from narcissus.galaxies import catalog
 jax.config.update("jax_enable_x64", True)
 
 cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)

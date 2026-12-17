@@ -14,7 +14,7 @@ is the surface-density contrast `Sigma / mean(Sigma) - 1` of the matter between
 comoving distances `chi_edges[s]` and `chi_edges[s + 1]`, the definition N-body
 lightcone products use; `shell_windows` returns the same shells as redshift windows,
 so `theory.shell_cls` and `lognormal` model them on the same footing, and the maps
-feed `lensing`, `galaxies` and `condition` unchanged.
+feed `lensing`, `galaxies.clustering` and `condition` unchanged.
 
 Every function is a pure JAX function of its inputs: white-noise `latents`, a linear
 power spectrum and a `theory.Cosmology`. Gradients flow to all of them; the comoving
