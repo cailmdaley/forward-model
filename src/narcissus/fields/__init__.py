@@ -10,6 +10,7 @@
 - `raytrace`: multi-plane ray tracing beyond the Born approximation.
 - `alignments`: intrinsic alignments of galaxy shapes.
 - `baryons`: baryonic feedback on power spectra and shells.
+- `baryonify`: baryonification of shells around haloes, and halo gas (Compton-y, optical depth) painting.
 - `cmb`: CMB-lensing tail, observation model, lensed CMB maps, and full-sky quadratic estimator.
 """
 
@@ -17,5 +18,6 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["sht", "lognormal", "gptg", "extend", "nbody", "condition", "lensing", "raytrace", "alignments", "baryons", "cmb"],
+    ["sht", "lognormal", "gptg", "extend", "nbody", "condition", "lensing", "raytrace", "alignments", "baryons",
+     "baryonify", "cmb"],
 )
