@@ -30,6 +30,7 @@ Each stage of the forward model is a subpackage; a tool is a module in it.
 
 - [`sht`](tools/sht.md): spherical harmonic transforms on HEALPix maps, Gauss-Legendre grids and arbitrary points.
 - [`lognormal`](tools/lognormal.md): matter shells.
+- [`gptg`](tools/gptg.md): generalized point-transformed Gaussian shells with two independent tails.
 - [`extend`](tools/extend.md): conditional high-redshift extension of matter shells to last scattering.
 - [`nbody`](tools/nbody.md): matter shells from 2LPT and particle-mesh lightcones.
 - [`condition`](tools/condition.md): realisations constrained by data.

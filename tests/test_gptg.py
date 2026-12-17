@@ -1,0 +1,115 @@
+"""Tests for `narcissus.fields.gptg`."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from narcissus.fields import gptg, lognormal
+
+jax.config.update("jax_enable_x64", True)
+
+
+def _synthetic_cls(n_shells: int, lmax: int, amp: float = 2e-3, rho: float = 0.5) -> np.ndarray:
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    auto = amp * (10.0 / (ell + 10.0)) ** 1.6
+    auto[0] = 0.0
+    cls = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    for i in range(n_shells):
+        for j in range(n_shells):
+            cls[i, j] = auto * (rho ** abs(i - j)) * (0.85 ** (0.5 * (i + j)))
+    return cls
+
+
+def test_hermite_orthonormality_and_lognormal_limit():
+    shift, std = 0.65, 0.35
+    p = jnp.asarray(gptg.lognormal_params(shift, std))
+    c = np.asarray(gptg.hermite_coefficients(p, order=32, n_quad=96))
+    # Sum of c_k^2 == 1 (unit variance)
+    assert np.isclose(np.sum(c**2), 1.0, atol=1e-13)
+    # Transform matches shifted lognormal exactly
+    alpha = float(p[0])
+    x = jnp.linspace(-3.0, 4.0, 25)
+    y_g = np.asarray(gptg.transform(x, p, scale=std, n_quad=96))
+    y_ln = np.asarray(shift * jnp.expm1(alpha * x - 0.5 * alpha**2))
+    assert np.allclose(y_g, y_ln, rtol=1e-12, atol=1e-12)
+
+
+def test_solve_matches_lognormal_exact():
+    lmax = 32
+    cls = jnp.asarray(_synthetic_cls(2, lmax, amp=1e-3, rho=0.4))
+    shifts = np.array([0.8, 1.4])
+    gls_ln = lognormal.solve_gaussian_spectra(cls, shifts=jnp.asarray(shifts), cltol=1e-11)
+    # Match the band-limited Gaussian variance solved by lognormal (which differs slightly from
+    # log1p(cl2var(cls) / shift^2) because expm1 leaks variance above lmax).
+    var_ln = np.asarray(lognormal.cl2var(jnp.diagonal(gls_ln, axis1=0, axis2=1).T))
+    alphas = np.sqrt(var_ln)
+    scales_ln = shifts * np.sqrt(np.expm1(var_ln))
+    params = jnp.asarray([[a, a, 0.0, 1.0] for a in alphas], dtype=jnp.float64)
+    coeffs = jnp.asarray(scales_ln)[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
+    for i in range(2):
+        for j in range(i + 1):
+            gl_gp = gptg.solve_gptg_spectrum(cls[i, j], coeffs[i], coeffs[j], cltol=1e-11)
+            norm_ln = gls_ln[i, j] / (alphas[i] * alphas[j])
+            assert np.allclose(np.asarray(gl_gp), np.asarray(norm_ln), rtol=1e-9, atol=1e-11)
+
+
+def test_solve_roundtrip_two_tailed():
+    lmax = 32
+    cls = jnp.asarray(_synthetic_cls(2, lmax, amp=5e-4, rho=0.5))
+    params = jnp.array(
+        [
+            [0.25, 0.70, 0.5, 1.5, 0.05],
+            [0.15, 0.55, 0.8, 2.0, 0.02],
+        ],
+        dtype=jnp.float64,
+    )
+    gls, scales = gptg.solve_gptg_spectra(cls, params, order=32, n_quad=96, cltol=1e-11)
+    c = scales[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
+    for i in range(2):
+        for j in range(i + 1):
+            cl_rec = gptg.gaussian_to_gptg_spectrum(gls[i, j], c[i], c[j])
+            assert np.allclose(np.asarray(cl_rec[1:]), np.asarray(cls[i, j, 1:]), rtol=1e-9, atol=1e-12)
+
+
+def test_fit_gptg_params_recovers_distribution():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=200_000)
+    # Two-tailed synthetic target (no harsh floor, stronger positive tail)
+    true_p = jnp.array([0.2, 0.8, 0.6, 1.5, 0.1], dtype=jnp.float64)
+    y = np.asarray(gptg.transform(jnp.asarray(x), true_p, scale=0.02))
+    fitted = gptg.fit_gptg_params(y, five_param=True)
+    y_fit = np.asarray(gptg.transform(jnp.asarray(x), jnp.asarray(fitted), scale=float(np.std(y))))
+    assert np.isclose(np.mean((y_fit / np.std(y_fit)) ** 3), np.mean((y / np.std(y)) ** 3), rtol=0.02)
+    assert np.isclose(np.mean((y_fit / np.std(y_fit)) ** 4), np.mean((y / np.std(y)) ** 4), rtol=0.05)
+
+
+def test_gptg_shells_gradients_vs_finite_diff():
+    nside = 8
+    lmax = 10
+    cls0 = jnp.asarray(_synthetic_cls(2, lmax, amp=4e-4, rho=0.4))
+    params0 = jnp.array(
+        [[0.25, 0.60, 0.4, 1.4, 0.05], [0.20, 0.50, 0.6, 1.6, 0.02]],
+        dtype=jnp.float64,
+    )
+    k1, k2 = jax.random.split(jax.random.key(9))
+    z0 = lognormal.white_noise_latents(k1, lmax, shape=(2,), dtype=jnp.float64)
+    w = jax.random.normal(k2, (2, 12 * nside**2), dtype=jnp.float64)
+
+    def loss(a_cls, a_par, a_z):
+        sh = gptg.gptg_shells(
+            a_cls * cls0, a_par * params0, a_z * z0,
+            nside=nside, lmax=lmax, order=24, n_quad=64, cltol=1e-11,
+        )
+        return jnp.sum(sh * w)
+
+    p0 = (1.0, 1.0, 1.0)
+    grads = jax.grad(loss, argnums=(0, 1, 2))(*p0)
+    eps = 1e-6
+    for i, g in enumerate(grads):
+        pp, pm = list(p0), list(p0)
+        pp[i] += eps
+        pm[i] -= eps
+        fd = (float(loss(*pp)) - float(loss(*pm))) / (2.0 * eps)
+        assert np.isclose(float(g), fd, rtol=1e-5, atol=1e-10), f"arg {i}: ad={g}, fd={fd}"
