@@ -37,7 +37,7 @@ The components exchange data through shared typed interfaces, which the [`contra
 - [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.
 - [`alignments`](tools/alignments.md): NLA, TATT, and density-weighted intrinsic alignments on matter shells and catalogs.
 - [`baryons`](tools/baryons.md): differentiable baryonic feedback (`BCemu`, $A_{\rm mod}$, HMcode-2020) on spectra and shells.
-- [`baryonify`](tools/baryonify.md): halo-based baryonification of shells, and Compton-$y$ and optical-depth maps.
+- [`baryonify`](tools/baryonify.md): halo-based baryonification (Schneider et al. 2019 and 2025), Compton-$y$, optical-depth, kSZ maps, and linear-theory velocity shells.
 - [`cmb`](tools/cmb.md): the observed CMB-lensing map, lensed CMB maps, and the quadratic estimator.
 - [`cmb_hardening`](tools/cmb_hardening.md): point-source/profile bias-hardened and two-map gradient-cleaned TT lensing estimators.
 

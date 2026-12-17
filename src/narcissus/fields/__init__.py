@@ -10,7 +10,7 @@
 - `raytrace`: multi-plane ray tracing beyond the Born approximation.
 - `alignments`: intrinsic alignments of galaxy shapes.
 - `baryons`: baryonic feedback on power spectra and shells.
-- `baryonify`: baryonification of shells around haloes, and halo gas (Compton-y, optical depth) painting.
+- `baryonify`: baryonification of shells around haloes, halo gas (Compton-y, optical depth, kSZ) painting, and linear-theory velocity shells.
 - `cmb`: CMB-lensing tail, observation model, lensed CMB maps, and full-sky quadratic estimator.
 """
 

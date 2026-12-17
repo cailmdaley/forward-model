@@ -1,44 +1,59 @@
 """Halo-based baryonification and gas painting of HEALPix matter shells.
 
-Two operations share one set of halo profiles. `baryonify_shell` moves the mass
+Several operations share one set of halo profiles. `baryonify_shell` moves the mass
 of each pixel of a lightcone shell radially around every halo of a halo
 lightcone, by the displacement that turns the projected enclosed mass of a
 dark-matter-only (DMO) halo into that of a dark-matter-plus-baryons (DMB) halo
 (the map-level baryonification of Anbajagane, Pandey & Chang 2024, the
 algorithm of BaryonForge's `BaryonifyShell`). `paint_shell` adds the projected
 profile of a gas observable around every halo (Compton-y from hydrostatic
-pressure, or the Thomson optical depth). Both read their profiles from a
-`HaloTable` that `halo_table` builds from the Schneider et al. (2019) halo
-model, as BaryonForge's `Schneider19` profiles define it: a truncated NFW dark
-matter halo, a central galaxy, a cored power-law gas profile with
-mass-dependent slope, adiabatically relaxed collisionless matter, and a
-two-halo term. Everything from the feedback parameters to the maps is JAX and
-differentiable; only the halo-pixel geometry (`halo_pairs`) is computed once
+pressure, or the Thomson optical depth, with optional signed per-halo weights),
+and `paint_ksz` paints the kinetic Sunyaev-Zel'dovich temperature shift from
+optical depth times line-of-sight velocity. Both read their profiles from a
+`HaloTable` that `halo_table` builds from either the Schneider et al. (2019)
+(`model="s19"`, `S19_PARAMS`) or Schneider et al. (2025, arXiv:2507.07892;
+`model="s25"`, `S25_PARAMS`) component-wise halo model, matching BaryonForge's
+`Schneider19` and `Schneider25` profiles.
+
+For lightcones without particle velocities, `linear_velocity_cls`,
+`linear_velocity_shells`, and `halo_velocities` provide an exact non-Limber
+linear-theory line-of-sight velocity field correlated with the matter shells.
+Everything from the feedback parameters (and halo velocities) to the maps is JAX
+and differentiable; only the halo-pixel geometry (`halo_pairs`) is computed once
 per halo catalogue on the host.
 
-Units: comoving Mpc and solar masses (no h), halo masses are `M_200c`.
+Units: comoving Mpc, solar masses (no h), halo masses are `M_200c`, velocities
+are km/s (positive receding), and kSZ maps default to microkelvin.
 """
 
 from __future__ import annotations
 
-import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+import math
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from ..cosmology import theory
+from . import lognormal, sht
 from .nbody import healpix_interp_weights
 
 __all__ = [
     "S19_PARAMS",
+    "S25_PARAMS",
+    "T_CMB_UK",
     "HaloTable",
     "HaloPairs",
     "halo_table",
     "halo_pairs",
     "baryonify_shell",
     "paint_shell",
+    "paint_ksz",
+    "linear_velocity_cls",
+    "linear_velocity_shells",
+    "halo_velocities",
     "r200c",
     "duffy08_concentration",
 ]
@@ -56,6 +71,7 @@ _C = 2.99792458e8  # m s^-1
 _Y_HE = 0.24
 _PTH_TO_PE = (4 - 2 * _Y_HE) / (8 - 5 * _Y_HE)  # electron share of the thermal pressure
 _MU_E = 1.0 / (1.0 - _Y_HE / 2)  # mass per electron in proton masses
+T_CMB_UK = 2.7255e6  # CMB monopole temperature in microkelvin
 
 _DELTA_C = 1.686
 _CUTOFF = 1000.0  # Mpc, BaryonForge's soft cutoff of every 3D profile
@@ -123,6 +139,65 @@ S19_PARAMS: dict[str, float] = {
     "alpha_nt": 0.2,
     "nu_nt": 0.5,
     "gamma_nt": 0.5,
+}
+
+# Schneider et al. (2025) parameters (arXiv:2507.07892), as implemented in BaryonForge's `Schneider25`.
+S25_PARAMS: dict[str, float] = {
+    # dark matter: truncation epsilon(nu) = max(epsilon0 - epsilon1 * nu, 1e-3); two-halo exclusion and bias
+    "epsilon0": 4.0,
+    "epsilon1": 0.5,
+    "alpha_excl": 0.4,
+    "q": 0.707,
+    "p": 0.3,
+    # non-iterative collisionless relaxation: Q_i(z) = q_i + nu_q_i * z
+    "q0": 0.075,
+    "q1": 0.25,
+    "q2": 0.8,
+    "nu_q0": 0.0,
+    "nu_q1": 0.0,
+    "nu_q2": 0.0,
+    "nstep": 1.5,
+    # hot gas: (1 + (r / (theta_c R))^alpha)^(-beta/alpha) * (1 + (r / (eps R))^gamma)^(-delta/gamma)
+    "theta_c": 0.3,
+    "M_c": 1e15,
+    "mu_beta": 0.8,
+    "alpha": 1.0,
+    "gamma": 1.5,
+    "delta": 7.0,
+    "mu_theta_c": 0.0,
+    "mu_alpha": 0.0,
+    "mu_gamma": 0.0,
+    "mu_delta": 0.0,
+    "M_theta_c": 1e14,
+    "M_alpha": 1e14,
+    "M_gamma": 1e14,
+    "M_delta": 1e14,
+    "nu_theta_c": 0.5,
+    "nu_M_c": 0.0,
+    "nu_alpha": 0.0,
+    "nu_gamma": 0.0,
+    "nu_delta": 0.0,
+    "zeta_theta_c": 0.0,
+    "zeta_M_c": 0.0,
+    "zeta_alpha": 0.0,
+    "zeta_gamma": 0.0,
+    "zeta_delta": 0.0,
+    # cold inner gas: f_iga = f_cga * c_iga * (1 + z)^nu_c_iga, tapered below r_min_iga (comoving Mpc)
+    "c_iga": 0.1,
+    "nu_c_iga": 1.5,
+    "r_min_iga": 5e-3 / 0.7,
+    # stars: f_star = Nstar / ((M / Mstar)^tau + (M / Mstar)^eta), central galaxy r^-2 exp(-r / (epsilon_cga R))
+    "Nstar": 0.03,
+    "Mstar": 3e11,
+    "eta": 0.1,
+    "eta_delta": 0.22,
+    "tau": -1.376,
+    "tau_delta": 0.0,
+    "epsilon_cga": 0.03,
+    # non-thermal pressure fraction alpha_nt f(z) (r / R)^gamma_nt
+    "alpha_nt": 0.1,
+    "nu_nt": 0.5,
+    "gamma_nt": 0.8,
 }
 
 
@@ -272,12 +347,8 @@ def _sigma_m(cosmo, M, z, n_k=2048):
     return jnp.sqrt(jax.vmap(lambda p: jax.vmap(lambda rr: theory._sigma_r_sq(k, p, rr))(R))(pk))
 
 
-def _profiles(p, cosmo, z, M, c, r, xi, sigma):
-    """3D halo components on the log grid `r` for one `(z, M, c)` curve (scalars `z, M, c`, `xi` on `r`).
-
-    Returns the enclosed masses of the DMO halo, of the DMB halo, and of the DMB halo
-    without its two-halo term, and the gas density.
-    """
+def _profiles_s19(p, cosmo, z, M, c, r, xi, sigma):
+    """3D Schneider et al. (2019) halo components on `r` for one `(z, M, c)` curve."""
     f_bar = cosmo.omega_b / cosmo.omega_m
     R = r200c(cosmo, M, z)
     r_s, r_t = R / c, p["epsilon"] * R
@@ -343,6 +414,110 @@ def _profiles(p, cosmo, z, M, c, r, xi, sigma):
     return m_dm + m_2h, m_1h + m_2h, m_1h, rho_gas, R
 
 
+def _profiles_s25(p, cosmo, z, M, c, r, xi, sigma):
+    """3D Schneider et al. (2025) halo components on `r` for one `(z, M, c)` curve.
+
+    Returns enclosed masses of DMO, DMB, and one-halo DMB (including both hot and
+    cold inner gas), and the hot-gas density used for pressure, `y`, and `tau`.
+    """
+    f_bar = cosmo.omega_b / cosmo.omega_m
+    R = r200c(cosmo, M, z)
+    nu = _DELTA_C / sigma
+    eps = jnp.maximum(p["epsilon0"] - p["epsilon1"] * nu, 1e-3)
+    r_s, r_t = R / c, eps * R
+
+    def nfw_shape(x):
+        return 1.0 / (x / r_s * (1.0 + x / r_s) ** 2) / (1.0 + (x / r_t) ** 2) ** 2
+
+    rho_nfw0 = M / _trapz_mass(nfw_shape, jnp.asarray(1e-6), R)
+
+    def nfw(x):
+        return rho_nfw0 * nfw_shape(x) * _soft_cutoff(x)
+
+    # BaryonForge's Schneider25Profiles integrates component normalizations to 10 Mpc.
+    r_max_norm = jnp.asarray(10.0)
+    m_tot = _trapz_mass(nfw, jnp.asarray(1e-6), r_max_norm)
+
+    eta_cga = p["eta"] + p["eta_delta"]
+    tau_cga = p["tau"] + p["tau_delta"]
+    f_star = jnp.clip(p["Nstar"] / ((M / p["Mstar"]) ** p["tau"] + (M / p["Mstar"]) ** p["eta"]), 1e-10, f_bar)
+    f_cga = jnp.clip(p["Nstar"] / ((M / p["Mstar"]) ** tau_cga + (M / p["Mstar"]) ** eta_cga), 1e-10, f_star)
+    f_sga = jnp.clip(f_star - f_cga, 1e-10, None)
+    f_iga = jnp.clip(f_cga * p["c_iga"] * (1.0 + z) ** p["nu_c_iga"], 1e-10, f_bar - f_star)
+    f_hga = jnp.clip(f_bar - f_star - f_iga, 1e-10, f_bar)
+
+    r_cga = p["epsilon_cga"] * R
+
+    def cga_shape(x):
+        return x ** -2 * jnp.exp(-x / r_cga)
+
+    rho_cga = f_cga * m_tot / _trapz_mass(cga_shape, jnp.asarray(1e-6), r_max_norm) * cga_shape(r) * _soft_cutoff(r)
+
+    M_c = _scaling(p, "M_c", M, z, c, mass=False)
+    mc_ratio = (M / M_c) ** p["mu_beta"]
+    beta = 3.0 * mc_ratio / (1.0 + mc_ratio)
+    r_c = _scaling(p, "theta_c", M, z, c) * R
+    alpha = _scaling(p, "alpha", M, z, c)
+    gamma = _scaling(p, "gamma", M, z, c)
+    delta = _scaling(p, "delta", M, z, c)
+
+    def hga_shape(x):
+        return (1.0 + (x / r_c) ** alpha) ** (-beta / alpha) * (1.0 + (x / r_t) ** gamma) ** (-delta / gamma)
+
+    rho_hga = f_hga * m_tot / _trapz_mass(hga_shape, jnp.asarray(1e-6), r_max_norm) * hga_shape(r) * _soft_cutoff(r)
+
+    r_min_iga = p["r_min_iga"]
+
+    def iga_shape(x, *, cut=False):
+        t = jnp.clip(jnp.log10(x / r_min_iga) / 0.02, -50.0, 50.0)
+        w = 0.5 * (1.0 + jnp.tanh(t))
+        outer = x ** -3 * jnp.exp(-x / R)
+        if cut:
+            outer = outer * _soft_cutoff(x)
+        return (1.0 - w) * cosmo.h**3 + w * outer
+
+    rho_iga = f_iga * m_tot / _trapz_mass(iga_shape, jnp.asarray(1e-6), r_max_norm) * iga_shape(r, cut=True)
+
+    rho_dm = nfw(r)
+    m_dm = _cumulative(r, rho_dm)
+    m_cga = _cumulative(r, rho_cga)
+    m_hga = _cumulative(r, rho_hga)
+    m_iga = _cumulative(r, rho_iga)
+
+    # Non-iterative relaxation of collisionless matter (dark matter and satellite stars);
+    # Schneider et al. (2025) defines rel_frac = r_i / r_f.
+    Q0 = p["q0"] + p["nu_q0"] * z
+    Q1 = p["q1"] + p["nu_q1"] * z
+    Q2 = p["q2"] + p["nu_q2"] * z
+    r_step = eps / p["epsilon0"] * R
+    xi0 = Q0 / (1.0 + (r / r_step) ** p["nstep"])
+    xi1 = Q1 * (m_cga / m_dm - f_cga)
+    xi2 = Q1 * (m_iga / m_dm - f_iga)
+    xi3 = Q2 * (m_hga / m_dm - f_hga)
+    rel_frac = jnp.maximum(1.0 + xi0 + xi1 + xi2 + xi3, 1e-6)
+
+    lnr = jnp.log(r)
+    x0, dx = lnr[0], lnr[1] - lnr[0]
+    f_clm = 1.0 - f_bar + f_sga
+    m_clm_raw = f_clm * jnp.exp(_interp_uniform(lnr + jnp.log(rel_frac), x0, dx, jnp.log(m_dm)))
+    # Drop any finite-mass offset at r[0] and clip negative shells, matching BaryonForge's
+    # differentiation of ln M_clm followed by clipping rho_clm >= 0 and re-integration.
+    m_clm = jnp.concatenate([jnp.zeros(1, dtype=r.dtype), jnp.cumsum(jnp.maximum(jnp.diff(m_clm_raw), 0.0))])
+
+    m_gas = m_hga + m_iga
+    at_100 = jnp.array([math.log(100.0)])
+    m_dmb_100 = sum(_interp_uniform(at_100, x0, dx, m) for m in (m_clm, m_cga, m_gas))
+    factor = _interp_uniform(at_100, x0, dx, m_dm)[0] / m_dmb_100[0]
+    m_1h = factor * (m_clm + m_cga + m_gas)
+
+    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    qnu2 = p["q"] * nu**2
+    bias = 1.0 + (qnu2 - 1.0) / _DELTA_C + 2.0 * p["p"] / _DELTA_C / (1.0 + qnu2 ** p["p"])
+    f_excl = 1.0 - jnp.exp(-p["alpha_excl"] * jnp.clip(r / R, 0.0, 30.0))
+    m_2h = _cumulative(r, f_excl * rho_m * (1.0 + bias * xi) * _soft_cutoff(r))
+    return m_dm + m_2h, m_1h + m_2h, m_1h, rho_hga, R
+
+
 def _cylinder_weights(r, R, L, n_sub=16):
     """Share of the mass between consecutive nodes of `r` inside a cylinder of radius `R` and half-length `L`.
 
@@ -391,30 +566,36 @@ def halo_table(
     c: jax.Array,
     *,
     proj_cutoff: float,
+    model: str = "s19",
     r: np.ndarray | None = None,
     n_grid: int = 4096,
 ) -> HaloTable:
     """Displacement, Compton-y and optical-depth profiles on a `(z, M, c, r)` grid.
 
-    For each node, the DMO and DMB haloes of the Schneider et al. (2019) model give
-    their mass enclosed in a cylinder of radius `R` and depth `2 proj_cutoff` along the
-    line of sight; the displacement `d(R)` solves `M_DMB(R + d) = M_DMO(R)`. Pressure
-    is hydrostatic in the DMB one-halo mass, times one minus the non-thermal fraction;
+    For each node, the DMO and DMB haloes of either the Schneider et al. (2019)
+    (`model="s19"`) or Schneider et al. (2025) (`model="s25"`) model give their mass
+    enclosed in a cylinder of radius `R` and depth `2 proj_cutoff` along the line of
+    sight; the displacement `d(R)` solves `M_DMB(R + d) = M_DMO(R)`. Pressure is
+    hydrostatic in the DMB one-halo mass, times one minus the non-thermal fraction;
     `y` and `tau` are its and the electron density's projections over the same depth,
-    in physical units at the halo's redshift.
+    in physical units at the halo's redshift. For `model="s25"`, `y` and `tau` use
+    only the ionized hot-gas phase (`HotGas`), while total matter includes the cold
+    inner gas as well.
 
     Differentiable with respect to `params` and the grid values.
 
     Parameters
     ----------
     params
-        Model parameters, keys of `S19_PARAMS` (masses in solar masses).
+        Model parameters, keys of `S19_PARAMS` (for `"s19"`) or `S25_PARAMS` (for `"s25"`).
     cosmo
         Cosmology (`sigma_8` or `A_s`; `m_nu = 0` to compare with CCL's defaults).
     z, M, c
         Redshift, `M_200c` (solar masses) and concentration nodes, each 1D.
     proj_cutoff
         Half-depth of the projection, comoving Mpc: half the shell thickness.
+    model
+        Profile set: `"s19"` (Schneider et al. 2019) or `"s25"` (Schneider et al. 2025).
     r
         Log-spaced projected radii, comoving Mpc (default 1024 from 1e-3 to 300).
     n_grid
@@ -424,6 +605,12 @@ def halo_table(
     -------
     HaloTable
     """
+    if model == "s19":
+        profile_fn = _profiles_s19
+    elif model == "s25":
+        profile_fn = _profiles_s25
+    else:
+        raise ValueError(f"Unknown profile model {model!r}; expected 's19' or 's25'")
     r = np.geomspace(1e-3, 300.0, 1024) if r is None else np.asarray(r, dtype=np.float64)
     r_hi = max(2e3, 1.1 * math.hypot(r[-1], proj_cutoff))
     r3 = np.geomspace(1e-8, r_hi, n_grid)
@@ -436,7 +623,7 @@ def halo_table(
     sigma = _sigma_m(cosmo, M, z)  # (nz, nM)
 
     def curve(zi, Mi, ci, xi_z, sig):
-        m_dmo, m_dmb, m_1h, rho_gas, R = _profiles(params, cosmo, zi, Mi, ci, r3j, xi_z, sig)
+        m_dmo, m_dmb, m_1h, rho_gas, R = profile_fn(params, cosmo, zi, Mi, ci, r3j, xi_z, sig)
 
         # cylinder masses on the projected grid, then invert
         def cyl(m):
@@ -660,11 +847,13 @@ def _pair_sum(body, shape, curves, consts, chunks):
 
     @jax.custom_vjp
     def run(curves, consts, chunks):
+        dtype = curves[0].dtype if isinstance(curves, tuple) else curves.dtype
+
         def step(acc, ch):
             idx, val = body(curves, consts, ch)
             return acc.at[idx].add(val), None
 
-        return jax.lax.scan(step, jnp.zeros(shape, curves.dtype), chunks)[0]
+        return jax.lax.scan(step, jnp.zeros(shape, dtype), chunks)[0]
 
     def fwd(curves, consts, chunks):
         return run(curves, consts, chunks), (curves, consts, chunks)
@@ -673,10 +862,10 @@ def _pair_sum(body, shape, curves, consts, chunks):
         curves, consts, chunks = res
 
         def step(g, ch):
-            val, vjp, idx = jax.vjp(lambda cv: body(cv, consts, ch)[::-1], curves, has_aux=True)
-            return g + vjp(cot[idx])[0], None
+            _, vjp, idx = jax.vjp(lambda cv: body(cv, consts, ch)[::-1], curves, has_aux=True)
+            return jax.tree.map(jnp.add, g, vjp(cot[idx])[0]), None
 
-        return jax.lax.scan(step, jnp.zeros_like(curves), chunks)[0], None, None
+        return jax.lax.scan(step, jax.tree.map(jnp.zeros_like, curves), chunks)[0], None, None
 
     run.defvjp(fwd, bwd)
     return run(curves, consts, chunks)
@@ -715,11 +904,13 @@ def _displace(curves, consts, chunk):
 
 
 def _paint(curves, consts, chunk):
+    cv, weights = curves
     s, h, valid = chunk
     _, _, _, r = _pair_r(consts, s, h)
     pix, r_grid = consts[3:]
-    val, _ = _read_r(r_grid, curves, h, r)
-    return pix[s], jnp.where(valid, jnp.exp(val), 0.0)
+    val, _ = _read_r(r_grid, cv, h, r)
+    out = jnp.exp(val) if weights is None else jnp.exp(val) * weights[h]
+    return pix[s], jnp.where(valid, out, 0.0)
 
 
 def baryonify_shell(
@@ -766,17 +957,254 @@ def baryonify_shell(
 
 
 def paint_shell(
-    pairs: HaloPairs, table: HaloTable, z: jax.Array, M: jax.Array, c: jax.Array, *, field: str = "y"
+    pairs: HaloPairs,
+    table: HaloTable,
+    z: jax.Array,
+    M: jax.Array,
+    c: jax.Array,
+    *,
+    field: str = "y",
+    weights: jax.Array | None = None,
 ) -> jax.Array:
     """Paint the projected profile `field` (`"y"` or `"tau"`) of every halo onto a HEALPix map.
 
     Each pixel within a halo's disc gets the profile value at its centre's comoving
     projected distance, interpolated in the logarithm of the profile (held at the
-    table's innermost value below `r[0]`). The map has `12 nside^2` pixels in RING
-    ordering.
+    table's innermost value below `r[0]`), optionally multiplied by a signed per-halo
+    weight `weights`. The map has `12 nside^2` pixels in RING ordering.
 
-    Differentiable with respect to `table` (hence the model parameters).
+    Differentiable with respect to `table` (hence the model parameters) and `weights`.
     """
     curves = _halo_curves(table, jnp.log(jnp.maximum(getattr(table, field), 1e-300)), z, M, c)
+    w = None if weights is None else jnp.asarray(weights, dtype=curves.dtype)
     consts = (pairs.pix_vec, pairs.halo_vec, pairs.chi, pairs.pix, table.r)
-    return _pair_sum(_paint, (12 * pairs.nside**2,), curves, consts, (pairs.slot, pairs.halo, pairs.valid))
+    return _pair_sum(_paint, (12 * pairs.nside**2,), (curves, w), consts, (pairs.slot, pairs.halo, pairs.valid))
+
+
+def paint_ksz(
+    pairs: HaloPairs,
+    table: HaloTable,
+    z: jax.Array,
+    M: jax.Array,
+    c: jax.Array,
+    v_los: jax.Array,
+    *,
+    T_cmb: float = T_CMB_UK,
+) -> jax.Array:
+    """Paint the kinetic Sunyaev-Zel'dovich temperature decrement from optical depth and velocity.
+
+    Evaluates ``Delta T_kSZ = -T_cmb * sum_h tau_h(theta) * (v_los_h / c)`` on a
+    HEALPix RING map of `12 nside^2` pixels. Positive `v_los` points away from the
+    observer and produces a negative temperature shift.
+
+    Differentiable with respect to `table` (hence the model parameters) and `v_los`.
+
+    Parameters
+    ----------
+    pairs
+        `halo_pairs` for the shell's `nside` and these haloes (use `min_pixels=0`).
+    table
+        `halo_table` covering the haloes' redshifts, masses, and concentrations.
+    z, M, c
+        Halo redshift, `M_200c` (solar masses), and concentration.
+    v_los
+        Halo line-of-sight peculiar velocity in km/s (positive receding).
+    T_cmb
+        CMB monopole temperature (default `T_CMB_UK = 2.7255e6` for output in microkelvin;
+        pass `1.0` for dimensionless `Delta T / T_cmb`).
+
+    Returns
+    -------
+    jax.Array
+        HEALPix RING map of `Delta T_kSZ`, shape `(12 * nside**2,)`.
+    """
+    return paint_shell(pairs, table, z, M, c, field="tau", weights=-T_cmb * (jnp.asarray(v_los) / theory.C_KMS))
+
+
+def halo_velocities(vel_map: jax.Array, theta: jax.Array, phi: jax.Array) -> jax.Array:
+    """Sample a HEALPix RING velocity map at halo positions `(theta, phi)` by bilinear interpolation."""
+    nside = sht.npix2nside(vel_map.shape[-1])
+    p4, w4 = healpix_interp_weights(jnp.asarray(theta), jnp.asarray(phi), nside)
+    return jnp.sum(vel_map[p4] * w4, axis=-1)
+
+
+# ---------------------------------------------------------------------------
+# Linear-theory line-of-sight velocity field
+# ---------------------------------------------------------------------------
+
+
+def _velocity_ell_nodes(lmax: int) -> tuple[int, ...]:
+    """Dense integer multipoles up to 30, then log-spaced nodes up to `lmax`."""
+    if lmax <= 35:
+        return tuple(range(1, lmax + 1))
+    low = list(range(1, 31))
+    n_hi = max(16, int(round(28.0 * math.log(lmax / 30.0))))
+    hi = np.unique(np.round(np.geomspace(31, lmax, n_hi)).astype(int)).tolist()
+    return tuple(sorted(set(low + hi + [lmax])))
+
+
+def linear_velocity_cls(
+    cosmo: theory.Cosmology,
+    windows: Sequence,
+    lmax: int,
+    *,
+    k_min: float = 2e-5,
+    l_log: float = 14.5,
+    n_k: int = 2048,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Exact non-Limber linear-theory angular spectra of shell density and radial velocity.
+
+    Uses the linear continuity equation ``v(k) = i a H f (k / k^2) delta(k)`` (positive
+    receding) and computes ``Delta_ell^delta(k) = int W D j_ell(k chi) dz`` and
+    ``Delta_ell^v(k) = int W a H f D j'_ell(k chi) / k dz`` via exact-Mellin FFTLog,
+    with ``j'_ell = (ell j_{ell-1} - (ell + 1) j_{ell+1}) / (2 ell + 1)``. Spectra are
+    evaluated on dense multipole nodes and linearly interpolated in `ell` so the joint
+    ``(delta, v)`` covariance remains positive semi-definite at every multipole.
+
+    This is strictly a linear-theory model for lightcones without particle velocities;
+    it omits nonlinear bulk-flow damping and small-scale velocity dispersion.
+
+    Parameters
+    ----------
+    cosmo
+        Cosmology for linear matter power, growth factor, growth rate, and distances.
+    windows
+        Sequence of `S` shell `RadialWindow` objects (as accepted by `theory.shell_cls`).
+    lmax
+        Maximum multipole (velocity power lives primarily at `ell < 300`).
+
+    Returns
+    -------
+    cl_dd, cl_vd, cl_vv : jax.Array
+        Arrays of shape `(S, S, lmax + 1)`: `cl_dd` (dimensionless), `cl_vd` (km/s,
+        `cl_vd[i, j]` is velocity shell `i` with density shell `j`), and `cl_vv`
+        ((km/s)^2). Monopole (`ell = 0`) entries are zero.
+    """
+    z_nodes, w_nodes, _, _ = theory._extract_shell_nodes(windows)
+    dtype = jnp.float64
+    cdtype = jnp.complex128
+    z_nodes = z_nodes.astype(dtype)
+    w_nodes = w_nodes.astype(dtype)
+    n_shells = z_nodes.shape[0]
+
+    ell_nodes = _velocity_ell_nodes(int(lmax))
+    ell_arr = np.asarray(ell_nodes, dtype=np.int64)
+    orders = tuple(sorted(set(ell_nodes) | {l - 1 for l in ell_nodes} | {l + 1 for l in ell_nodes}))
+    idx_of = {o: i for i, o in enumerate(orders)}
+    i_0 = jnp.asarray([idx_of[l] for l in ell_nodes])
+    i_m = jnp.asarray([idx_of[l - 1] for l in ell_nodes])
+    i_p = jnp.asarray([idx_of[l + 1] for l in ell_nodes])
+
+    M_ord_np, eta_np, ord_np = theory._fftlog_mellin_kernel(orders, n_k, l_log)
+    M_ord = jnp.asarray(M_ord_np, dtype=cdtype)
+    eta = jnp.asarray(eta_np, dtype=dtype)
+    ord_arr = jnp.asarray(ord_np, dtype=dtype)
+
+    delta = l_log / n_k
+    k = jnp.asarray(k_min, dtype=dtype) * jnp.exp(jnp.arange(n_k, dtype=dtype) * delta)
+    chi_nodes = theory.comoving_distance(cosmo, z_nodes)
+    e_z = theory.hubble_e(cosmo, z_nodes)
+    h_z = 100.0 * jnp.asarray(cosmo.h, dtype=dtype) * e_z  # km/s/Mpc
+    h_over_c = h_z / theory.C_KMS
+    d_nodes = theory.linear_growth(cosmo, z_nodes, normalized=True)
+    f_nodes = theory.growth_rate(cosmo, z_nodes)
+    a_h_f = h_z * f_nodes / (1.0 + z_nodes)
+
+    c_d = theory._mellin_pwl_batch(chi_nodes, w_nodes * d_nodes * h_over_c, k_min, eta, l_log)
+    c_v = theory._mellin_pwl_batch(chi_nodes, w_nodes * d_nodes * a_h_f * h_over_c, k_min, eta, l_log)
+
+    chi_max_sg = jax.lax.stop_gradient(chi_nodes[:, -1])
+    k_cut = jnp.maximum(0.0, (ord_arr[None, :] - 8.0 * (ord_arr[None, :] ** (1.0 / 3.0)) - 12.0) / chi_max_sg[:, None])
+
+    def _to_j(c_arr, ord_idx):
+        m_row = M_ord[ord_idx]  # (n_m,)
+        mask = k[None, :] >= k_cut[:, ord_idx, None]
+        raw = (n_k / k[None, :]) * jnp.fft.irfft(jnp.conj(c_arr * m_row[None, :]), n=n_k, axis=-1)
+        return jnp.where(mask, raw, 0.0)
+
+    pk0 = jnp.maximum(theory.linear_matter_power(cosmo, k, jnp.array([0.0], dtype=dtype))[0], 0.0)
+    sp = jnp.sqrt(pk0)[None, :]
+    w_k = (2.0 / math.pi) * delta * (k**3)
+
+    def one_ell(args):
+        ell_f, im, i0, ip = args
+        id_sk = sp * _to_j(c_d, i0)
+        jm = _to_j(c_v, im)
+        jp = _to_j(c_v, ip)
+        iv_sk = (sp / k[None, :]) * ((ell_f / (2.0 * ell_f + 1.0)) * jm - ((ell_f + 1.0) / (2.0 * ell_f + 1.0)) * jp)
+        dd = (id_sk * w_k[None, :]) @ id_sk.T
+        vd = (iv_sk * w_k[None, :]) @ id_sk.T
+        vv = (iv_sk * w_k[None, :]) @ iv_sk.T
+        return dd, vd, vv
+
+    dd_n, vd_n, vv_n = jax.lax.map(one_ell, (jnp.asarray(ell_arr, dtype=dtype), i_m, i_0, i_p))
+
+    ells = jnp.arange(1, lmax + 1, dtype=dtype)
+    nodes_j = jnp.asarray(ell_arr, dtype=dtype)
+
+    def _interp(arr):
+        # arr: (n_ell, S, S) -> (S, S, lmax + 1)
+        flat = arr.reshape(arr.shape[0], -1)
+        interped = jax.vmap(lambda y: jnp.interp(ells, nodes_j, y), in_axes=1, out_axes=0)(flat)
+        out = jnp.zeros((n_shells * n_shells, lmax + 1), dtype=dtype)
+        return out.at[:, 1:].set(interped).reshape(n_shells, n_shells, lmax + 1)
+
+    return _interp(dd_n), _interp(vd_n), _interp(vv_n)
+
+
+def linear_velocity_shells(
+    delta_shells: jax.Array,
+    cl_dd: jax.Array,
+    cl_vd: jax.Array,
+    cl_vv: jax.Array,
+    latents: jax.Array | None = None,
+    *,
+    lmax: int | None = None,
+    nside: int | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Draw linear-theory line-of-sight velocity maps (km/s) correlated with matter shells.
+
+    Conditions on the harmonic coefficients of `delta_shells` using the exact joint
+    Gaussian distribution with blocks `(cl_dd, cl_vd, cl_vv)` from `linear_velocity_cls`:
+    ``v_lm = C_vd C_dd^-1 delta_lm + L eta_lm``, where ``L L^T = C_vv - C_vd C_dd^-1 C_dv``.
+    Pass `latents` of shape `(S, (lmax + 1)**2)` (from `lognormal.white_noise_latents`)
+    for a constrained realization with the full linear velocity power; pass `latents=None`
+    for the Wiener-filtered conditional mean alone.
+
+    Labelled explicitly as a linear-theory approximation for lightcones lacking
+    particle velocities; it captures the large-scale linear bulk flows correlated with
+    the shell stack and omits nonlinear velocity dispersion.
+    """
+    delta_shells = jnp.asarray(delta_shells)
+    n_shells, npix_in = delta_shells.shape
+    out_nside = sht.npix2nside(npix_in) if nside is None else int(nside)
+    lmax = cl_dd.shape[-1] - 1 if lmax is None else int(lmax)
+
+    d_alms = jnp.stack([sht.map2alm(delta_shells[i], lmax, nthreads=nthreads) for i in range(n_shells)], axis=0)
+
+    def gain_and_cov(dd, vd, vv):
+        scale = jnp.maximum(jnp.max(jnp.diag(dd)), 1e-30)
+        dd_reg = dd + (1e-10 * scale) * jnp.eye(n_shells, dtype=dd.dtype)
+        gain = jnp.linalg.solve(dd_reg, vd.T).T
+        cond = vv - gain @ vd.T
+        cond = 0.5 * (cond + cond.T)
+        eigvals, eigvecs = jnp.linalg.eigh(cond)
+        cond_psd = (eigvecs * jnp.maximum(eigvals, 0.0)[None, :]) @ eigvecs.T
+        return gain, cond_psd
+
+    dd_l = jnp.moveaxis(jnp.asarray(cl_dd)[:, :, : lmax + 1], -1, 0)
+    vd_l = jnp.moveaxis(jnp.asarray(cl_vd)[:, :, : lmax + 1], -1, 0)
+    vv_l = jnp.moveaxis(jnp.asarray(cl_vv)[:, :, : lmax + 1], -1, 0)
+    gain_l, cond_l = jax.vmap(gain_and_cov)(dd_l, vd_l, vv_l)
+    gain_l = gain_l.at[0].set(0.0)
+    cond_l = cond_l.at[0].set(0.0)
+
+    ell, _ = sht.alm_ell_m(lmax)
+    ell_j = jnp.asarray(ell)
+    v_alms = jnp.einsum("lij,jl->il", gain_l[ell_j].astype(delta_shells.dtype), d_alms)
+
+    if latents is not None:
+        v_alms = v_alms + lognormal.correlate_latents(jnp.moveaxis(cond_l, 0, -1), latents, lmax)
+
+    return jnp.stack([sht.alm2map(v_alms[i], out_nside, lmax=lmax, nthreads=nthreads) for i in range(n_shells)], axis=0)
