@@ -121,3 +121,74 @@ def test_linear_velocity_cls_and_shells():
     assert float(jnp.var(v_mean[1])) < float(jnp.var(v_draw[1]))
     vh = bfy.halo_velocities(v_draw[1], jnp.array([1.0, 2.0]), jnp.array([0.5, 1.5]))
     assert vh.shape == (2,)
+
+
+def test_halo_velocities_full_linear_variance_and_grads():
+    windows = theory.tophat_windows(np.array([0.2, 0.35]))
+    lmax = 64
+    nside = 64
+    cl_dd, cl_vd, cl_vv = bfy.linear_velocity_cls(COSMO, windows, lmax, n_k=1024)
+    z_mid = 0.275
+    sig_3d = float(bfy.linear_velocity_rms(COSMO, z_mid))
+    assert 250.0 < sig_3d < 400.0
+    # Scalar and array z agree
+    sig_arr = bfy.linear_velocity_rms(COSMO, jnp.array([0.2, z_mid, 0.35]))
+    assert sig_arr.shape == (3,)
+    np.testing.assert_allclose(float(sig_arr[1]), sig_3d, rtol=1e-12)
+
+    # Missing required arguments raise ValueError
+    with pytest.raises(ValueError, match="Provide cosmo, z, and cl_vv"):
+        bfy.halo_velocities(jnp.zeros(12 * nside**2), jnp.array([1.0]), jnp.array([1.0]), latents=jnp.array([0.0]))
+
+    # Across realizations, full-variance halo velocities match 3D linear RMS while preserving v-delta covariance
+    rng = np.random.default_rng(123)
+    n_h = 8000
+    theta = np.arccos(rng.uniform(-1.0, 1.0, n_h))
+    phi = rng.uniform(0.0, 2.0 * np.pi, n_h)
+    z_h = rng.uniform(0.2, 0.35, n_h)
+    var_shell_list, var_full_list = [], []
+    cov_shell_list, cov_full_list = [], []
+    key = jax.random.key(7)
+    for _ in range(12):
+        key, kd, kv, ke = jax.random.split(key, 4)
+        d_map = sht.alm2map(lognormal.correlate_latents(cl_dd, lognormal.white_noise_latents(kd, lmax, (1,)), lmax)[0],
+                            nside, lmax=lmax)
+        v_map = bfy.linear_velocity_shells(d_map[None, :], cl_dd, cl_vd, cl_vv,
+                                           lognormal.white_noise_latents(kv, lmax, (1,)), lmax=lmax)[0]
+        eta = jax.random.normal(ke, (n_h,))
+        vs = np.asarray(bfy.halo_velocities(v_map, theta, phi))
+        vf = np.asarray(bfy.halo_velocities(v_map, theta, phi, cosmo=COSMO, z=z_h, cl_vv=cl_vv[0, 0], latents=eta))
+        dh = np.asarray(bfy.halo_velocities(d_map, theta, phi))
+        var_shell_list.append(np.var(vs))
+        var_full_list.append(np.var(vf))
+        cov_shell_list.append(np.mean(vs * dh))
+        cov_full_list.append(np.mean(vf * dh))
+
+    expected_var = float(np.mean(np.asarray(bfy.linear_velocity_rms(COSMO, z_h)) ** 2))
+    assert np.mean(var_shell_list) < 0.7 * expected_var
+    assert abs(np.sqrt(np.mean(var_full_list)) / np.sqrt(expected_var) - 1.0) < 0.02
+    # Mean difference in covariance is small (zero in expectation, bounded by sampling noise)
+    assert abs(np.mean(cov_full_list) - np.mean(cov_shell_list)) < 5.0 * sig_3d / np.sqrt(12 * n_h)
+
+    # Zero-clamp safety (no NaN grad when var_shell >= var_tot)
+    cl_huge = cl_vv[0, 0] * 1e4
+    g_clamp = jax.grad(lambda e: jnp.sum(bfy.halo_velocities(
+        jnp.zeros(12 * nside**2), jnp.array([1.0]), jnp.array([1.0]),
+        cosmo=COSMO, z=z_mid, cl_vv=cl_huge, latents=e) ** 2))(jnp.array([1.0]))
+    assert np.all(np.isfinite(np.asarray(g_clamp))) and float(g_clamp[0]) == 0.0
+
+    # Gradients w.r.t. sigma_8 and latents match finite differences
+    eta_s = jnp.array([0.4, -1.1])
+    th_s, ph_s = jnp.array([1.0, 2.0]), jnp.array([0.5, 1.5])
+    z_s = jnp.array([0.22, 0.31])
+    v0 = jnp.zeros(12 * nside**2)
+
+    def loss_s8(s8):
+        c = theory.Cosmology(omega_m=COSMO.omega_m, omega_b=COSMO.omega_b, h=COSMO.h, n_s=COSMO.n_s,
+                             sigma_8=s8, A_s=None, m_nu=0.0)
+        return jnp.sum(bfy.halo_velocities(v0, th_s, ph_s, cosmo=c, z=z_s, cl_vv=cl_vv[0, 0], latents=eta_s) ** 2)
+
+    gs8 = float(jax.grad(loss_s8)(jnp.array(COSMO.sigma_8)))
+    eps = 1e-5
+    fds8 = float((loss_s8(COSMO.sigma_8 + eps) - loss_s8(COSMO.sigma_8 - eps)) / (2 * eps))
+    np.testing.assert_allclose(gs8, fds8, rtol=1e-6)

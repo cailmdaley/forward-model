@@ -16,8 +16,9 @@ optical depth times line-of-sight velocity. Both read their profiles from a
 `Schneider19` and `Schneider25` profiles.
 
 For lightcones without particle velocities, `linear_velocity_cls`,
-`linear_velocity_shells`, and `halo_velocities` provide an exact non-Limber
-linear-theory line-of-sight velocity field correlated with the matter shells.
+`linear_velocity_rms`, `linear_velocity_shells`, and `halo_velocities` provide an exact
+non-Limber linear-theory line-of-sight velocity field correlated with the matter shells,
+with optional per-halo residual variance restoring the full 3D linear RMS.
 Everything from the feedback parameters (and halo velocities) to the maps is JAX
 and differentiable; only the halo-pixel geometry (`halo_pairs`) is computed once
 per halo catalogue on the host.
@@ -52,6 +53,7 @@ __all__ = [
     "paint_shell",
     "paint_ksz",
     "linear_velocity_cls",
+    "linear_velocity_rms",
     "linear_velocity_shells",
     "halo_velocities",
     "r200c",
@@ -1021,11 +1023,68 @@ def paint_ksz(
     return paint_shell(pairs, table, z, M, c, field="tau", weights=-T_cmb * (jnp.asarray(v_los) / theory.C_KMS))
 
 
-def halo_velocities(vel_map: jax.Array, theta: jax.Array, phi: jax.Array) -> jax.Array:
-    """Sample a HEALPix RING velocity map at halo positions `(theta, phi)` by bilinear interpolation."""
+def linear_velocity_rms(
+    cosmo: theory.Cosmology,
+    z: jax.Array | float,
+    *,
+    k_min: float = 2e-5,
+    k_max: float = 40.0,
+    n_k: int = 2048,
+) -> jax.Array:
+    """Line-of-sight (1D) linear-theory peculiar velocity RMS (km/s) at redshift `z`.
+
+    Evaluates ``a H f D * sqrt(int P_lin(k, 0) dk / (6 pi^2))``, matching the linear
+    continuity equation and normalization used by `linear_velocity_cls`. Works for
+    scalar or array `z` and is differentiable with respect to `cosmo` and `z`.
+    """
+    z_arr = jnp.asarray(z)
+    dtype = jnp.result_type(z_arr, jnp.asarray(cosmo.omega_m))
+    z_arr = z_arr.astype(dtype)
+    lnk = jnp.linspace(math.log(k_min), math.log(k_max), n_k, dtype=dtype)
+    k = jnp.exp(lnk)
+    pk0 = jnp.maximum(theory.linear_matter_power(cosmo, k, jnp.array([0.0], dtype=dtype))[0], 0.0)
+    disp_rms = jnp.sqrt(jnp.trapezoid(k * pk0, lnk) / (6.0 * math.pi**2))
+    h_z = 100.0 * jnp.asarray(cosmo.h, dtype=dtype) * theory.hubble_e(cosmo, z_arr)
+    d_z = theory.linear_growth(cosmo, z_arr, normalized=True)
+    f_z = theory.growth_rate(cosmo, z_arr)
+    return (h_z * f_z * d_z / (1.0 + z_arr)) * disp_rms
+
+
+def halo_velocities(
+    vel_map: jax.Array,
+    theta: jax.Array,
+    phi: jax.Array,
+    *,
+    cosmo: theory.Cosmology | None = None,
+    z: jax.Array | float | None = None,
+    cl_vv: jax.Array | None = None,
+    latents: jax.Array | None = None,
+) -> jax.Array:
+    """Sample a HEALPix RING velocity map at halo positions `(theta, phi)` by bilinear interpolation.
+
+    When `latents` (standard-normal draws per halo, shape matching `theta`) is passed
+    together with `cosmo`, `z`, and the shell's auto-spectrum `cl_vv` (1D array of
+    length `lmax + 1`, matching the constrained realization `vel_map`), adds an
+    independent per-halo residual with variance
+    ``max(linear_velocity_rms(cosmo, z)**2 - sum_ell (2 ell + 1) / (4 pi) cl_vv, 0)``.
+    This restores the 3D linear-theory line-of-sight velocity variance removed by radial
+    shell averaging and the multipole cut without changing the cross-correlation with
+    the density shells.
+    """
     nside = sht.npix2nside(vel_map.shape[-1])
     p4, w4 = healpix_interp_weights(jnp.asarray(theta), jnp.asarray(phi), nside)
-    return jnp.sum(vel_map[p4] * w4, axis=-1)
+    v = jnp.sum(vel_map[p4] * w4, axis=-1)
+    if latents is not None:
+        if cosmo is None or z is None or cl_vv is None:
+            raise ValueError("Provide cosmo, z, and cl_vv when adding residual velocity latents.")
+        cl_1d = jnp.asarray(cl_vv, dtype=v.dtype)
+        ell = jnp.arange(cl_1d.shape[0], dtype=v.dtype)
+        var_shell = jnp.sum((2.0 * ell + 1.0) / (4.0 * math.pi) * cl_1d)
+        var_tot = linear_velocity_rms(cosmo, z).astype(v.dtype) ** 2
+        diff = var_tot - var_shell
+        sigma_res = jnp.where(diff > 0.0, jnp.sqrt(jnp.where(diff > 0.0, diff, 1.0)), 0.0)
+        v = v + sigma_res * jnp.asarray(latents, dtype=v.dtype)
+    return v
 
 
 # ---------------------------------------------------------------------------
