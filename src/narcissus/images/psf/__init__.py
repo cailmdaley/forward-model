@@ -56,10 +56,14 @@ from .focal_plane import (
 )
 from .benchmark import (
     BENCHMARK_LEVELS,
+    DEFAULT_N_KEYS,
     HELDOUT_LEVEL,
     benchmark,
     evaluate_benchmark_case,
     generate_benchmark_case,
+    generate_benchmark_ladder_cases,
+    paired_difference,
+    summarize_evaluations,
 )
 from .physical import (
     DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
@@ -131,6 +135,7 @@ __all__ = [
     "DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2",
     "DEFAULT_JITTER_SIGMA_ANISO_ARCSEC",
     "DEFAULT_JITTER_SIGMA_ISO_ARCSEC",
+    "DEFAULT_N_KEYS",
     "DriftConfig",
     "FocalPlaneLayout",
     "Fp6Fit",
@@ -181,6 +186,7 @@ __all__ = [
     "fp6_design_matrix",
     "fresh_spatial_from_latents",
     "generate_benchmark_case",
+    "generate_benchmark_ladder_cases",
     "gp8_kernel",
     "instrument_drift_from_latents",
     "jitter_from_latents",
@@ -190,6 +196,7 @@ __all__ = [
     "megacam_layout",
     "moments_to_et",
     "noll_zernikes",
+    "paired_difference",
     "physical",
     "powerlaw_lam_eff",
     "predict_fp6_moments",
@@ -207,6 +214,7 @@ __all__ = [
     "shrinkage_bias",
     "simulate_star_moments",
     "slice_trace",
+    "summarize_evaluations",
     "unweighted_moments",
     "wiener_bound",
     "wrappers",
