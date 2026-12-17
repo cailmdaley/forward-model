@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     import jax
 
 CONVENTIONS_META_KEY = b"narcissus.conventions"
-SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 1
 
 
 class Spin2Convention(StrEnum):
@@ -180,7 +180,7 @@ class CatalogMetadata:
 
     def to_json(self, catalog_type: str) -> bytes:
         payload: dict[str, Any] = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": _SCHEMA_VERSION,
             "catalog_type": catalog_type,
             "spin2": self.spin2.value,
             "ellipticity_type": self.ellipticity_type.value,
@@ -252,7 +252,7 @@ class CatalogMetadata:
         )
 
 
-TRUTH_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_TRUTH_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("object_id", pa.int64()),
     ("object_type", pa.uint8()),
     ("ra", pa.float64()),
@@ -277,14 +277,14 @@ TRUTH_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("rot_angle", pa.float32()),
 )
 
-TRUTH_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_TRUTH_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("prelensed_ra", pa.float64()),
     ("prelensed_dec", pa.float64()),
     ("shear_slice", pa.int16()),
     ("parent_id", pa.int64()),
 )
 
-MEASURED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_MEASURED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("meas_id", pa.int64()),
     ("ra", pa.float64()),
     ("dec", pa.float64()),
@@ -296,7 +296,7 @@ MEASURED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("flags", pa.int32()),
 )
 
-MEASURED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_MEASURED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("ra_noshear", pa.float64()),
     ("dec_noshear", pa.float64()),
     ("mdet_step", pa.string()),
@@ -310,7 +310,7 @@ MEASURED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("psf_T", pa.float32()),
 )
 
-MATCHED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_MATCHED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("object_id", pa.int64()),
     ("meas_id", pa.int64()),
     ("detected", pa.bool_()),
@@ -326,7 +326,7 @@ MATCHED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("blend_flag", pa.uint8()),
 )
 
-MATCHED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_MATCHED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("has_real_within_1p5", pa.bool_()),
     ("match_flag_1p5", pa.uint8()),
 )
@@ -347,17 +347,17 @@ _ARROW_TO_NUMPY: dict[pa.DataType, np.dtype] = {
 }
 
 
-def truth_arrow_schema(
+def _truth_arrow_schema(
     metadata: CatalogMetadata,
     *,
     optional_columns: Sequence[str] = (),
 ) -> pa.Schema:
     """Build the canonical Arrow schema for a `TruthCatalog`."""
-    opt_map = dict(TRUTH_OPTIONAL_FIELDS)
+    opt_map = dict(_TRUTH_OPTIONAL_FIELDS)
     unknown = [c for c in optional_columns if c not in opt_map]
     if unknown:
         raise ValueError(f"Unknown TruthCatalog optional columns: {unknown}")
-    fields = [pa.field(name, dtype, nullable=False) for name, dtype in TRUTH_BASE_FIELDS]
+    fields = [pa.field(name, dtype, nullable=False) for name, dtype in _TRUTH_BASE_FIELDS]
     for band in metadata.bands:
         fields.append(pa.field(f"flux_{band}", pa.float32(), nullable=False))
     for name in optional_columns:
@@ -365,17 +365,17 @@ def truth_arrow_schema(
     return pa.schema(fields, metadata={CONVENTIONS_META_KEY: metadata.to_json("truth")})
 
 
-def measured_arrow_schema(
+def _measured_arrow_schema(
     metadata: CatalogMetadata,
     *,
     optional_columns: Sequence[str] = (),
 ) -> pa.Schema:
     """Build the Arrow schema for a `MeasuredCatalog`."""
-    opt_map = dict(MEASURED_OPTIONAL_FIELDS)
+    opt_map = dict(_MEASURED_OPTIONAL_FIELDS)
     unknown = [c for c in optional_columns if c not in opt_map]
     if unknown:
         raise ValueError(f"Unknown MeasuredCatalog optional columns: {unknown}")
-    fields = [pa.field(name, dtype, nullable=False) for name, dtype in MEASURED_BASE_FIELDS]
+    fields = [pa.field(name, dtype, nullable=False) for name, dtype in _MEASURED_BASE_FIELDS]
     for band in metadata.bands:
         fields.append(pa.field(f"flux_{band}", pa.float32(), nullable=False))
         fields.append(pa.field(f"flux_err_{band}", pa.float32(), nullable=False))
@@ -390,11 +390,11 @@ def matched_arrow_schema(
     optional_columns: Sequence[str] = (),
 ) -> pa.Schema:
     """Build the Arrow schema for a DC2-style outer-joined `MatchedTable`."""
-    opt_map = dict(MATCHED_OPTIONAL_FIELDS)
+    opt_map = dict(_MATCHED_OPTIONAL_FIELDS)
     unknown = [c for c in optional_columns if c not in opt_map]
     if unknown:
         raise ValueError(f"Unknown MatchedTable optional columns: {unknown}")
-    fields = [pa.field(name, dtype, nullable=False) for name, dtype in MATCHED_BASE_FIELDS]
+    fields = [pa.field(name, dtype, nullable=False) for name, dtype in _MATCHED_BASE_FIELDS]
     for name in optional_columns:
         fields.append(pa.field(name, opt_map[name], nullable=False))
     return pa.schema(fields, metadata={CONVENTIONS_META_KEY: metadata.to_json("matched")})
@@ -575,9 +575,9 @@ class TruthCatalog(_ColumnarCatalog):
     metadata: CatalogMetadata
 
     def __post_init__(self) -> None:
-        schema = truth_arrow_schema(self.metadata)
+        schema = _truth_arrow_schema(self.metadata)
         required = {f.name: f.type for f in schema}
-        optional = dict(TRUTH_OPTIONAL_FIELDS)
+        optional = dict(_TRUTH_OPTIONAL_FIELDS)
         _validate_columns(
             self.table,
             required,
@@ -597,9 +597,9 @@ class TruthCatalog(_ColumnarCatalog):
         metadata: CatalogMetadata,
     ) -> TruthCatalog:
         """Construct a `TruthCatalog` from 1D NumPy arrays and convention metadata."""
-        schema = truth_arrow_schema(metadata)
+        schema = _truth_arrow_schema(metadata)
         table = _table_from_arrays(
-            columns, schema, dict(TRUTH_OPTIONAL_FIELDS), allow_extra=False
+            columns, schema, dict(_TRUTH_OPTIONAL_FIELDS), allow_extra=False
         )
         return cls(table=table, metadata=metadata)
 
@@ -738,8 +738,8 @@ class TruthCatalog(_ColumnarCatalog):
         metadata = CatalogMetadata.from_arrow_metadata(
             table.schema.metadata, expected_type="truth"
         )
-        required = {f.name: f.type for f in truth_arrow_schema(metadata)}
-        optional = dict(TRUTH_OPTIONAL_FIELDS)
+        required = {f.name: f.type for f in _truth_arrow_schema(metadata)}
+        optional = dict(_TRUTH_OPTIONAL_FIELDS)
         if columns is None:
             return cls(table=table, metadata=metadata)
         _validate_columns(table, required, optional, allow_extra=False, partial=True)
@@ -761,9 +761,9 @@ class MeasuredCatalog(_ColumnarCatalog):
     metadata: CatalogMetadata
 
     def __post_init__(self) -> None:
-        schema = measured_arrow_schema(self.metadata)
+        schema = _measured_arrow_schema(self.metadata)
         required = {f.name: f.type for f in schema}
-        optional = dict(MEASURED_OPTIONAL_FIELDS)
+        optional = dict(_MEASURED_OPTIONAL_FIELDS)
         _validate_columns(
             self.table,
             required,
@@ -787,7 +787,7 @@ class MeasuredCatalog(_ColumnarCatalog):
     @property
     def extra_columns(self) -> tuple[str, ...]:
         """Return names of survey/pipeline columns beyond the core `MeasuredCatalog` schema."""
-        core = {f.name for f in measured_arrow_schema(self.metadata)}
+        core = {f.name for f in _measured_arrow_schema(self.metadata)}
         return tuple(name for name in self.table.column_names if name not in core)
 
     def flux_err_matrix(self) -> np.ndarray:
@@ -805,9 +805,9 @@ class MeasuredCatalog(_ColumnarCatalog):
         metadata: CatalogMetadata,
     ) -> MeasuredCatalog:
         """Construct a `MeasuredCatalog` from 1D NumPy arrays and convention metadata."""
-        schema = measured_arrow_schema(metadata)
+        schema = _measured_arrow_schema(metadata)
         table = _table_from_arrays(
-            columns, schema, dict(MEASURED_OPTIONAL_FIELDS), allow_extra=True
+            columns, schema, dict(_MEASURED_OPTIONAL_FIELDS), allow_extra=True
         )
         return cls(table=table, metadata=metadata)
 
@@ -827,8 +827,8 @@ class MeasuredCatalog(_ColumnarCatalog):
         metadata = CatalogMetadata.from_arrow_metadata(
             table.schema.metadata, expected_type="measured"
         )
-        required = {f.name: f.type for f in measured_arrow_schema(metadata)}
-        optional = dict(MEASURED_OPTIONAL_FIELDS)
+        required = {f.name: f.type for f in _measured_arrow_schema(metadata)}
+        optional = dict(_MEASURED_OPTIONAL_FIELDS)
         if columns is None:
             return cls(table=table, metadata=metadata)
         _validate_columns(table, required, optional, allow_extra=True, partial=True)
@@ -853,7 +853,7 @@ class MatchedTable(_ColumnarCatalog):
     def __post_init__(self) -> None:
         schema = matched_arrow_schema(self.metadata)
         required = {f.name: f.type for f in schema}
-        optional = dict(MATCHED_OPTIONAL_FIELDS)
+        optional = dict(_MATCHED_OPTIONAL_FIELDS)
         _validate_columns(
             self.table,
             required,
@@ -880,7 +880,7 @@ class MatchedTable(_ColumnarCatalog):
         """Construct a `MatchedTable` from 1D NumPy arrays and convention metadata."""
         schema = matched_arrow_schema(metadata)
         table = _table_from_arrays(
-            columns, schema, dict(MATCHED_OPTIONAL_FIELDS), allow_extra=True
+            columns, schema, dict(_MATCHED_OPTIONAL_FIELDS), allow_extra=True
         )
         return cls(table=table, metadata=metadata)
 
@@ -901,7 +901,7 @@ class MatchedTable(_ColumnarCatalog):
             table.schema.metadata, expected_type="matched"
         )
         required = {f.name: f.type for f in matched_arrow_schema(metadata)}
-        optional = dict(MATCHED_OPTIONAL_FIELDS)
+        optional = dict(_MATCHED_OPTIONAL_FIELDS)
         if columns is None:
             return cls(table=table, metadata=metadata)
         _validate_columns(table, required, optional, allow_extra=True, partial=True)

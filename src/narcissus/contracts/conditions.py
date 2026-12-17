@@ -24,9 +24,9 @@ if TYPE_CHECKING:
 
 from .truth import (
     CONVENTIONS_META_KEY,
-    SCHEMA_VERSION,
     Spin2Convention,
     _ARROW_TO_NUMPY,
+    _SCHEMA_VERSION,
     _validate_seed_manifest,
 )
 
@@ -224,7 +224,7 @@ class ExposureMetadata:
 
     def to_json(self) -> bytes:
         payload: dict[str, Any] = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": _SCHEMA_VERSION,
             "catalog_type": "exposures",
             "spin2": self.spin2.value,
         }
@@ -265,7 +265,7 @@ class ExposureMetadata:
         )
 
 
-EXPOSURE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_EXPOSURE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("exp_id", pa.int64()),
     ("ccd_id", pa.int32()),
     ("band", pa.string()),
@@ -296,25 +296,25 @@ EXPOSURE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("noise_corr_path", pa.string()),
 )
 
-EXPOSURE_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
+_EXPOSURE_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("amp_gains", pa.list_(pa.float32())),
     ("gain_is_empirical", pa.bool_()),
     ("psf_fwhm", pa.float32()),
 )
 
 
-def exposure_arrow_schema(
+def _exposure_arrow_schema(
     metadata: ExposureMetadata | None = None,
     *,
     optional_columns: Sequence[str] = (),
 ) -> pa.Schema:
     """Return the canonical Arrow schema for an `ExposureTable`."""
     meta = ExposureMetadata() if metadata is None else metadata
-    opt_map = dict(EXPOSURE_OPTIONAL_FIELDS)
+    opt_map = dict(_EXPOSURE_OPTIONAL_FIELDS)
     unknown = [c for c in optional_columns if c not in opt_map]
     if unknown:
         raise ValueError(f"Unknown ExposureTable optional columns: {unknown}")
-    fields = [pa.field(name, dtype, nullable=False) for name, dtype in EXPOSURE_FIELDS]
+    fields = [pa.field(name, dtype, nullable=False) for name, dtype in _EXPOSURE_FIELDS]
     for name in optional_columns:
         fields.append(pa.field(name, opt_map[name], nullable=False))
     return pa.schema(fields, metadata={CONVENTIONS_META_KEY: meta.to_json()})
@@ -330,8 +330,8 @@ class ExposureTable:
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, ExposureMetadata):
             raise ValueError(f"metadata must be an ExposureMetadata, got {self.metadata!r}")
-        expected = dict(EXPOSURE_FIELDS)
-        optional = dict(EXPOSURE_OPTIONAL_FIELDS)
+        expected = dict(_EXPOSURE_FIELDS)
+        optional = dict(_EXPOSURE_OPTIONAL_FIELDS)
         present = {f.name: f.type for f in self.table.schema}
         missing = [name for name in expected if name not in present]
         if missing:
@@ -365,9 +365,9 @@ class ExposureTable:
     ) -> ExposureTable:
         """Construct an `ExposureTable` from column sequences or NumPy arrays."""
         meta = ExposureMetadata() if metadata is None else metadata
-        schema = exposure_arrow_schema(meta)
+        schema = _exposure_arrow_schema(meta)
         expected = {f.name: f.type for f in schema}
-        optional = dict(EXPOSURE_OPTIONAL_FIELDS)
+        optional = dict(_EXPOSURE_OPTIONAL_FIELDS)
         known = {**expected, **optional}
         missing = [name for name in expected if name not in columns]
         if missing:
@@ -461,18 +461,6 @@ class ExposureTable:
         table = pq.read_table(Path(path))
         metadata = ExposureMetadata.from_arrow_metadata(table.schema.metadata)
         return cls(table=table, metadata=metadata)
-
-
-CANONICAL_SKY_FIELDS: tuple[str, ...] = (
-    "footprint_mask",
-    "sel_p",
-    "weight_sum",
-    "sum_w2",
-    "sigma_shape_pix",
-    "ebv_dust",
-    "star_density",
-    "sky_bg",
-)
 
 
 @runtime_checkable

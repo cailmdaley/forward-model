@@ -1,9 +1,6 @@
 """Data contracts connecting cosmological lightcones, observing conditions and catalogues."""
 
 from .conditions import (
-    CANONICAL_SKY_FIELDS,
-    EXPOSURE_FIELDS,
-    EXPOSURE_OPTIONAL_FIELDS,
     BackgroundMode,
     CmbLensingConditions,
     ExposureMetadata,
@@ -20,22 +17,9 @@ from .conditions import (
     SkyConditions,
     StampOrigin,
     SurveyConditions,
-    exposure_arrow_schema,
 )
-try:
-    from .fields import GridType, PixelWindow, SkyFields
-except ModuleNotFoundError as _exc:
-    if _exc.name not in ("jax", "ducc0"):
-        raise
 from .truth import (
     CONVENTIONS_META_KEY,
-    MATCHED_BASE_FIELDS,
-    MATCHED_OPTIONAL_FIELDS,
-    MEASURED_BASE_FIELDS,
-    MEASURED_OPTIONAL_FIELDS,
-    SCHEMA_VERSION,
-    TRUTH_BASE_FIELDS,
-    TRUTH_OPTIONAL_FIELDS,
     BaselineMatchFlag,
     BlendFlag,
     CatalogMetadata,
@@ -50,22 +34,10 @@ from .truth import (
     Spin2Convention,
     TruthCatalog,
     matched_arrow_schema,
-    measured_arrow_schema,
-    truth_arrow_schema,
 )
 
 __all__ = [
-    "CANONICAL_SKY_FIELDS",
     "CONVENTIONS_META_KEY",
-    "EXPOSURE_FIELDS",
-    "EXPOSURE_OPTIONAL_FIELDS",
-    "MATCHED_BASE_FIELDS",
-    "MATCHED_OPTIONAL_FIELDS",
-    "MEASURED_BASE_FIELDS",
-    "MEASURED_OPTIONAL_FIELDS",
-    "SCHEMA_VERSION",
-    "TRUTH_BASE_FIELDS",
-    "TRUTH_OPTIONAL_FIELDS",
     "BackgroundMode",
     "BaselineMatchFlag",
     "BlendFlag",
@@ -74,7 +46,6 @@ __all__ = [
     "EllipticityType",
     "ExposureMetadata",
     "ExposureTable",
-    "GridType",
     "HealpixSkyConditions",
     "InjectionFlag",
     "InjectionMask",
@@ -87,19 +58,14 @@ __all__ = [
     "NoiseMetadata",
     "NoiseOrder",
     "ObjectType",
-    "PixelWindow",
     "PsfField",
     "PsfStamp",
     "Reddening",
     "RenderMode",
     "SkyConditions",
-    "SkyFields",
     "Spin2Convention",
     "StampOrigin",
     "SurveyConditions",
     "TruthCatalog",
-    "exposure_arrow_schema",
     "matched_arrow_schema",
-    "measured_arrow_schema",
-    "truth_arrow_schema",
 ]

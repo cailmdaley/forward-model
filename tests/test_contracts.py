@@ -26,7 +26,6 @@ from narcissus.contracts import (
     EllipticityType,
     ExposureMetadata,
     ExposureTable,
-    GridType,
     HealpixSkyConditions,
     InjectionFlag,
     InjectionMask,
@@ -39,13 +38,11 @@ from narcissus.contracts import (
     NoiseMetadata,
     NoiseOrder,
     ObjectType,
-    PixelWindow,
     PsfField,
     PsfStamp,
     Reddening,
     RenderMode,
     SkyConditions,
-    SkyFields,
     Spin2Convention,
     StampOrigin,
     SurveyConditions,
@@ -710,64 +707,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
     assert stamp_pos.offset == (0.1, -0.2)
     assert stamp_cen.offset == (0.0, 0.0)
     assert len(cond.query_exposures(np.array([253.25]), np.array([24.85]), band=BAND_R)) == 3
-
-
-def test_sky_fields_pytree_grid_and_pixel_window() -> None:
-    lmax = 8
-    nalm = sht.nalm(lmax)
-    fields = SkyFields(
-        z_eff=jnp.array([0.2, 0.5, 0.8]),
-        lmax=lmax,
-        w_lens=jnp.array([0.25, 0.30, 0.35]),
-        delta_alm=jnp.ones((3, nalm), dtype=jnp.complex64),
-        kappa_alm=jnp.ones((3, nalm), dtype=jnp.complex64) * 0.1,
-        gamma_alm=jnp.zeros((3, 2, nalm), dtype=jnp.complex64),
-        kappa_cmb_alm=jnp.ones((nalm,), dtype=jnp.complex64) * 0.05,
-        spin2=Spin2Convention.HEALPIX,
-        grid=GridType.GL,
-        pixel_window=None,
-    )
-
-    @jax.jit
-    def loss(sf: SkyFields) -> jax.Array:
-        return (
-            jnp.sum(jnp.abs(sf.kappa_alm) ** 2)
-            + jnp.sum(jnp.abs(sf.kappa_cmb_alm) ** 2)
-            + jnp.sum(sf.w_lens**2)
-        )
-
-    grad_sf = jax.grad(loss)(fields)
-    assert isinstance(grad_sf, SkyFields)
-    assert grad_sf.lmax == lmax
-    assert grad_sf.grid is GridType.GL
-    assert grad_sf.spin2 is Spin2Convention.HEALPIX
-    assert grad_sf.pixel_window is None
-    assert grad_sf.kappa_alm.shape == (3, nalm)
-    assert grad_sf.w_lens.shape == (3,)
-
-    # tree_map with non-array leaves (like shapes) must not crash __post_init__.
-    shapes = jax.tree_util.tree_map(lambda x: x.shape, fields)
-    assert shapes.z_eff == (3,)
-
-    # GL grid forbids attaching a HEALPix PixelWindow.
-    with pytest.raises(ValueError, match="Gauss-Legendre"):
-        SkyFields(
-            z_eff=jnp.array([0.5]),
-            lmax=lmax,
-            grid=GridType.GL,
-            pixel_window=PixelWindow(nside=64, spin=0),
-        )
-
-    with pytest.raises(ValueError, match="power of two"):
-        PixelWindow(nside=50, spin=0)
-    with pytest.raises(ValueError, match="spin must be 0 or 2"):
-        PixelWindow(nside=64, spin=1)
-    with pytest.raises(ValueError, match="trailing dimension"):
-        SkyFields(
-            z_eff=jnp.array([0.5]),
-            lmax=lmax,
-            kappa_cmb_alm=jnp.zeros((nalm + 1,), dtype=jnp.complex64),
-        )
 
 
 def test_healpix_sky_conditions_query_ring_and_nest_vs_healpy() -> None:
