@@ -16,6 +16,14 @@ lightcone products use; `shell_windows` returns the same shells as redshift wind
 so `theory.shell_cls` and `lognormal` model them on the same footing, and the maps
 feed `lensing`, `galaxies.clustering` and `condition` unchanged.
 
+Particles can also carry weights built from the linear field at their Lagrangian
+position `q` (`lagrangian_fields`): the operators of hybrid Lagrangian bias and of
+Lagrangian intrinsic alignments, scaled by the linear growth at each particle's own
+lightcone crossing. With `operators`, `lpt_shells` and `pm_shells` paint one basis shell
+per scalar operator and a spin-2 pair per tensor operator, projected on the sky at the
+crossing; any bias or alignment model is then a linear combination of the basis
+(`galaxies.clustering.hybrid_bias`, `alignments.lagrangian_intrinsic_shear_alm`).
+
 Every function is a pure JAX function of its inputs: white-noise `latents`, a linear
 power spectrum and a `theory.Cosmology`. Gradients flow to all of them; the comoving
 shell edges, box geometry and resolution are static. Reverse mode costs memory
@@ -44,6 +52,9 @@ __all__ = [
     "lpt",
     "pm_particles",
     "shell_windows",
+    "lagrangian_fields",
+    "SCALAR_OPERATORS",
+    "SPIN2_OPERATORS",
     "lpt_shells",
     "pm_shells",
     "healpix_interp_weights",
@@ -450,7 +461,7 @@ def pm_particles(
     psi1_v = _scale_psi1_for_nu(psi1, box_size, a_steps[0], nu) if nu is not None else psi1
     q = _lattice(n, box_size, delta.dtype).reshape(-1, 3)
     x, p = _lpt_state(bg, q, psi1.reshape(-1, 3), psi2.reshape(-1, 3), a_steps[0], psi1_v.reshape(-1, 3))
-    x, p, _ = _evolve(mesh_factor * n, box_size, (None,) * n_steps)(x, p, a_steps, bg)
+    x, p, _ = _evolve(mesh_factor * n, box_size, (None,) * n_steps)(x, p, a_steps, bg, ())
     return x, p
 
 
@@ -486,6 +497,145 @@ def shell_windows(cosmo: Cosmology, chi_edges: Sequence[float], *, n_nodes: int 
     return windows
 
 
+# Basis operators, as functions of the linear field at z = 0 at a particle's lattice site `q`,
+# each multiplied by D1(a)^order at the particle's lightcone crossing. Scalars:
+#   "1"           1                          (the matter)
+#   "delta"       delta_L                    order 1
+#   "delta2"      delta_L^2 - <delta_L^2>    order 2
+#   "s2"          s^2 - <s^2>                order 2, s^2 = s_ab s_ab
+#   "nabla2delta" laplacian delta_L          order 1, Mpc^-2
+# Traceless tensors, painted as their spin-2 projection on the sky:
+#   "s"           s_ab                       order 1
+#   "delta_s"     delta_L s_ab               order 2
+#   "s_s"         s_ac s_cb                  order 2 (its trace drops out of the projection)
+# with s_ab(k) = (k_a k_b / k^2 - delta_ab / 3) delta_L(k).
+SCALAR_OPERATORS = ("1", "delta", "delta2", "s2", "nabla2delta")
+SPIN2_OPERATORS = ("s", "delta_s", "s_s")
+_ORDER = {"1": 0, "delta": 1, "delta2": 2, "s2": 2, "nabla2delta": 1, "s": 1, "delta_s": 2, "s_s": 2}
+
+
+def lagrangian_fields(delta: jax.Array, box_size: float) -> jax.Array:
+    """The linear-field operators every particle carries from its lattice site `q`.
+
+    Returns, per lattice site, `delta_L`, `delta_L^2 - <delta_L^2>`, `s^2 - <s^2>`,
+    `laplacian delta_L` (Mpc^-2) and the five independent components
+    `(s_xx, s_yy, s_xy, s_xz, s_yz)` of the traceless tidal tensor
+    `s_ab(k) = (k_a k_b / k^2 - delta_ab / 3) delta_L(k)` (`s_zz = -s_xx - s_yy`), with
+    means taken over the box and exact spectral derivatives. The quadratic tensors
+    `delta_L s_ab` and `s_ac s_cb` are formed from these at painting time.
+
+    Differentiable with respect to `delta`.
+
+    Parameters
+    ----------
+    delta
+        `(n, n, n)` linear density contrast at `z = 0` (`linear_field`).
+    box_size
+        Comoving box side in Mpc.
+
+    Returns
+    -------
+    fields
+        `(n, n, n, 9)` in the dtype of `delta`.
+    """
+    n = delta.shape[0]
+    kvec = _wavevectors(n, box_size, delta.dtype)
+    k2 = sum(k**2 for k in kvec)
+    inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
+    delta_k = jnp.fft.rfftn(delta)
+
+    def real(kernel):
+        return jnp.fft.irfftn(kernel * delta_k, s=delta.shape)
+
+    s = [real(kvec[a] * kvec[b] * inv_k2 - (1.0 / 3.0 if a == b else 0.0)) for a, b in ((0, 0), (1, 1), (0, 1), (0, 2), (1, 2))]
+    s_zz = -s[0] - s[1]
+    s2 = s[0] ** 2 + s[1] ** 2 + s_zz**2 + 2.0 * (s[2] ** 2 + s[3] ** 2 + s[4] ** 2)
+    d2 = delta * delta
+    return jnp.stack([delta, d2 - jnp.mean(d2), s2 - jnp.mean(s2), real(-k2)] + s, axis=-1)
+
+
+def _n_channels(operators: Sequence[str]) -> int:
+    return sum(2 if o in SPIN2_OPERATORS else 1 for o in operators)
+
+
+def _operator_channels(operators: Sequence[str], background_of: Callable):
+    """`channels(lag, params, r, a) -> (m, K)`: each particle's basis weights at its crossing.
+
+    `lag` holds `lagrangian_fields` of the particles `(m, 9)`, `r` their crossing positions
+    relative to the observer `(m, 3)` and `a` the scale factor there `(m,)`. A tensor `O`
+    projects on the sky basis `(e_theta, e_phi)` at `r` as
+    `(O_theta theta - O_phi phi, 2 O_theta phi)`, the normalisation in which the tidal
+    tensor of a thin shell gives the shear of a convergence equal to its density.
+    """
+    for o in operators:
+        if o not in _ORDER:
+            raise ValueError(f"unknown operator {o!r}; choose from {SCALAR_OPERATORS + SPIN2_OPERATORS}")
+
+    def channels(lag, params, r, a):
+        bg = background_of(params)
+        d1 = bg.at(bg.d1, a).astype(lag.dtype)
+        delta, xx, yy, xy, xz, yz = lag[:, 0], lag[:, 4], lag[:, 5], lag[:, 6], lag[:, 7], lag[:, 8]
+        zz = -xx - yy
+        s = (xx, yy, zz, xy, xz, yz)
+        spin = [n for n in operators if n in SPIN2_OPERATORS]
+        if spin:
+            rho2 = r[:, 0] ** 2 + r[:, 1] ** 2
+            rho = jnp.sqrt(jnp.where(rho2 > 0, rho2, 1.0))
+            chi = jnp.sqrt(rho2 + r[:, 2] ** 2)
+            cos_t, sin_t = r[:, 2] / chi, rho / chi
+            cos_p = jnp.where(rho2 > 0, r[:, 0] / rho, 1.0)
+            sin_p = jnp.where(rho2 > 0, r[:, 1] / rho, 0.0)
+            e_t = (cos_t * cos_p, cos_t * sin_p, -sin_t)
+            e_p = (-sin_p, cos_p, jnp.zeros_like(cos_p))
+
+        def project(o):
+            xx, yy, zz, xy, xz, yz = o
+
+            def quad(u, v):
+                return (
+                    u[0] * v[0] * xx + u[1] * v[1] * yy + u[2] * v[2] * zz
+                    + (u[0] * v[1] + u[1] * v[0]) * xy + (u[0] * v[2] + u[2] * v[0]) * xz + (u[1] * v[2] + u[2] * v[1]) * yz
+                )
+
+            return [quad(e_t, e_t) - quad(e_p, e_p), 2.0 * quad(e_t, e_p)]
+
+        def tensor(name):
+            if name == "s":
+                return s
+            if name == "delta_s":
+                return tuple(delta * c for c in s)
+            sxx, syy, szz, sxy, sxz, syz = s
+            return (
+                sxx * sxx + sxy * sxy + sxz * sxz,
+                sxy * sxy + syy * syy + syz * syz,
+                sxz * sxz + syz * syz + szz * szz,
+                sxx * sxy + sxy * syy + sxz * syz,
+                sxx * sxz + sxy * syz + sxz * szz,
+                sxy * sxz + syy * syz + syz * szz,
+            )
+
+        scalar = {"1": jnp.ones_like(delta), "delta": delta, "delta2": lag[:, 1], "s2": lag[:, 2], "nabla2delta": lag[:, 3]}
+        out = []
+        for name in operators:
+            growth = d1 ** _ORDER[name]
+            out.extend([growth * c for c in project(tensor(name))] if name in SPIN2_OPERATORS else [growth * scalar[name]])
+        return jnp.stack(out, axis=-1)
+
+    channels.n = _n_channels(operators)
+    return channels
+
+
+def _basis(counts: jax.Array, operators: Sequence[str], chi_edges: np.ndarray, n_particles: int, box_size: float) -> dict:
+    """Painted operator sums `(S, npix, K)` per mean particle count per pixel, split by operator."""
+    norm = _counts_to_delta(jnp.moveaxis(counts, -1, 0), chi_edges, n_particles, box_size) + 1.0
+    out, i = {}, 0
+    for name in operators:
+        width = 2 if name in SPIN2_OPERATORS else 1
+        out[name] = norm[i] if width == 1 else jnp.moveaxis(norm[i : i + 2], 0, 1)
+        i += width
+    return out
+
+
 def lpt_shells(
     cosmo: Cosmology,
     delta: jax.Array,
@@ -496,7 +646,8 @@ def lpt_shells(
     n_blocks: int = 8,
     margin: float = 64.0,
     chunk_particles: int = 2**23,
-) -> jax.Array:
+    operators: Sequence[str] | None = None,
+) -> jax.Array | dict[str, jax.Array]:
     """Lightcone matter shells from second-order Lagrangian perturbation theory.
 
     Each particle image is moved along its 2LPT trajectory `q + D1(a) psi1 + D2(a) psi2`
@@ -524,11 +675,20 @@ def lpt_shells(
         Largest particle displacement, in Mpc, assumed when skipping blocks.
     chunk_particles
         Particle images processed together on the device.
+    operators
+        Names from `SCALAR_OPERATORS` and `SPIN2_OPERATORS` (static). Each particle then
+        carries those operators of the linear field at its lattice site
+        (`lagrangian_fields`), times `D1(a)^order` at its crossing, and the shells are
+        their painted sums.
 
     Returns
     -------
     delta_shells
-        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell.
+        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell; or, with
+        `operators`, a dict of basis shells: the painted sum of each operator divided by
+        the mean number of particles per pixel of the shell, `(S, npix)` for a scalar
+        (`"1"` is `1 + delta`) and `(S, 2, npix)` for the spin-2 projection of a tensor,
+        in the HEALPix convention.
     """
     n = delta.shape[0]
     edges = np.asarray(chi_edges, dtype=np.float64)
@@ -539,7 +699,7 @@ def lpt_shells(
     cell = box_size / n
 
     def crossing(fields, params, block, offset):
-        s1, s2 = fields
+        s1, s2 = fields[:2]
         bg = params
         local = _lattice(n // n_blocks, cell * (n // n_blocks), s1.dtype).reshape(-1, 3)
         b = jnp.stack([block // n_blocks**2, (block // n_blocks) % n_blocks, block % n_blocks])
@@ -551,11 +711,18 @@ def lpt_shells(
         a = bg.a_of_chi(jnp.linalg.norm(x0, axis=-1))
         for _ in range(2):
             a = bg.a_of_chi(jnp.linalg.norm(position(a), axis=-1))
-        return position(a)
+        return position(a), a
 
-    paint = _painter(crossing, _tiling(edges[0], edges[-1], box_size, n_blocks, margin, chunk), edges, nside, chunk)
-    counts = paint((_to_blocks(psi1, n_blocks), _to_blocks(psi2, n_blocks)), bg)
-    return _counts_to_delta(counts, edges, n**3, box_size)
+    fields = (_to_blocks(psi1, n_blocks), _to_blocks(psi2, n_blocks))
+    channels = None
+    if operators is not None:
+        fields = fields + (_to_blocks(lagrangian_fields(delta, box_size), n_blocks),)
+        channels = _operator_channels(operators, lambda params: params)
+    tiling = _tiling(edges[0], edges[-1], box_size, n_blocks, margin, chunk)
+    counts = _painter(crossing, tiling, edges, nside, chunk, channels)(fields, bg)
+    if operators is None:
+        return _counts_to_delta(counts, edges, n**3, box_size)
+    return _basis(counts, operators, edges, n**3, box_size)
 
 
 def pm_shells(
@@ -575,7 +742,8 @@ def pm_shells(
     neutrinos: bool = True,
     num_massive_neutrinos: int = 1,
     mass_fractions: Sequence[float] | None = None,
-) -> jax.Array:
+    operators: Sequence[str] | None = None,
+) -> jax.Array | dict[str, jax.Array]:
     """Lightcone matter shells from a particle-mesh N-body simulation.
 
     Starts from 2LPT at `a_init` and takes `n_steps_init` kick-drift-kick steps
@@ -615,13 +783,14 @@ def pm_shells(
         Number of degenerate massive neutrino species (default `1`).
     mass_fractions
         Optional per-species mass fractions overriding `num_massive_neutrinos`.
-    n_blocks, margin, chunk_particles
+    n_blocks, margin, chunk_particles, operators
         As in `lpt_shells`.
 
     Returns
     -------
     delta_shells
-        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell.
+        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell, or with
+        `operators` the dict of basis shells of `lpt_shells`.
     """
     n = delta.shape[0]
     edges = np.asarray(chi_edges, dtype=np.float64)
@@ -644,7 +813,7 @@ def pm_shells(
     a_steps = jnp.concatenate([jnp.linspace(a_init if n_steps_init else a_far, a_far, n_steps_init + 1)[:-1], a_lightcone])
 
     def crossing(fields, params, block, offset):
-        x0, p_half = fields
+        x0, p_half = fields[:2]
         a0, a1, bg = params
         x0 = x0 + offset
         d1_start = bg.at(bg.d1, a0)
@@ -656,18 +825,24 @@ def pm_shells(
 
         a = bg.a_of_chi(jnp.linalg.norm(x0, axis=-1))
         for _ in range(2):
-            a = bg.a_of_chi(jnp.linalg.norm(position(a), axis=-1))
-        return position(a)
+            a = jnp.clip(bg.a_of_chi(jnp.linalg.norm(position(a), axis=-1)), a0, a1)
+        return position(a), a
 
+    extra, channels = (), None
+    if operators is not None:
+        extra = (_to_blocks(lagrangian_fields(delta, box_size), n_blocks),)
+        channels = _operator_channels(operators, lambda params: params[2])
     painters = (None,) * n_steps_init + tuple(
-        _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, chunk)
+        _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, chunk, channels)
         for lo, hi in groups
     )
     psi1_v = _to_blocks(_scale_psi1_for_nu(psi1, box_size, a_steps[0], nu), n_blocks).reshape(-1, 3) if nu is not None else psi1_b
     x, p = _lpt_state(bg, q, psi1_b, psi2_b, a_steps[0], psi1_v)
-    _, _, counts = _evolve(mesh_factor * n, box_size, painters, n_blocks)(x, p, a_steps, bg)
+    _, _, counts = _evolve(mesh_factor * n, box_size, painters, n_blocks)(x, p, a_steps, bg, extra)
     counts = jnp.concatenate(counts[::-1], axis=0)
-    return _counts_to_delta(counts, edges, n**3, box_size)
+    if operators is None:
+        return _counts_to_delta(counts, edges, n**3, box_size)
+    return _basis(counts, operators, edges, n**3, box_size)
 
 
 def healpix_interp_weights(theta: jax.Array, phi: jax.Array, nside: int) -> tuple[jax.Array, jax.Array]:
@@ -944,11 +1119,12 @@ def _step_factors(bg: Background, a0: jax.Array, a1: jax.Array) -> tuple[jax.Arr
 def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
     """Kick-drift-kick integrator over the steps `a_steps[i] -> a_steps[i + 1]`.
 
-    Returns a function `(x, p, a_steps, bg) -> (x, p, counts)`. `painters[i]` is `None`
-    or a `_painter` called during step `i` with fields `(x_i, p_half)` (as `n_blocks^3`
-    blocks) and parameters `(a_i, a_{i+1}, bg)`; `counts` collects their outputs. The
-    reverse-mode adjoint reconstructs each earlier state by running the step backwards,
-    so it stores no trajectory.
+    Returns a function `(x, p, a_steps, bg, extra) -> (x, p, counts)`. `painters[i]` is
+    `None` or a `_painter` called during step `i` with fields `(x_i, p_half, *extra)`
+    (as `n_blocks^3` blocks; `extra` is a tuple of fixed per-particle arrays already in
+    that layout) and parameters `(a_i, a_{i+1}, bg)`; `counts` collects their outputs.
+    The reverse-mode adjoint reconstructs each earlier state by running the step
+    backwards, so it stores no trajectory.
     """
 
     def force(x, a, nu):
@@ -963,7 +1139,7 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
     def dot(u, v):
         return jnp.sum(u * v, dtype=jnp.result_type(float))
 
-    def forward(x, p, a_steps, bg):
+    def forward(x, p, a_steps, bg, extra):
         f = force(x, a_steps[0], bg.nu)
         counts = []
         for i, paint in enumerate(painters):
@@ -972,7 +1148,7 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
             if paint is not None:
                 # The barrier finishes painting before the particles move on, so the
                 # scheduler cannot keep every step's particles alive for later painting.
-                x, p, c = jax.lax.optimization_barrier((x, p, paint((blocks(x), blocks(p)), (a_steps[i], a_steps[i + 1], bg))))
+                x, p, c = jax.lax.optimization_barrier((x, p, paint((blocks(x), blocks(p)) + extra, (a_steps[i], a_steps[i + 1], bg))))
                 counts.append(c)
             x = x + drift * p
             f = force(x, a_steps[i + 1], bg.nu)
@@ -980,12 +1156,12 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
         return x, p, tuple(counts), f
 
     @jax.custom_vjp
-    def evolve(x, p, a_steps, bg):
-        return forward(x, p, a_steps, bg)[:3]
+    def evolve(x, p, a_steps, bg, extra):
+        return forward(x, p, a_steps, bg, extra)[:3]
 
-    def evolve_fwd(x, p, a_steps, bg):
-        x, p, counts, _ = forward(x, p, a_steps, bg)
-        return (x, p, counts), (x, p, a_steps, bg)
+    def evolve_fwd(x, p, a_steps, bg, extra):
+        x, p, counts, _ = forward(x, p, a_steps, bg, extra)
+        return (x, p, counts), (x, p, a_steps, bg, extra)
 
     def evolve_bwd(res, cot):
         # The forward pass is K0 D0 K1 D1 ... D(n-1) Kn: kicks K at positions x_i (the end
@@ -993,8 +1169,9 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
         # between each kick and the drift after it. The adjoint runs it backwards,
         # reconstructing every earlier state from the later one, with one force and its
         # vector-Jacobian product per kick.
-        x, p, a_steps, bg = res
+        x, p, a_steps, bg, extra = res
         x_bar, p_bar, counts_bar = cot
+        extra_bar = tuple(jnp.zeros_like(e) for e in extra)
         n = len(painters)
         zero = jnp.zeros((), dtype=a_steps.dtype)
         factor_vjps, kick0, drift, kick1 = [], [], [], []
@@ -1022,7 +1199,10 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
             x = x - drift[i] * p
             if painters[i] is not None:
                 j -= 1
-                (bx, bp), (b0, b1, bbg) = painters[i].backward((blocks(x), blocks(p)), (a_steps[i], a_steps[i + 1], bg), counts_bar[j])
+                (bx, bp, *be), (b0, b1, bbg) = painters[i].backward(
+                    (blocks(x), blocks(p)) + extra, (a_steps[i], a_steps[i + 1], bg), counts_bar[j]
+                )
+                extra_bar = tuple(eb + b for eb, b in zip(extra_bar, be))
                 x_bar = x_bar + bx.reshape(x.shape)
                 p_bar = p_bar + bp.reshape(x.shape)
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
@@ -1040,12 +1220,12 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1):
             p = p - kick * f
             # Finish this kick's adjoint before reconstructing further back, so the
             # scheduler cannot hold every reconstructed state at once.
-            x, p, x_bar, p_bar = jax.lax.optimization_barrier((x, p, x_bar, p_bar))
+            x, p, x_bar, p_bar, extra_bar = jax.lax.optimization_barrier((x, p, x_bar, p_bar, extra_bar))
         for i in range(n):
             b0, b1, bbg = factor_vjps[i](tuple(factor_bars[i]))
             a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
             bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
-        return x_bar, p_bar, a_bar, bg_bar
+        return x_bar, p_bar, a_bar, bg_bar, extra_bar
 
     evolve.defvjp(evolve_fwd, evolve_bwd)
     return evolve
@@ -1097,16 +1277,18 @@ def _tiling(chi_lo: float, chi_hi: float, box_size: float, n_blocks: int, margin
     return _Tiling(block=block, offset=offset)
 
 
-def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: int, chunk: int):
+def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: int, chunk: int, channels: Callable | None = None):
     """Paint the lightcone crossings of block-replica pairs onto HEALPix shells.
 
     Returns `paint(fields, params) -> counts`, with `counts` of shape `(S, npix)` for the
-    `S` shells between `chi_edges`. `fields` is a tuple of `(n_blocks^3, m, 3)` particle
+    `S` shells between `chi_edges`. `fields` is a tuple of `(n_blocks^3, m, c)` particle
     arrays and `crossing(fields_of_one_block, params, block, offset)` returns the `(m, 3)`
     positions, relative to the observer, of that block's images at their lightcone
-    crossing. `paint` has a hand-written reverse-mode adjoint, also exposed as
-    `paint.backward(fields, params, counts_bar)`, that recomputes each chunk of images
-    instead of storing them.
+    crossing and the `(m,)` scale factors there. With `channels`, each image is painted
+    with the `K` weights `channels(fields[-1] of its block, params, r, a)` `(m, K)` and
+    `counts` has shape `(S, npix, K)`. `paint` has a hand-written reverse-mode adjoint,
+    also exposed as `paint.backward(fields, params, counts_bar)`, that recomputes each
+    chunk of images instead of storing them.
     """
     n_shells = len(chi_edges) - 1
     npix = 12 * nside * nside
@@ -1114,12 +1296,15 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
     offsets_np = tiling.offset.reshape(-1, chunk, 3)
 
     def chunk_weights(gathered, params, block, offset):
-        r = jax.vmap(crossing, in_axes=(0, None, 0, 0))(gathered, params, block, offset).reshape(-1, 3)
+        r, a = jax.vmap(crossing, in_axes=(0, None, 0, 0))(gathered, params, block, offset)
+        r, a = r.reshape(-1, 3), a.reshape(-1)
         rho = jnp.sqrt(r[:, 0] ** 2 + r[:, 1] ** 2)
         chi = jnp.sqrt(rho**2 + r[:, 2] ** 2)
         shell = jnp.searchsorted(jnp.asarray(chi_edges, dtype=chi.dtype), chi, side="right") - 1
         shell = jnp.where((shell >= 0) & (shell < n_shells), shell, n_shells)
         pix, w = healpix_interp_weights(jnp.arctan2(rho, r[:, 2]), jnp.mod(jnp.arctan2(r[:, 1], r[:, 0]), 2.0 * math.pi), nside)
+        if channels is not None:
+            w = w[:, :, None] * channels(gathered[-1].reshape(r.shape[0], -1), params, r, a)[:, None, :]
         return w, (jnp.broadcast_to(shell[:, None], pix.shape), pix)
 
     def pairs(fields):
@@ -1129,9 +1314,10 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
         def body(counts, pair):
             block, offset = pair
             w, (shell, pix) = chunk_weights(tuple(f[block] for f in fields), params, block, offset)
-            return counts.at[shell.ravel(), pix.ravel()].add(w.ravel(), mode="drop"), None
+            return counts.at[shell.ravel(), pix.ravel()].add(w.reshape(shell.size, *w.shape[2:]), mode="drop"), None
 
-        counts = jnp.zeros((n_shells, npix), dtype=fields[0].dtype)
+        shape = (n_shells, npix) if channels is None else (n_shells, npix, channels.n)
+        counts = jnp.zeros(shape, dtype=fields[0].dtype)
         return jax.lax.scan(body, counts, pairs(fields))[0]
 
     def backward(fields, params, counts_bar):

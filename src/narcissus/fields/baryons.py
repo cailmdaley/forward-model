@@ -19,6 +19,10 @@ Three suppression models are provided, all JAX and differentiable:
 
 For shells that were not drawn from spectra (for example N-body shells),
 `suppress_shells` applies the same feedback as a harmonic filter.
+
+`diffuse_electron_shells` gives the diffuse gas (free electrons outside haloes) of
+particle shells in the hybrid effective field theory of Raikman et al. (2026): the
+matter filtered by a pressure-smoothing Lorentzian plus a linear Lagrangian bias term.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ __all__ = [
     "suppressed_pk",
     "amod_pk",
     "suppress_shells",
+    "diffuse_electron_shells",
 ]
 
 PkFn = Callable[[theory.Cosmology, jax.Array, jax.Array], jax.Array]
@@ -271,3 +276,61 @@ def suppress_shells(delta_alm: jax.Array, cls_bary: jax.Array, cls_dmo: jax.Arra
     ratio = jnp.where(den > 0.0, num / jnp.where(den > 0.0, den, 1.0), 1.0)
     ell, _ = sht.alm_ell_m(lmax)
     return delta_alm * jnp.sqrt(ratio)[:, ell].astype(delta_alm.real.dtype)
+
+
+def diffuse_electron_shells(
+    basis: dict,
+    b1: jax.Array | float,
+    cf2: jax.Array | float,
+    chi: jax.Array,
+    *,
+    lmax: int,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Diffuse electron overdensity of particle shells, in the hybrid EFT of Raikman et al. (2026).
+
+    $\delta_e(\mathbf{k}) = \delta_m(\mathbf{k}) / (1 + c_f^2 k^2) + b_1\,[\delta_L]^{\rm ad}(\mathbf{k})$
+    (their Eq. 8): the matter is smoothed below the gas pressure scale $c_f$, and the
+    advected linear field $[\delta_L]^{\rm ad}$ (particles weighted by
+    $D(a)\,\delta_L(\mathbf{q})$, the `"delta"` basis shell of `nbody.pm_shells`) carries
+    the linear Lagrangian bias of the gas, $b_{1,d}^L$. On each shell the filter is
+    applied in harmonic space with $k = (\ell + 1/2)/\chi$ (Limber), so the power is
+    $P_{mm}/(1 + c_f^2 k^2)^2 + 2 b_1 P_{m,\delta} + b_1^2 P_{\delta\delta}$ projected.
+    Raikman et al. fit FLAMINGO's diffuse gas to 1% up to $k = 1\,h$/Mpc at $z = 0.5$
+    and $1.5\,h$/Mpc at $z = 1$ with these two parameters per redshift.
+    Linear in `b1`, differentiable in every input.
+
+    Parameters
+    ----------
+    basis
+        Dict with the `(S, npix)` basis shells `"1"` (`1 + delta_m`) and `"delta"`.
+    b1
+        Linear Lagrangian bias of the diffuse gas, scalar or per shell `(S,)`.
+    cf2
+        Squared smoothing length $c_f^2$ in Mpc^2, scalar or per shell `(S,)`.
+    chi
+        Comoving distance of each shell in Mpc, `(S,)` (e.g. the mid-distances).
+    lmax
+        Band limit of the filter.
+    nthreads
+        Threads of the spherical harmonic transform.
+
+    Returns
+    -------
+    delta_e
+        `(S, npix)` HEALPix RING maps, band-limited at `lmax`.
+    """
+    matter, linear = basis["1"] - 1.0, basis["delta"]
+    n_shells, npix = matter.shape
+    nside = sht.npix2nside(npix)
+    ell = jnp.asarray(sht.alm_ell_m(lmax)[0], dtype=matter.dtype)
+    b1 = jnp.broadcast_to(jnp.asarray(b1, dtype=matter.dtype), (n_shells,))
+    cf2 = jnp.broadcast_to(jnp.asarray(cf2, dtype=matter.dtype), (n_shells,))
+    chi = jnp.asarray(chi, dtype=matter.dtype)
+    out = []
+    for s in range(n_shells):
+        k = (ell + 0.5) / chi[s]
+        alm = sht.map2alm(matter[s], lmax, nthreads=nthreads) / (1.0 + cf2[s] * k * k)
+        alm = alm + b1[s] * sht.map2alm(linear[s], lmax, nthreads=nthreads)
+        out.append(sht.alm2map(alm, nside, lmax=lmax, nthreads=nthreads))
+    return jnp.stack(out)

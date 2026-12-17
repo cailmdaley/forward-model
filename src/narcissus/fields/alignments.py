@@ -28,6 +28,14 @@ Three models are provided.
   $\\gamma^I = [C_1 + (C_{1\\delta} + C_2/3)\\,\\delta]\\,\\gamma[\\delta]$, which keeps
   their non-Gaussian structure but misses the radial modes shorter than a shell.
 
+- **Lagrangian alignments** (`lagrangian_intrinsic_shear_alm`, after HYMALAIA, Maion
+  et al. 2024, and Kokron, Ivanov & Sullivan 2026): the shape field is a sum of tensor
+  operators of the linear field, $s_{ij}$, $\delta s_{ij}$ and $s_{ik}s_{kj}$, carried
+  by particles from their Lagrangian positions and painted on the lightcone by
+  `nbody.pm_shells(..., operators=...)`. The quadratic terms are products in 3D,
+  advected by the particle dynamics, so the field is non-Gaussian and density
+  weighted by construction.
+
 Conventions follow CCL (`pyccl.nl_pt.translate_IA_norm`):
 $C_1 = -A_1 \\bar C_1 \\rho_{\\rm crit} \\Omega_m / D(z)$,
 $C_{1\\delta} = -A_{1\\delta} \\bar C_1 \\rho_{\\rm crit} \\Omega_m / D(z)$ and
@@ -57,6 +65,7 @@ __all__ = [
     "tatt_basis_pk",
     "tatt_shell_spectra",
     "tatt_intrinsic_shear_alm",
+    "lagrangian_intrinsic_shear_alm",
     "intrinsic_shear_at",
     "infusion_intrinsic_shear",
 ]
@@ -512,6 +521,62 @@ def tatt_intrinsic_shear_alm(
     return jnp.stack(
         [sht.almxfl(kappa_e, fl, lmax=lmax), sht.almxfl(kappa_b, fl, lmax=lmax)], axis=-2
     )
+
+
+def lagrangian_intrinsic_shear_alm(
+    basis: dict,
+    c_s: jax.Array | float,
+    c_delta_s: jax.Array | float = 0.0,
+    c_ss: jax.Array | float = 0.0,
+    *,
+    lmax: int,
+    weights: jax.Array | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Lagrangian intrinsic shear from painted tensor-operator shells, as spin-2 `[E, B]` coefficients.
+
+    $\gamma^I = c_s\,\Gamma_s + c_{\delta s}\,\Gamma_{\delta s} + c_{ss}\,\Gamma_{ss}$, where
+    each $\Gamma$ is the shell painted with particles carrying that tensor of the linear
+    field at their Lagrangian position (times $D(a)$ or $D(a)^2$ at their crossing),
+    projected on the sky as $(O_{\theta\theta} - O_{\phi\phi}, 2 O_{\theta\phi})$
+    (`nbody.pm_shells(..., operators=("s", "delta_s", "s_s"))`). The painted fields are
+    particle (density) weighted, as a galaxy-averaged shape field is.
+
+    In this projection the linear term is NLA: with $c_s$ equal to
+    `nla_amplitude` it reproduces `intrinsic_shear_alm` on scales where the matter is
+    linear (in the Limber limit). The coefficients are Lagrangian: density weighting
+    and advection supply the $\delta s_{ij}$ term of TATT with
+    $C_{1\delta} = C_1$ ($b_{\rm TA} = 1$) already, so on large scales
+    $C_{1\delta} \approx c_s + c_{\delta s}$ and $C_2 \approx c_{ss}$ in the CCL
+    convention of `tatt_amplitudes`. Linear in the coefficients and differentiable.
+
+    Parameters
+    ----------
+    basis
+        Dict with `(S, 2, npix)` HEALPix shells `"s"` and those of the nonzero terms.
+    c_s, c_delta_s, c_ss
+        Coefficients, scalars or per-shell `(S,)` arrays (e.g. `nla_amplitude` and
+        `tatt_amplitudes` at the shells' effective redshifts).
+    lmax
+        Band limit of the output.
+    weights
+        Optional `(B, S)` source weights from `shell_nz_weights`, for one field per
+        source bin instead of one per shell.
+    nthreads
+        Threads of the spherical harmonic transform.
+
+    Returns
+    -------
+    `(S, 2, nalm)`, or `(B, 2, nalm)` with `weights`.
+    """
+    gamma = 0.0
+    for name, c in (("s", c_s), ("delta_s", c_delta_s), ("s_s", c_ss)):
+        if name in basis:
+            c = jnp.asarray(c)
+            gamma = gamma + (c[:, None, None] if c.ndim else c) * basis[name]
+    if weights is not None:
+        gamma = jnp.tensordot(jnp.asarray(weights, dtype=gamma.dtype), gamma, axes=(1, 0))
+    return jnp.stack([sht.map2alm(g, lmax, spin=2, nthreads=nthreads) for g in gamma])
 
 
 def intrinsic_shear_at(

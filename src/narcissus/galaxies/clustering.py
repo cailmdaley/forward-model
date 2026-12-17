@@ -45,6 +45,7 @@ __all__ = [
     "linear_bias",
     "loglinear_bias",
     "quadratic_bias",
+    "hybrid_bias",
     "tidal_field",
     "expected_counts",
     "sample_galaxies",
@@ -340,6 +341,41 @@ def quadratic_bias(delta, b1, b2, bs2=0.0, *, s2=None, delta2_mean=None, s2_mean
     if s2 is not None:
         s2m = xp.mean(s2) if s2_mean is None else s2_mean
         out = out + 0.5 * bs2 * (s2 - s2m)
+    return out
+
+
+def hybrid_bias(basis: dict, b1=0.0, b2=0.0, bs=0.0, bnabla=0.0) -> jax.Array:
+    """Galaxy overdensity of hybrid Lagrangian bias from painted operator shells.
+
+    `delta_g = (1 + delta_m) - 1 + b1 O_delta + (b2 / 2) O_delta2 + bs O_s2 + bnabla O_nabla2delta`,
+    where each `O` is a shell of particles weighted by that operator of the linear field
+    at their Lagrangian position and advected by the full particle displacement
+    (`nbody.lpt_shells` or `nbody.pm_shells` with `operators`): the galaxy weight is
+    `1 + b1 delta_L + (b2 / 2)(delta_L^2 - sigma^2) + bs (s^2 - <s^2>) + bnabla laplacian delta_L`.
+    These are Lagrangian biases in the convention of `anzu` and `aemulus_heft`;
+    on large scales the Eulerian ones of `spectra.NumberCounts` are `1 + b1`,
+    `b2 + 8/21 b1`, `2 bs - 4/7 b1` and `bk2 = bnabla`. Operators missing from `basis`
+    must have zero coefficient. Linear in the coefficients, which may be scalars or
+    per-shell `(S,)` arrays, and differentiable.
+
+    Parameters
+    ----------
+    basis
+        Dict of `(S, npix)` basis shells with keys `"1"` and those of the nonzero terms.
+    b1, b2, bs, bnabla
+        Lagrangian bias coefficients; `bnabla` in Mpc^2.
+
+    Returns
+    -------
+    delta_g
+        `(S, npix)`; pass it to `expected_counts` as `deltas` with the default linear
+        bias of one, which clips `1 + delta_g` at zero.
+    """
+    out = basis["1"] - 1.0
+    for name, c in (("delta", b1), ("delta2", 0.5 * jnp.asarray(b2)), ("s2", bs), ("nabla2delta", bnabla)):
+        if name in basis:
+            c = jnp.asarray(c)
+            out = out + (c[:, None] if c.ndim else c) * basis[name]
     return out
 
 
