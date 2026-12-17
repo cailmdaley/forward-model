@@ -39,6 +39,7 @@ The components exchange data through shared typed interfaces, which the [`contra
 - [`baryons`](tools/baryons.md): differentiable baryonic feedback (`BCemu`, $A_{\rm mod}$, HMcode-2020) on spectra and shells.
 - [`baryonify`](tools/baryonify.md): halo-based baryonification of shells, and Compton-$y$ and optical-depth maps.
 - [`cmb`](tools/cmb.md): the observed CMB-lensing map, lensed CMB maps, and the quadratic estimator.
+- [`cmb_hardening`](tools/cmb_hardening.md): point-source/profile bias-hardened and two-map gradient-cleaned TT lensing estimators.
 
 **Galaxies** (`narcissus.galaxies`): positions, properties, and shapes of the objects on the lightcone.
 

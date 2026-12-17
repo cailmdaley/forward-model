@@ -6,8 +6,8 @@ hidden RNG), composable under `jax.jit`, `jax.grad`, and `jax.vmap`.
 
 from __future__ import annotations
 
-from functools import lru_cache
 import math
+from functools import lru_cache
 
 import ducc0
 import jax
@@ -719,7 +719,7 @@ def _build_ivf_filter_np(
     zeros = np.zeros(lmax_cmb + 1, dtype=np.float64)
     if estimator == "tt":
         tt = _get_cl_np(cls_total, "tt", lmax_cmb)
-        ok = mask & (tt > 0.0)
+        ok = mask & np.isfinite(tt) & (tt > 0.0)
         return {"tt": np.where(ok, 1.0 / np.where(ok, tt, 1.0), 0.0)}
     if estimator == "pol":
         ee = _get_cl_np(cls_total, "ee", lmax_cmb)
@@ -777,6 +777,63 @@ def _infer_qe_lmax_cmb(cls_weight: dict, cls_total: dict, estimator: str, lmax_c
     return min(lens)
 
 
+def _tt_lensing_response_n0_np(
+    cl_w: np.ndarray,
+    cl_cmb: np.ndarray,
+    f1: np.ndarray,
+    f2: np.ndarray,
+    ivf_11: np.ndarray,
+    ivf_22: np.ndarray,
+    ivf_12: np.ndarray,
+    lmax_o: int,
+    nthreads: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Unnormalized `(R_L^phi, N_L^{(0),phi})` for the unsymmetrized two-map TT lensing QE."""
+    lmax_c = len(cl_w) - 1
+    ls_c = np.arange(lmax_c + 1, dtype=np.float64)
+    s01 = np.sqrt(ls_c * (ls_c + 1.0))
+    cl_b = -s01 * cl_w
+    mr = -0.5 * s01 * cl_cmb
+    pr = 0.5 * s01 * cl_cmb
+    ls_o = np.arange(lmax_o + 1, dtype=np.float64)
+    c2 = ls_o * (ls_o + 1.0)
+
+    r_pr = _wigner_conv(f1, cl_b * f2 * mr, 0, 0, 1, 1, lmax_o, nthreads)
+    r_pr += _wigner_conv(f1 * mr, cl_b * f2, 0, 1, 1, 0, lmax_o, nthreads)
+    r_mr = _wigner_conv(f1, cl_b * f2 * pr, 0, 0, 1, -1, lmax_o, nthreads)
+    r_mr += _wigner_conv(f1 * pr, cl_b * f2, 0, -1, 1, 0, lmax_o, nthreads)
+    r_phi = c2 * (r_pr - r_mr)
+
+    c_bb = cl_b * cl_b * ivf_22
+    c_ab = cl_b * ivf_12
+    r_sutv = _wigner_conv(ivf_11, c_bb, 0, 0, 1, 1, lmax_o, nthreads)
+    r_sutv += _wigner_conv(c_ab, c_ab, 0, 1, 1, 0, lmax_o, nthreads)
+    r_msmt = _wigner_conv(ivf_11, c_bb, 0, 0, -1, 1, lmax_o, nthreads)
+    r_msmt += _wigner_conv(c_ab, c_ab, 0, 1, -1, 0, lmax_o, nthreads)
+    return r_phi, 0.5 * c2 * (r_sutv + r_msmt)
+
+
+def _phi_to_kappa_response_n0(
+    r_phi: np.ndarray, n0_unnorm: np.ndarray, lmax_o: int
+) -> tuple[np.ndarray, np.ndarray]:
+    ls = np.arange(lmax_o + 1, dtype=np.float64)
+    f_l = 0.5 * ls * (ls + 1.0)
+    ok_l = (ls >= 2.0) & (r_phi != 0.0)
+    r_kappa = np.where(ok_l, r_phi / np.where(ok_l, f_l, 1.0), 0.0)
+    n0_kappa = np.where(ok_l, n0_unnorm / np.where(ok_l, r_kappa * r_kappa, 1.0), 0.0)
+    return r_kappa, n0_kappa
+
+
+def _profile_array_np(profile_ell: jax.Array | np.ndarray | None, lmax_c: int) -> np.ndarray:
+    if profile_ell is None:
+        return np.ones(lmax_c + 1, dtype=np.float64)
+    out = np.zeros(lmax_c + 1, dtype=np.float64)
+    arr = np.asarray(profile_ell, dtype=np.float64)
+    n = min(len(arr), lmax_c + 1)
+    out[:n] = arr[:n]
+    return out
+
+
 def qe_response_n0(
     cls_weight: dict[str, jax.Array | np.ndarray],
     cls_total: dict[str, jax.Array | np.ndarray],
@@ -787,6 +844,8 @@ def qe_response_n0(
     estimator: str = "gmv",
     cls_cmb: dict[str, jax.Array | np.ndarray] | None = None,
     cls_ivfs: dict[str, jax.Array | np.ndarray] | None = None,
+    cls_total_grad: dict[str, jax.Array | np.ndarray] | None = None,
+    cls_total_cross: dict[str, jax.Array | np.ndarray] | None = None,
     nthreads: int = 1,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute analytic full-sky QE response and Gaussian `N0` noise for convergence `kappa`.
@@ -795,6 +854,11 @@ def qe_response_n0(
     normalized Gaussian reconstruction noise `N_L^{(0),kappa}` via exact
     Gauss-Legendre Wigner-small-d convolutions (matching `plancklens.qresp` and
     `plancklens.nhl` up to the `kappa_LM = L(L+1)/2 * phi_LM` conversion).
+
+    When `cls_total_grad` and `cls_total_cross` are supplied with `estimator='tt'`,
+    computes the response and `N0` for the unsymmetrized two-map gradient-cleaned
+    estimator (Madhavacheril & Hill 2018), where the non-gradient leg uses
+    `cls_total` and the gradient leg uses `cls_total_grad`.
 
     Relations to the lensing-potential `phi` convention:
       - `R_L^phi = (L (L + 1) / 2) * R_L^kappa`
@@ -820,6 +884,13 @@ def qe_response_n0(
     cls_ivfs
         True spectra of the inverse-variance filtered maps `X_bar` (defaults to the
         matched-filter inverse covariance `fal = C_tot^{-1}`).
+    cls_total_grad
+        Optional beam-deconvolved total spectrum dict (`'tt'`) of the separate
+        temperature map feeding the gradient leg (`estimator='tt'` only).
+    cls_total_cross
+        Optional beam-deconvolved cross-spectrum dict (`'tt'`) between the
+        non-gradient and gradient-leg temperature maps (required with
+        `cls_total_grad`).
     nthreads
         Number of `ducc0` threads.
 
@@ -835,6 +906,29 @@ def qe_response_n0(
     nt = int(nthreads)
     fal = _build_ivf_filter_np(cls_total, lmin_cmb, lmax_c, estimator)
     cmb_true = cls_weight if cls_cmb is None else cls_cmb
+
+    if cls_total_grad is not None or cls_total_cross is not None:
+        if estimator != "tt":
+            raise ValueError("cls_total_grad / cls_total_cross are only supported for estimator='tt'")
+        if cls_total_grad is None or cls_total_cross is None:
+            raise ValueError("Provide both cls_total_grad and cls_total_cross for the two-map estimator")
+        f1 = fal["tt"]
+        f2 = _build_ivf_filter_np(cls_total_grad, lmin_cmb, lmax_c, "tt")["tt"]
+        ivf_11 = f1 if cls_ivfs is None else _get_cl_np(cls_ivfs, "tt", lmax_c)
+        ivf_12 = f1 * f2 * _get_cl_np(cls_total_cross, "tt", lmax_c)
+        r_phi, n0_unnorm = _tt_lensing_response_n0_np(
+            _get_cl_np(cls_weight, "tt", lmax_c),
+            _get_cl_np(cmb_true, "tt", lmax_c),
+            f1,
+            f2,
+            ivf_11,
+            f2,
+            ivf_12,
+            lmax_o,
+            nt,
+        )
+        return _phi_to_kappa_response_n0(r_phi, n0_unnorm, lmax_o)
+
     ivfs_true = fal if cls_ivfs is None else cls_ivfs
 
     terms = _qe_terms(estimator, cls_weight, lmax_c)
@@ -890,11 +984,91 @@ def qe_response_n0(
 
                 n0_unnorm += 0.5 * (c_l * c_l) * (r_sutv - r_msmt)
 
-    f_l = 0.5 * ls * (ls + 1.0)
-    ok_l = (ls >= 2.0) & (r_phi != 0.0)
-    r_kappa = np.where(ok_l, r_phi / np.where(ok_l, f_l, 1.0), 0.0)
-    n0_kappa = np.where(ok_l, n0_unnorm / np.where(ok_l, r_kappa * r_kappa, 1.0), 0.0)
-    return r_kappa, n0_kappa
+    return _phi_to_kappa_response_n0(r_phi, n0_unnorm, lmax_o)
+
+
+def qe_hardened_response_n0(
+    cls_weight: dict[str, jax.Array | np.ndarray],
+    cls_total: dict[str, jax.Array | np.ndarray],
+    *,
+    profile_ell: jax.Array | np.ndarray | None = None,
+    lmax_cmb: int | None = None,
+    lmin_cmb: int = 2,
+    lmax_out: int | None = None,
+    cls_cmb: dict[str, jax.Array | np.ndarray] | None = None,
+    cls_ivfs: dict[str, jax.Array | np.ndarray] | None = None,
+    nthreads: int = 1,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute response matrix, effective response, and `N0` for a bias-hardened TT QE.
+
+    Hardens the temperature-only lensing estimator against a point-source
+    (`profile_ell=None`, Namikawa et al. 2013; Osborne et al. 2014) or azimuthally
+    symmetric extended-profile foreground (`profile_ell`, Sailer et al. 2020) with
+    beam-deconvolved harmonic profile `u_l` and covariance perturbation
+    `delta <T T^dagger> = u diag(s) u`.
+
+    The 2x2 response matrix `R` follows `plancklens.qresp` (`s` / `stt`) conventions
+    with index 0 for convergence `kappa` and index 1 for the profile-squared field `s`:
+    `g_phi = R[0, 0] kappa + R[0, 1] s` and `g_s = R[1, 0] kappa + R[1, 1] s`, where
+    `g_s = -0.5 * map2alm((u T_bar)^2)`. With `alpha_L = R[0, 1] / R[1, 1]`, the
+    hardened estimator is `kappa_hat = (g_phi - alpha_L g_s) / response`, and its
+    normalization is `1 / response`.
+
+    Returns
+    -------
+    response_matrix, response, n0
+        `response_matrix` has shape `(2, 2, lmax_out + 1)` (`float64`). `response`
+        is the effective hardened convergence response `R_L^{BH}` and `n0` is the
+        normalized Gaussian reconstruction noise `N_L^{(0),BH}`, both of shape
+        `(lmax_out + 1,)` and zero for `L < 2` (or where `R_L^{BH} == 0`).
+    """
+    lmax_c = _infer_qe_lmax_cmb(cls_weight, cls_total, "tt", lmax_cmb)
+    lmax_o = lmax_c if lmax_out is None else int(lmax_out)
+    nt = int(nthreads)
+
+    cl_w = _get_cl_np(cls_weight, "tt", lmax_c)
+    cl_cmb = cl_w if cls_cmb is None else _get_cl_np(cls_cmb, "tt", lmax_c)
+    fal = _build_ivf_filter_np(cls_total, lmin_cmb, lmax_c, "tt")["tt"]
+    ivf = fal if cls_ivfs is None else _get_cl_np(cls_ivfs, "tt", lmax_c)
+    u = _profile_array_np(profile_ell, lmax_c)
+
+    ls_c = np.arange(lmax_c + 1, dtype=np.float64)
+    s01 = np.sqrt(ls_c * (ls_c + 1.0))
+    ls_o = np.arange(lmax_o + 1, dtype=np.float64)
+    c_l = np.sqrt(ls_o * (ls_o + 1.0))
+    f_l = 0.5 * ls_o * (ls_o + 1.0)
+    ok_l = ls_o >= 2.0
+    safe_f = np.where(ok_l, f_l, 1.0)
+
+    r_pp, n_pp = _tt_lensing_response_n0_np(cl_w, cl_cmb, fal, fal, ivf, ivf, ivf, lmax_o, nt)
+    uf = u * fal
+    r_ps = c_l * _wigner_conv(uf, -s01 * cl_w * uf, 0, 0, 1, 0, lmax_o, nt)
+    r_sp = r_ps if cls_cmb is None else c_l * _wigner_conv(uf, -s01 * cl_cmb * uf, 0, 0, 1, 0, lmax_o, nt)
+    u2f = u * uf
+    r_ss = 0.5 * _wigner_conv(u2f, u2f, 0, 0, 0, 0, lmax_o, nt)
+
+    if cls_ivfs is None:
+        n_ps = r_ps
+        n_ss = r_ss
+    else:
+        uivf = u * ivf
+        n_ps = c_l * _wigner_conv(uivf, -s01 * cl_w * uivf, 0, 0, 1, 0, lmax_o, nt)
+        u2ivf = u * uivf
+        n_ss = 0.5 * _wigner_conv(u2ivf, u2ivf, 0, 0, 0, 0, lmax_o, nt)
+
+    r_mat = np.zeros((2, 2, lmax_o + 1), dtype=np.float64)
+    r_mat[0, 0] = np.where(ok_l, r_pp / safe_f, 0.0)
+    r_mat[0, 1] = r_ps
+    r_mat[1, 0] = np.where(ok_l, r_sp / safe_f, 0.0)
+    r_mat[1, 1] = r_ss
+
+    ok_s = r_ss != 0.0
+    alpha = np.where(ok_s, r_ps / np.where(ok_s, r_ss, 1.0), 0.0)
+    r_bh = np.where(ok_l, r_mat[0, 0] - alpha * r_mat[1, 0], 0.0)
+    n_bh_unnorm = n_pp - 2.0 * alpha * n_ps + alpha * alpha * n_ss
+    ok_bh = ok_l & (r_bh != 0.0)
+    n0_bh = np.where(ok_bh, n_bh_unnorm / np.where(ok_bh, r_bh * r_bh, 1.0), 0.0)
+    return r_mat, r_bh, n0_bh
 
 
 def _truncate_alm(alm: jax.Array, lmax_in: int, lmax_out: int) -> jax.Array:
@@ -935,6 +1109,71 @@ def _qe_gl_shape(lmax_cmb: int, lmax_out: int) -> tuple[int, int]:
     return int(ntheta), int(nphi)
 
 
+def _make_qe_sht(
+    grid: str,
+    lmax_c: int,
+    lmax_o: int,
+    nside_in: int | None,
+    nside_qe: int | None,
+    weights: jax.Array | None,
+    nt: int,
+):
+    if grid == "gl":
+        ntheta, nphi = _qe_gl_shape(lmax_c, lmax_o)
+
+        def _syn(a, spin):
+            return sht.alm2map_gl(a, lmax=lmax_c, spin=spin, ntheta=ntheta, nphi=nphi, nthreads=nt)
+
+        def _ana0(m):
+            return sht.map2alm_gl(m, lmax_o, spin=0, nthreads=nt)
+
+        def _ana1(d_re, d_im):
+            return sht.map2alm_gl(jnp.stack([d_re, d_im], axis=0), lmax_o, spin=1, nthreads=nt)
+
+        return _syn, _ana0, _ana1
+
+    ns_qe = nside_in if nside_qe is None else int(nside_qe)
+    if ns_qe is None:
+        raise ValueError("nside_qe must be specified when grid='healpix' and input_is_alm=True")
+
+    def _syn(a, spin):
+        return sht.alm2map(a, ns_qe, lmax=lmax_c, spin=spin, nthreads=nt)
+
+    def _ana0(m):
+        return sht.map2alm(m, lmax_o, spin=0, niter=0, weights=weights, nthreads=nt)
+
+    def _ana1(d_re, d_im):
+        return sht.map2alm(
+            jnp.stack([d_re, d_im], axis=0), lmax_o, spin=1, niter=0, weights=weights, nthreads=nt
+        )
+
+    return _syn, _ana0, _ana1
+
+
+def _extract_t_alm(
+    data: jax.Array,
+    lmax_c: int,
+    rdtype,
+    *,
+    beam_ell: jax.Array | None,
+    input_is_alm: bool,
+    niter: int,
+    weights: jax.Array | None,
+    nt: int,
+) -> jax.Array:
+    if input_is_alm:
+        t_in = data[0] if data.ndim == 2 else data
+        t_alm = _truncate_alm(t_in, sht.alm_size_to_lmax(data.shape[-1]), lmax_c)
+    else:
+        t_map = data[0] if data.ndim == 2 else data
+        t_alm = sht.map2alm(t_map, lmax_c, spin=0, niter=niter, weights=weights, nthreads=nt)
+    if beam_ell is not None:
+        bt = _pad_or_trim(beam_ell, lmax_c, rdtype)
+        inv_bt = jnp.where(bt != 0.0, 1.0 / jnp.where(bt != 0.0, bt, 1.0), 0.0)
+        t_alm = sht.almxfl(t_alm, inv_bt, lmax=lmax_c)
+    return t_alm
+
+
 def reconstruct_cmb_lensing(
     cmb_maps: jax.Array,
     cls_weight: dict[str, jax.Array | np.ndarray],
@@ -947,6 +1186,9 @@ def reconstruct_cmb_lensing(
     beam_ell: jax.Array | None = None,
     beam_pol_ell: jax.Array | None = None,
     response: jax.Array | np.ndarray | None = None,
+    grad_map: jax.Array | None = None,
+    cls_total_grad: dict[str, jax.Array | np.ndarray] | None = None,
+    beam_grad_ell: jax.Array | None = None,
     input_is_alm: bool = False,
     return_alm: bool = False,
     nside_out: int | None = None,
@@ -964,9 +1206,16 @@ def reconstruct_cmb_lensing(
     extracts the gradient mode, and divides by the analytic convergence response
     `R_L^kappa` from `qe_response_n0`.
 
-    Differentiable with respect to `cmb_maps` (and therefore upstream convergence
-    and foreground maps). When calling under `jax.grad` or `jax.jit` with traced
-    inputs, pass a precomputed `response` from `qe_response_n0`.
+    When `grad_map` is passed with `estimator='tt'`, computes the unsymmetrized
+    two-map gradient-cleaned estimator (Madhavacheril & Hill 2018): `cmb_maps`
+    supplies the non-gradient leg (filtered with `cls_total`) and `grad_map`
+    supplies the gradient leg (filtered with `cls_total_grad`, which defaults to
+    `cls_total`).
+
+    Differentiable with respect to `cmb_maps` and `grad_map` (and therefore
+    upstream convergence and foreground maps). When calling under `jax.grad` or
+    `jax.jit` with traced inputs, pass a precomputed `response` from
+    `qe_response_n0`.
 
     Parameters
     ----------
@@ -989,6 +1238,14 @@ def reconstruct_cmb_lensing(
     response
         Optional precomputed convergence response `R_L^kappa` from `qe_response_n0`.
         Computed automatically when `None`.
+    grad_map
+        Optional separate temperature map (or `alm` when `input_is_alm=True`)
+        supplying the gradient leg of the two-map `'tt'` estimator.
+    cls_total_grad
+        Optional beam-deconvolved total spectrum dict (`'tt'`) filtering `grad_map`
+        (defaults to `cls_total`).
+    beam_grad_ell
+        Optional beam transfer function deconvolved from `grad_map` before filtering.
     input_is_alm
         Set `True` when `cmb_maps` are complex `alm`.
     return_alm
@@ -1016,6 +1273,8 @@ def reconstruct_cmb_lensing(
         raise ValueError(f"estimator must be 'tt', 'pol', or 'gmv', got {estimator!r}")
     if grid not in ("gl", "healpix"):
         raise ValueError(f"grid must be 'gl' or 'healpix', got {grid!r}")
+    if (grad_map is not None or cls_total_grad is not None) and estimator != "tt":
+        raise ValueError("grad_map and cls_total_grad are only supported for estimator='tt'")
 
     data = jnp.asarray(cmb_maps)
     rdtype = sht._real_dtype(data.dtype)
@@ -1086,7 +1345,29 @@ def reconstruct_cmb_lensing(
 
     if estimator == "tt":
         t_bar = sht.almxfl(t_alm, fal["tt"], lmax=lmax_c)
-        t_wf = sht.almxfl(t_bar, w_tt, lmax=lmax_c)
+        if grad_map is not None or cls_total_grad is not None:
+            t_g_alm = (
+                t_alm
+                if grad_map is None
+                else _extract_t_alm(
+                    jnp.asarray(grad_map),
+                    lmax_c,
+                    rdtype,
+                    beam_ell=beam_grad_ell,
+                    input_is_alm=input_is_alm,
+                    niter=niter,
+                    weights=weights,
+                    nt=nt,
+                )
+            )
+            fal_g = (
+                fal["tt"]
+                if cls_total_grad is None
+                else jnp.asarray(_build_ivf_filter_np(cls_total_grad, lmin_cmb, lmax_c, "tt")["tt"], dtype=rdtype)
+            )
+            t_wf = sht.almxfl(sht.almxfl(t_g_alm, fal_g, lmax=lmax_c), w_tt, lmax=lmax_c)
+        else:
+            t_wf = sht.almxfl(t_bar, w_tt, lmax=lmax_c)
     elif estimator == "pol":
         e_bar = sht.almxfl(e_alm, fal["ee"], lmax=lmax_c)
         b_bar = sht.almxfl(b_alm, fal["bb"], lmax=lmax_c)
@@ -1100,22 +1381,7 @@ def reconstruct_cmb_lensing(
         e_wf = sht.almxfl(t_bar, w_te, lmax=lmax_c) + sht.almxfl(e_bar, w_ee, lmax=lmax_c)
         b_wf = sht.almxfl(b_bar, w_bb, lmax=lmax_c)
 
-    if grid == "gl":
-        ntheta, nphi = _qe_gl_shape(lmax_c, lmax_o)
-        def _syn(a, spin):
-            return sht.alm2map_gl(a, lmax=lmax_c, spin=spin, ntheta=ntheta, nphi=nphi, nthreads=nt)
-        def _ana1(d_re, d_im):
-            return sht.map2alm_gl(jnp.stack([d_re, d_im], axis=0), lmax_o, spin=1, nthreads=nt)
-    else:
-        ns_qe = nside_in if nside_qe is None else int(nside_qe)
-        if ns_qe is None:
-            raise ValueError("nside_qe must be specified when grid='healpix' and input_is_alm=True")
-        def _syn(a, spin):
-            return sht.alm2map(a, ns_qe, lmax=lmax_c, spin=spin, nthreads=nt)
-        def _ana1(d_re, d_im):
-            return sht.map2alm(
-                jnp.stack([d_re, d_im], axis=0), lmax_o, spin=1, niter=0, weights=weights, nthreads=nt
-            )
+    _syn, _, _ana1 = _make_qe_sht(grid, lmax_c, lmax_o, nside_in, nside_qe, weights, nt)
 
     ell_c = jnp.arange(lmax_c + 1, dtype=rdtype)
     d_re = d_im = None
@@ -1150,9 +1416,22 @@ def reconstruct_cmb_lensing(
     g_phi = sht.almxfl(g_lm, jnp.sqrt(ell_o * (ell_o + 1.0)), lmax=lmax_o)
 
     if response is None:
-        resp_np, _ = qe_response_n0(
-            cls_weight, cls_total, lmax_cmb=lmax_c, lmin_cmb=lmin_cmb, lmax_out=lmax_o, estimator=estimator, nthreads=nt
-        )
+        if cls_total_grad is not None:
+            resp_np, _ = qe_response_n0(
+                cls_weight,
+                cls_total,
+                lmax_cmb=lmax_c,
+                lmin_cmb=lmin_cmb,
+                lmax_out=lmax_o,
+                estimator="tt",
+                cls_total_grad=cls_total_grad,
+                cls_total_cross=cls_weight,
+                nthreads=nt,
+            )
+        else:
+            resp_np, _ = qe_response_n0(
+                cls_weight, cls_total, lmax_cmb=lmax_c, lmin_cmb=lmin_cmb, lmax_out=lmax_o, estimator=estimator, nthreads=nt
+            )
         resp = jnp.asarray(resp_np, dtype=rdtype)
     else:
         resp = _pad_or_trim(response, lmax_o, rdtype)
@@ -1161,6 +1440,105 @@ def reconstruct_cmb_lensing(
     inv_resp = jnp.where(ok, 1.0 / jnp.where(ok, resp, jnp.asarray(1.0, dtype=rdtype)), 0.0)
     kappa_hat_alm = sht.almxfl(g_phi, inv_resp, lmax=lmax_o)
 
+    if return_alm:
+        return kappa_hat_alm
+    ns_out = nside_in if nside_out is None else int(nside_out)
+    if ns_out is None:
+        raise ValueError("nside_out must be specified when input_is_alm=True and return_alm=False")
+    return sht.alm2map(kappa_hat_alm, ns_out, lmax=lmax_o, spin=0, nthreads=nt)
+
+
+def reconstruct_cmb_lensing_hardened(
+    cmb_map: jax.Array,
+    cls_weight: dict[str, jax.Array | np.ndarray],
+    cls_total: dict[str, jax.Array | np.ndarray],
+    *,
+    profile_ell: jax.Array | np.ndarray | None = None,
+    lmax_cmb: int | None = None,
+    lmin_cmb: int = 2,
+    lmax_out: int | None = None,
+    beam_ell: jax.Array | None = None,
+    response_matrix: jax.Array | np.ndarray | None = None,
+    input_is_alm: bool = False,
+    return_alm: bool = False,
+    nside_out: int | None = None,
+    grid: str = "gl",
+    nside_qe: int | None = None,
+    niter: int = 3,
+    weights: jax.Array | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Reconstruct CMB-lensing convergence with a bias-hardened TT quadratic estimator.
+
+    Forms the unnormalized TT lensing estimator `g_phi` and the point-source
+    (`profile_ell=None`, 4 SHTs total) or profile (`profile_ell`, 5 SHTs total)
+    estimator `g_s = -0.5 * map2alm((u T_bar)^2)`, subtracts
+    `(R[0, 1] / R[1, 1]) * g_s`, and divides by the effective hardened response
+    `R[0, 0] - (R[0, 1] / R[1, 1]) * R[1, 0]` from `qe_hardened_response_n0`.
+
+    Differentiable with respect to `cmb_map` (and `profile_ell` / `beam_ell` when
+    a precomputed `response_matrix` is passed).
+    """
+    if grid not in ("gl", "healpix"):
+        raise ValueError(f"grid must be 'gl' or 'healpix', got {grid!r}")
+
+    data = jnp.asarray(cmb_map)
+    rdtype = sht._real_dtype(data.dtype)
+    nt = int(nthreads)
+
+    nside_in = None if input_is_alm else sht.npix2nside(data.shape[-1])
+    if lmax_cmb is None:
+        lmax_c = _infer_qe_lmax_cmb(cls_weight, cls_total, "tt", None)
+        lmax_c = min(lmax_c, sht.alm_size_to_lmax(data.shape[-1]) if input_is_alm else (3 * nside_in - 1))
+    else:
+        lmax_c = int(lmax_cmb)
+    lmax_o = lmax_c if lmax_out is None else int(lmax_out)
+
+    t_alm = _extract_t_alm(
+        data, lmax_c, rdtype, beam_ell=beam_ell, input_is_alm=input_is_alm, niter=niter, weights=weights, nt=nt
+    )
+    fal = jnp.asarray(_build_ivf_filter_np(cls_total, lmin_cmb, lmax_c, "tt")["tt"], dtype=rdtype)
+    w_tt = jnp.asarray(_get_cl_np(cls_weight, "tt", lmax_c), dtype=rdtype)
+    t_bar = sht.almxfl(t_alm, fal, lmax=lmax_c)
+    t_wf = sht.almxfl(t_bar, w_tt, lmax=lmax_c)
+
+    _syn, _ana0, _ana1 = _make_qe_sht(grid, lmax_c, lmax_o, nside_in, nside_qe, weights, nt)
+    ell_c = jnp.arange(lmax_c + 1, dtype=rdtype)
+    f01 = jnp.sqrt(ell_c * (ell_c + 1.0))
+
+    t_bar_m = _syn(t_bar, 0)
+    gt = _syn(jnp.stack([sht.almxfl(t_wf, f01, lmax=lmax_c), jnp.zeros_like(t_wf)], axis=0), 1)
+    g_lm = _ana1(t_bar_m * gt[0], t_bar_m * gt[1])[0]
+
+    src_m = t_bar_m if profile_ell is None else _syn(sht.almxfl(t_bar, _pad_or_trim(profile_ell, lmax_c, rdtype), lmax=lmax_c), 0)
+    g_s = jnp.asarray(-0.5, dtype=rdtype) * _ana0(src_m * src_m)
+
+    ell_o = jnp.arange(lmax_o + 1, dtype=rdtype)
+    g_phi = sht.almxfl(g_lm, jnp.sqrt(ell_o * (ell_o + 1.0)), lmax=lmax_o)
+
+    if response_matrix is None:
+        r_mat_np, _, _ = qe_hardened_response_n0(
+            cls_weight,
+            cls_total,
+            profile_ell=profile_ell,
+            lmax_cmb=lmax_c,
+            lmin_cmb=lmin_cmb,
+            lmax_out=lmax_o,
+            nthreads=nt,
+        )
+        r_mat = jnp.asarray(r_mat_np, dtype=rdtype)
+    else:
+        r_mat = jnp.asarray(response_matrix, dtype=rdtype)[..., : lmax_o + 1]
+
+    r_kk, r_ks, r_sk, r_ss = r_mat[0, 0], r_mat[0, 1], r_mat[1, 0], r_mat[1, 1]
+    one = jnp.asarray(1.0, dtype=rdtype)
+    ok_s = r_ss != 0.0
+    alpha = jnp.where(ok_s, r_ks / jnp.where(ok_s, r_ss, one), 0.0)
+    r_bh = r_kk - alpha * r_sk
+    ok_bh = (ell_o >= 2.0) & (r_bh != 0.0)
+    inv_r_bh = jnp.where(ok_bh, 1.0 / jnp.where(ok_bh, r_bh, one), 0.0)
+
+    kappa_hat_alm = sht.almxfl(g_phi - sht.almxfl(g_s, alpha, lmax=lmax_o), inv_r_bh, lmax=lmax_o)
     if return_alm:
         return kappa_hat_alm
     ns_out = nside_in if nside_out is None else int(nside_out)

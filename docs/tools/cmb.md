@@ -13,7 +13,7 @@ For lensing reconstruction at the field level, `cmb` also does the following:
 - draws unlensed CMB harmonic coefficients (`cmb_alm`);
 - lenses them into temperature and polarization maps (`lens_cmb`);
 - adds foregrounds, beam, and noise (`observe_cmb_maps`);
-- runs the full-sky quadratic estimator with its analytic response and noise (`qe_response_n0`, `reconstruct_cmb_lensing`) for the `tt`, `pol`, and `gmv` (joint temperature and polarization) estimators.
+- runs the full-sky quadratic estimator with its analytic response and noise (`qe_response_n0`, `reconstruct_cmb_lensing`) for the `tt`, `pol`, and `gmv` (joint temperature and polarization) estimators, plus point-source/profile bias hardening and two-map gradient cleaning for `tt` (see [`cmb_hardening`](cmb_hardening.md)).
 
 Every random draw takes explicit latents or a key, and everything is differentiable, including with respect to the latents.
 
@@ -82,7 +82,7 @@ Numbers from `scripts/validate_cmb.py` and `scripts/validate_cmb_lensing_qe.py`.
   Without `ncorr_full_below_ell = 50`, banded shells overshoot further (+6.3% at $\ell = 10$).
 - For unbiased lensing, shell spectra must be total matter: use `lensing.camb_matter_shell_cls(target="delta_tot")`.
 - `observe_cmb` is linear and isotropic apart from the masks; for foreground biases, use the `lens_cmb`, `observe_cmb_maps`, `reconstruct_cmb_lensing` path.
-- The quadratic estimator assumes full sky and isotropic filtering, with no survey masks, anisotropic noise, mean-field subtraction, or bias hardening.
+- The quadratic estimator assumes full sky and isotropic filtering, with no survey masks, anisotropic noise, mean-field subtraction, or realization-dependent $N_0$.
 - Lensed $B$ modes draw power from unlensed $E$ modes well above their own multipole: with unlensed input to $\ell = 1200$, `BB` at $\ell$ 50 to 850 is 0.852 of CAMB's.
   Pass unlensed coefficients several hundred multipoles beyond the band you need.
 - The lensing and reconstruction transforms run on the CPU, and we haven't measured timing at `nside` 2048 and above.

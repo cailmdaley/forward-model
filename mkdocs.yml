@@ -99,6 +99,7 @@ nav:
           - baryons: tools/baryons.md
           - baryonify: tools/baryonify.md
           - cmb: tools/cmb.md
+          - cmb_hardening: tools/cmb_hardening.md
       - Galaxies:
           - clustering: tools/clustering.md
           - population: tools/population.md
