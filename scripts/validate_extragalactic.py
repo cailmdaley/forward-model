@@ -235,14 +235,21 @@ WS_FREQS = (143, 353, 545)
 
 def section_websky():
     """Paint the CIB at 143, 353 and 545 GHz and radio sources at 143 GHz from all Websky halos (nside 2048)."""
-    n, step = n_halos(), 4_000_000
+    n = n_halos()
+    # chunks of about 1.5e7 CIB sources: the most massive halos come first and carry the most satellites
+    R = np.asarray(np.memmap(DATA / "websky" / "halos.pksc", dtype=np.float32, mode="r", offset=12, shape=(n, 10))[::1000, 6])
+    lnmu, n_above = eg._shmf_cumulative(eg.JIANG14_SHMF)
+    M_s = 4 * math.pi / 3 * RHO_M * R.astype(np.float64) ** 3
+    per = 1000 * (1 + np.interp(np.log(eg.JIANG14_SHMF["m_min"] / M_s), lnmu, n_above))
+    edges = np.unique(np.concatenate([[0], np.searchsorted(np.cumsum(per), np.arange(1.5e7, per.sum(), 1.5e7)) * 1000, [n]]))
+    edges = np.unique(np.concatenate([edges, np.arange(0, n, 4_000_000), [n]]))
     z_of_chi = websky_z_of_chi()
     maps = {f"cib_{nu}": np.zeros(12 * NSIDE_WS**2, np.float32) for nu in WS_FREQS}
     maps["radio_143"] = np.zeros(12 * NSIDE_WS**2, np.float32)
     n_sat = n_radio = 0
     t0 = time.perf_counter()
-    for i, start in enumerate(range(0, n, step)):
-        pos, M = pksc(start, min(start + step, n))
+    for i, (start, stop) in enumerate(zip(edges[:-1], edges[1:])):
+        pos, M = pksc(int(start), int(stop))
         chi = np.linalg.norm(pos, axis=1)
         z = z_of_chi(chi)
         th, ph, _ = eg._angles(pos)
@@ -362,6 +369,60 @@ def section_grad():
             fd = (loss({**q0, k: q0[k] + h}) - loss({**q0, k: q0[k] - h})) / (2 * h)
             out[f"{name}_{k}"] = {"grad": float(g[k]), "fd": float(fd), "rel": float(abs(g[k] - fd) / abs(fd))}
     write("grad", out)
+
+
+def degrade(path, nside_out):
+    """Average a RING HEALPix FITS map to `nside_out` in chunks, without loading it whole."""
+    from astropy.io import fits
+
+    with fits.open(path, memmap=True) as f:
+        col = f[1].data["PIXELS"] if "PIXELS" in f[1].columns.names else f[1].data.field(0)
+        npix = col.size
+        nside_in = int(math.isqrt(npix // 12))
+        base_in = ducc0.healpix.Healpix_Base(nside_in, "RING")
+        base_out = ducc0.healpix.Healpix_Base(nside_out, "RING")
+        out = np.zeros(12 * nside_out**2)
+        for lo in range(0, npix, 1 << 24):
+            idx = np.arange(lo, min(lo + (1 << 24), npix))
+            parent = base_out.vec2pix(base_in.pix2vec(idx))
+            out += np.bincount(parent, np.asarray(col[lo : lo + idx.size], np.float64), minlength=out.size)
+    return out * (12 * nside_out**2) / npix
+
+
+def section_websky_cl():
+    """Spectra and mean intensities of the narcissus full-sky maps against Websky's."""
+    ws = DATA / "websky"
+    mine = np.load(DATA / "websky_narcissus_maps.npz")
+    lmax = 3 * NSIDE_WS - 1
+    out, cls = {}, {}
+    pairs = {f"cib_{nu}": (ws / f"cib_{nu}.fits", 1e6) for nu in WS_FREQS}  # Websky CIB maps are in MJy/sr
+    pairs["radio_143"] = (ws / "map_healpix_4096_f143.fits", 1.0)
+    for k, (path, unit) in pairs.items():
+        theirs = degrade(path, NSIDE_WS) * unit
+        m = np.asarray(mine[k], np.float64)
+        cls[k] = (cl(m, lmax), cl(theirs, lmax))
+        out[k] = {"mean_narcissus_Jy_sr": float(m.mean()), "mean_websky_Jy_sr": float(theirs.mean()),
+                  "mean_ratio": float(m.mean() / theirs.mean())}
+        ell = np.arange(lmax + 1)
+        for lo, hi in ((100, 500), (500, 1500), (1500, 3000), (3000, 6000)):
+            sel = (ell >= lo) & (ell < hi)
+            out[k][f"cl_ratio_{lo}_{hi}"] = float(np.sum((2 * ell + 1)[sel] * cls[k][0][sel]) / np.sum((2 * ell + 1)[sel] * cls[k][1][sel]))
+        del theirs
+    if (DATA / "websky_narcissus_y.npy").exists():
+        y = np.load(DATA / "websky_narcissus_y.npy").astype(np.float64)
+        theirs = degrade(ws / "tsz_2048.fits", NSIDE_WS)
+        cls["tsz"] = (cl(y, lmax), cl(theirs, lmax))
+        out["tsz"] = {"mean_narcissus": float(y.mean()), "mean_websky": float(theirs.mean())}
+        ell = np.arange(lmax + 1)
+        for lo, hi in ((100, 500), (500, 1500), (1500, 3000), (3000, 6000)):
+            sel = (ell >= lo) & (ell < hi)
+            out["tsz"][f"cl_ratio_{lo}_{hi}"] = float(np.sum((2 * ell + 1)[sel] * cls["tsz"][0][sel]) / np.sum((2 * ell + 1)[sel] * cls["tsz"][1][sel]))
+        tcmb2 = (1e6 * float(eg.y_to_temperature(1.0, 150.0))) ** 2
+        l3000 = 3000
+        out["tsz"]["D3000_150GHz_uK2"] = {w: float(l3000 * (l3000 + 1) / (2 * math.pi) * c[l3000] * tcmb2)
+                                          for w, c in zip(("narcissus", "websky"), cls["tsz"])}
+    np.savez(DATA / "websky_cls.npz", **{f"{k}_{w}": c for k, v in cls.items() for w, c in zip(("narcissus", "websky"), v)})
+    write("websky", out)
 
 
 if __name__ == "__main__":

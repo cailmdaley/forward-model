@@ -5,7 +5,8 @@ the shells), a lensed CMB, halos from `sample_halo_galaxies` in a polar cap, the
 temperature at 150 GHz from `fields.extragalactic` and `fields.baryonify`, an observed map with beam and
 noise, the temperature quadratic estimator, and a galaxy-density map from `sample_galaxies` in the same cap.
 The foreground bias is `kappa_hat[T + fg] x g - kappa_hat[T] x g` on the same CMB, noise and galaxies,
-split into its two parts, `2 Q(T, fg)` and `Q(fg, fg)`.
+split into its two parts, `2 Q(T, fg)` and `Q(fg, fg)`, and repeated with the point-source-hardened
+estimator.
 
     python scripts/study_mm_foreground_bias.py run <first seed> <number of seeds>
     python scripts/study_mm_foreground_bias.py plot
@@ -225,9 +226,19 @@ def run(seed):
         rec[name] = qe(obs0 + beamed(fg[name]))
     rec["all"] = qe(obs0 + beamed(fg_tot))
     rec["fgfg"] = qe(beamed(fg_tot))
+    r_mat, r_bh, n0_bh = cmb.qe_hardened_response_n0(cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB,
+                                                     lmax_out=LMAX_OUT, nthreads=NT)
+
+    def qe_bh(m):
+        return np.asarray(cmb.reconstruct_cmb_lensing_hardened(
+            m, cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT, beam_ell=jnp.asarray(bl),
+            response_matrix=r_mat, nside_out=NSIDE, nthreads=NT))
+
+    rec["bh_none"] = qe_bh(obs0)
+    rec["bh_all"] = qe_bh(obs0 + beamed(fg_tot))
     print(f"QE: {time.perf_counter() - t0:.0f} s", flush=True)
 
-    out = dict(seed=seed, n_halo=n_halo, n_gal=gal.ra.size, w2=w2, resp=resp, n0=n0,
+    out = dict(seed=seed, n_halo=n_halo, n_gal=gal.ra.size, w2=w2, resp=resp, n0=n0, n0_bh=n0_bh,
                cl_kg_true=hp.alm2cl(k_alm, g_alm) / w2, cl_gg=hp.alm2cl(g_alm) / w2,
                cl_fg={k: hp.anafast(v * (vis > 0), lmax=LMAX_CMB) / vis.mean() for k, v in fg.items()})
     for k, m in rec.items():

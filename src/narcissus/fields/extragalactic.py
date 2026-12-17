@@ -96,6 +96,7 @@ RADIO_PARAMS = dict(
     II_n=-0.65, II_z_p=1.3, II_sigma_l=0.4, II_sigma_h=0.73, II_L_min=4e23,
 )
 _RADIO_A_RANGES = ((-0.12, 0.07), (-0.34, 0.99), (-0.75, -0.23))
+_BLOCK = 1 << 20  # satellites per block of `cib_sources`
 
 
 def _rng(key: jax.Array, *spawn: int) -> np.random.Generator:
@@ -202,40 +203,35 @@ def cib_sources(
     h, om = float(cosmo.h), float(cosmo.omega_m)
     if chi is None:
         chi = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z)), np.float64)
-    rng = _rng(key, 0)
-
     lnmu, n_above = _shmf_cumulative(shmf)
     n_bar = np.interp(np.log(shmf["m_min"] / M), lnmu, n_above, left=n_above[0], right=0.0)
-    n_sat = rng.poisson(n_bar)
-    host = np.repeat(np.arange(M.size), n_sat)
-
-    # subhalo mass: invert the cumulative count above mu
-    u = rng.random(host.size) * n_bar[host]
-    m_sat = np.exp(np.interp(u, n_above[::-1], lnmu[::-1])) * M[host]
-
-    # radius and direction
+    host = np.repeat(np.arange(M.size), _rng(key, 0).poisson(n_bar))
+    n_cen, n = M.size, M.size + host.size
+    out = {k: np.empty(n) for k in ("theta", "phi", "z", "chi", "mass")}
+    out["theta"][:n_cen], out["phi"][:n_cen], out["z"][:n_cen] = theta, np.mod(phi, 2 * math.pi), z
+    out["chi"][:n_cen], out["mass"][:n_cen] = chi, M
     rho_m = 2.78e11 * om * h**2
-    R = (3.0 * M[host] / (4 * math.pi * rho_m)) ** (1 / 3) * 200.0 ** (-1 / 3)
-    c = 7.85 * (M[host] / (2e12 / h)) ** -0.081 / (1 + z[host]) ** 0.71
-    q = np.exp(np.maximum(np.log(rng.random(host.size)), -7.0))  # enclosed-mass fraction, floored as XGPaint
-    m_c = np.log1p(c) - c / (1 + c)
-    r = R * (-1.0 / np.real(lambertw(-np.exp(-q * m_c - 1.0))) - 1.0) / c
-    cos_t = 2 * rng.random(host.size) - 1
-    ph = 2 * math.pi * rng.random(host.size)
-    off = r[:, None] * _unit(np.arccos(cos_t), ph)
-    pos = chi[host, None] * _unit(theta[host], phi[host]) + off
-    th_s, ph_s, chi_s = _angles(pos)
-    z_s = _z_of_chi(cosmo, float(z.max()) * 1.2 + 0.5)(chi_s)
+    z_of_chi = _z_of_chi(cosmo, float(z.max()) * 1.2 + 0.5)
 
-    return CIBSources(
-        theta=np.concatenate([theta, th_s]),
-        phi=np.concatenate([np.mod(phi, 2 * math.pi), ph_s]),
-        z=np.concatenate([z, z_s]),
-        chi=np.concatenate([chi, chi_s]),
-        mass=np.concatenate([M, m_sat]),
-        host=np.concatenate([np.arange(M.size), host]),
-        n_cen=int(M.size),
-    )
+    for b, lo in enumerate(range(0, host.size, _BLOCK)):
+        hs = host[lo : lo + _BLOCK]
+        rng = _rng(key, 1, b)
+        Mh = M[hs]
+        # subhalo mass: invert the cumulative count above mu
+        m_sat = np.exp(np.interp(rng.random(hs.size) * n_bar[hs], n_above[::-1], lnmu[::-1])) * Mh
+        # radius of the enclosed-mass fraction q (floored as XGPaint) of an NFW halo, and a direction
+        R = (3.0 * Mh / (4 * math.pi * rho_m)) ** (1 / 3) * 200.0 ** (-1 / 3)
+        c = 7.85 * (Mh / (2e12 / h)) ** -0.081 / (1 + z[hs]) ** 0.71
+        q = np.maximum(rng.random(hs.size), math.exp(-7.0))
+        m_c = np.log1p(c) - c / (1 + c)
+        r = R * (-1.0 / np.real(lambertw(-np.exp(-q * m_c - 1.0))) - 1.0) / c
+        off = r[:, None] * _unit(np.arccos(2 * rng.random(hs.size) - 1), 2 * math.pi * rng.random(hs.size))
+        th_s, ph_s, chi_s = _angles(chi[hs, None] * _unit(theta[hs], phi[hs]) + off)
+        sl = slice(n_cen + lo, n_cen + lo + hs.size)
+        out["theta"][sl], out["phi"][sl], out["chi"][sl], out["mass"][sl] = th_s, ph_s, chi_s, m_sat
+        out["z"][sl] = z_of_chi(chi_s)
+
+    return CIBSources(**out, host=np.concatenate([np.arange(n_cen), host]), n_cen=int(n_cen))
 
 
 def _cib_luminosity(params, mass, z):
