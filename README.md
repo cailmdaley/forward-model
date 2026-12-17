@@ -18,7 +18,7 @@ For the conditions behind these numbers, and the codes we check each component a
 `narcissus` has eight forward-modeling components:
 
 - [`cosmology`](https://cailmdaley.github.io/narcissus/tools/spectra/): shell power spectra, and the tomographic 3×2pt and 6×2pt theory vector without the Limber approximation.
-- [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): lognormal and particle-mesh matter shells, Born lensing and ray tracing, intrinsic alignments, baryons, CMB lensing, and constrained realizations.
+- [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): lognormal and particle-mesh matter shells, Born lensing and ray tracing, intrinsic alignments, baryons, CMB lensing, millimeter-wave foregrounds (CIB, radio sources, tSZ), and constrained realizations.
 - [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions, a multi-band population model, source-sample shear effects, and halo-based intrinsic alignments.
 - [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps, clustering systematics, and an emulator of detection and measurement trained on injections.
 - [`images`](https://cailmdaley.github.io/narcissus/tools/images/): PSF models, image rendering, injection into real exposures, and coaddition.

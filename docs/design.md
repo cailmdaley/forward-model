@@ -31,7 +31,7 @@ Each tool is a module in its stage's subpackage.
 |---|---|---|
 | `contracts` | data formats the stages exchange | `fields`, `truth`, `conditions` |
 | `cosmology` | cosmological parameters to power spectra | `theory`, `spectra` |
-| `fields` | matter shells, and the lensing, alignment, and CMB-lensing fields derived from them | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb` |
+| `fields` | matter shells, and the lensing, alignment, and CMB-lensing fields derived from them | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
 | `galaxies` | objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | observing conditions, selection, catalog-level observation model | `skymaps`, `selection`, `transfer`, `surveys` |
 | `images` | truth catalog to survey pixels | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
