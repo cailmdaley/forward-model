@@ -53,7 +53,7 @@ __all__ = [
     "simulate_positive_rsel_morphology_bias",
 ]
 
-_SED_DATA_PATH = Path(__file__).resolve().parent / "data" / "population_seds.npz"
+_SED_DATA_PATH = Path(__file__).resolve().parent / "galaxies" / "data" / "population_seds.npz"
 
 
 # ---------------------------------------------------------------------------
