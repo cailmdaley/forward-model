@@ -1,4 +1,4 @@
-"""Landscape figure for `narcissus.survey.selection` from `results/landscape/selection.json` and the validation results."""
+"""Landscape figure for `narcissus.observe.selection` from `results/landscape/selection.json` and the validation results."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def main() -> None:
     fig, axes = plt.subplots(1, 4, figsize=(19, 4.3))
 
     # (a, b) expected pseudo-spectrum: wall time and memory against nside.
-    for code, label, ls in [("narcissus.survey.selection.expected_cls", "narcissus", "-"), ("NaMaster (pymaster) MCM", "NaMaster MCM", "--")]:
+    for code, label, ls in [("narcissus.observe.selection.expected_cls", "narcissus", "-"), ("NaMaster (pymaster) MCM", "NaMaster MCM", "--")]:
         for nshell, marker in [(1, "o"), (20, "s")]:
             for ax, metric in [(axes[0], "wall time"), (axes[1], "peak memory")]:
                 pts = sorted(

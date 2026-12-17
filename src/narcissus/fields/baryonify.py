@@ -35,6 +35,7 @@ import math
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from ..cosmology import theory
@@ -1025,7 +1026,7 @@ def paint_ksz(
 
 def linear_velocity_rms(
     cosmo: theory.Cosmology,
-    z: jax.Array | float,
+    z: ArrayLike,
     *,
     k_min: float = 2e-5,
     k_max: float = 40.0,
@@ -1051,14 +1052,14 @@ def linear_velocity_rms(
 
 
 def halo_velocities(
-    vel_map: jax.Array,
-    theta: jax.Array,
-    phi: jax.Array,
+    vel_map: ArrayLike,
+    theta: ArrayLike,
+    phi: ArrayLike,
     *,
     cosmo: theory.Cosmology | None = None,
-    z: jax.Array | float | None = None,
-    cl_vv: jax.Array | None = None,
-    latents: jax.Array | None = None,
+    z: ArrayLike | None = None,
+    cl_vv: ArrayLike | None = None,
+    latents: ArrayLike | None = None,
 ) -> jax.Array:
     """Sample a HEALPix RING velocity map at halo positions `(theta, phi)` by bilinear interpolation.
 
@@ -1212,11 +1213,11 @@ def linear_velocity_cls(
 
 
 def linear_velocity_shells(
-    delta_shells: jax.Array,
-    cl_dd: jax.Array,
-    cl_vd: jax.Array,
-    cl_vv: jax.Array,
-    latents: jax.Array | None = None,
+    delta_shells: ArrayLike,
+    cl_dd: ArrayLike,
+    cl_vd: ArrayLike,
+    cl_vv: ArrayLike,
+    latents: ArrayLike | None = None,
     *,
     lmax: int | None = None,
     nside: int | None = None,

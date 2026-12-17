@@ -1,50 +1,51 @@
-# `psf`: PSF models and physical PSF simulation
+# `psf`: PSF models, physical PSF oracle, and closure benchmark
 
-`narcissus.images.psf` keeps two point-spread functions (PSFs) apart: the true PSF of an exposure (`psf_true`) and the PSF model that a survey fits to its stars (`psf_model`).
-Both implement the [`PsfField`](contracts.md) protocol and return unit-sum postage stamps.
-For `psf_true`, `PhysicalPsfField` uses GalSim to simulate a ground-based exposure from frozen-flow von Kármán phase screens, optics, differential chromatic refraction (DCR), and charge diffusion.
-`ResidualPsfExField` instead perturbs a real PSFEx model by the residual error of PSFEx on real stars, so that a refit makes a realistic model error.
-For `psf_model`, `psf` wraps Piff and PSFEx and adds two corrections fitted in focal-plane moment space: `fp6`, a hierarchical per-exposure size correction, and `gp8`, a Gaussian-process interpolation of atmospheric residuals.
-`psf.chromatic` returns the PSF averaged over an object's spectrum as an ordinary GalSim profile.
+`narcissus.images.psf` separates the true point-spread function (PSF) of an exposure (`psf_true`) from the model fitted to stars (`psf_model`).
+Both implement [`PsfField`](contracts.md) and return unit-sum stamps.
+`PhysicalPsfField` simulates ground-based exposures in GalSim from frozen-flow von Kármán phase screens, Zernike optics, per-CCD height offsets and tilts, 0.5% chip non-flatness along the 4612-pixel axis, two-timescale temporal instrument-state drift, per-exposure anisotropic Gaussian jitter drawn from explicit latents, $\lambda^{-0.73}$ chromaticity with a focal-plane colour wedge, and charge diffusion.
+`physical.simulate_star_moments` evaluates every component and their sum in unweighted second-moment space $(T, M_1, M_2)$, adding S/N-scaled noise, optional Gaia binaries, and brighter-fatter broadening to `measured`.
+`psf.closure` splits held-out model errors into jitter, focal-plane optics, spatially correlated atmosphere (along and across the wind and across chip edges), and white frames, plus `treecorr` $\rho_1$–$\rho_5$ statistics, per-CCD Wiener bounds, shrinkage bias, shear-bias propagation, and 2D error power spectra.
+`psf.benchmark` wraps the oracle and closure into a progressive 6-level ladder plus a disjoint-seed `heldout` pathology suite driven by one `fit_predict(train_stars, test_positions)` callable.
+For `psf_model`, `psf` wraps Piff and PSFEx and provides `fp6`, `gp8`, and a per-CCD polynomial baseline (`fit_predict_poly_ccd`).
 
 ## Usage
 
 ```python
-from narcissus.images.psf import (AtmosphereConfig, OpticsConfig, PhysicalPsfConfig,
-                                  PhysicalPsfField, SiteConfig)
+import jax
+from narcissus.images import psf
 
-cfg = PhysicalPsfConfig(
-    ra0_deg=150.0, dec0_deg=30.0, site=SiteConfig(),
-    atmosphere=AtmosphereConfig(airmass=1.15, dimm_seeing_arcsec=0.65, mass_seeing_arcsec=0.32),
-    optics=OpticsConfig(night_state=(0.05, 0.1, -0.05)),
-    n_photons=200_000, seed=42,
-)
-psf_true = PhysicalPsfField(cfg)
-stamp = psf_true.eval(150.05, 30.02, exp_id=2074309, ccd_id=12, band="cfis_megacam_r", color=1.1)
+report = psf.benchmark(psf.fit_predict_fp6_gp8, jax.random.key(0), level="drift")
+print(report["headline"])
 ```
 
-`render_physical_psf_grid` pre-renders an exposure onto per-CCD stamp grids, so that [`images`](images.md) injection runs fast.
-`fit_fp6_exposure` and `predict_gp8` take star and model moments $(T, e_1 T, e_2 T)$ directly; `sed_weighted_psf` and `chromatic_psf_moments` take a spectrum and a bandpass.
-The [API reference](../api/images.md) lists the options.
+Call `psf.simulate_star_moments` and `psf.closure` directly for custom experiments, `render_physical_psf_grid` for [`images`](images.md) injection, or `chromatic_psf_moments` for spectrum-weighted moments.
+See the [API reference](../api/images.md) and the [PSF closure study](../studies/psf-closure.md).
 
 ## Validation
 
-- **Chromatic PSF** against `galsim.ChromaticAtmosphere` for 8 Pickles stars and 5 galaxy templates at $z = 0, 0.5, 1$, 40° from the zenith: size within $5.3\times10^{-5}$ (MegaCam $r$) and $2.8\times10^{-4}$ (LSST $g$), ellipticity within $2.2\times10^{-5}$ and $1.2\times10^{-4}$, centroid within 0.02 mas.
-- **`PhysicalPsfField` size** against GalSim's analytic von Kármán PSF for the same turbulence, 300 s exposures: $T$ is 0.9% to 1.1% too small, from no dome seeing to 0.6″ of it, at the default 0.5 m screen pixels.
-- **`fp6` on real UNIONS stars**, 200 exposures with 40,869 held-out reserve stars, against ShapePipe v2 PSFEx: `fp6` cuts the mean $\delta T/T$ bias 13× ($-0.712\% \to -0.055\%$) with no ellipticity leakage ($\delta e_{1,2}$ RMS $0.00980/0.00971$ against $0.00975/0.00968$).
-- **Piff** on real MegaCam exposure `2086786`, 90 held-out stars, against ShapePipe's PSFEx: star-by-star parity $r(g_1) = 0.9972$, $r(T) = 0.9946$.
-- **`ResidualPsfExField`** on six exposures, in-sample: real stars measured against it lose the PSFEx size pattern (δT/T cell-map rms 1.02% → 0.56%, the noise floor).
+We ran the 7-level benchmark ladder (`OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py`, 5 exposures, 6 CCDs, 200 s real UNIONS exposure time, UNIONS-randomised seeing, wind, optics, and star density):
 
-The unit tests are in `tests/test_psf.py`; we computed the numbers with `scripts/validate_psf_chromatic.py`, `scripts/validate_psf_physical.py`, and `scripts/validate_psf_real_unions.py`.
+| Level (200 s) | `poly_ccd` $\sigma_{\delta\gamma}$ | `fp6+gp8` $\sigma_{\delta\gamma}$ | `poly_ccd` $\Delta m$ | `fp6+gp8` $\Delta m$ | `poly_ccd` $e$ RMS | `fp6+gp8` $e$ RMS | Wiener $e$ | `poly_ccd` edge | `fp6+gp8` edge |
+|---|---|---|---|---|---|---|---|---|---|
+| `optics` | 0.00153 | 0.00112 | +0.00005 | +0.00006 | 0.00262 | 0.00197 | 0.00107 | 0.00166 | 0.00028 |
+| `atmosphere` | 0.00201 | 0.00144 | -0.00016 | -0.00025 | 0.00448 | 0.00397 | 0.00307 | 0.00192 | 0.00055 |
+| `jitter` | 0.00200 | 0.00148 | -0.00037 | -0.00054 | 0.00461 | 0.00365 | 0.00307 | 0.00343 | 0.00028 |
+| `chip_edges` | 0.00168 | 0.00104 | -0.00005 | -0.00007 | 0.00463 | 0.00387 | 0.00315 | 0.00236 | 0.00000 |
+| `drift` | 0.00217 | 0.00151 | -0.00045 | -0.00004 | 0.00472 | 0.00377 | 0.00317 | 0.00270 | 0.00059 |
+| `sparse_binaries` | 0.00607 | 0.00255 | -0.00186 | -0.00052 | 0.01037 | 0.00499 | 0.00357 | 0.00524 | 0.00000 |
+| `heldout` | 0.00599 | 0.00224 | -0.00090 | +0.00068 | 0.01010 | 0.00463 | 0.00355 | 0.01033 | 0.00053 |
 
-![PSF size against effective wavelength for stars and galaxies, and convergence with the number of wavelengths](../figures/psf_chromatic_validation.png)
+Component additivity holds to 0.33% RMS in $T$ and $0.00125 / 0.00144$ in $M_{1,2}/T$ (`scripts/validate_psf_closure.py`, 20 s exposures).
+Extending exposure time from 20 s to 60 s to 200 s (`scripts/validate_psf_exptime.py`, 1024 m screens) reduces atmospheric ellipticity RMS as $t_{\mathrm{exp}}^{-0.57}$ ($0.00273 \to 0.00150 \to 0.00073$) and moves the noise-crossing scale from $6.1'$ (20 s) to $11.1'$ (60 s) to $> 14'$ (200 s, extrapolating to $\sim 21'$–$25'$).
+The [PSF closure study](../studies/psf-closure.md) reports full MegaCam component calibrations, shrinkage biases, real UNIONS checks, and cluster commands.
+Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, and `tests/test_psf_closure.py`.
 
-*Galaxies with spectral breaks or lines deviate from the stellar size–wavelength relation by up to 0.3% (left), and the error against GalSim falls as $n_\lambda^{-2}$ with the spectrum averaged within each wavelength bin (right).*
+![Ellipticity and fractional size error power against angular scale for 20 s exposures, overlaid with the 200 s atmosphere spectrum and star-noise floor](../figures/psf_closure_power.png)
+
+*Held-out error power $P(\theta)$ on 20 s exposures (`scripts/validate_psf_closure.py`, crossing $\theta_* = 6.3'$ in ellipticity and $4.8'$ in size) with the 200 s atmosphere spectrum (`scripts/validate_psf_exptime.py`) overlaid to show its $12\times$ reduction.*
 
 ## Limitations
 
-- Not differentiable: `PhysicalPsfField` uses GalSim photon shooting, and `fp6` and `gp8` use NumPy and SciPy.
-- You supply dome seeing and per-exposure ellipticity from guiding as inputs; `psf` doesn't predict them from telemetry. With real Maunakea seeing and atmosphere only, `PhysicalPsfField` gives a PSF about half the size of real UNIONS stars (ratio 0.48, with 0.5 m screens and `kcrit=0.2`).
-- When PSF anisotropy matters, use screen pixels of 0.35 m or finer (twice the memory): at the default 0.5 m, the PSF ellipticity scatter is about 20% low.
-- By default, `PhysicalPsfField` uses a power-law spectral energy distribution (SED) in a top-hat bandpass.
-- `psf.chromatic` computes unweighted moments; adaptive (HSM) moments respond less to the wings of a Moffat profile.
+- Not differentiable: `PhysicalPsfField` shoots photons in GalSim; `fp6`, `gp8`, and `closure` use NumPy, SciPy, and `treecorr`.
+- Local runs use 512–1024 m periodic screens over 6–8 CCDs; full 40-CCD, 100-exposure, 200 s runs with 4096 m screens need a cluster (~10–15 CPU core-hours).
+- `simulate_star_moments` uses unweighted second moments rather than adaptive (HSM) moments so components add linearly.

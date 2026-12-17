@@ -3,12 +3,12 @@
 A survey pipeline turns each true object into either nothing or a row of measured quantities.
 What it returns depends on the object, the observing conditions where the object fell, and its neighbors.
 Synthetic-source injection codes (DES Balrog, SKiLLS, [`images`](images.md)) sample that mapping at hundreds of CPU-hours per square degree.
-`narcissus.survey.transfer` learns the mapping from such a matched truth-to-measurement table and applies it to any truth catalog in pure JAX, with gradients.
+`narcissus.observe.transfer` learns the mapping from such a matched truth-to-measurement table and applies it to any truth catalog in pure JAX, with gradients.
 A fitted model has three layers:
 
-- a calibrated neural-network detection probability;
+- a calibrated neural-network detection probability, with an optional ellipticity-squared logit slope (`fit_shear_selection`) so selection weights respond smoothly to shear;
 - a mixture density network (a network that outputs a Gaussian mixture) for the joint measured photometry, signal-to-noise, and size;
-- a rotation-equivariant shape model with shear response.
+- a rotation-equivariant shape model with weight-decayed per-object shear response (`fit_shear_response`).
 
 If you train only a detection layer, on "selected into a sample", the model is a selection-function emulator.
 
@@ -16,23 +16,28 @@ If you train only a detection layer, on "selected into a sample", the model is a
 
 ```python
 import jax
-from narcissus.survey import transfer
+from narcissus.observe import transfer
 
 det = transfer.fit_detection(inputs, detected, key=jax.random.key(0))
 meas = transfer.fit_measurement({k: v[detected] for k, v in inputs.items()}, outputs, key=jax.random.key(1))
 shapes = transfer.fit_shapes(inputs_det, e_int, e_psf, e_obs, key=jax.random.key(2))
-resp = transfer.fit_shear_response(inputs_both, e_plus, e_minus, step=0.01, selection=r_sel,
-                                   key=jax.random.key(3))
+resp = transfer.fit_shear_response(inputs_arms, e_plus, e_minus, step=0.01, key=jax.random.key(3))
+det = transfer.fit_shear_selection(
+    det, shapes, resp, inputs_arms, e_int_arms, e_psf_arms, sel_plus, sel_minus, e_plus, e_minus,
+    step=0.01, key=jax.random.key(4),
+)
 model = transfer.TransferModel(det, meas, shapes, resp)
 transfer.save(model, "des_y6_metadetect.npz")
 
-out = transfer.apply(model, truth_inputs, key=jax.random.key(4), selection="sample",
+latents = transfer.draw_latents(jax.random.key(5), model, n=len(truth_inputs["mag_i"]))
+out = transfer.apply(model, truth_inputs, latents, selection="sample",
                      e_int=e_int, e_psf=e_psf, gamma=g_true)
 ```
 
 The inputs are whatever named per-object columns you fit on: true properties, survey-property maps at each position, and three local-blending features from `neighbour_features`.
+At apply time, `transfer.apply`, `sample_measurement`, and `sample_shapes` take explicit uniform and normal latent arrays rather than PRNG keys, so samplers and finite-difference checks can hold the randomness fixed.
 With `apply(..., selection="expected")`, `transfer` weights every object by its detection probability instead of drawing, and the result is differentiable.
-To use a fitted model in [`selection.selection_function`](selection.md), wrap it with `transfer.observer(model, features)`.
+To run a fitted model under the shared observation signature `observe(c, cond, latents)`, use [`observe.emulated`](observe.md); to wrap it for [`selection.selection_function`](selection.md), use `transfer.observer(model, features)`.
 `transfer.save` writes models as plain `.npz` with JSON metadata.
 
 ## Validation
@@ -42,7 +47,7 @@ We trained on 20 million DES Y6 Balrog injections (Anbajagane et al. 2025) and c
 
 - **Detection:** AUC 0.970, expected calibration error 0.0010; completeness against true $i$ is within 0.0065 in every bin.
 - **Measured quantities:** in bins of true $i$ below 23.5, medians of measured-minus-true magnitude are within 0.007 mag, and 16–84% widths are within 1.6%.
-- **Shear response:** $\langle R \rangle$ = 0.8435 against metadetect's $0.8431 \pm 0.0008$.
+- **Shear response:** $\langle R \rangle$ = 0.8435 against metadetect's $0.8431 \pm 0.0008$. For synthetic pixel-oracle closure of both $R_\gamma$ and autodiff $R_{\mathrm{sel}}$ across selection cuts, see [`observe`](observe.md).
 - **Magnification response** $\mathrm{d}\ln N / \mathrm{d}\kappa$ of the metadetect sample: 0.830 by autodiff against Balrog's $0.821 \pm 0.009$.
 - **Source density** in deciles of seven survey properties: within 0.0026 of Balrog's $n/\langle n \rangle$ in all 89 bins.
 - **Against edelweiss** (the GalSBI emulator), on the same 4 million training and 1 million held-out injections: expected calibration error 0.0015 against 0.020, and 0.72 million objects per second on 16 CPU cores against 0.030 million (31 million per second on an A100 slice).

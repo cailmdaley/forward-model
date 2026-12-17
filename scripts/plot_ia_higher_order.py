@@ -140,7 +140,8 @@ def build():
     basis = alignments.tatt_basis_pk(k_pt, theory.linear_matter_power(COSMO, jnp.asarray(k_pt), jnp.asarray(0.0)))
     basis_cls = alignments.tatt_shell_spectra(COSMO, shells, LMAX, k_pt, basis)
     c1, cd, c2 = alignments.tatt_amplitudes(COSMO, z_eff, a1=1.0, bias_ta=1.0, a2=1.0)
-    tatt_alm = alignments.tatt_intrinsic_shear_alm(delta_alm, jnp.asarray(cls), basis_cls, c1, cd, c2, jax.random.key(3))
+    tatt_lat = jax.random.normal(jax.random.key(3), (2, len(shells), (LMAX + 1) ** 2))
+    tatt_alm = alignments.tatt_intrinsic_shear_alm(delta_alm, jnp.asarray(cls), basis_cls, c1, cd, c2, tatt_lat)
     models["TATT Gaussian"] = np.asarray(jnp.stack(alignments.intrinsic_shear_at(ra, dec, tatt_alm, index=sh, nthreads=NT)))
     del tatt_alm
     log("shell models")

@@ -202,8 +202,9 @@ def bench_tatt():
     d = jnp.asarray((rng.normal(size=(S, sht.nalm(lmax))) + 0j) * 1e-3)
     c = jnp.full(S, -0.01)
     p = jnp.asarray(rng.uniform(0, 1, (B, S)))
-    fn = jax.jit(lambda d, k: alignments.tatt_intrinsic_shear_alm(d, cls, basis, c, c, -c, k, weights=p))
-    return _timeit(lambda: jax.block_until_ready(fn(d, jax.random.key(0))))
+    z = jax.random.normal(jax.random.key(0), (2, S, nl * nl))
+    fn = jax.jit(lambda d, z: alignments.tatt_intrinsic_shear_alm(d, cls, basis, c, c, -c, z, weights=p))
+    return _timeit(lambda: jax.block_until_ready(fn(d, z)))
 
 
 def _child(name, q):

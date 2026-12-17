@@ -36,13 +36,15 @@ in arcsec; densities are per square degree.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 import math
-from typing import Any, Callable, Literal, NamedTuple, Sequence
+from typing import Any, Literal, NamedTuple
 
 import ducc0
 import jax
 import jax.numpy as jnp
+from jaxtyping import Array, ArrayLike, Float
 import numpy as np
 
 from ..fields import lognormal, sht
@@ -72,8 +74,8 @@ __all__ = [
     "organised_visibility",
 ]
 
-Observer = Callable[[jax.Array, dict, dict], dict]
-Cut = Callable[[dict], jax.Array]
+Observer = Callable[[Mapping[str, Any], Mapping[str, Any], Any], Mapping[str, Any]]
+Cut = Callable[[Any], Float[Array, "..."]]
 
 _FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
 
@@ -83,7 +85,7 @@ _FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
 # ---------------------------------------------------------------------------
 
 
-def standardize_templates(templates: jax.Array, mask: jax.Array) -> jax.Array:
+def standardize_templates(templates: ArrayLike, mask: ArrayLike) -> Array:
     """Standardize template maps to zero mean and unit variance over a footprint.
 
     Parameters
@@ -108,12 +110,12 @@ def standardize_templates(templates: jax.Array, mask: jax.Array) -> jax.Array:
 
 
 def template_selection(
-    templates: jax.Array,
-    linear: jax.Array,
+    templates: ArrayLike,
+    linear: ArrayLike,
     *,
-    quadratic: jax.Array | None = None,
+    quadratic: ArrayLike | None = None,
     form: Literal["linear", "exponential", "product"] = "linear",
-) -> jax.Array:
+) -> Array:
     """Multiplicative selection `S(n)` from template maps.
 
     With per-template terms `p_k = a_k t_k + q_k t_k^2`, the three forms are
@@ -153,7 +155,7 @@ def template_selection(
     raise ValueError(f"form must be 'linear', 'exponential' or 'product'; got {form!r}")
 
 
-def stellar_obscuration(star_density: jax.Array, mask_area: jax.Array | float) -> jax.Array:
+def stellar_obscuration(star_density: ArrayLike, mask_area: ArrayLike) -> Array:
     """Fraction of area left unmasked by stars, `exp(-sum_m n_m A_m)`.
 
     Stars placed as a Poisson process with surface density `n_m` per
@@ -180,14 +182,14 @@ def stellar_obscuration(star_density: jax.Array, mask_area: jax.Array | float) -
 
 
 def observed_density(
-    selection: jax.Array,
+    selection: ArrayLike,
     *,
-    nbar: float | jax.Array,
-    delta: jax.Array | None = None,
-    star_density: jax.Array | None = None,
-    star_fraction: float | jax.Array = 0.0,
-    obscuration: jax.Array | None = None,
-) -> jax.Array:
+    nbar: ArrayLike,
+    delta: ArrayLike | None = None,
+    star_density: ArrayLike | None = None,
+    star_fraction: ArrayLike = 0.0,
+    obscuration: ArrayLike | None = None,
+) -> Array:
     """Expected observed density `O * (nbar * S * (1 + delta) + f_star * n_star)`.
 
     Parameters
@@ -219,7 +221,7 @@ def observed_density(
     return dens
 
 
-def pixel_values(maps: jax.Array, ra: np.ndarray, dec: np.ndarray) -> jax.Array:
+def pixel_values(maps: ArrayLike, ra: ArrayLike, dec: ArrayLike) -> Array:
     """Values of HEALPix RING maps at positions `(ra, dec)` in degrees.
 
     Parameters
@@ -250,12 +252,12 @@ def _pixel_index(nside: int, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
 
 
 def flux_error(
-    depth: jax.Array,
+    depth: ArrayLike,
     *,
     snr: float = 5.0,
-    size: jax.Array | None = None,
-    psf_fwhm: jax.Array | None = None,
-) -> jax.Array:
+    size: ArrayLike | None = None,
+    psf_fwhm: ArrayLike | None = None,
+) -> Array:
     """Sky-limited flux uncertainty in nanomaggies from a limiting magnitude.
 
     A point source at the limiting magnitude `m_lim` has signal-to-noise
@@ -287,7 +289,7 @@ def flux_error(
     return sigma * jnp.sqrt(1.0 + ratio**2)
 
 
-def resolution(size: jax.Array, psf_fwhm: jax.Array) -> jax.Array:
+def resolution(size: ArrayLike, psf_fwhm: ArrayLike) -> Array:
     """Resolution `R = r^2 / (r^2 + (f/2)^2)` of a Gaussian galaxy in a Gaussian PSF.
 
     `R` is 0 for a point source and tends to 1 for a galaxy much larger than
@@ -309,7 +311,7 @@ def resolution(size: jax.Array, psf_fwhm: jax.Array) -> jax.Array:
     return r2 / (r2 + (_FWHM_TO_HLR * jnp.asarray(psf_fwhm)) ** 2)
 
 
-def magnitude(flux: jax.Array, *, floor: float = 1e-4) -> jax.Array:
+def magnitude(flux: ArrayLike, *, floor: float = 1e-4) -> Array:
     """AB magnitude `22.5 - 2.5 log10(max(F, floor))` of a flux in nanomaggies.
 
     Non-detections (zero or negative flux) map to the faint magnitude of
@@ -320,17 +322,17 @@ def magnitude(flux: jax.Array, *, floor: float = 1e-4) -> jax.Array:
 
 
 def noise_from_maps(
-    depth: jax.Array,
+    depth: ArrayLike,
     *,
     snr: float = 5.0,
     base_noise: population.NoiseModel | None = None,
-    depth_ref: jax.Array | None = None,
-    psf_fwhm: jax.Array | None = None,
-    ebv: jax.Array | None = None,
-    extinction_coeffs: jax.Array | None = None,
-    depth_scatter: jax.Array | float = 0.0,
-    psf_scatter: jax.Array | float = 0.0,
-) -> tuple[population.NoiseModel, jax.Array]:
+    depth_ref: ArrayLike | None = None,
+    psf_fwhm: ArrayLike | None = None,
+    ebv: ArrayLike | None = None,
+    extinction_coeffs: ArrayLike | None = None,
+    depth_scatter: ArrayLike = 0.0,
+    psf_scatter: ArrayLike = 0.0,
+) -> tuple[population.NoiseModel, Array]:
     """Build a per-object `population.NoiseModel` and dust transmission from sky maps.
 
     Turns per-object depth, seeing and reddening values (for instance queried from
@@ -462,24 +464,26 @@ class MagnificationResponse(NamedTuple):
 
 
 def magnification_response(
-    cut: Callable[[Any], jax.Array],
-    observe: Callable[[jax.Array, jax.Array, jax.Array | None], Any],
-    flux: jax.Array,
-    key: jax.Array,
+    cut: Callable[[Any], Float[ArrayLike, " n ..."]],
+    observe: Observer,
+    c: Mapping[str, ArrayLike],
+    cond: Mapping[str, Any],
+    latents: Any = None,
     *,
-    size: jax.Array | None = None,
-    weights: jax.Array | None = None,
+    weights: Float[ArrayLike, " n"] | None = None,
     include_size: bool = True,
-    n_draws: int = 1,
+    average_draws: bool = False,
     dkappa: float | None = None,
 ) -> MagnificationResponse:
     """Magnification response ``d ln N / d kappa`` of a sample through an observation model and selection cut.
 
     Applies lensing magnification ``mu(kappa) = (1 - kappa)**(-2)`` to intrinsic
-    fluxes ``mu * flux`` and, when `size` is given and `include_size` is ``True``,
-    to half-light radii ``sqrt(mu) * size``, passes them through `observe` and
-    `cut` with fixed random keys (common random numbers), and differentiates the
-    resulting effective counts at ``kappa = 0``.
+    fluxes (``flux`` / ``flux_*``), magnitudes (``mag`` / ``mag_*``) and, when
+    ``include_size`` is ``True``, half-light radii (``size`` / ``hlr``) — or
+    shifts ``c["kappa"]`` directly when present — passes the magnified catalogue
+    through ``observe(c_k, cond, latents)`` and ``cut`` with fixed latents
+    (common random numbers), and differentiates the resulting effective counts
+    at ``kappa = 0``.
 
     With ``dkappa=None`` (default), uses exact forward-mode autodiff (`jax.jvp`),
     which requires `observe` and `cut` to be differentiable and yields the exact
@@ -493,22 +497,26 @@ def magnification_response(
         ``cut(measured) -> weight`` returning per-object selection weights of
         shape ``(N,)`` (one sample) or ``(N, K)`` (``K`` tomographic bins).
     observe
-        ``observe(key, flux, size) -> measured`` mapping magnified intrinsic
-        fluxes ``(N, B)`` (or ``(N,)``) and half-light radii ``(N,)`` (or
-        ``None``) to whatever `cut` consumes.
-    flux
-        Intrinsic pre-magnification fluxes in linear units, shape ``(N, ...)``.
-    key
-        JAX PRNG key held fixed across ``kappa`` (common random numbers).
-    size
-        Optional intrinsic half-light radii in arcsec, shape ``(N,)``.
+        ``observe(c, cond, latents) -> measured`` mapping the magnified truth
+        catalogue, conditions and latents to whatever `cut` consumes.
+    c
+        Truth catalogue mapping column names to length-``N`` arrays (for
+        example ``"flux"`` or ``"mag"``, optional ``"size"`` / ``"hlr"``, or
+        ``"kappa"``).
+    cond
+        Conditions mapping passed to `observe`.
+    latents
+        Explicit latent arrays held fixed across ``kappa`` (common random
+        numbers). When ``average_draws=True``, each leaf has leading draw
+        axis ``D`` averaged over before differentiating.
     weights
         Optional per-object population weights, shape ``(N,)``.
     include_size
-        If ``True`` (default) and `size` is given, magnify radii by ``sqrt(mu)``;
+        If ``True`` (default), magnify ``size`` / ``hlr`` by ``sqrt(mu)``;
         set ``False`` to isolate flux-only magnification.
-    n_draws
-        Number of independent noise realisations averaged with fixed split keys.
+    average_draws
+        If ``True``, average effective counts over axis 0 of ``latents`` via
+        `jax.vmap`.
     dkappa
         If ``None`` (default), compute the exact forward-mode autodiff derivative
         at ``kappa = 0``. If positive, use central finite differences at
@@ -517,29 +525,39 @@ def magnification_response(
     Returns
     -------
     MagnificationResponse
-        Differentiable with respect to `flux`, `size`, `weights` and parameters
+        Differentiable with respect to `c`, `cond`, `weights` and parameters
         closed over by `observe` and `cut` when both are smooth.
     """
-    flux_arr = jnp.asarray(flux)
-    dtype = flux_arr.dtype
-    size_arr = None if size is None else jnp.asarray(size, dtype=dtype)
+    first = jnp.asarray(next(iter(c.values())))
+    dtype = first.dtype if jnp.issubdtype(first.dtype, jnp.floating) else jnp.float32
     w_arr = None if weights is None else jnp.asarray(weights, dtype=dtype)
-    keys = None if n_draws == 1 else jax.random.split(key, n_draws)
+    lat = {} if latents is None else latents
+    has_draws = average_draws and len(jax.tree_util.tree_leaves(lat)) > 0
 
-    def _counts(kappa: jax.Array) -> jax.Array:
+    def _counts(kappa: Array) -> Array:
         mu = (1.0 - kappa) ** (-2.0)
-        f_k = mu * flux_arr
-        r_k = None if size_arr is None else (jnp.sqrt(mu) * size_arr if include_size else size_arr)
+        dm = -2.5 * jnp.log10(mu)
+        c_k = dict(c)
+        if "kappa" in c_k:
+            c_k["kappa"] = jnp.asarray(c_k["kappa"], dtype=dtype) + kappa
+        else:
+            for k, v in c.items():
+                if k == "flux" or k.startswith("flux_"):
+                    c_k[k] = mu * jnp.asarray(v, dtype=dtype)
+                elif k == "mag" or k.startswith("mag_"):
+                    c_k[k] = jnp.asarray(v, dtype=dtype) + dm
+                elif include_size and k in ("size", "hlr"):
+                    c_k[k] = jnp.sqrt(mu) * jnp.asarray(v, dtype=dtype)
 
-        def _one_draw(k: jax.Array) -> jax.Array:
-            sel = jnp.asarray(cut(observe(k, f_k, r_k)), dtype=dtype)
+        def _one_draw(lat_d: Any) -> Array:
+            sel = jnp.asarray(cut(observe(c_k, cond, lat_d)), dtype=dtype)
             if w_arr is None:
                 return jnp.sum(sel, axis=0)
             return jnp.tensordot(w_arr, sel, axes=(0, 0))
 
-        if keys is None:
-            return _one_draw(key)
-        return jnp.mean(jax.vmap(_one_draw)(keys), axis=0)
+        if has_draws:
+            return jnp.mean(jax.vmap(_one_draw)(lat), axis=0)
+        return _one_draw(lat)
 
     kappa0 = jnp.asarray(0.0, dtype=dtype)
     if dkappa is None:
@@ -572,31 +590,31 @@ def _band_flux_error(depth, snr, size, psf_fwhm):
 
 
 def observe_fluxes(
-    key: jax.Array,
-    mag: jax.Array,
+    mag: Float[ArrayLike, " n ..."],
+    z_flux: Float[ArrayLike, " n ..."],
     *,
-    depth: jax.Array,
-    extinction: jax.Array | None = None,
-    dereddening: jax.Array | None = None,
+    depth: Float[ArrayLike, "..."],
+    extinction: Float[ArrayLike, "..."] | None = None,
+    dereddening: Float[ArrayLike, "..."] | None = None,
     snr: float = 5.0,
-    size: jax.Array | None = None,
-    psf_fwhm: jax.Array | None = None,
-) -> tuple[jax.Array, jax.Array]:
-    """Draw observed fluxes of galaxies through dust and noisy imaging.
+    size: Float[ArrayLike, " n"] | None = None,
+    psf_fwhm: Float[ArrayLike, "..."] | None = None,
+) -> tuple[Float[Array, " n ..."], Float[Array, " n ..."]]:
+    """Map explicit unit-normal noise to observed fluxes through dust and noisy imaging.
 
     Each band's intrinsic magnitude is dimmed by its extinction
     `A_b = R_b E(B-V)`, and Gaussian sky noise of
-    `flux_error(depth, size, psf_fwhm)` is added. If `dereddening` is given,
-    the returned fluxes and errors are corrected by it, as survey selections
-    are: equal to `extinction` it undoes the dimming but not the extra noise,
-    and different from it, it models dust-map errors.
+    `flux_error(depth, size, psf_fwhm) * z_flux` is added. If `dereddening`
+    is given, the returned fluxes and errors are corrected by it, as survey
+    selections are: equal to `extinction` it undoes the dimming but not the
+    extra noise, and different from it, it models dust-map errors.
 
     Parameters
     ----------
-    key
-        JAX PRNG key.
     mag
         Intrinsic AB magnitudes, shape `(N, B)`.
+    z_flux
+        Unit-normal noise draws, shape `(N, B)`.
     depth
         Point-source limiting magnitudes, broadcastable to `(N, B)`.
     extinction
@@ -614,12 +632,12 @@ def observe_fluxes(
     -------
     flux, flux_err
         Observed fluxes and their uncertainties in nanomaggies, `(N, B)`.
-        Differentiable in every input except `key` (reparameterised noise).
+        Differentiable in every input.
     """
     a = 0.0 if extinction is None else jnp.asarray(extinction)
     flux_true = 10.0 ** (-0.4 * (jnp.asarray(mag) + a - 22.5))
     sigma = _band_flux_error(depth, snr, size, psf_fwhm)
-    flux = flux_true + sigma * jax.random.normal(key, flux_true.shape, dtype=flux_true.dtype)
+    flux = flux_true + sigma * jnp.asarray(z_flux, dtype=flux_true.dtype)
     if dereddening is not None:
         factor = 10.0 ** (0.4 * jnp.asarray(dereddening))
         flux, sigma = flux * factor, sigma * factor
@@ -627,35 +645,45 @@ def observe_fluxes(
 
 
 def observe_photometry(
-    key: jax.Array, truth: dict[str, jax.Array], conditions: dict[str, jax.Array]
-) -> dict[str, jax.Array]:
+    c: Mapping[str, ArrayLike],
+    cond: Mapping[str, ArrayLike],
+    latents: Mapping[str, ArrayLike] | Float[ArrayLike, " n ..."],
+) -> dict[str, Array]:
     """The default observation model of `selection_function`: Gaussian sky-limited photometry.
 
-    An `Observer` maps a population's true properties and the conditions at
-    one position to what the survey measures for each object. This one calls
+    An `Observer` has signature ``observe(c, cond, latents) -> c_hat``, mapping
+    a population's true properties, one position's conditions, and explicit
+    noise latents to what the survey measures for each object. This one calls
     `observe_fluxes` with 5-sigma depths.
 
     Parameters
     ----------
-    key
-        JAX PRNG key.
-    truth
+    c
         `"mag"`: intrinsic magnitudes `(N, B)`; optional `"size"`: half-light
         radii `(N,)` in arcsec.
-    conditions
+    cond
         One position's conditions: `"depth"` `(B,)` 5-sigma point-source
         limiting magnitudes; optional `"extinction"` and `"dereddening"`
         `(B,)` in magnitudes, and `"psf_fwhm"` `(B,)` in arcsec.
+    latents
+        Unit-normal noise array of shape `(N, B)`, or a mapping containing
+        `"flux"` of that shape.
 
     Returns
     -------
     `{"flux", "flux_err"}` `(N, B)` in nanomaggies, and `"resolution"` `(N,)`
     (first band's PSF) when sizes and PSF are given.
     """
-    size, psf = truth.get("size"), conditions.get("psf_fwhm")
+    z_flux = latents["flux"] if isinstance(latents, Mapping) else latents
+    size, psf = c.get("size"), cond.get("psf_fwhm")
     flux, flux_err = observe_fluxes(
-        key, truth["mag"], depth=conditions["depth"], extinction=conditions.get("extinction"),
-        dereddening=conditions.get("dereddening"), size=size, psf_fwhm=psf,
+        c["mag"],
+        z_flux,
+        depth=cond["depth"],
+        extinction=cond.get("extinction"),
+        dereddening=cond.get("dereddening"),
+        size=size,
+        psf_fwhm=psf,
     )
     out = {"flux": flux, "flux_err": flux_err}
     if size is not None and psf is not None:
@@ -665,25 +693,23 @@ def observe_photometry(
 
 def selection_function(
     cut: Cut,
-    truth: dict[str, jax.Array],
-    z: jax.Array,
-    key: jax.Array,
+    c: Mapping[str, ArrayLike],
+    z: Float[ArrayLike, " n"],
+    latents: Any,
     *,
-    z_edges: jax.Array,
-    conditions: dict[str, jax.Array],
+    z_edges: Float[ArrayLike, " m"],
+    conditions: Mapping[str, ArrayLike],
     observe: Observer = observe_photometry,
-    weights: jax.Array | None = None,
-    n_draws: int = 8,
+    weights: Float[ArrayLike, " n"] | None = None,
     batch_size: int = 16,
-) -> tuple[jax.Array, jax.Array]:
+) -> tuple[Float[Array, " p"], Float[Array, " p k"]]:
     """Expected selected fraction and redshift distribution under each set of conditions.
 
     For every pixel `p` (any set of condition vectors), the probability that
-    population member `i` passes `cut` is averaged over `n_draws`
-    realisations of the observation, `P_ip = < cut(observe(key_d, truth,
-    conditions_p)) >`. The same keys are reused for every pixel, so the result
-    is a smooth function of the conditions with no pixel-to-pixel Monte Carlo
-    noise. Then
+    population member `i` passes `cut` is averaged over the leading draw axis
+    of `latents`, `P_ip = < cut(observe(c, conditions_p, latents_d)) >`. The
+    same latents are reused for every pixel, so the result is a smooth function
+    of the conditions with no pixel-to-pixel Monte Carlo noise. Then
 
     - `fraction[p] = sum_i w_i P_ip / sum_i w_i`, the selected fraction of
       the population, which is the visibility of the sample;
@@ -691,8 +717,8 @@ def selection_function(
       redshift distribution, normalised so `sum_j nz[p, j] dz_j = fraction[p]`.
 
     The observation model is an argument: `observe_photometry` (Gaussian
-    noise) by default, or any `Observer`, such as a transfer function learned
-    from image injections, with the same signature.
+    noise) by default, or any `Observer` with signature
+    `observe(c, cond, latents)`, such as a transfer emulator.
 
     Parameters
     ----------
@@ -701,13 +727,14 @@ def selection_function(
         dictionary `observe` returns. A smooth cut (sigmoids rather than steps)
         makes the result differentiable; an `Observer` that returns detection
         probabilities can be used with a cut that multiplies by them.
-    truth
+    c
         Population properties, each an array with leading dimension `N`
         (for the default observer: `"mag"` `(N, B)` and optional `"size"`).
     z
         Population redshifts, shape `(N,)`.
-    key
-        JAX PRNG key for the observation draws.
+    latents
+        Pytree of latent arrays with leading draw dimension `D` (averaged over
+        via `jax.vmap`), or an empty dict `{}` for deterministic observers.
     z_edges
         Redshift bin edges, shape `(Z + 1,)`.
     conditions
@@ -715,14 +742,12 @@ def selection_function(
         (for the default observer: `"depth"` `(P, B)` and optional
         `"extinction"`, `"dereddening"`, `"psf_fwhm"` `(P, B)`).
     observe
-        `observe(key, truth, conditions_p) -> measured`, with `conditions_p`
+        `observe(c, conditions_p, latents_d) -> measured`, with `conditions_p`
         one pixel's conditions.
     weights
         Optional population weights, shape `(N,)`.
-    n_draws
-        Observation realisations per population member.
     batch_size
-        Pixels evaluated together; memory scales as `batch_size * n_draws`
+        Pixels evaluated together; memory scales as `batch_size * D`
         times the size of one observation of the population.
 
     Returns
@@ -745,10 +770,13 @@ def selection_function(
     zbin = jnp.clip(jnp.searchsorted(z_edges, z, side="right") - 1, 0, nbin - 1)
     inside = (z >= z_edges[0]) & (z < z_edges[-1])
     hist = jax.nn.one_hot(zbin, nbin, dtype=dtype) * (w * inside)[:, None] / jnp.diff(z_edges)
-    keys = jax.random.split(key, n_draws)
+    has_draws = len(jax.tree_util.tree_leaves(latents)) > 0
 
     def one_pixel(cond):
-        prob = jnp.mean(jax.vmap(lambda k: cut(observe(k, truth, cond)))(keys), axis=0)
+        if has_draws:
+            prob = jnp.mean(jax.vmap(lambda lat: cut(observe(c, cond, lat)))(latents), axis=0)
+        else:
+            prob = cut(observe(c, cond, latents))
         return jnp.dot(prob, w), prob @ hist
 
     return jax.lax.map(one_pixel, conditions, batch_size=batch_size)
@@ -770,11 +798,11 @@ def _shell_bin_matrix(z_edges: np.ndarray, shells: Sequence[RadialWindow], n_sub
 
 
 def shell_visibility(
-    nz: jax.Array,
-    nz_parent: jax.Array,
-    z_edges: jax.Array,
+    nz: ArrayLike,
+    nz_parent: ArrayLike,
+    z_edges: ArrayLike,
     shells: Sequence[RadialWindow],
-) -> jax.Array:
+) -> Array:
     """Per-shell visibility of a sample whose redshift distribution varies across the sky.
 
     The selected fraction of the parent population that lies in shell `s`
@@ -807,13 +835,13 @@ def shell_visibility(
 
 
 def overdensity_weights(
-    visibility: jax.Array,
-    mask: jax.Array,
+    visibility: ArrayLike,
+    mask: ArrayLike,
     *,
-    shell_fractions: jax.Array | None = None,
-    bias: jax.Array | None = None,
-    additive: jax.Array | None = None,
-) -> tuple[jax.Array, jax.Array]:
+    shell_fractions: ArrayLike | None = None,
+    bias: ArrayLike | None = None,
+    additive: ArrayLike | None = None,
+) -> tuple[Array, Array]:
     """Linear map from matter shells to the observed galaxy overdensity.
 
     The expected count in pixel `p` is proportional to
@@ -903,17 +931,17 @@ def _to_cl(xi: jax.Array, d: np.ndarray, wts: np.ndarray, lmax: int) -> jax.Arra
 
 
 def expected_cls(
-    cls: jax.Array,
-    weights_a: jax.Array,
-    weights_b: jax.Array | None = None,
+    cls: ArrayLike,
+    weights_a: ArrayLike,
+    weights_b: ArrayLike | None = None,
     *,
     lmax: int,
     spins: tuple[int, int] = (0, 0),
-    offset_a: jax.Array | None = None,
-    offset_b: jax.Array | None = None,
+    offset_a: ArrayLike | None = None,
+    offset_b: ArrayLike | None = None,
     window_lmax: int | None = None,
     nthreads: int = 1,
-) -> jax.Array:
+) -> Array:
     """Exact expected pseudo-spectrum of fields modulated by a selection.
 
     For observed fields `a(n) = sum_s w^a_s(n) f_s(n) + c_a(n)` (and likewise

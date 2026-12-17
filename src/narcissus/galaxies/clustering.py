@@ -30,6 +30,7 @@ import warnings
 import ducc0
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 from ..cosmology.theory import C_KMS, Cosmology, RadialWindow, comoving_distance, hubble_e, linear_growth
@@ -157,10 +158,10 @@ class LensedGalaxies:
 
 
 def restrict_nz(
-    z: np.ndarray | jax.Array,
-    nz: np.ndarray | jax.Array,
+    z: ArrayLike,
+    nz: ArrayLike,
     shell: RadialWindow,
-) -> tuple[np.ndarray, jax.Array]:
+) -> tuple[np.ndarray, ArrayLike]:
     """Restrict a redshift distribution to a shell window, `n_s(z) = W_s(z) n(z)`.
 
     Evaluates the product on the union of the `z` grid (inside the window
@@ -444,18 +445,18 @@ def _count_factor(xp, delta, params, model, *, s2=None, means=None, kappa=None, 
 
 
 def expected_counts(
-    deltas: jax.Array,
+    deltas: ArrayLike,
     shells: Sequence[RadialWindow],
-    z_nz: np.ndarray | jax.Array,
-    nz: np.ndarray | jax.Array,
-    ngal: float | jax.Array,
+    z_nz: ArrayLike,
+    nz: ArrayLike,
+    ngal: ArrayLike,
     *,
     bias: ShellParam | tuple[ShellParam, ...] = 1.0,
     bias_model: BiasModel = "linear",
-    tidal: jax.Array | None = None,
-    kappa: jax.Array | None = None,
+    tidal: ArrayLike | None = None,
+    kappa: ArrayLike | None = None,
     mag_alpha: ShellParam | None = None,
-    visibility: jax.Array | None = None,
+    visibility: ArrayLike | None = None,
     remove_monopole: bool = False,
 ) -> jax.Array:
     """Expected number of galaxies per HEALPix pixel in each shell. Differentiable.

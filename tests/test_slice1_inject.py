@@ -440,6 +440,21 @@ def test_noise_cancellation_modes_and_deduplication() -> None:
         standalone_1p.get_ccd(9000001, 0, BAND_R).science,
     )
 
+    # CRN source shot noise cancels across sheared arms (noise_var=0 isolates source shot noise).
+    cond_shot, wcs_shot = _make_synthetic_conditions(nx=128, ny=128, noise_var=0.0)
+    ra_s, dec_s = wcs_shot.all_pix2world([64.0], [64.0], 1)
+    t_s = _make_truth(ra_s, dec_s, np.array([50.0]), hlr=np.array([0.45]))
+    arms_s = {"1p": t_s.with_added_shear(+0.03, 0.0), "1m": t_s.with_added_shear(-0.03, 0.0)}
+    clean_s = inject_arms(arms_s, cond_shot, bg="synthetic", add_noise=False)
+    crn_s = inject_arms(arms_s, cond_shot, bg="synthetic", add_noise=True, noise_cancellation="common")
+    indep_s = inject_arms(arms_s, cond_shot, bg="synthetic", add_noise=True, noise_cancellation="none")
+    diff_clean = clean_s["1p"].get_ccd(9000001, 0, BAND_R).science - clean_s["1m"].get_ccd(9000001, 0, BAND_R).science
+    diff_crn = crn_s["1p"].get_ccd(9000001, 0, BAND_R).science - crn_s["1m"].get_ccd(9000001, 0, BAND_R).science
+    diff_indep = indep_s["1p"].get_ccd(9000001, 0, BAND_R).science - indep_s["1m"].get_ccd(9000001, 0, BAND_R).science
+    err_crn = float(np.std(diff_crn - diff_clean))
+    err_indep = float(np.std(diff_indep - diff_clean))
+    assert err_crn < 0.05 * err_indep
+
 
 def test_non_crashing_skip_bookkeeping_zero_silent_skips() -> None:
     """Verify OUT_OF_BOUNDS, FFT_SIZE_ERROR, WCS_FOLD_ERROR, and MASKED flags without crashing."""
