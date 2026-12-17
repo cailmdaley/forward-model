@@ -425,5 +425,58 @@ def section_websky_cl():
     write("websky", out)
 
 
+def _binned(ell, c, edges):
+    return np.array([np.mean(c[(ell >= a) & (ell < b)]) for a, b in zip(edges[:-1], edges[1:])])
+
+
+def section_plot():
+    """`docs/figures/extragalactic_validation.png` from the `xgpaint` and `websky_cl` outputs."""
+    import matplotlib.pyplot as plt
+
+    plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
+    xg = np.load(DATA / "xgpaint_compare.npz")
+    ws = np.load(DATA / "websky_cls.npz")
+    fig, ax = plt.subplots(1, 3, figsize=(13, 3.8))
+
+    edges = np.geomspace(30, 2 * NSIDE_REF, 16).astype(int)
+    lc = np.sqrt(edges[:-1] * edges[1:])
+    for k, lab in (("cib_143", "CIB 143 GHz"), ("cib_545", "CIB 545 GHz"), ("radio_150", "radio 150 GHz, $S<5$ mJy")):
+        ell = np.arange(xg[f"cl_{k}_xg"].size)
+        ref = _binned(ell, xg[f"cl_{k}_xg"], edges)
+        r = np.array([_binned(ell, c, edges) / ref for c in xg[f"cl_{k}_mine"]])
+        ax[0].errorbar(lc, r.mean(0), r.std(0, ddof=1), label=lab, capsize=0, marker=".")
+    ax[0].axhline(1, color="k", lw=0.6)
+    ax[0].set(xscale="log", xlabel=r"$\ell$", ylabel=r"$C_\ell^{\rm narcissus} / C_\ell^{\rm XGPaint}$",
+              title="Same halos as XGPaint.jl (nside 1024)", ylim=(0.7, 1.3))
+    ax[0].legend(fontsize=8)
+
+    s = np.sqrt(xg["bins"][:-1] * xg["bins"][1:])
+    dS = np.diff(xg["bins"])
+    ax[1].loglog(s, xg["counts_x"] / dS * s**2.5, "k-", label="XGPaint.jl")
+    ax[1].errorbar(s, xg["counts_m"].mean(0) / dS * s**2.5, xg["counts_m"].std(0) / dS * s**2.5, fmt=".",
+                   label="narcissus (8 draws)")
+    ax[1].set(xlabel="$S_{150}$ [Jy]", ylabel=r"$S^{2.5}\,dN/dS$ (1/400 of the Websky halos)",
+              title="Radio source counts, 150 GHz")
+    ax[1].legend(fontsize=8)
+
+    lmax = 3 * NSIDE_WS - 1
+    ell = np.arange(lmax + 1)
+    edges = np.geomspace(30, lmax, 25).astype(int)
+    lc = np.sqrt(edges[:-1] * edges[1:])
+    dl = ell * (ell + 1) / (2 * math.pi)
+    t143 = 1e6 / float(eg.dB_dT(143.0))  # uK per Jy/sr at 143 GHz
+    ty = 1e6 * float(eg.y_to_temperature(1.0, 143.0))
+    for k, lab, conv in (("cib_143", "CIB", t143), ("radio_143", "radio", t143), ("tsz", "tSZ", ty)):
+        if f"{k}_narcissus" not in ws:
+            continue
+        a, b = (_binned(ell, dl * ws[f"{k}_{w}"] * conv**2, edges) for w in ("narcissus", "websky"))
+        (line,) = ax[2].loglog(lc, a, label=f"{lab}, narcissus")
+        ax[2].loglog(lc, b, "--", color=line.get_color(), label=f"{lab}, Websky")
+    ax[2].set(xlabel=r"$\ell$", ylabel=r"$D_\ell$ at 143 GHz [$\mu$K$^2$]", title="Full Websky catalog (nside 2048)")
+    ax[2].legend(fontsize=7, ncol=2)
+    fig.tight_layout()
+    fig.savefig(ROOT / "docs" / "figures" / "extragalactic_validation.png", dpi=150)
+
+
 if __name__ == "__main__":
     globals()[f"section_{sys.argv[1]}"]()
