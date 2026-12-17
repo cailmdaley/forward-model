@@ -1,0 +1,77 @@
+{
+  "projected_ellipticity_max_abs_diff": 4.577566798522237e-16,
+  "projected_ellipticity_valid_fraction": 1.0,
+  "occupation": {
+    "plain": {
+      "p_cen_max_rel": 2.6122894722828066e-16,
+      "n_sat_max_rel": 4.556861971541868e-16,
+      "log10_m_min": [
+        14.151465251041843,
+        14.151465251041843
+      ],
+      "hosted_fraction": [
+        1.0000000000000002,
+        1.0000000000000002
+      ],
+      "capped": false
+    },
+    "virtual": {
+      "p_cen_max_rel": 0.0,
+      "n_sat_max_rel": 9.070087636908855e-16,
+      "log10_m_min": [
+        10.456544029934626,
+        10.456544029934753
+      ],
+      "hosted_fraction": [
+        0.1691106955799461,
+        0.16911069557994615
+      ],
+      "capped": false
+    },
+    "capped": {
+      "p_cen_max_rel": 2.220446049250313e-16,
+      "n_sat_max_rel": 4.585649460304858e-16,
+      "log10_m_min": [
+        12.006373229346785,
+        12.006373229346785
+      ],
+      "hosted_fraction": [
+        0.4666666666666667,
+        0.4666666666666667
+      ],
+      "capped": true
+    }
+  },
+  "projected_nfw_radius": {
+    "max_abs_vs_default_table": 5.741130985059684e-06,
+    "median_abs_vs_default_table": 1.6481071407337122e-06,
+    "max_abs_vs_refined_table": 1.4352812379714308e-06
+  },
+  "satellite_geometry": {
+    "n_satellites": 100109,
+    "max_position_diff_arcsec": 3.692623985179143e-10,
+    "max_unit_diff": 5.6511906632990435e-09,
+    "max_unit_diff_offset_above_1em6_rad": 7.561636546353935e-10,
+    "max_central_unit_diff": 2.2887833992611187e-16
+  },
+  "marks_max_rel_diff": 6.227105085795856e-08,
+  "random_draw": {
+    "expected_centrals": 84000.00000000001,
+    "expected_satellites": 36000.0,
+    "gatti": {
+      "centrals": 84065,
+      "satellites": 35912
+    },
+    "narcissus": {
+      "centrals": 83914,
+      "satellites": 36058
+    },
+    "ks_radius_pvalue": 0.3663640453144972,
+    "ks_angle_pvalue": 0.9174622607431274,
+    "mean_cos_angle": [
+      0.1540822240416633,
+      0.1542830553344831
+    ],
+    "satellite_unit_vs_radial_template_max": 0.0
+  }
+}
