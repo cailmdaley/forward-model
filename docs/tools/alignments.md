@@ -44,7 +44,7 @@ ia_maps = alignments.infusion_intrinsic_shear(delta_maps, gamma_delta, c1, c1d, 
 
 On a shell, both terms reduce to $\gamma^I = [C_1 + (C_{1\delta} + C_2/3)\,\delta]\,\gamma[\delta]$, where $\gamma[\delta]$ is the shear of a convergence equal to the shell density.
 The result is non-Gaussian, but it doesn't include the one-loop power of TATT.
-`lagrangian_intrinsic_shear_alm` instead combines the tidal operators $s_{ij}$, $\delta s_{ij}$ and $s_{ik}s_{kj}$ painted by particles on an [`nbody`](nbody.md) lightcone ([Lagrangian operators](../studies/lagrangian-operators.md)): products in 3D, advected by the dynamics, so non-Gaussian and density weighted without a Gaussian draw.
+`lagrangian_intrinsic_shear_alm` instead combines the tidal operators $s_{ij}$, $\delta s_{ij}$, $s_{ik}s_{kj}$, $t_{ij}$ and $\nabla^2 s_{ij}$ painted by particles on an [`nbody`](nbody.md) lightcone ([Lagrangian operators](../studies/lagrangian-operators.md)): products in 3D, advected by the dynamics, so non-Gaussian and density weighted without a Gaussian draw.
 
 ## Validation
 

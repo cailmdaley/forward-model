@@ -211,6 +211,7 @@ def test_lagrangian_fields_plane_waves():
     cc, ss = A * B * np.cos(k * x) * np.cos(k * y), A * B * np.sin(k * x) * np.sin(k * y)
     np.testing.assert_allclose(t, np.stack([-2 / 21 * cc, -2 / 21 * cc, 2 / 7 * ss, 0 * cc, 0 * cc], axis=-1), atol=1e-12)
     assert nbody.lagrangian_fields(jnp.asarray(delta), box, ("1", "delta_s")).shape[-1] == 6
+    assert nbody.lagrangian_fields(jnp.asarray(delta), box, ("1",)).shape == (n, n, n, 0)
 
 
 def test_operator_channels_growth_and_projection():
