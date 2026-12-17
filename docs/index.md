@@ -90,6 +90,7 @@ Each study is a worked analysis that uses several tools together.
 - [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.
 - [Born approximation against ray tracing](studies/born-vs-raytrace.md): the statistics for which the Born approximation is accurate, and those for which it isn't.
 - [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT, and halo alignments on peaks and the convergence PDF.
+- [Lagrangian operators](studies/lagrangian-operators.md): hybrid bias, intrinsic alignments and diffuse electrons painted from particle lightcones.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
 

@@ -29,6 +29,7 @@ cls = theory.shell_cls_from_pk(cosmo, shells, lmax, pk_bary)          # then log
 
 `suppressed_pk` wraps any suppression onto any power spectrum; `amod_pk` returns the $A_{\rm mod}$ alternative.
 To apply feedback to shells you didn't draw from spectra, such as N-body shells, use `suppress_shells`, which applies a per-shell harmonic filter.
+`diffuse_electron_shells` gives the diffuse-electron overdensity of particle shells in the hybrid model of Raikman et al. (2026) ([Lagrangian operators](../studies/lagrangian-operators.md)).
 Download the weight files with `BCemu.download.download_emulators("BCemu2025")`; reading them needs `msgpack`.
 
 ## Validation

@@ -27,7 +27,6 @@ Three models are provided.
   tidal-torquing terms formed as products of shell fields,
   $\\gamma^I = [C_1 + (C_{1\\delta} + C_2/3)\\,\\delta]\\,\\gamma[\\delta]$, which keeps
   their non-Gaussian structure but misses the radial modes shorter than a shell.
-
 - **Lagrangian alignments** (`lagrangian_intrinsic_shear_alm`, after HYMALAIA, Maion
   et al. 2024, and Kokron, Ivanov & Sullivan 2026): the shape field is a sum of tensor
   operators of the linear field, $s_{ij}$, $\\delta s_{ij}$ and $s_{ik}s_{kj}$, carried

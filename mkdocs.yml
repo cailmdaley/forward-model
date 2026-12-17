@@ -146,6 +146,7 @@ nav:
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
       - Born against ray tracing: studies/born-vs-raytrace.md
       - Intrinsic alignments beyond two points: studies/ia-higher-order.md
+      - Lagrangian operators: studies/lagrangian-operators.md
       - Massive neutrinos: studies/neutrinos.md
       - Gradients: studies/gradients.md
   - Development: development.md

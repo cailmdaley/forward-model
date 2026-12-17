@@ -487,8 +487,13 @@ def cmd_plot():
         ax.semilogx(eb, _binned(ell, pred, edges), "-.", color=line.get_color(), lw=1, label=r"expected $\langle k_\perp^2/k^2\rangle$")
         ax.semilogx(eb, _binned(ell, corr, edges), "--", color=line.get_color(), label="correlation with NLA of matter")
         ax.semilogx(eb, _binned(ell, bmode, edges), ":", color=line.get_color(), label=r"$B/E$ of $s$")
-        for tag, v in (("amplitude_over_expected", amp / pred), ("nla_correlation", corr), ("B_over_E", bmode)):
+        for tag, v in (("nla_correlation", corr), ("B_over_E", bmode)):
             summary["lightcone"][f"s_{tag}_l10-100_z{zeff[s]:.2f}"] = float(np.mean(v[low]))
+    # the amplitude where the advected operators are still linear: l = 10-40, every shell above z = 0.1
+    summary["lightcone"]["s_amplitude_over_expected_l10-40"] = {
+        f"z{zeff[s]:.2f}": float(np.mean((lc["nlaL__s__E"][s][2:] / lc["nlaL__nlaL__E"][s][2:]
+                                          / _transverse_fraction(ell, CHI_EDGES_H[s], CHI_EDGES_H[s + 1], k_lin, p_lin))[(ell >= 10) & (ell <= 40)]))
+        for s in range(len(zeff)) if zeff[s] > 0.1}
     ax.axhline(1, color="k", lw=0.5)
     ax.set(ylim=(-0.05, 1.3), xlabel=r"$\ell$", title="(e) tidal term $s$ (E modes)")
     ax.legend(fontsize=6, ncol=2)
