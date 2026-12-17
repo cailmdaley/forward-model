@@ -1,36 +1,39 @@
 <p align="center"><img src="docs/assets/header.svg" alt="narcissus: a flower leaning over water, its reflection made of noisy pixels" width="100%"></p>
 
-`narcissus` is a differentiable forward model of the sky, conditioned on the image.
-It is a JAX toolbox that takes cosmological parameters to matter shells on the lightcone, lensed galaxies, observing systematics, injected survey images and measured catalogues, with gradients through every stage that admits them.
-Each tool is a plain function with explicit inputs and outputs, checked against an established code, an analytic limit or survey data.
+`narcissus` is a toolbox for forward-modeling any piece of a cosmology analysis, from matter fields and galaxy catalogs to raw images and summary statistics.
+We wrote it in JAX, so you can take gradients through every differentiable stage.
+Each tool is a plain function with explicit inputs and outputs.
+We check each tool against an established code, an analytic limit, or survey data.
 
 **[Documentation](https://cailmdaley.github.io/narcissus/)** | **[Benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/)** | **[Design](https://cailmdaley.github.io/narcissus/design/)**
 
 ## Performance
 
-On the core task of drawing a lognormal lightcone and lensing it, `narcissus` reproduces [GLASS](https://github.com/glass-dev/glass) maps to floating-point precision and runs 6.6 to 8.0 times faster, from a random seed to a full-sky shear map at `nside` 1024 to 4096 on 32 CPU cores.
-Streaming the shells in single precision, it runs 11 to 14 times faster in 26% to 46% of GLASS's peak memory.
-The [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/) page gives the conditions under which these numbers hold, and the other codes each component is checked against.
+`narcissus` draws a lognormal lightcone and lenses it 6.6 to 8.0 times faster than [GLASS](https://github.com/glass-dev/glass), from a random seed to a full-sky shear map at `nside` 1024 to 4096 on 32 CPU cores, and its maps match GLASS's to floating-point precision.
+If you stream the shells in single precision, `narcissus` runs 11 to 14 times faster than GLASS in 26% to 46% of its peak memory.
+For the conditions behind these numbers, and the codes we check each component against, see [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/).
 
 ## Components
 
-| Subpackage | What it covers |
-|---|---|
-| [`cosmology`](https://cailmdaley.github.io/narcissus/tools/spectra/) | Shell power spectra and the tomographic 3×2pt and 6×2pt theory vector, without the Limber approximation |
-| [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/) | Lognormal and particle-mesh matter shells, Born lensing and ray tracing, intrinsic alignments, baryons, CMB lensing, constrained realisations |
-| [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/) | Clustered galaxy positions, a multi-band population model, source-sample shear effects, halo-based intrinsic alignments |
-| [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/) | Survey-property maps, clustering systematics, and an emulator of detection and measurement trained on injections |
-| [`images`](https://cailmdaley.github.io/narcissus/tools/images/) | PSF models, image rendering, injection into real exposures, coaddition |
-| [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/) | Shape-measurement adapters matched back to the truth, shear response, blending calibration |
-| [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/) | Redshift calibration with self-organising maps, clustering redshifts, template photo-$z$ |
-| [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/) | Three-dimensional redshift-space clustering: EFT theory, survey window, estimators, mocks |
+`narcissus` has eight forward-modeling components:
 
-Every component has one page in the [documentation](https://cailmdaley.github.io/narcissus/) saying what it does, how to call it, what it was checked against, and its limits.
+- [`cosmology`](https://cailmdaley.github.io/narcissus/tools/spectra/): shell power spectra, and the tomographic 3×2pt and 6×2pt theory vector without the Limber approximation.
+- [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): lognormal and particle-mesh matter shells, Born lensing and ray tracing, intrinsic alignments, baryons, CMB lensing, and constrained realizations.
+- [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions, a multi-band population model, source-sample shear effects, and halo-based intrinsic alignments.
+- [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps, clustering systematics, and an emulator of detection and measurement trained on injections.
+- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): PSF models, image rendering, injection into real exposures, and coaddition.
+- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): shape-measurement adapters matched back to the truth, shear response, and blending calibration.
+- [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): redshift calibration with self-organizing maps, clustering redshifts, and template photo-$z$.
+- [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering, with EFT theory, survey window, estimators, and mocks.
+
+The components exchange data through shared typed interfaces, which the [`contracts`](https://cailmdaley.github.io/narcissus/tools/contracts/) module defines.
+Each tool has one page in the [documentation](https://cailmdaley.github.io/narcissus/): what it does, how to call it, how we validated it, and its limitations.
 
 ## Quickstart
 
-From a cosmology to shear at galaxy positions at `nside = 128` ([`examples/quickstart.py`](examples/quickstart.py), 35.5 s on 4 CPU cores).
-Here `key` and `key2` are JAX random keys, and `ra` and `dec` are galaxy positions in degrees.
+This example computes shear at galaxy positions from a cosmology, at `nside = 128`.
+It takes 35.5 s on 4 CPU cores ([`examples/quickstart.py`](examples/quickstart.py)).
+`key` and `key2` are JAX random keys, and `ra` and `dec` are galaxy positions in degrees.
 
 ```python
 import jax, jax.numpy as jnp
@@ -61,22 +64,23 @@ gals = catalog.paint_sources(ra, dec, jnp.zeros(len(ra)), kappa_alm=kappa_alm,
 
 ## Installation
 
-`narcissus` requires Python 3.11 or later.
+You need Python 3.11 or later.
 
 ```bash
 pip install -e .                 # core: lightcone, lensing, conditioning, painting, contracts
 pip install -e ".[theory]"       # power spectra via cloelib and cosmopower-jax
 pip install -e ".[pixel]"        # rendering, injection, and coaddition with GalSim
 pip install -e ".[jax-galsim]"   # optional differentiable JAX renderer
-pip install -e ".[measure,psf]"  # measurement adapters and PSF modelling (Piff, treegp)
+pip install -e ".[measure,psf]"  # measurement adapters and PSF modeling (Piff, treegp)
 pip install -e ".[emulators]"    # Equinox / FlowJAX dependencies for emulator tools
 pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy) and pytest
 ```
 
-For offline HPC clusters and Slurm test launchers, see [development](https://cailmdaley.github.io/narcissus/development/).
+To install on an offline HPC cluster or run the tests through Slurm, see [development](https://cailmdaley.github.io/narcissus/development/).
 
-## Acknowledgements
+## Acknowledgments
 
-`narcissus` would not be possible without the scientists and developers whose packages it builds on, is benchmarked against, and takes inspiration from; the full list is on the [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/#acknowledgements) page.
+We couldn't have written `narcissus` without the scientists and developers whose packages we build on, benchmark against, and take inspiration from.
+We list them on the [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/#acknowledgments) page.
 
-Licence: [GPL-3.0-or-later](LICENSE).
+License: [GPL-3.0-or-later](LICENSE).

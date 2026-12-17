@@ -2,39 +2,48 @@
 
 ## A toolbox, not a pipeline
 
-`narcissus` forward-models a galaxy survey, from a cosmology through matter on the lightcone and its lensing to the galaxies a survey would detect and measure.
-It serves UNIONS 3×2pt (cosmic shear, galaxy clustering, and their cross-correlation) and Euclid × CMB lensing, providing one validated codebase for mock generation, systematics modelling, and image-level injection.
+With `narcissus`, you forward-model a galaxy survey: from a cosmology, through matter on the lightcone and its lensing, to the galaxies that a survey detects and measures.
+We built it for UNIONS 3×2pt (cosmic shear, galaxy clustering, and their cross-correlation) and Euclid × CMB lensing, so that mock generation, systematics modeling, and image-level injection share one validated codebase.
 
-It is a set of tools, not a pipeline.
-Each tool is a plain function with explicit inputs, including its random numbers, and explicit outputs; nothing schedules them, and a user composes only the ones a question needs.
-A covariance mock uses `theory`, `lognormal`, `lensing`, and `catalog`; a Balrog-style injection run uses `images` (`sampling`, `injection`, `coaddition`) and `measure`; a constrained realisation uses `lognormal`, `lensing`, and `condition`.
+`narcissus` is a set of tools, not a pipeline.
+Each tool is a plain function with explicit inputs, including its random numbers, and explicit outputs.
+No scheduler runs the tools: you call only the ones your question needs.
 
-The lightcone engine is written from scratch in JAX rather than wrapped around GLASS, so that gradients flow through it.
-GLASS serves as the test oracle for every lightcone tool ([benchmarks](benchmarks.md)).
-All spherical harmonic transforms go through `ducc0` (with optional GPU SHTns), wrapped as JAX primitives with exact adjoints ([`sht`](tools/sht.md)).
-Matter power spectra come from `cloelib` (`cailmdaley/cloelib@cmbx`); the non-Limber projection onto thin shells is implemented in [`theory`](tools/theory.md), and the tomographic 3×2pt and 6×2pt theory data vector lives in [`spectra`](tools/spectra.md).
-Angular 2D two-point estimators and cosmological parameter-inference likelihoods stay outside the package, while [`fullshape`](fullshape.md) provides 3D redshift-space estimators, analytic covariance, and joint 3D×2D forecasts, and [`redshift_clustering`](tools/redshift_clustering.md) provides clustering-redshift $n(z)$ estimation and likelihoods.
+- For a covariance mock, call `theory`, `lognormal`, `lensing`, and `catalog`.
+- For a Balrog-style injection run, call `images` (`sampling`, `injection`, `coaddition`) and `measure`.
+- For a constrained realization, call `lognormal`, `lensing`, and `condition`.
+
+We wrote the lightcone engine from scratch in JAX, instead of wrapping GLASS, so that you can differentiate through it.
+We test every lightcone tool against GLASS ([benchmarks](benchmarks.md)).
+Every spherical harmonic transform calls `ducc0` (or, optionally, SHTns on a GPU) through a JAX primitive with an exact adjoint ([`sht`](tools/sht.md)).
+`cloelib` (`cailmdaley/cloelib@cmbx`) computes the matter power spectra.
+[`theory`](tools/theory.md) projects them onto thin shells without the Limber approximation, and [`spectra`](tools/spectra.md) computes the tomographic 3×2pt and 6×2pt theory data vector.
+`narcissus` doesn't include angular two-point estimators or cosmological likelihoods for them.
+It does include 3D redshift-space estimators, analytic covariance, and joint 3D×2D forecasts in [`fullshape`](fullshape.md), and clustering-redshift $n(z)$ estimation and likelihoods in [`redshift_clustering`](tools/redshift_clustering.md).
 
 ## Package layout
 
-The package has one subpackage per stage of the forward model, listed here in the order the data flows; a tool is a module in the stage it belongs to.
+`narcissus` has one subpackage per stage of the forward model.
+The table lists the subpackages in the order that data flows through them.
+Each tool is a module in its stage's subpackage.
 
 | Subpackage | Stage | Modules |
 |---|---|---|
 | `contracts` | data formats the stages exchange | `fields`, `truth`, `conditions` |
 | `cosmology` | cosmological parameters to power spectra | `theory`, `spectra` |
-| `fields` | matter shells, and the lensing, alignment and CMB-lensing fields they source | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb` |
+| `fields` | matter shells, and the lensing, alignment, and CMB-lensing fields derived from them | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb` |
 | `galaxies` | objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
-| `survey` | observing conditions, selection, catalogue-level observation model | `skymaps`, `selection`, `transfer`, `surveys` |
-| `images` | truth catalogue to survey pixels | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
-| `measure` | pixels to a matched catalogue and its shear and redshift response | `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
+| `survey` | observing conditions, selection, catalog-level observation model | `skymaps`, `selection`, `transfer`, `surveys` |
+| `images` | truth catalog to survey pixels | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
+| `measure` | pixels to a matched catalog and its shear and redshift response | `sextractor`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
 | `redshift` | redshift distributions | `calibration`, `redshift_clustering`, `frostz` |
 | `fullshape` | 3D redshift-space clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
 
-Import a module from its stage and call functions through it: `from narcissus.fields import lensing, sht`.
-`images`, `measure` and `fullshape` also expose their main functions directly, as `contracts` does its data types.
-Subpackages and their modules load on first use, so a tool needs only its own optional dependencies: `narcissus.cosmology.theory` works without `ducc0`, and `narcissus.images.sampling` without GalSim.
-Code specific to one survey lives in `survey.surveys`; everything else takes the survey's conditions as arguments.
+Import a module from its stage, and call functions through the module: `from narcissus.fields import lensing, sht`.
+You can also import the main functions of `images`, `measure`, and `fullshape`, and the data types of `contracts`, directly from the subpackage.
+Python loads each subpackage and module on first use, so a tool needs only its own optional dependencies: you can use `narcissus.cosmology.theory` without `ducc0`, and `narcissus.images.sampling` without GalSim.
+Code that's specific to one survey is in `survey.surveys`.
+Every other tool takes the survey's conditions as arguments.
 
 ## Data flow
 
@@ -55,7 +64,7 @@ flowchart TD
     sampling -- "paired arms" --> truth
     surveys --> cond[("SurveyConditions")]
     surveys -- "exposures, CCDs" --> skymaps["skymaps: depth, seeing, dust, footprint"]
-    psf -- "true and modelled PSF" --> cond
+    psf -- "true and modeled PSF" --> cond
     truth --> pixel["images: rendering, injection, coaddition"]
     cond --> pixel
     pixel -- "images" --> measure["measure: SExtractor, ShapePipe, metadetect, Tractor, genshear"]
@@ -66,45 +75,49 @@ flowchart TD
     matched -- "fit" --> transfer["transfer: emulator"]
     truth --> transfer
     skymaps -- "conditions at each object" --> transfer
-    transfer -- "fast catalogue path" --> meas
+    transfer -- "fast catalog path" --> meas
     transfer -- "observation model" --> selection["selection: S(n), n(z|n), expected C_l"]
 ```
 
-Boxes are tools; cylinders are the [contracts](tools/contracts.md), the data formats tools exchange.
+Boxes are tools.
+Cylinders are the [contracts](tools/contracts.md), the data formats that tools exchange.
 
 ## The contracts
 
-**`SkyFields`** holds the continuous fields: shell redshifts, lensing weights, and the harmonic coefficients of matter, convergence, shear, and CMB lensing.
-It is a JAX pytree, so it passes through `jit` and `grad` unchanged.
-Fields never live inside catalogue rows; a catalogue samples them at its positions.
+**`SkyFields`** defines the continuous fields: shell redshifts, lensing weights, and the harmonic coefficients of matter, convergence, shear, and CMB lensing.
+It's a JAX pytree, so you can pass it through `jit` and `grad` unchanged.
+Catalog rows never store fields: a catalog samples the fields at its positions.
 
-**`TruthCatalog`** holds the objects that enter the observing layer: galaxies, stars, and quasars with positions, redshifts, intrinsic shapes, fluxes, morphology, and the lensing applied to each.
-It is an Arrow table, written as Parquet with its conventions (spin-2 sign, ellipticity definition, bands, seeds) embedded, and readers refuse files without them.
-Differentiable tools take the numeric columns they need as JAX arrays through `.to_jax(columns)`.
+**`TruthCatalog`** defines the objects that enter the observing layer: galaxies, stars, and quasars with positions, redshifts, intrinsic shapes, fluxes, morphology, and the lensing applied to each.
+It's an Arrow table.
+`narcissus` writes it as Parquet with its conventions (spin-2 sign, ellipticity definition, bands, and seeds) embedded, and the readers refuse files that lack them.
+To pass numeric columns to a differentiable tool as JAX arrays, call `.to_jax(columns)`.
 
-**`SurveyConditions`** holds how the survey observed: one row per exposure, CCD, and band (WCS, zeropoint, gain, noise, saturation), the true and the modelled PSF kept as separate objects, the noise model, and the CMB-lensing response and noise.
-Injection reads it; it never reads survey files itself.
+**`SurveyConditions`** defines how the survey observed: one row per exposure, CCD, and band (WCS, zeropoint, gain, noise, and saturation), the true PSF and the modeled PSF as separate objects, the noise model, and the CMB-lensing response and noise.
+The injection code reads `SurveyConditions` and never reads survey files itself.
 [`surveys`](tools/surveys.md) builds it for UNIONS.
 
-Downstream, **`MeasuredCatalog`** is what a measurement code returned and **`MatchedTable`** joins it to the truth, one row per truth object whether detected or not.
+Downstream, **`MeasuredCatalog`** defines what a measurement code returns, and **`MatchedTable`** joins it to the truth, with one row per truth object whether or not the object was detected.
 
 ## Images
 
-Synthetic sources are injected into single exposures, never into coadds: coadd-level injection misses the per-exposure astrometry, PSF variation and resampling that the real pipeline sees.
-The injected exposures then pass through the survey's own coaddition and measurement codes ([`images`](tools/images.md), [`measure`](tools/measure.md)).
+We inject synthetic sources into single exposures, never into coadds.
+Coadd-level injection misses the per-exposure astrometry, PSF variation, and resampling that the real pipeline sees.
+You then pass the injected exposures through the survey's own coaddition and measurement codes ([`images`](tools/images.md), [`measure`](tools/measure.md)).
 
 ## Role of differentiability
 
-Most of the lightcone chain is differentiable: spectra with respect to cosmology, shells with respect to their spectra and latent random numbers, Born lensing, multi-plane ray tracing, intrinsic alignments, baryonic suppression, masks, off-grid painting at galaxy positions, and catalogue-level systematics.
-Differentiability provides:
+You can differentiate through most of the lightcone chain: spectra with respect to cosmology, shells with respect to their spectra and latent random numbers, Born lensing, multi-plane ray tracing, intrinsic alignments, baryonic suppression, masks, off-grid painting at galaxy positions, and catalog-level systematics.
 
-- **Field-level inference and constrained realisations.** Gradients through shells, lensing, and the mask let a sampler or optimiser find matter fields that agree with an observed map, including under inhomogeneous noise, disconnected masks, and masked spin-2 shear ([`condition`](tools/condition.md)).
-- **Exact response derivatives.** $\partial(\text{data})/\partial\theta$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), autodiff magnification responses ([`transfer`](tools/transfer.md)), and per-object shear responses through rendering and shape measurement without finite-difference step bias ([`images`](tools/images.md), JAX backend).
-- **Joint fits of systematics** together with the fields they contaminate.
+With these gradients, you can do the following:
 
-Differentiability does not provide:
+- **Infer at the field level and draw constrained realizations.** With gradients through shells, lensing, and the mask, a sampler or optimizer can find matter fields that agree with an observed map, including under inhomogeneous noise, disconnected masks, and masked spin-2 shear ([`condition`](tools/condition.md)).
+- **Compute exact response derivatives.** You get $\partial(\text{data})/\partial\theta$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), magnification responses ([`transfer`](tools/transfer.md)), and per-object shear responses through rendering and shape measurement, without finite-difference step bias ([`images`](tools/images.md), JAX backend).
+- **Fit systematics jointly** with the fields that they contaminate.
 
-- **Faster amortised simulation-based inference.** Neural posterior estimation trains on simulations and needs no gradients.
-- **Gradients through discrete detection and selection.** Those steps are discrete; the transfer-function emulator's detection probability is the smooth surrogate.
-- **Gradients through external C/C++ codes.** C++ GalSim injection, SWarp, SExtractor, and ShapePipe are not differentiable.
-- **Always cheaper conditioning.** On a contiguous mask with homogeneous noise, a one-step harmonic heuristic comes within about 1% of gradient-based conditioning at about 30 times lower cost ([`condition`](tools/condition.md)).
+Gradients don't help with the following:
+
+- **Amortized simulation-based inference.** Neural posterior estimation trains on simulations and needs no gradients.
+- **Discrete detection and selection.** You can't differentiate through a discrete step. Use the detection probability of the transfer-function emulator as the smooth surrogate.
+- **External C and C++ codes.** You can't differentiate through C++ GalSim injection, SWarp, SExtractor, or ShapePipe.
+- **Conditioning on a simple mask.** On a contiguous mask with homogeneous noise, a one-step harmonic heuristic comes within about 1% of gradient-based conditioning at about 30 times lower cost ([`condition`](tools/condition.md)).

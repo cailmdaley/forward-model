@@ -1,8 +1,10 @@
-# `calibration`: SOM calibration, 3sDir and weak-lensing modes
+# `calibration`: SOM calibration, 3sDir, and weak-lensing modes
 
-`narcissus.redshift.calibration` provides array-level JAX tools for calibrating photometric redshift distributions with self-organising maps (SOMs), the method used by KiDS, DES and Euclid.
-It covers single-SOM direct calibration (KiDS, UNIONS) and the two-SOM deep-to-wide transfer of DES SOMPZ and Euclid, with DES's noise-aware asinh flux metric and a soft assignment through which derivatives with respect to zero-points and selection pass.
-`sample_3sdir_nz` draws three-step Dirichlet (3sDir) realisations of $n(z)$ that separate sample variance from shot noise, and `fit_nz_modes` compresses such an ensemble into the few modes that matter for a cosmic-shear likelihood.
+`narcissus.redshift.calibration` calibrates photometric redshift distributions with self-organizing maps (SOMs), the method that KiDS, DES, and Euclid use; its functions work on plain JAX arrays.
+It implements single-SOM direct calibration (KiDS, UNIONS) and the two-SOM deep-to-wide transfer of DES SOMPZ and Euclid.
+It includes DES's noise-aware asinh flux metric, and a soft assignment that you can differentiate with respect to zero-points and selection.
+`sample_3sdir_nz` draws three-step Dirichlet (3sDir) realizations of $n(z)$ that separate sample variance from shot noise.
+`fit_nz_modes` compresses such an ensemble into the few modes that matter for a cosmic-shear likelihood.
 
 ## Usage
 
@@ -22,7 +24,9 @@ nz_draws = rz.sample_3sdir_nz(counts_cz, sup, lam_z, two.p_c_given_b, key, n_dra
 modes = rz.fit_nz_modes(z_mid, nz_draws, metric, threshold=0.01)
 ```
 
-`direct_calibrate` is the single-SOM path; `metric="asinh"` with `errors=` selects the DES noise-aware metric; `cosmic_shear_metric` builds the Fisher metric that `fit_nz_modes` uses.
+For single-SOM calibration, use `direct_calibrate`.
+To select the DES noise-aware metric, pass `metric="asinh"` with `errors=`.
+`cosmic_shear_metric` builds the Fisher metric that `fit_nz_modes` uses.
 The [API reference](../api/redshift.md) lists the rest.
 
 ## Validation
@@ -36,17 +40,17 @@ The [API reference](../api/redshift.md) lists the rest.
 | 4-bin mock recovery, weighted and bin-conditioned two-SOM | mock truth | $\Delta\langle z\rangle = (+1.8, -3.5, +4.0, -1.0)\times 10^{-3}$ |
 | Patch sample variance on a 16-shell lognormal lightcone | `sample_variance_lambda` | median empirical / theory ratio 0.9903 |
 
-Numbers from `scripts/validate_redshift.py`.
+We computed the numbers with `scripts/validate_redshift.py`.
 
 ![Validation of two-SOM recovery, 3sDir variance separation, WL-mode compression and zero-point derivatives](../figures/redshift_validation.png)
 
-*Two-SOM calibration tracks the mock truth while dropping the transfer and overlap weights biases every bin high (top left); 3sDir scatter follows its closed form (top right); mode compression matches `sp_validation` (bottom left); autodiff zero-point derivatives match finite differences (bottom right).*
+*Two-SOM calibration tracks the mock truth, and dropping the transfer and overlap weights biases every bin high (top left); 3sDir scatter follows its closed form (top right); mode compression matches `sp_validation` (bottom left); autodiff zero-point derivatives match finite differences (bottom right).*
 
-## Limits
+## Limitations
 
-- Functions take plain arrays: they do not read survey catalogues or apply survey quality flags.
-- Hard assignment has zero gradient; use the soft forms when differentiating.
-- Brightness-dependent weights vary within an asinh-metric deep cell: pass `deep_weights` and `deep_wide_bins` to `twosom_calibrate`, or bin means can bias by $0.01$–$0.03$.
-- 3sDir treats distinct redshift bins as uncorrelated beyond normalisation, as in Sánchez et al. (2020).
-- `cosmic_shear_cls`, used for the mode metric, is a Limber calculation accurate to $< 1\%$ against CAMB for $\ell \ge 30$ with the `cloelib` power spectrum.
+- The functions take plain arrays: they don't read survey catalogs or apply survey quality flags.
+- Hard assignment has zero gradient; when you differentiate, use the soft forms.
+- Brightness-dependent weights vary within an asinh-metric deep cell. Pass `deep_weights` and `deep_wide_bins` to `twosom_calibrate`; without them, bin means can be biased by $0.01$–$0.03$.
+- `sample_3sdir_nz` treats distinct redshift bins as uncorrelated beyond normalization, as in Sánchez et al. (2020).
+- `cosmic_shear_cls`, which the mode metric uses, is a Limber calculation; with the `cloelib` power spectrum it agrees with CAMB to $< 1\%$ for $\ell \ge 30$.
 - The exact asinh metric is slow on CPU: about 105 core-h for $10^8$ galaxies.

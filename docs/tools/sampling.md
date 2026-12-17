@@ -1,9 +1,11 @@
-# `sampling`: paired truth catalogues for injection
+# `sampling`: paired truth catalogs for injection
 
-`narcissus.images.sampling` draws the fake sources that [`images`](images.md) injects into a real UNIONS tile (Balrog-style injection: synthetic objects added to real exposures), and builds the paired copies of that catalogue that a shear-response measurement needs.
-Objects sit on a randomly rotated and shifted hexagonal lattice with 20 arcsec spacing, so injected objects blend with real sources but rarely with each other.
-About 10% of the sites get a star from a TRILEGAL Milky Way model and the rest a galaxy from the SKiLLS mock, importance-sampled towards the magnitudes and redshifts that matter for clustering and weak-lensing sources; each galaxy carries `inj_weight`, its inverse draw probability, so a fit can reweight back to the parent population.
-The paired copies share objects, IDs and random seeds, so the differences between them carry the response with most of the noise cancelled.
+`narcissus.images.sampling` draws the fake sources that [`images`](images.md) injects into a real UNIONS tile (Balrog-style injection: synthetic objects added to real exposures), and builds the paired copies of that catalog that a shear-response measurement needs.
+It places objects on a randomly rotated and shifted hexagonal lattice with 20 arcsec spacing, so injected objects blend with real sources but rarely with each other.
+About 10% of the sites get a star from a TRILEGAL Milky Way model, and the rest get a galaxy from the SKiLLS mock.
+`sampling` importance-samples the galaxies towards the magnitudes and redshifts that matter for clustering and weak-lensing sources.
+It stores each galaxy's inverse draw probability in `inj_weight`, so you can reweight a fit back to the parent population.
+The paired copies share objects, IDs, and random seeds, so most of the noise cancels in their differences and the response remains.
 
 ## Usage
 
@@ -21,13 +23,20 @@ arms = make_paired_arms(base, tangent_center=tile.tangent_center)    # dict: nos
 qa = write_tile_balrog_artifacts("truth/", tile, arms, galaxies=galaxies, stars=stars)
 ```
 
-`make_paired_arms` returns five [`TruthCatalog`](contracts.md)s: `noshear`; `1p` and `1m`, with shear $\pm\Delta g_1$ (default 0.025) applied to galaxy shapes and positions; `mag_p`, with convergence $\Delta\kappa$ (default 0.01); and `dark`, with every flux set to zero, as a null.
-Stars are never moved or sheared.
-`z_slice=(z_lo, z_hi)` restricts the shear to one true-redshift slice, and `make_zslice_arms` builds the full set of per-slice arms that [`blending`](blending.md) uses.
+`make_paired_arms` returns five [`TruthCatalog`](contracts.md)s:
+
+- `noshear`.
+- `1p` and `1m`, with shear $\pm\Delta g_1$ (default 0.025) applied to galaxy shapes and positions.
+- `mag_p`, with convergence $\Delta\kappa$ (default 0.01).
+- `dark`, with every flux set to zero, as a null.
+
+It never moves or shears stars.
+To restrict the shear to one true-redshift slice, pass `z_slice=(z_lo, z_hi)`.
+`make_zslice_arms` builds the full set of per-slice arms that [`blending`](blending.md) uses.
 
 ## Validation
 
-Unit tests are in `tests/test_slice1_sampler.py`; the real-data numbers come from UNIONS tile 253.246.
+The unit tests are in `tests/test_slice1_sampler.py`; we took the real-data numbers from UNIONS tile 253.246.
 
 | What | Reference | Agreement |
 |---|---|---|
@@ -35,13 +44,13 @@ Unit tests are in `tests/test_slice1_sampler.py`; the real-data numbers come fro
 | Position shearing of the `1p` arm | GalSim `CelestialCoord` gnomonic projection and `Shear.getMatrix()` | within $10^{-11}$ deg |
 | `mag_p` magnification | $[(1-\kappa)^2 - \lvert\gamma\rvert^2]^{-1}$ | 1.020304 for $\Delta\kappa = 0.01$; fluxes and sizes unchanged |
 | Same seed, two runs | itself | bit-identical |
-| Catalogue for tile 253.246 | — | 8,988 objects: 8,089 galaxies and 899 stars |
+| Catalog for tile 253.246 | — | 8,988 objects: 8,089 galaxies and 899 stars |
 
-Of those 8,988 objects, 686 (7.63%) have a real source within 1.5 arcsec once injected and measured, against 7.36% expected for random positions.
+After injection and measurement, 686 of those 8,988 objects (7.63%) have a real source within 1.5 arcsec, against 7.36% expected for random positions.
 
-## Limits
+## Limitations
 
 - UNIONS only: the parent populations are SKiLLS and TRILEGAL as staged for the UNIONS image simulations, in `cfis_megacam_r`.
-- The importance tiers are a first choice, not tuned.
-- No clustering: positions sit on the lattice, not on the matter field, and shear is a constant per arm, not a lensing field.
-- Not differentiable: it draws discrete sources with NumPy.
+- We chose the importance tiers as a first guess and haven't tuned them.
+- No clustering: `sampling` places objects on the lattice, not on the matter field, and applies a constant shear per arm, not a lensing field.
+- Not differentiable: `sampling` draws discrete sources with NumPy.

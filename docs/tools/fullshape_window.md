@@ -1,8 +1,13 @@
 # `fullshape.window`: 3D survey window, wide-angle, fiber assignment, and photo-$z$ smearing
 
 `fullshape.window` maps the intrinsic redshift-space power-spectrum multipoles $P_\ell(k)$ to the multipoles a survey observes, in JAX and differentiable with respect to both the theory and the window.
-It convolves with the survey window, built from window multipoles $Q_p(s)$ measured on the randoms, in the conventions of `pypower` and `desilike` (Beutler & McDonald 2021), and applies the global and radial integral constraints of de Mattia & Ruhlmann-Kleider (2019).
-It adds wide-angle terms to order $(ks)^{-2}$, corrections for fibre assignment (angular cuts, pairwise-inverse-probability weights, the Hahn et al. 2017 fibre-collision model), and radial smearing by photometric-redshift errors with Gaussian or heavier tails and catastrophic outliers.
+It applies these effects:
+
+- Convolution with the survey window, built from window multipoles $Q_p(s)$ that you measure on the randoms, in the conventions of `pypower` and `desilike` (Beutler & McDonald 2021).
+- The global and radial integral constraints of de Mattia & Ruhlmann-Kleider (2019).
+- Wide-angle terms to order $(ks)^{-2}$.
+- Corrections for fiber assignment: angular cuts, pairwise-inverse-probability weights, and the Hahn et al. (2017) fiber-collision model.
+- Radial smearing by photometric-redshift errors, with Gaussian or heavier tails and catastrophic outliers.
 
 ## Usage
 
@@ -21,8 +26,10 @@ S_pz = fsw.photoz_multipole_matrix(k_in, sigma_r, model="double_gaussian", f_tai
 pk_obs = fsw.observe_pk_multipoles(pk_in, W_gic, wide_angle_matrix=M_wa, photoz_matrix=S_pz)
 ```
 
-`q0`, `q1` are window multipoles from [`estimators.window_multipoles`](fullshape-estimators.md); `apply_theta_cut_to_window` imposes a fibre-collision angular cut on them.
-The photometric-redshift `model` is `"gaussian"`, `"lorentzian"`, `"double_gaussian"` or `"cauchy"`, and `f_cat` dilutes the signal by $(1 - f_{\rm cat})^2$.
+Measure the window multipoles `q0` and `q1` with [`estimators.window_multipoles`](fullshape-estimators.md).
+`apply_theta_cut_to_window` imposes a fiber-collision angular cut on them.
+Set the photometric-redshift `model` to `"gaussian"`, `"lorentzian"`, `"double_gaussian"`, or `"cauchy"`.
+`f_cat` dilutes the signal by $(1 - f_{\rm cat})^2$.
 The whole chain runs under `jax.jit` and `jax.grad`.
 
 ## Validation
@@ -35,11 +42,11 @@ The whole chain runs under `jax.jit` and `jax.grad`.
 | Photometric-redshift smearing up to $k\sigma_r = 50$, four tail models | exact analytic projection | $< 10^{-11}$ |
 | Gradients through the whole chain | central finite differences | $< 10^{-4}$ relative |
 
-Numbers from `tests/test_fullshape_window.py`.
+`tests/test_fullshape_window.py` produces these numbers.
 
-## Limits
+## Limitations
 
-- The FFTLog grids must be concrete, log-spaced and of even length; pass static `k_fft_range` and `s_fft_range` when calling `build_window_matrix` under `jax.jit`.
-- Wide-angle derivatives are three-point finite differences in $\ln k$; use about 100 or more $k$-points for sub-percent accuracy at second order.
-- The Hahn et al. (2017) model is the leading uncorrelated top-hat term; correlated fibre collisions go through the angular-cut window or pairwise weights.
-- `pypower` and `desilike` are not dependencies, but their conventions are matched, so matrices can be compared directly.
+- The FFTLog grids must be concrete, log-spaced, and of even length; to call `build_window_matrix` under `jax.jit`, pass static `k_fft_range` and `s_fft_range`.
+- `fullshape.window` computes wide-angle derivatives as three-point finite differences in $\ln k$; for sub-percent accuracy at second order, use about 100 or more $k$-points.
+- We implement the Hahn et al. (2017) model as its leading uncorrelated top-hat term; for correlated fiber collisions, use the angular-cut window or pairwise weights.
+- `pypower` and `desilike` aren't dependencies, but `fullshape.window` matches their conventions, so you can compare matrices directly.

@@ -1,9 +1,11 @@
 # `nbody`: matter shells from particle lightcones
 
-`nbody` builds the same full-sky matter shells as [`lognormal`](lognormal.md), but from particles moved by gravity, so the shells carry the halos, filaments and voids that set higher-order statistics.
-From a white-noise field and a linear power spectrum it draws Gaussian initial conditions in a periodic box, displaces particles with second-order Lagrangian perturbation theory (2LPT), and optionally evolves them with a particle-mesh (PM) N-body integrator using the FastPM kick-drift-kick scheme (Feng et al. 2016).
-Each particle is painted onto a HEALPix shell where it crosses the observer's past lightcone in the periodically tiled box, and the shells go to [`lensing`](lensing.md) and [`clustering`](clustering.md) unchanged.
-Everything is differentiable in the white noise, the linear power spectrum and the cosmology, and reverse-mode gradients cost memory independent of the number of steps, because the adjoint runs the integrator backwards (as in `pmwd`, Li et al. 2022) rather than storing the trajectory.
+`nbody` builds the same full-sky matter shells as [`lognormal`](lognormal.md), but from particles that move under gravity, so the shells contain the halos, filaments, and voids that determine higher-order statistics.
+Starting from a white-noise field and a linear power spectrum, it draws Gaussian initial conditions in a periodic box and displaces particles with second-order Lagrangian perturbation theory (2LPT).
+Optionally, it then evolves the particles with a particle-mesh (PM) N-body integrator that uses the FastPM kick-drift-kick scheme (Feng et al. 2016).
+`nbody` paints each particle onto a HEALPix shell where it crosses the observer's past lightcone in the periodically tiled box, and you can pass the shells to [`lensing`](lensing.md) and [`clustering`](clustering.md) unchanged.
+Everything is differentiable in the white noise, the linear power spectrum, and the cosmology.
+Reverse-mode gradients cost memory independent of the number of steps, because the adjoint runs the integrator backward (as in `pmwd`, Li et al. 2022) rather than storing the trajectory.
 
 ## Usage
 
@@ -24,16 +26,20 @@ shells = nbody.pm_shells(cosmo, delta, box_size=box, chi_edges=chi_edges, nside=
 windows = nbody.shell_windows(cosmo, chi_edges)              # the same shells for theory / lognormal
 ```
 
-`lpt_shells` stops at 2LPT; `pm_shells` takes a few initial steps and then one step per `shells_per_step` shells, with a force mesh of `mesh_factor * n` cells per side (default 2).
+`lpt_shells` stops at 2LPT.
+`pm_shells` takes a few initial steps and then one step per `shells_per_step` shells, with a force mesh of `mesh_factor * n` cells per side (default 2).
 Run with `jax_enable_x64` on and particle arrays in `float32`.
 For lensing, pass `chi_edges` to [`lensing.born_weights`](lensing.md) so the Born quadrature uses the shells' top-hat edges.
 
-When `cosmo.m_nu > 0` (`neutrinos=True`, default), `pm_particles` and `pm_shells` multiply the Poisson kernel by the SuperEasy linear-response factor $S(k, a) = (1 - f_\nu) / [1 - f_\nu \sum_i w_i k_{{\rm FS}, i}(a)^2 / (k + k_{{\rm FS}, i}(a))^2]$ (Chen, Upadhye & Wong 2021, arXiv:2011.12504; Pierobon et al. 2024, arXiv:2410.05816) and scale the 1LPT initial momentum by $(\sqrt{1 + 24 S(k, a_{\rm init})} - 1)/4$. Set `num_massive_neutrinos` (default `1`) or `mass_fractions` for the mass splitting; particles trace CDM+baryons (initialise from $P_{cb}(k, a_{\rm init}) / D_1(a_{\rm init})^2$), and `cb_to_total_matter_mesh` converts a 3D mesh to total matter.
+When `cosmo.m_nu > 0` and `neutrinos=True` (the default), `pm_particles` and `pm_shells` include massive neutrinos through the SuperEasy linear response (Chen, Upadhye & Wong 2021, arXiv:2011.12504; Pierobon et al. 2024, arXiv:2410.05816).
+They multiply the Poisson kernel by $S(k, a) = (1 - f_\nu) / [1 - f_\nu \sum_i w_i k_{{\rm FS}, i}(a)^2 / (k + k_{{\rm FS}, i}(a))^2]$ and scale the 1LPT initial momentum by $(\sqrt{1 + 24 S(k, a_{\rm init})} - 1)/4$.
+To set the mass splitting, pass `num_massive_neutrinos` (default `1`) or `mass_fractions`.
+Particles trace CDM plus baryons, so initialize them from $P_{cb}(k, a_{\rm init}) / D_1(a_{\rm init})^2$; `cb_to_total_matter_mesh` converts a 3D mesh to total matter.
 
 ## Validation
 
-The reference is the full-sky Gadget-2 lightcone of Takahashi et al. (2017), compared at `nside` 1024 through the same Born weights, for a source plane at $z_s = 1.03$.
-Every model paints 20 shells to $z = 1.42$ from the reference's linear power spectrum; the lognormal model is given the reference shells' spectra.
+We compare against the full-sky Gadget-2 lightcone of Takahashi et al. (2017) at `nside` 1024, through the same Born weights, for a source plane at $z_s = 1.03$.
+For each model, we paint 20 shells to $z = 1.42$ from the reference's linear power spectrum, and we give the lognormal model the reference shells' spectra.
 
 | Model | $C_\ell^{\kappa\kappa}$ / ref. at $\ell$ = 455, 911 | Skewness / ref. at 2', 5', 10' | Wall time per lightcone |
 |---|---|---|---|
@@ -42,27 +48,38 @@ Every model paints 20 shells to $z = 1.42$ from the reference's linear power spe
 | 2LPT, $512^3$, $1000\,h^{-1}$Mpc | 0.46, 0.23 | 0.46, 0.48, 0.55 | 9.9 s on one A100 |
 | PM, 24 steps, $512^3$, $1000\,h^{-1}$Mpc | 0.95, 0.88 | 0.81, 0.83, 0.87 | 24.4 s on one A100 |
 
-- PM with 24 steps has the reference convergence power to within 2% for $140 \le \ell \le 300$; the shortfall at higher $\ell$ is set by force resolution in the low-redshift shells.
-- On a periodic box, `nbody`'s power spectrum matches `pmwd` with the same settings to 0.998, 1.000 and 1.015 at $k = 0.1$, 0.5 and $1\,h$/Mpc.
-- On the one lightcone both can run ($256^3$ particles), `nbody` is 22 times faster than `jax-fli` and agrees with it in convergence power to 5% at $\ell \le 450$ and in skewness to 2%.
-- On a periodic box `nbody` takes 0.65 to 1.14 times the time of `pmwd`, and its gradient fits $448^3$ particles on one 40 GB A100, more than the other differentiable PM codes tested.
+- With 24 steps, PM matches the reference convergence power to within 2% for $140 \le \ell \le 300$; force resolution in the low-redshift shells sets the shortfall at higher $\ell$.
+- On a periodic box, `nbody`'s power spectrum matches `pmwd` with the same settings to 0.998, 1.000, and 1.015 at $k = 0.1$, 0.5, and $1\,h$/Mpc.
+- On the one lightcone both can run ($256^3$ particles), `nbody` is 22 times faster than `jax-fli`, and the two agree in convergence power to 5% at $\ell \le 450$ and in skewness to 2%.
+- On a periodic box, `nbody` takes 0.65 to 1.14 times the time of `pmwd`, and its gradient fits $448^3$ particles on one 40 GB A100, more than the other differentiable PM codes we tested.
 
 Numbers from `scripts/validate_nbody.py` and `scripts/bench_nbody.py`.
 
 ![Shell and convergence statistics of lognormal, 2LPT and PM shells against the N-body lightcone](../figures/nbody_validation.png)
 
-*PM shells recover most of the N-body convergence power and skewness, while lognormal shells with shift 1 and 2LPT carry about half the skewness.*
+*PM shells recover most of the N-body convergence power and skewness, while lognormal shells with shift 1 and 2LPT shells have about half the skewness.*
 
-**Massive neutrinos (SuperEasy).** For three degenerate species ($\sum m_\nu = 0.06, 0.15, 0.315$ eV) at $z \in \{0, 1, 3\}$, `supereasy_factor` matches CAMB $\sqrt{P_{\rm tot}/P_{cb}}$ to max $|S_{\rm SE} - S_{\rm CAMB}| = 0.00034, 0.00071, 0.00132$. On paired $64^3$ boxes ($2\times$ mesh, 16 steps from $a_{\rm init} = 0.05$, $L = 1000$ and $400\,h^{-1}$Mpc), total-matter suppression tracks CAMB HMcode-2020 and linear theory within $\sim 0.3\%$ at $k \le 0.13\,h$/Mpc (max error 0.0066 for 0.15 eV and 0.0182 for 0.315 eV vs 0.060 and 0.118 with `neutrinos=False`; the high-$k$ turn-up is $64^3$ force softening of the nonlinear spoon). Reverse-mode $\partial / \partial m_\nu$ matches central finite differences to $2.89 \times 10^{-8}$ (`pm_particles`) and $3.19 \times 10^{-8}$ (`pm_shells`). On 2 CPU threads ($64^3$, $2\times$ mesh, 10 steps), enabling SuperEasy takes 1.93 s vs 1.71 s (1.13×). Numbers in `results/nbody_neutrinos_validation.json` from `scripts/validate_nbody_neutrinos.py`.
+We checked the SuperEasy massive-neutrino response against CAMB:
+
+- For three degenerate species ($\sum m_\nu = 0.06, 0.15, 0.315$ eV) at $z \in \{0, 1, 3\}$, `supereasy_factor` matches CAMB's $\sqrt{P_{\rm tot}/P_{cb}}$ to a maximum $|S_{\rm SE} - S_{\rm CAMB}|$ of 0.00034, 0.00071, and 0.00132.
+- On paired $64^3$ boxes ($2\times$ mesh, 16 steps from $a_{\rm init} = 0.05$, $L = 1000$ and $400\,h^{-1}$Mpc), total-matter suppression tracks CAMB HMcode-2020 and linear theory within $\sim 0.3\%$ at $k \le 0.13\,h$/Mpc.
+  The maximum error is 0.0066 for 0.15 eV and 0.0182 for 0.315 eV, against 0.060 and 0.118 with `neutrinos=False`; $64^3$ force softening of the nonlinear spoon causes the turn-up at high $k$.
+- Reverse-mode $\partial / \partial m_\nu$ matches central finite differences to $2.89 \times 10^{-8}$ (`pm_particles`) and $3.19 \times 10^{-8}$ (`pm_shells`).
+- On 2 CPU threads ($64^3$, $2\times$ mesh, 10 steps), a run with SuperEasy takes 1.93 s against 1.71 s without it (1.13×).
+
+Numbers in `results/nbody_neutrinos_validation.json`, from `scripts/validate_nbody_neutrinos.py`.
 
 ![SuperEasy massive neutrino transfer ratio and paired PM suppression against CAMB](../figures/nbody_neutrinos.png)
 
-## Limits
+*The SuperEasy transfer ratio follows CAMB, and paired PM runs reproduce the total-matter suppression on large scales.*
 
-- PM forces are softened at the mesh cell: with $512^3$ particles the shells below $z \approx 0.3$ lose 20% to 45% of their power at $\ell \ge 450$; no sub-grid correction is applied.
-- Particle shot noise is not subtracted; it raises the power of distant shells by 4% to 19% at $\ell \ge 1400$ at $512^3$ in $1000\,h^{-1}$Mpc.
-- Bilinear painting smooths like a one-pixel tent filter (power down 9% at $\ell = $ `nside`); paint at twice the `nside` you analyse.
-- Lognormal shells with fitted shifts match the N-body skewness better than PM, but the shifts must come from an N-body run.
+## Limitations
+
+- PM forces are softened at the mesh cell: with $512^3$ particles, the shells below $z \approx 0.3$ lose 20% to 45% of their power at $\ell \ge 450$, and `nbody` applies no sub-grid correction.
+- `nbody` doesn't subtract particle shot noise, which raises the power of distant shells by 4% to 19% at $\ell \ge 1400$ at $512^3$ in $1000\,h^{-1}$Mpc.
+- Bilinear painting smooths like a one-pixel tent filter (power down 9% at $\ell = $ `nside`); paint at twice the `nside` you analyze.
+- Lognormal shells with fitted shifts match the N-body skewness better than PM, but you need an N-body run to fit the shifts.
 - `pmwd`'s gradient is 1.5 times faster at $256^3$, and DISCO-DJ's BullFrog integrator is more accurate than the FastPM scheme at 10 steps.
-- $\Omega_m$ and $w_0$ only in the background (no radiation or $w_a$); massive neutrinos enter through SuperEasy linear response (no nonlinear neutrino clustering); no baryons or redshift-space distortions.
-- Reverse-mode differentiation only, on a single device.
+- The background includes $\Omega_m$ and $w_0$ only, with no radiation or $w_a$.
+  Massive neutrinos enter through the SuperEasy linear response, with no nonlinear neutrino clustering, and `nbody` doesn't model baryons or redshift-space distortions.
+- `nbody` supports reverse-mode differentiation only, on a single device.

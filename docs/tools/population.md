@@ -1,8 +1,10 @@
 # `population`: multi-band galaxy, star, and quasar populations
 
-`narcissus.galaxies.population` assigns the properties a survey measures to objects on a lightcone: multi-band fluxes in any filter curves, half-light radii, Sérsic indices, intrinsic ellipticities, photometric noise and spectroscopic selection probabilities.
-Galaxies come in blue and red populations, each with a redshift-evolving Schechter luminosity function and spectral energy distributions (SEDs) mixed from the five Blanton & Roweis (2007) templates; stars follow the Pickles (1998) main sequence, and quasars a double power-law luminosity function with a composite spectrum.
-The population model is differentiable in JAX, so its parameters can be tuned to real photometry by gradient descent.
+`narcissus.galaxies.population` assigns to objects on a lightcone the properties a survey measures: multi-band fluxes in any filter curves, half-light radii, Sérsic indices, intrinsic ellipticities, photometric noise, and spectroscopic selection probabilities.
+The model has blue and red galaxy populations.
+Each has a redshift-evolving Schechter luminosity function and spectral energy distributions (SEDs) mixed from the five Blanton & Roweis (2007) templates.
+Stars follow the Pickles (1998) main sequence, and quasars follow a double power-law luminosity function with a composite spectrum.
+The population model is differentiable in JAX, so you can tune its parameters to real photometry by gradient descent.
 
 ## Usage
 
@@ -27,30 +29,32 @@ field = pop.sample_population(params, tables, area=1.0, key=jax.random.key(0),
 obs = pop.observe(field.flux, field.hlr, jax.random.key(2), noise, detection_band=2)
 ```
 
-`sed_tables` accepts any of the 41 shipped filter curves (CFHT MegaCam, HSC, Pan-STARRS, DECam, SDSS, LSST, Euclid, Bessell) or custom `(wavelength, response)` pairs.
-`galaxy_nz` feeds [`clustering.sample_galaxies`](clustering.md) for clustered positions; `observe` adds Gaussian-aperture flux recovery, sky and Poisson noise, and PSF-convolved radius measurement.
-`galaxy_log_density` and `star_log_density` give exact log densities for gradient-based tuning with `fit`, and `sersic_morphology` converts external Sérsic-fit catalogues into the package's size and ellipticity conventions.
-Magnitudes are AB and fluxes in nanomaggies.
+`sed_tables` accepts any of the 41 filter curves that ship with `narcissus` (CFHT MegaCam, HSC, Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell) or custom `(wavelength, response)` pairs.
+For clustered positions, pass the output of `galaxy_nz` to [`clustering.sample_galaxies`](clustering.md).
+`observe` simulates Gaussian-aperture flux recovery, adds sky and Poisson noise, and measures PSF-convolved radii.
+`galaxy_log_density` and `star_log_density` return exact log densities for gradient-based tuning with `fit`.
+`sersic_morphology` converts external Sérsic-fit catalogs into the package's size and ellipticity conventions.
+Magnitudes are AB, and fluxes are in nanomaggies.
 
 ## Validation
 
-Numbers from `scripts/validate_population.py`.
+`scripts/validate_population.py` produces these numbers.
 
-- **Gradients:** JAX gradients of `galaxy_nz`, `sample_galaxy_properties`, `galaxy_log_density`, `star_log_density`, `observe` and `spectroscopic_selection` match central finite differences to $10^{-4}$–$10^{-5}$ relative.
-- **Tuning to UNIONS DR6:** six rounds of importance-weighted gradient descent (160 s on one A100 MIG slice) against 8.11M extended galaxies, 1.51M point sources and 129k spectroscopic redshifts over 190.1 deg² ($18 < r < 24.5$).
-  Total variation distance (half the summed absolute difference of normalised histograms) falls from 0.102 to 0.0081 for $r$-band counts, from 0.452 to 0.063 for size-magnitude, and from 0.217 to 0.079 for $(r, g-r)$.
-- **Zero-refit DES deep fields:** the UNIONS-tuned parameters, evaluated in DECam $griz$ against 536,774 detections over 5.88 deg², reduce total variation on every colour plane ($(g-r, r-i)$ from 0.344 to 0.204), with counts at 0.863× observed.
-- **Against other codes:** pushed through the same UNIONS noise model, tuned `narcissus` has the lowest total variation on all four colour planes, e.g. $(g-r, r-i)$ 0.156 against 0.244 for `galsbi` and 0.177 for `skypy`.
-- **Speed:** on an A100 GPU, `sample_population` generates 10 deg² ($r < 24.5$, 521k galaxies) in 1.84 s, 6× faster than `skypy` on 4 CPUs; `observe` runs at 3.09M obj/s on 4 CPUs, 3× faster than `photerr`.
+- **Gradients:** JAX gradients of `galaxy_nz`, `sample_galaxy_properties`, `galaxy_log_density`, `star_log_density`, `observe`, and `spectroscopic_selection` match central finite differences to $10^{-4}$–$10^{-5}$ relative.
+- **Tuning to UNIONS DR6:** we ran six rounds of importance-weighted gradient descent (160 s on one A100 MIG slice) against 8.11M extended galaxies, 1.51M point sources, and 129k spectroscopic redshifts over 190.1 deg² ($18 < r < 24.5$).
+  Total variation distance (half the summed absolute difference of normalized histograms) falls from 0.102 to 0.0081 for $r$-band counts, from 0.452 to 0.063 for size-magnitude, and from 0.217 to 0.079 for $(r, g-r)$.
+- **Zero-refit DES deep fields:** we evaluated the UNIONS-tuned parameters in DECam $griz$ against 536,774 detections over 5.88 deg². Total variation drops on every color plane ($(g-r, r-i)$ from 0.344 to 0.204), and counts are 0.863× observed.
+- **Against other codes:** with every code pushed through the same UNIONS noise model, tuned `narcissus` has the lowest total variation on all four color planes. For example, $(g-r, r-i)$ is 0.156, against 0.244 for `galsbi` and 0.177 for `skypy`.
+- **Speed:** on an A100 GPU, `sample_population` generates 10 deg² ($r < 24.5$, 521k galaxies) in 1.84 s, 6× faster than `skypy` on 4 CPUs. `observe` runs at 3.09M obj/s on 4 CPUs, 3× faster than `photerr`.
 
-![UNIONS DR6 forward-model tuning across counts, colours, sizes, and spectroscopic selection](../figures/population_tuning.png)
-*After tuning (orange), the model follows UNIONS DR6 data (black) in counts, colours, sizes and the spectroscopic subsample far more closely than the starting parameters (teal).*
+![UNIONS DR6 forward-model tuning across counts, colors, sizes, and spectroscopic selection](../figures/population_tuning.png)
+*After tuning (orange), the model follows UNIONS DR6 data (black) in counts, colors, sizes, and the spectroscopic subsample far more closely than the starting parameters (teal).*
 
-## Limits
+## Limitations
 
-- SEDs are five empirical templates, with no explicit emission lines, dust curves or star-formation histories; the reddest $g - r$ peak of $z \approx 0.5$ luminous red galaxies is $\sim 0.2$ mag short.
-- $\phi^*(z)$ is extrapolated at high redshift: integrating to $z = 6$ oversamples faint blue galaxies $6.8\times$, which makes 10 deg² on 4 CPUs slower than `skypy` (49.6 s vs 31.8 s); set `z_max` to the range of interest.
-- `sample_population` is unclustered; use `galaxy_nz` with [`clustering`](clustering.md) for clustered catalogues.
-- No Galactic extinction or blending; apply them downstream.
-- Distances are fixed per `SedTables` and not differentiated; rebuild it to change $(\Omega_m, h)$.
-- `sersic_morphology` cannot infer a catalogue's position-angle convention or clip Sérsic indices beyond the supported range; the caller decides both.
+- The SEDs are five empirical templates, with no explicit emission lines, dust curves, or star-formation histories. The reddest $g - r$ peak of $z \approx 0.5$ luminous red galaxies is $\sim 0.2$ mag short.
+- The model extrapolates $\phi^*(z)$ at high redshift. Integrating to $z = 6$ oversamples faint blue galaxies $6.8\times$, which makes 10 deg² on 4 CPUs slower than `skypy` (49.6 s vs 31.8 s). Set `z_max` to the range you need.
+- `sample_population` draws unclustered positions. For clustered catalogs, use `galaxy_nz` with [`clustering`](clustering.md).
+- The model has no Galactic extinction or blending; apply them downstream.
+- Distances are fixed per `SedTables` and aren't differentiated. To change $(\Omega_m, h)$, rebuild the tables.
+- `sersic_morphology` can't infer a catalog's position-angle convention or clip Sérsic indices beyond the supported range. You decide both.

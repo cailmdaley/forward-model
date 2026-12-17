@@ -1,33 +1,42 @@
 # Selection on the DESI Legacy Imaging footprint
 
-On the DESI Legacy Imaging footprint, the expected spectra of [`selection`](../tools/selection.md) match mocks for contaminated galaxy densities, convergence and shear, and randoms drawn from the forward-model selection are unbiased.
-A physical selection with no free parameter reproduces the DESI emission-line galaxy (ELG) depth trend, though not its other systematic trends.
-Injecting known contamination into mocks and removing it with the field's mitigation codes shows that linear methods recover linear contamination, and flexible regressions remove 4% to 18% of the real large-scale clustering at DESI-like densities.
+On the DESI Legacy Imaging footprint, the expected spectra from [`selection`](../tools/selection.md) match mocks for contaminated galaxy densities, convergence, and shear.
+Randoms drawn from the forward-model selection are unbiased.
+A physical selection with no free parameter reproduces the DESI emission-line galaxy (ELG) depth trend, but not the other systematic trends.
+We injected known contamination into mocks and removed it with the field's mitigation codes.
+Linear methods recover linear contamination, and at DESI-like densities flexible regressions remove 4% to 18% of the real large-scale clustering.
 
 ## Setup
 
-Everything runs on the DR9 south footprint (DECaLS and DES, about 13,000 deg²), with the DR9 survey-property maps (stellar density, $E(B-V)$, depths and PSF sizes in $g, r, z$) as templates and observing conditions.
-The galaxy population for the physical selection is COSMOS2020 (Weaver et al. 2022): 72,000 galaxies and 3,400 stars over 1.59 deg², observed under each pixel's DR9 depth, seeing and extinction and passed through the DESI ELG cuts (Raichoor et al. 2023).
+We work on the DR9 south footprint (DECaLS and DES, about 13,000 deg²).
+We use the DR9 survey-property maps (stellar density, $E(B-V)$, and depths and point-spread function (PSF) sizes in $g, r, z$) as templates and observing conditions.
+For the physical selection, we take the galaxy population from COSMOS2020 (Weaver et al. 2022): 72,000 galaxies and 3,400 stars over 1.59 deg².
+We observe them under each pixel's DR9 depth, seeing, and extinction, and pass them through the DESI ELG cuts (Raichoor et al. 2023).
 
 ## Results
 
-**Expected spectra.** Over 100 Gaussian mocks with 8 DR9 templates applied, `expected_cls` matches the pseudo-spectra with $\chi^2/\ell = 1.02$ for linear contamination and 1.09 for a product form with stellar obscuration and unclustered stars; leaving out the multiplicative cross-terms raises these to 2.08 and 2.56.
-With a spatially varying $n(z)$ taken from the ELG selection, lognormal shell mocks match the lens, lens–convergence and convergence spectra within 1.5% for $\ell \ge 50$, and the shear EE, BB and lens–shear spectra agree with the expectation to 0.7% averaged over wide $\ell$ ranges at `nside` 512.
-Assuming the footprint-mean source $n(z)$ instead underestimates shear EE by 2 to 7%, because deep regions hold both more sources and more distant ones.
+**Expected spectra.** Over 100 Gaussian mocks with 8 DR9 templates applied, `expected_cls` matches the pseudo-spectra with $\chi^2/\ell = 1.02$ for linear contamination and 1.09 for a product form with stellar obscuration and unclustered stars.
+Leaving out the multiplicative cross-terms raises these to 2.08 and 2.56.
+With a spatially varying $n(z)$ taken from the ELG selection, lognormal shell mocks match the lens, lens–convergence, and convergence spectra within 1.5% for $\ell \ge 50$.
+The shear EE, BB, and lens–shear spectra agree with the expectation to 0.7%, averaged over wide $\ell$ ranges at `nside` 512.
+If you assume the footprint-mean source $n(z)$ instead, the predicted shear EE is 2 to 7% too low, because deep regions contain both more sources and more distant ones.
 
-**Physical selection.** The prediction reproduces the galaxy-depth trend in form and size (DECaLS: 2.9% observed, 5.2% predicted; DES: 4.4% and 2.7%): shallow regions gain targets because noise scatters the many faint galaxies over the fibre-magnitude limit.
-It does not reproduce the trends with extinction, seeing or stellar density.
-DESI's density falls with stellar density where contaminating stars would make it rise, so the dominant star effect in DR9 is a loss, from blending or unmasked halos; and it falls by 7% with worse seeing, where Tractor's seeing-dependent choice of source model is the likely missing piece.
+**Physical selection.** The prediction matches the galaxy-depth trend in form and size (DECaLS: 2.9% observed, 5.2% predicted; DES: 4.4% and 2.7%).
+Shallow regions gain targets because noise scatters the many faint galaxies over the fiber-magnitude limit.
+The prediction doesn't match the trends with extinction, seeing, or stellar density.
+DESI's density falls with stellar density, where contaminating stars would make it rise, so the dominant star effect in DR9 is a loss, from blending or unmasked halos.
+DESI's density also falls by 7% with worse seeing; the likely missing piece there is Tractor's seeing-dependent choice of source model.
 
 ![DESI ELG density trends against the physical selection](../figures/selection_desi_elg_trends.png)
 
-*DESI DR9 ELG target density in percentile bins of each survey property (points) against the physical prediction (lines): the galaxy-depth trend is matched, the others are not.*
+*DESI DR9 ELG target density in percentile bins of each survey property (points) against the physical prediction (lines): the galaxy-depth trend matches, and the others don't.*
 
-**Randoms.** With randoms drawn by `sample_randoms` from the forward-model selection, the Landy–Szalay $w(\theta)$ of a contaminated mock is within +1.7% of its clean twin below 0.5°, against +197% with uniform randoms and +7.5% with 100-group organised randoms.
+**Randoms.** With randoms that `sample_randoms` draws from the forward-model selection, the Landy–Szalay $w(\theta)$ of a contaminated mock is within +1.7% of its clean twin below 0.5°, compared with +197% for uniform randoms and +7.5% for 100-group organized randoms.
 
-**Mitigation closure.** Known contamination is injected into lognormal mocks (`nside` 256, 0.3 galaxies per arcmin², about 56 per pixel) and removed with each code at its published settings, without feature selection.
-Each mock is generated with and without contamination from the same matter field, so the difference between a cleaned spectrum and its clean twin is the method's bias, free of cosmic variance.
-The contaminations are none (*null*), linear in the templates (7.5% rms), nonlinear (quadratic terms, stellar obscuration and 3% unclustered stars), and *physical*, the DESI-ELG selection above (1.4% rms).
+**Mitigation closure.** We inject known contamination into lognormal mocks (`nside` 256, 0.3 galaxies per arcmin², about 56 per pixel) and remove it with each code at its published settings, without feature selection.
+We generate each mock with and without contamination from the same matter field.
+The difference between a cleaned spectrum and its clean twin is then the method's bias, free of cosmic variance.
+The contaminations are none (*null*), linear in the templates (7.5% rms), nonlinear (quadratic terms, stellar obscuration, and 3% unclustered stars), and *physical*, the DESI-ELG selection above (1.4% rms).
 
 | Method | null | linear | nonlinear | physical |
 |---|---:|---:|---:|---:|
@@ -44,18 +53,22 @@ The contaminations are none (*null*), linear in the templates (7.5% rms), nonlin
 
 ![Bias of each mitigation method against the clean twin](../figures/selection_mitigation_closure.png)
 
-*Mean bandpower bias of each method against the clean twin, in units of one realisation's error: linear methods sit near zero except under nonlinear contamination, while the random forest and SYSNet sit low on large scales in every scenario, including the null.*
+*Mean bandpower bias of each method against the clean twin, in units of one realization's error. Linear methods are near zero except under nonlinear contamination; the random forest and SYSNet are low on large scales in every scenario, including the null.*
 
-Methods linear in the templates leave a residual 2.4 to 2.6 times the clean large-scale signal under nonlinear contamination, and recover the physical selection to 0.4–2.6% because it is weak and nearly linear.
-The flexible regressions remove real clustering that correlates with the templates even when there is nothing to remove.
-Rezaie et al. (2020) found much less of this on mocks with about 7 galaxies per pixel; at our 56, as in DESI LRG and ELG samples, a flexible regression fits the large-scale structure itself, which is the regime where Rezaie et al. (2024) also found large over-correction.
-No weighting, the true one included, undoes additive stars: they dilute the clustering by $(1 - f_\star)^2$.
+Under nonlinear contamination, methods that are linear in the templates leave a residual 2.4 to 2.6 times the clean large-scale signal.
+They recover the physical selection to 0.4–2.6%, because it is weak and nearly linear.
+The flexible regressions remove real clustering that correlates with the templates, even when there is nothing to remove.
+Rezaie et al. (2020) found much less of this on mocks with about 7 galaxies per pixel.
+At our 56 per pixel, as in DESI luminous red galaxy (LRG) and ELG samples, a flexible regression fits the large-scale structure itself; Rezaie et al. (2024) also found large over-correction in this regime.
+No weighting, including the true one, undoes additive stars: they dilute the clustering by $(1 - f_\star)^2$.
 
 ## What it means for a user
 
-- `expected_cls` predicts contaminated density, convergence and shear spectra for a given selection, including a spatially varying $n(z)$; ignoring that variation biases shear spectra by several percent.
-- Draw randoms from the forward-model selection rather than from organised pixel groups.
-- A physical selection built from imaging depth captures depth-driven trends; stellar losses and seeing-dependent source modelling are not captured by it.
-- At DESI-like densities, flexible mitigation codes without feature selection or a mock-calibrated correction over-correct by 4% to 18%; linear methods are safe unless the contamination is strongly nonlinear.
+- `expected_cls` predicts contaminated density, convergence, and shear spectra for a given selection, including a spatially varying $n(z)$.
+  If you ignore that variation, the shear spectra are biased by several percent.
+- Draw randoms from the forward-model selection, not from organized pixel groups.
+- A physical selection built from imaging depth captures depth-driven trends, but misses stellar losses and seeing-dependent source modeling.
+- At DESI-like densities, flexible mitigation codes without feature selection or a mock-calibrated correction over-correct by 4% to 18%.
+  Linear methods are safe unless the contamination is strongly nonlinear.
 
-Numbers from `scripts/validate_selection.py` and `scripts/validate_selection_mitigation.py`.
+`scripts/validate_selection.py` and `scripts/validate_selection_mitigation.py` produce these numbers.

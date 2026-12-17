@@ -1,4 +1,4 @@
-"""Plot wall time and peak memory per realisation against GLASS for docs/benchmarks.md, from results/landscape/engine_field_*.jsonl."""
+"""Plot wall time and peak memory per realization against GLASS for docs/benchmarks.md, from results/landscape/engine_field_*.jsonl."""
 
 import json
 from pathlib import Path
@@ -25,7 +25,7 @@ for n in NSIDES:
         rows[r["tag"]] = r
 
 for key, scale, ylabel, name in [
-    ("t_realization_with_rng_mean_s", 1.0, "wall time per realisation [s]", "benchmark_time.png"),
+    ("t_realization_with_rng_mean_s", 1.0, "wall time per realization [s]", "benchmark_time.png"),
     ("peak_rss_forward_mb", 1 / 1024, "peak memory [GiB]", "benchmark_memory.png"),
 ]:
     fig, ax = plt.subplots(figsize=(5.2, 3.6))

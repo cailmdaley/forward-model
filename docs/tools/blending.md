@@ -1,8 +1,10 @@
 # `blending`: joint shear-bias and effective redshift calibration
 
-When galaxies at different redshifts overlap on the sky, the measured shear of a tomographic bin responds to shear applied at other redshifts, so the multiplicative shear bias $m$ and the effective lensing redshift distribution $n_{\rm eff}(z)$ must be calibrated together (MacCrann et al. 2022, arXiv:2012.08567; Li et al. 2023, arXiv:2210.07163).
-`blending` measures this joint response from image simulations in which shear is applied to one true-redshift slice at a time, built with [`sampling`](sampling.md) and matched with [`measure`](measure.md).
-`calibrate_blending` forms the per-slice response $N_{\gamma,i}^\alpha$ of each bin $i$ to shear in slice $\alpha$, with a delete-one-tile jackknife covariance, and fits the MacCrann et al. smooth perturbation model analytically by generalised least squares, returning $m_i$, the mean-redshift shift $\Delta\bar{z}_i$ and $n_{{\rm eff},i}(z)$.
+When galaxies at different redshifts overlap on the sky, the measured shear of a tomographic bin responds to shear applied at other redshifts.
+You then have to calibrate the multiplicative shear bias $m$ and the effective lensing redshift distribution $n_{\rm eff}(z)$ together (MacCrann et al. 2022, arXiv:2012.08567; Li et al. 2023, arXiv:2210.07163).
+`blending` measures this joint response from image simulations with shear applied to one true-redshift slice at a time; you build them with [`sampling`](sampling.md) and match them with [`measure`](measure.md).
+`calibrate_blending` computes the per-slice response $N_{\gamma,i}^\alpha$ of each bin $i$ to shear in slice $\alpha$, with a delete-one-tile jackknife covariance.
+It then fits the MacCrann et al. smooth perturbation model analytically by generalized least squares and returns $m_i$, the mean-redshift shift $\Delta\bar{z}_i$, and $n_{{\rm eff},i}(z)$.
 `apply_blending_kernel` transfers the fitted kernel onto an external photometric $n(z)$ ensemble, and `tiles_required` scales a measured uncertainty to a target precision.
 
 ## Usage
@@ -23,27 +25,27 @@ cal.m, cal.m_err, cal.dz, cal.dz_err, cal.nz_eff                 # per tomograph
 n_tiles = blending.tiles_required(sigma_ref=0.0075, n_tiles_ref=25, target_sigma=0.002)
 ```
 
-`background` selects the pairing scheme: `"minus"` (DES Y3: $+g$ inside the slice, $-g$ outside), `"zero"` or `"noshear"`.
-`g_template` adds a high-redshift template to the fit for bins with an outlier bump.
+`background` selects the pairing scheme: `"minus"` (DES Y3: $+g$ inside the slice, $-g$ outside), `"zero"`, or `"noshear"`.
+For bins with an outlier bump, pass `g_template` to add a high-redshift template to the fit.
 
 ## Validation
 
-- **Against `sp_validation`** (the UNIONS calibration code), 4 bins × 5 slices on 12 tiles: responses, closure and jackknife covariance agree to $3.3\times10^{-16}$; the smooth-model fit matches its `emcee` posterior means within $6.0\times10^{-5}$, 31× faster (0.39 s vs 11.8 s).
+- **Against `sp_validation`** (the UNIONS calibration code), 4 bins × 5 slices on 12 tiles: responses, closure, and jackknife covariance agree to $3.3\times10^{-16}$; the smooth-model fit matches the `emcee` posterior means of `sp_validation` within $6.0\times10^{-5}$ and runs 31× faster (0.39 s against 11.8 s).
 - **Synthetic recovery** on 25 tiles with injected $m$ and $\Delta\bar{z}$: largest $m$ pull 1.64, linearity closure within $1.71\sigma$.
-- **Jackknife errors** over 20 realisations of 16 tiles: response pulls have mean $-0.066$ and standard deviation $1.033$.
+- **Jackknife errors** over 20 realizations of 16 tiles: response pulls have mean $-0.066$ and standard deviation $1.033$.
 - **Noiseless recovery** in all three pairing schemes: within $10^{-12}$.
 
-Anchored to the 25-tile UNIONS pilot ($\sigma_m = 2.8\times10^{-3}$ non-tomographic), reaching $\sigma_m = 2\times10^{-3}$ needs 49 tiles without tomography and 352 for the worst of four bins.
-Numbers from `scripts/validate_blending.py`.
+Scaling from the 25-tile UNIONS pilot ($\sigma_m = 2.8\times10^{-3}$ non-tomographic), you need 49 tiles to reach $\sigma_m = 2\times10^{-3}$ without tomography, and 352 for the worst of four bins.
+We computed the numbers with `scripts/validate_blending.py`.
 
 ![Synthetic 25-tile recovery of slice response excess, effective n(z), joint (m, Delta z) parameters, and tile-count precision scaling](../figures/blending_validation.png)
 
 *Recovered slice responses, $n_{\rm eff}(z)$ and $(m, \Delta\bar{z})$ track the injected truth on 25 synthetic tiles, and the uncertainty falls as $N_{\rm tiles}^{-1/2}$ (bottom right).*
 
-## Limits
+## Limitations
 
-- Few tiles bias the fitted errors low: at 16 tiles the $(m, \Delta\bar{z})$ pulls broaden to a standard deviation of 1.62 to 2.01. Aim for 50 to 100 tiles before trusting the fit's errors.
-- A two-parameter kernel fit on a bin with a high-redshift outlier bump biases $\Delta\bar{z}$ (+0.0088 on an injected +0.0194); adding `g_template` reduces this to +0.0010.
-- The response is assumed linear in the shear step; pass a metacalibration selection response as `r_sel` when needed.
-- It needs synthetic skies with known true redshifts: injections into real images cannot isolate cross-redshift leakage from real background galaxies.
+- With few tiles, the fitted errors are biased low: at 16 tiles, the $(m, \Delta\bar{z})$ pulls broaden to a standard deviation of 1.62 to 2.01. Use 50 to 100 tiles before you trust the fit's errors.
+- On a bin with a high-redshift outlier bump, a two-parameter kernel fit biases $\Delta\bar{z}$ (+0.0088 on an injected +0.0194); with `g_template`, the bias drops to +0.0010.
+- `calibrate_blending` assumes the response is linear in the shear step. If you need a metacalibration selection response, pass it as `r_sel`.
+- `blending` needs synthetic skies with known true redshifts: with injections into real images, you can't isolate cross-redshift leakage from real background galaxies.
 - Not differentiable.

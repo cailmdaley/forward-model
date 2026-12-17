@@ -1,14 +1,14 @@
 # Full-shape 3D redshift-space galaxy clustering (`narcissus.fullshape`)
 
 `narcissus.fullshape` models and measures 3D redshift-space galaxy clustering, the full shape of the power-spectrum and correlation-function multipoles, in JAX and differentiable end to end.
-It serves spectroscopic surveys such as DESI and Euclid, surveys with precise photometric redshifts ($\sigma_{\rm NMAD} \sim 0.01$, as from SPHEREx), and joint analyses of 3D clustering with 2D weak lensing.
+Use it for spectroscopic surveys such as DESI and Euclid, for surveys with precise photometric redshifts ($\sigma_{\rm NMAD} \sim 0.01$, as from SPHEREx), and for joint analyses of 3D clustering with 2D weak lensing.
 It has four parts, each with its own page, plus a module for the joint analysis:
 
-- [`eft`](tools/fullshape_eft.md): one-loop effective-field-theory (EFTofLSS) predictions of $P_\ell(k)$, $\xi_\ell(s)$ and $w_p(r_p)$.
-- [`window`](tools/fullshape_window.md): what the survey does to those predictions: window convolution, integral constraints, wide-angle terms, fibre assignment and photometric-redshift smearing.
-- [`estimators` and `covariance`](tools/fullshape-estimators.md): power-spectrum and correlation-function estimators on catalogues, and analytic covariances.
-- [`mocks`](tools/fullshape-mocks.md): differentiable 3D mock catalogues in boxes and lightcones.
-- `joint`: full-shape clustering with galaxy-galaxy lensing and 3×2pt, sharing one cosmology and bias model ([API reference](api/fullshape.md)).
+- [`eft`](tools/fullshape_eft.md): one-loop effective-field-theory (EFTofLSS) predictions of $P_\ell(k)$, $\xi_\ell(s)$, and $w_p(r_p)$.
+- [`window`](tools/fullshape_window.md): what the survey does to those predictions: window convolution, integral constraints, wide-angle terms, fiber assignment, and photometric-redshift smearing.
+- [`estimators` and `covariance`](tools/fullshape-estimators.md): power-spectrum and correlation-function estimators on catalogs, and analytic covariances.
+- [`mocks`](tools/fullshape-mocks.md): differentiable 3D mock catalogs in boxes and lightcones.
+- `joint`: full-shape clustering with galaxy-galaxy lensing and 3×2pt, with one shared cosmology and bias model (see the [`fullshape` API reference](api/fullshape.md)).
 
 ## Usage
 
@@ -33,16 +33,18 @@ cov = covariance.multipole_covariance(pk_obs, jnp.linspace(0.0075, 0.2525, 50), 
 
 ## Validation
 
-Each sub-page carries its own checks; the headlines are:
+Each sub-page lists its own checks; these are the headlines:
 
-- `eft` matches the public `FOLPS-nu` code to 0.022% without and 0.091% with Alcock–Paczynski distortions, across $P_0$, $P_2$, $P_4$.
+- `eft` matches the public `FOLPS-nu` code to 0.022% without and 0.091% with Alcock–Paczynski distortions, across $P_0$, $P_2$, and $P_4$.
 - `estimators` matches `pypower` on periodic boxes to $4.7 \times 10^{-14}$, and `Corrfunc` on $\xi_\ell$ to about $2 \times 10^{-15}$.
-- `mocks` recover $f\sigma_8$ to $-2.3\%$ at $\sigma_{\rm NMAD} = 0.01$ with 2% catastrophic outliers.
-- `joint` forecasts that adding lensing tightens $S_8$ over clustering alone by $4.8\times$ for a DESI-like sample and $12$ to $13\times$ for $\sigma_{\rm NMAD} \approx 0.01$ samples.
+- On `mocks` catalogs, we recover $f\sigma_8$ to $-2.3\%$ at $\sigma_{\rm NMAD} = 0.01$ with 2% catastrophic outliers.
+- With `joint`, we forecast that adding lensing tightens $S_8$ over clustering alone by $4.8\times$ for a DESI-like sample and $12$ to $13\times$ for $\sigma_{\rm NMAD} \approx 0.01$ samples.
 
-On real data, a window-convolved fit to 346,761 luminous red galaxies of DESI DR1 (North Galactic Cap, $0.4 < z < 0.6$) at fixed Planck 2018 shape gives $f\sigma_8 = 0.442 \pm 0.029$, $1.2\sigma$ below Planck's 0.477.
-The window matters: the catalogue's normalisation is 1.38 times the survey's own ($Q_0(s \to 0) = 0.726$), and a fit without the window reads that as low amplitude, giving $f\sigma_8 = 0.358 \pm 0.032$, $3.7\sigma$ below Planck.
-Numbers from `scripts/fit_desi_dr1_lrg.py`.
+On real data, we fit 346,761 luminous red galaxies (LRGs) of DESI DR1 (North Galactic Cap, $0.4 < z < 0.6$) with a window-convolved model at fixed Planck 2018 shape.
+The fit gives $f\sigma_8 = 0.442 \pm 0.029$, $1.2\sigma$ below Planck's 0.477.
+The window matters: the catalog's normalization is 1.38 times the survey's own ($Q_0(s \to 0) = 0.726$).
+Without the window, that offset looks like low amplitude, and the fit gives $f\sigma_8 = 0.358 \pm 0.032$, $3.7\sigma$ below Planck.
+`scripts/fit_desi_dr1_lrg.py` produces these numbers.
 
 ![DESI DR1 LRG multipoles with and without the window, and the window multipoles](figures/desi_dr1_lrg_window.png)
 
@@ -50,10 +52,10 @@ Numbers from `scripts/fit_desi_dr1_lrg.py`.
 
 ![Forecast constraints on galaxy bias and clustering amplitude](figures/fullshape_joint_contours.png)
 
-*Forecast 68% and 95% contours: clustering and lensing depend differently on bias and $\sigma_8$, so together they constrain both much better than either alone.*
+*Forecast 68% and 95% contours: clustering and lensing depend differently on bias and $\sigma_8$, so combining them constrains both much better than either alone.*
 
-## Limits
+## Limitations
 
-- The DESI fit uses one cap, a Kaiser-plus-Lorentzian model with $b_2$ fixed, a Gaussian covariance and no radial integral constraint.
-- Below 25 Mpc its window is a straight-line extrapolation; a different extrapolation moves $f\sigma_8$ by about $0.7\sigma$.
-- The EFT predictions hold to $k \lesssim 0.25$–$0.30\,h\,\mathrm{Mpc}^{-1}$; see each sub-page for its own limits.
+- Our DESI fit uses one cap, a Kaiser-plus-Lorentzian model with $b_2$ fixed, a Gaussian covariance, and no radial integral constraint.
+- Below 25 Mpc, we extrapolate the fit's window along a straight line; a different extrapolation changes $f\sigma_8$ by about $0.7\sigma$.
+- The EFT predictions are valid to $k \lesssim 0.25$–$0.30\,h\,\mathrm{Mpc}^{-1}$; each sub-page lists its own limitations.

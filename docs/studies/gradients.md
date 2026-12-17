@@ -1,7 +1,7 @@
 # Gradients
 
 Every differentiable function in `narcissus` has derivatives that agree with finite differences to better than $10^{-9}$ in `float64`, and forward and reverse mode agree to better than $10^{-12}$.
-One parametrised test, `tests/test_gradients.py`, checks 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer` and `images.rendering(backend="jax")`.
+One parametrized test, `tests/test_gradients.py`, checks 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer`, and `images.rendering(backend="jax")`.
 
 ## Setup
 
@@ -27,21 +27,25 @@ The test takes about six minutes on 8 cores.
 | `transfer` (`apply`, expected-weight mode, all four layers) | 1 | 8.7e-16 | 7.4e-11 | 4.3e-10 |
 | `images.rendering` (`backend="jax"`, Gaussian & interpolated PSFs) | 3 | 2.2e-15 | 2.8e-11 | 5.8e-11 |
 
-Numbers are the maximum relative error in each module; the medians over all cases are 4.5e-16, 3.1e-12 and 2.2e-11.
+Each number is the maximum relative error in that module.
+The medians over all cases are 4.5e-16, 3.1e-12, and 2.2e-11.
 
-The test has caught one real bug: `condition.min_norm_cross_cov` returned NaN derivatives when the matrix it pseudo-inverts had zero or repeated eigenvalues, as it does at $\ell = 0, 1$.
-The pseudo-inverse carries its own derivative rule (the constant-rank Moore–Penrose formula) and passes at 2.2e-11 for the zero-eigenvalue case and 1.7e-11 for a rank-1-of-2 case.
+The test caught one real bug: `condition.min_norm_cross_cov` returned NaN derivatives when the matrix it pseudo-inverts had zero or repeated eigenvalues, as it does at $\ell = 0, 1$.
+`min_norm_cross_cov` defines its own derivative rule for the pseudo-inverse (the constant-rank Moore–Penrose formula).
+It passes at 2.2e-11 for the zero-eigenvalue case and 1.7e-11 for a rank-1-of-2 case.
 
 ## What it means for a user
 
-Gradients through these modules can go straight into inference, Fisher forecasts or optimisation.
-If you write your own finite-difference check, three things make correct derivatives look wrong:
+You can use gradients through these modules directly in inference, Fisher forecasts, or optimization.
+If you write your own finite-difference check, watch for three things that make correct derivatives look wrong:
 
 - **Perturb a steep spectrum in proportion to itself.** A flat perturbation of a falling $C_\ell$ is an order-ten relative change at high $\ell$, and the truncation error swamps the comparison.
-- **A random contraction of a large output can cancel** by three orders of magnitude and amplify round-off; use a well-conditioned contraction, or compare outputs one at a time.
-- **Differentiate $P/P_{\rm ref}$, not $\log P$**: the constant offset of the logarithm costs a digit.
+- **Avoid random contractions of a large output.** They can cancel by three orders of magnitude and amplify round-off.
+  Use a well-conditioned contraction, or compare outputs one at a time.
+- **Differentiate $P/P_{\rm ref}$, not $\log P$.** The constant offset of the logarithm costs a digit.
 
 ## Not covered
 
 - `images.rendering` with `Moffat` PSFs: `jax_galsim`'s `Moffat` supports reverse mode only (not `jax.jvp`) and has a known upstream bug in its `beta` gradient.
-- The sign convention differs from `jax-fli`: `narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do; `jax-fli` uses the opposite sign.
+- The sign convention differs from `jax-fli`.
+  `narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do, and `jax-fli` uses the opposite sign.

@@ -1,9 +1,20 @@
 # `cmb`: CMB-lensing convergence, lensed CMB maps and the quadratic estimator
 
-In a lightcone mock, the CMB lensing convergence $\kappa_{\rm CMB}$ has two parts: the simulated matter shells lensed to the last-scattering surface at $z_* \approx 1090$, which [`lensing`](lensing.md) builds with its usual Born weights, and everything beyond the last shell.
-`cmb` supplies the second part, the "tail": an uncorrelated Gaussian map whose spectrum is the power the shells miss, which with shells out to $z = 6$ is still 12.9% of the power at $\ell = 100$ and 24.7% at $\ell = 1000$.
-`observe_cmb` then turns the true map into what an experiment reports, $\hat\kappa_{\rm obs} = M\,\mathcal Y[F_\ell(R_\ell \kappa_{\ell m} + n_{\ell m})]$, with a harmonic response $R_\ell$, analysis filter $F_\ell$, mask $M$, harmonic synthesis $\mathcal Y$ and reconstruction noise drawn from $N_\ell$.
-For lensing reconstruction at the field level, `cmb` also draws unlensed CMB harmonic coefficients (`cmb_alm`), lenses them into temperature and polarisation maps (`lens_cmb`), adds foregrounds, beam and noise (`observe_cmb_maps`), and runs the full-sky quadratic estimator with its analytic response and noise (`qe_response_n0`, `reconstruct_cmb_lensing`) for the `tt`, `pol` and `gmv` (joint temperature and polarisation) estimators.
+In a lightcone mock, the CMB lensing convergence $\kappa_{\rm CMB}$ has two parts:
+
+- the simulated matter shells lensed to the last-scattering surface at $z_* \approx 1090$, which [`lensing`](lensing.md) computes with its usual Born weights;
+- everything beyond the last shell.
+
+`cmb` adds the second part, the "tail": an uncorrelated Gaussian map with the power the shells miss.
+With shells out to $z = 6$, that's still 12.9% of the power at $\ell = 100$ and 24.7% at $\ell = 1000$.
+`observe_cmb` then turns the true map into what an experiment reports, $\hat\kappa_{\rm obs} = M\,\mathcal Y[F_\ell(R_\ell \kappa_{\ell m} + n_{\ell m})]$, with a harmonic response $R_\ell$, analysis filter $F_\ell$, mask $M$, harmonic synthesis $\mathcal Y$, and reconstruction noise drawn from $N_\ell$.
+For lensing reconstruction at the field level, `cmb` also does the following:
+
+- draws unlensed CMB harmonic coefficients (`cmb_alm`);
+- lenses them into temperature and polarization maps (`lens_cmb`);
+- adds foregrounds, beam, and noise (`observe_cmb_maps`);
+- runs the full-sky quadratic estimator with its analytic response and noise (`qe_response_n0`, `reconstruct_cmb_lensing`) for the `tt`, `pol`, and `gmv` (joint temperature and polarization) estimators.
+
 Every random draw takes explicit latents or a key, and everything is differentiable, including with respect to the latents.
 
 ## Usage
@@ -20,9 +31,10 @@ kappa_obs = cmb.observe_cmb(res.kappa_cmb, nside=nside, lmax=lmax,
                             noise_cl=N_ell, noise_latents=z_noise)
 ```
 
-Passing `cl_cmb_full` and `shell_cls`, with the `ncorr` settings the shells were drawn with, computes the power-matched tail inside `born_lensing` or `stream_born_lensing`; `cl_tail` overrides it.
-`chi_cmb` is the comoving distance to last scattering in units of $c/H_0$, from `lensing.flat_lcdm_background`.
-`noise_mask=` applies a separate envelope, such as an SPT- or ACT-like noise map, to the noise alone; no pixel window is applied unless you put it in `response_ell`.
+If you pass `cl_cmb_full` and `shell_cls`, with the `ncorr` settings you drew the shells with, `born_lensing` or `stream_born_lensing` computes the power-matched tail; `cl_tail` overrides it.
+`chi_cmb` is the comoving distance to last scattering in units of $c/H_0$; get it from `lensing.flat_lcdm_background`.
+To apply a separate envelope to the noise alone, such as an SPT- or ACT-like noise map, pass `noise_mask=`.
+`observe_cmb` applies no pixel window unless you put it in `response_ell`.
 To keep the correlation between the last shells and the matter beyond them, use [`extend`](extend.md) instead of the tail.
 
 ```python
@@ -36,26 +48,26 @@ kappa_hat = cmb.reconstruct_cmb_lensing(obs, cls_weight, cls_total, lmax_cmb=lma
                                         lmax_out=lmax_out, estimator="gmv", beam_ell=bl, response=resp)
 ```
 
-`cls_total` holds the beam-deconvolved total spectra $C_\ell + N_\ell / B_\ell^2$.
-The reconstruction is differentiable with respect to the observed maps, and so with respect to the convergence, the unlensed CMB and the foregrounds.
+Pass the beam-deconvolved total spectra $C_\ell + N_\ell / B_\ell^2$ as `cls_total`.
+The reconstruction is differentiable with respect to the observed maps, and so with respect to the convergence, the unlensed CMB, and the foregrounds.
 
 ## Validation
 
-Setup: 56 total-matter shells of 150 Mpc to $z = 6$, Planck-like cosmology, compared with CAMB; ratios are band averages over the ensemble.
+We used 56 total-matter shells of 150 Mpc to $z = 6$ and a Planck-like cosmology, and compared with CAMB; ratios are band averages over the ensemble.
 
 - Shells plus tail close analytically on CAMB's $\kappa_{\rm CMB}$ spectrum to 1.00000 for every $\ell$ from 12 to 2048.
-- Over 16 realisations at `nside = 1024`, the auto-spectrum is 0.99955 ± 0.00020 of CAMB for $\ell$ 10 to 2048.
+- Over 16 realizations at `nside = 1024`, the auto-spectrum is 0.99955 ± 0.00020 of CAMB for $\ell$ 10 to 2048.
 - The observed auto-spectrum is 0.99992 ± 0.00021 of $F_\ell^2(R_\ell^2 C_\ell + N_\ell)$ at `nside = 1024`.
 - Cross-spectra with three source bins ($z \approx 0.45, 0.95, 1.65$) are within 0.05% of CAMB on every bin.
-- The tail's correlation with the shells, galaxies and sources is $|r| \le 0.0025$ at `nside = 1024`.
+- The tail's correlation with the shells, galaxies, and sources is $|r| \le 0.0025$ at `nside = 1024`.
 - CMB Born weights match GLASS to 2.77e-10 relative RMS at `nside` 1024.
 
-Lensed maps and the quadratic estimator, at `nside = 512` with CMB multipoles 20 to 1024:
+For lensed maps and the quadratic estimator, we used `nside = 512` with CMB multipoles 20 to 1024:
 
-- `lens_cmb` matches `lenspyx` to 1.0e-11 (`T`), 1.7e-11 (`Q`) and 1.4e-11 (`U`) relative RMS.
+- `lens_cmb` matches `lenspyx` to 1.0e-11 (`T`), 1.7e-11 (`Q`), and 1.4e-11 (`U`) relative RMS.
 - The response and noise from `qe_response_n0` match `plancklens` to 1.5e-8 or better for all three estimators, and the reconstructed harmonic coefficients match `plancklens` to 1.8e-12 relative RMS or better on the same HEALPix quadrature.
 - Over 24 lensed simulations, the cross-spectrum of the reconstruction with the input convergence is 1.0022 ± 0.0052 (`tt`) and 1.0006 ± 0.0013 (`gmv`) of the input auto-spectrum for $L$ 20 to 400.
-- The `gmv` reconstruction takes 0.92 s on two threads, against 5.0 s for `plancklens`, in about twice the memory (0.84 against 0.38 GiB).
+- The `gmv` reconstruction takes 0.92 s on two threads, against 5.0 s for `plancklens`, and uses about twice the memory (0.84 against 0.38 GiB).
 
 Numbers from `scripts/validate_cmb.py` and `scripts/validate_cmb_lensing_qe.py`.
 
@@ -63,13 +75,15 @@ Numbers from `scripts/validate_cmb.py` and `scripts/validate_cmb_lensing_qe.py`.
 
 *Left: the analytic reconstruction noise agrees with `plancklens` and with simulations. Middle: the reconstruction recovers the input convergence. Right: a toy foreground correlated with the convergence biases `tt` low by 39.7% and `gmv` by 2.6%, where a Gaussian foreground with the same spectrum leaves `tt` unbiased.*
 
-## Limits
+## Limitations
 
-- The tail matches power only: its correlation with the last shells is dropped (use [`extend`](extend.md) to keep it).
-- Below $\ell = 12$ the Born projection of synchronous-gauge $\delta_{\rm tot}$ exceeds CAMB's Weyl-potential spectrum (+1.0% at $\ell = 10$), so the tail clips to zero there; without `ncorr_full_below_ell = 50`, banded shells overshoot further (+6.3% at $\ell = 10$).
-- Shell spectra must be total matter for unbiased lensing: use `lensing.camb_matter_shell_cls(target="delta_tot")`.
-- `observe_cmb` is linear and isotropic apart from the masks; foreground biases need the `lens_cmb`, `observe_cmb_maps`, `reconstruct_cmb_lensing` path.
-- The quadratic estimator assumes full sky and isotropic filtering: no survey masks, anisotropic noise, mean-field subtraction or bias hardening.
-- Lensed $B$ modes draw power from unlensed $E$ modes well above their own multipole: with unlensed input to $\ell = 1200$, `BB` at $\ell$ 50 to 850 is 0.852 of CAMB's, so supply unlensed coefficients several hundred multipoles beyond the band you need.
-- The lensing and reconstruction transforms run on CPU, and timing at `nside` 2048 and above is unmeasured.
-- Born approximation, as in [`lensing`](lensing.md).
+- The tail matches power only and drops its correlation with the last shells; to keep that correlation, use [`extend`](extend.md).
+- Below $\ell = 12$, the Born projection of synchronous-gauge $\delta_{\rm tot}$ exceeds CAMB's Weyl-potential spectrum (+1.0% at $\ell = 10$), so `cmb` clips the tail to zero there.
+  Without `ncorr_full_below_ell = 50`, banded shells overshoot further (+6.3% at $\ell = 10$).
+- For unbiased lensing, shell spectra must be total matter: use `lensing.camb_matter_shell_cls(target="delta_tot")`.
+- `observe_cmb` is linear and isotropic apart from the masks; for foreground biases, use the `lens_cmb`, `observe_cmb_maps`, `reconstruct_cmb_lensing` path.
+- The quadratic estimator assumes full sky and isotropic filtering, with no survey masks, anisotropic noise, mean-field subtraction, or bias hardening.
+- Lensed $B$ modes draw power from unlensed $E$ modes well above their own multipole: with unlensed input to $\ell = 1200$, `BB` at $\ell$ 50 to 850 is 0.852 of CAMB's.
+  Pass unlensed coefficients several hundred multipoles beyond the band you need.
+- The lensing and reconstruction transforms run on the CPU, and we haven't measured timing at `nside` 2048 and above.
+- `cmb` uses the Born approximation, as [`lensing`](lensing.md) does.
