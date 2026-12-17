@@ -1022,13 +1022,14 @@ class PhysicalPsfField:
                 )
             )
         psl = galsim.PhaseScreenList(screens)
-        lam = powerlaw_lam_eff(beta, band_nm=site.band_nm, lam0_nm=site.lam0_nm)
         r0_lam0 = self._r0_500 * (site.lam0_nm / 500.0) ** 1.2
 
         margin = 9
         pad_size = int(cfg.stamp_size) + 2 * margin
         dx = float(site.pixel_scale_arcsec)
-        sk_ft, kx, ky = self._get_sk_ft(lam, pad_size)
+        # Evaluate the isotropic SecondKick at the band reference wavelength; chromatic size scaling
+        # is applied explicitly via `chromatic_size_factor` when `include_chromatic=True`.
+        sk_ft, kx, ky = self._get_sk_ft(float(site.lam0_nm), pad_size)
 
         psf_nosk = galsim.PhaseScreenPSF(
             psl,
@@ -1967,7 +1968,81 @@ def simulate_star_moments(
 
     screen_cache: dict[int, tuple[Any, Any, Any, Any, Any, Any]] = cache.setdefault("atm_screens", {})
 
-    for e in range(n_exp):
+    # Fast path when atmosphere is off and PSF does not vary across exposures: evaluate optics once per CCD.
+    static_no_atm = (
+        not include_atmosphere
+        and not include_drift
+        and not include_jitter
+        and not include_chromatic
+        and not include_fresh_spatial
+        and not include_chip_flatness
+    )
+    if static_no_atm and n_stars > 0:
+        cfg0 = PhysicalPsfConfig(
+            ra0_deg=ra0_deg,
+            dec0_deg=dec0_deg,
+            site=site,
+            atmosphere=atm_list[0],
+            optics=optics,
+            j_dome=dome_list[0],
+            jitter=JitterKernel(),
+            chromatic=chrom_cfg,
+            n_photons=n_photons,
+            stamp_size=stamp_size,
+            seed=int(atm_seeds[0]),
+            include_atmosphere=False,
+            include_optics=include_optics,
+            include_ccd=include_ccd,
+            include_chip_flatness=False,
+            include_jitter=False,
+            include_chromatic=False,
+            include_diffusion=include_diffusion,
+            include_dcr=False,
+        )
+        field0 = PhysicalPsfField(cfg0)
+        wind_vec_uv[:] = field0.mean_wind_uv[None, :]
+        tot_mom[:] = _eval_optical_moments_per_ccd(
+            field0,
+            cc,
+            u_am,
+            v_am,
+            exp_id=0,
+            band=band,
+            include_optics=include_optics,
+            include_ccd=include_ccd,
+            include_chip_flatness=False,
+            include_jitter=False,
+            include_diffusion=include_diffusion,
+            grid_n=optics_grid_n,
+        )
+        atm_mom[:] = (
+            m_airy[None, :]
+            if (include_optics or include_ccd or include_drift)
+            else unweighted_moments(
+                field0.eval_with_switches(
+                    0.0,
+                    0.0,
+                    exp_id=0,
+                    ccd_id=0,
+                    band=band,
+                    include_atmosphere=False,
+                    include_optics=False,
+                    include_ccd=False,
+                    include_chip_flatness=False,
+                    include_jitter=False,
+                    include_chromatic=False,
+                    include_diffusion=False,
+                    include_dcr=False,
+                    method="auto",
+                ).image,
+                site.pixel_scale_arcsec,
+            )[None, :]
+        )
+        n_exp_loop = 0
+    else:
+        n_exp_loop = n_exp
+
+    for e in range(n_exp_loop):
         idx = np.flatnonzero(exp == e)
         if idx.size == 0:
             continue

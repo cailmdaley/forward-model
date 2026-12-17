@@ -20,7 +20,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 import math
 import multiprocessing
@@ -149,12 +149,29 @@ def main() -> None:
     t0 = time.perf_counter()
     jobs = [(i, args.seed, args.n_photons) for i in range(args.n_keys)]
     if args.workers <= 1:
-        key_runs = [_run_one_key(j) for j in jobs]
+        key_runs = []
+        for j in jobs:
+            r = _run_one_key(j)
+            key_runs.append(r)
+            print(
+                f"key {r['key_idx']+1}/{args.n_keys} done in {r['wall_s']:.1f}s wall / {r['cpu_s']:.1f}s cpu",
+                flush=True,
+            )
     else:
+        key_runs_map: dict[int, dict] = {}
         with ProcessPoolExecutor(
             max_workers=int(args.workers), mp_context=multiprocessing.get_context("spawn")
         ) as pool:
-            key_runs = list(pool.map(_run_one_key, jobs))
+            futs = {pool.submit(_run_one_key, j): j[0] for j in jobs}
+            for fut in as_completed(futs):
+                r = fut.result()
+                key_runs_map[r["key_idx"]] = r
+                print(
+                    f"key {r['key_idx']} ({len(key_runs_map)}/{args.n_keys}) done in "
+                    f"{r['wall_s']:.1f}s wall / {r['cpu_s']:.1f}s cpu",
+                    flush=True,
+                )
+        key_runs = [key_runs_map[i] for i in range(args.n_keys)]
 
     total_wall_s = float(time.perf_counter() - t0)
     total_cpu_s = float(sum(r["cpu_s"] for r in key_runs))
