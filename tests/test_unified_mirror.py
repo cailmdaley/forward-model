@@ -8,7 +8,9 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import nbody, theory, unified_mirror as um
+from narcissus import unified_mirror as um
+from narcissus.cosmology import theory
+from narcissus.fields import nbody
 from narcissus.fullshape import joint
 
 

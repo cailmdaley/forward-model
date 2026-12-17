@@ -28,7 +28,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import lensing, nbody, sht, theory
+from narcissus.cosmology import theory
+from narcissus.fields import lensing, nbody, sht
 
 ARCMIN_TO_RAD = math.pi / (180.0 * 60.0)
 

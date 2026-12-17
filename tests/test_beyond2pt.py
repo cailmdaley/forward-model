@@ -10,7 +10,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import beyond2pt, lensing, sht
+from narcissus import beyond2pt
+from narcissus.fields import lensing, sht
 
 
 def _fd_grad_1d(fn, x0: float, eps: float = 1e-6) -> float:
@@ -257,7 +258,8 @@ def test_balrog_crowding_identity_bounds_and_autodiff() -> None:
 
 
 def test_nbody_tomographic_convergence_and_beyond2pt_autodiff() -> None:
-    from narcissus import nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
 
     nside = 16
     lmax = 32
@@ -352,7 +354,8 @@ def test_nbody_tomographic_convergence_and_beyond2pt_autodiff() -> None:
 
 def test_nbody_lens_3x2pt_and_fullshape_fisher_composition():
     """Verify differentiable nbody lens projection, 3x2pt spectra, and fullshape Fisher bridge."""
-    from narcissus import nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
     from narcissus.fullshape import joint
 
     nside = 16
@@ -499,7 +502,8 @@ def test_soft_wavelet_l1_norm_and_baryon_profile_power() -> None:
     assert np.isclose(g_ad, g_fd, rtol=1e-5, atol=1e-7)
 
     # Verify bar_power alters small-scale suppression profile cleanly
-    from narcissus import nbody, theory
+    from narcissus.cosmology import theory
+    from narcissus.fields import nbody
 
     nside = 16
     lmax = 32

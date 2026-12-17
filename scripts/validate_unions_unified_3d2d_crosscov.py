@@ -35,8 +35,10 @@ from scipy.special import erf
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import beyond2pt, nbody, population as pop, population_mirror as pm, sht, spectra, theory
-from narcissus import unified_mirror as um
+from narcissus import beyond2pt, population_mirror as pm, unified_mirror as um
+from narcissus.cosmology import spectra, theory
+from narcissus.fields import nbody, sht
+from narcissus.galaxies import population as pop
 from narcissus.fullshape import joint
 from narcissus.contracts.conditions import HealpixSkyConditions
 from narcissus.survey.surveys.unions_sky import load_unions_maps_npz

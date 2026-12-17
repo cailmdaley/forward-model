@@ -29,8 +29,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus import population as pop
-from narcissus import spectra
+from narcissus.cosmology import spectra
+from narcissus.galaxies import population as pop
 from narcissus.cosmology.theory import Cosmology, nonlinear_matter_power
 
 __all__ = [

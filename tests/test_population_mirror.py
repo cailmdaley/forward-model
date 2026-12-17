@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from narcissus import population as pop
+from narcissus.galaxies import population as pop
 from narcissus import population_mirror as pm
 
 jax.config.update("jax_enable_x64", True)

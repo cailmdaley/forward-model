@@ -54,14 +54,9 @@ from scipy.stats import qmc
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus import (
-    beyond2pt,
-    nbody,
-    sbi_mirror as sm,
-    sht,
-    theory,
-    unified_mirror as um,
-)
+from narcissus import beyond2pt, sbi_mirror as sm, unified_mirror as um
+from narcissus.cosmology import theory
+from narcissus.fields import nbody, sht
 from narcissus.contracts.conditions import HealpixSkyConditions
 from narcissus.survey.surveys.unions_sky import load_unions_maps_npz
 
