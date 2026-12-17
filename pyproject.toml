@@ -65,6 +65,13 @@ emulators = [
     "optax>=0.2.8",
     "flowjax",
 ]
+inference = [
+    "blackjax>=1.7",
+    "nautilus-sampler>=1.0",
+    "flowjax>=19.0",
+    "optax>=0.2.8",
+    "jaxtyping>=0.3",
+]
 clustering = [
     "treecorr",
 ]
