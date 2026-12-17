@@ -202,10 +202,8 @@ def test_eval_shape_equality_emulated_and_pixels():
         "mag": jnp.asarray(rng.uniform(20.0, 23.0, n), dtype=jnp.float64),
         "hlr": jnp.asarray(rng.uniform(0.3, 0.7, n), dtype=jnp.float64),
         "kappa": jnp.asarray(rng.normal(0.0, 0.02, n), dtype=jnp.float64),
-        "gamma1": jnp.asarray(rng.normal(0.0, 0.03, n), dtype=jnp.float64),
-        "gamma2": jnp.asarray(rng.normal(0.0, 0.03, n), dtype=jnp.float64),
-        "e1_int": jnp.asarray(rng.normal(0.0, 0.2, n), dtype=jnp.float64),
-        "e2_int": jnp.asarray(rng.normal(0.0, 0.2, n), dtype=jnp.float64),
+        "gamma": jnp.asarray(rng.normal(0.0, 0.03, (n, 2)), dtype=jnp.float64),
+        "e_int": jnp.asarray(rng.normal(0.0, 0.2, (n, 2)), dtype=jnp.float64),
     }
     model = _synthetic_transfer_model(seed=1)
     cond_emu = {
@@ -222,11 +220,31 @@ def test_eval_shape_equality_emulated_and_pixels():
 
     c_hat_pix = pixels.observe(
         c,
-        {"survey": survey, "band": BAND_R, "selection": {"mag": (None, 23.5)}},
+        {"survey": survey, "band": BAND_R, "coadd": "python", "measure": "sep", "selection": {"mag": (None, 23.5)}},
         seed=11,
     )
     shape_pixels = {k: jax.ShapeDtypeStruct(v.shape, v.dtype) for k, v in c_hat_pix.items()}
     assert shape_expected == shape_pixels
+
+
+def test_required_schema_keys_are_enforced():
+    """`emulated.observe` and `pixels.observe` fail loudly on missing required inputs."""
+    model = _synthetic_transfer_model(seed=1)
+    n = 8
+    c_no_e = {"mag": jnp.full(n, 22.0), "hlr": jnp.full(n, 0.5), "gamma": jnp.zeros((n, 2))}
+    cond = {"transfer": model, "depth": jnp.asarray(24.5), "e_psf": jnp.zeros(2)}
+    latents = emulated.draw_latents(jax.random.key(0), cond, n)
+    with pytest.raises(KeyError, match="e_int"):
+        emulated.observe(c_no_e, cond, latents)
+
+    c_full = {**c_no_e, "e_int": jnp.zeros((n, 2))}
+    with pytest.raises(KeyError, match="e_psf"):
+        emulated.observe(c_full, {"transfer": model, "depth": jnp.asarray(24.5)}, latents)
+
+    survey, _ = _synthetic_tile_survey(nx=64, ny=64)
+    c_pix = {**c_full, "ra": np.full(n, 150.0), "dec": np.full(n, 2.0)}
+    with pytest.raises(KeyError, match="coadd"):
+        pixels.observe(c_pix, {"survey": survey, "band": BAND_R, "measure": "sep"}, seed=0)
 
 
 def test_check_grads_cut_convergence_and_depth():
@@ -238,10 +256,8 @@ def test_check_grads_cut_convergence_and_depth():
         "mag": jnp.asarray(rng.uniform(21.0, 24.5, n), dtype=jnp.float64),
         "hlr": jnp.asarray(rng.uniform(0.3, 0.8, n), dtype=jnp.float64),
         "kappa": jnp.asarray(rng.normal(0.0, 0.02, n), dtype=jnp.float64),
-        "gamma1": jnp.asarray(rng.normal(0.0, 0.02, n), dtype=jnp.float64),
-        "gamma2": jnp.asarray(rng.normal(0.0, 0.02, n), dtype=jnp.float64),
-        "e1_int": jnp.asarray(rng.normal(0.0, 0.2, n), dtype=jnp.float64),
-        "e2_int": jnp.asarray(rng.normal(0.0, 0.2, n), dtype=jnp.float64),
+        "gamma": jnp.asarray(rng.normal(0.0, 0.02, (n, 2)), dtype=jnp.float64),
+        "e_int": jnp.asarray(rng.normal(0.0, 0.2, (n, 2)), dtype=jnp.float64),
     }
     cond_base = {
         "transfer": model,
@@ -299,12 +315,14 @@ def test_expected_count_gradient_matches_hard_cut_resampling():
         "mag": jnp.asarray(rng.uniform(20.5, 24.5, n), dtype=jnp.float64),
         "hlr": jnp.asarray(rng.uniform(0.3, 0.8, n), dtype=jnp.float64),
         "kappa": jnp.zeros(n, dtype=jnp.float64),
-        "gamma1": jnp.zeros(n, dtype=jnp.float64),
-        "gamma2": jnp.zeros(n, dtype=jnp.float64),
-        "e1_int": jnp.zeros(n, dtype=jnp.float64),
-        "e2_int": jnp.zeros(n, dtype=jnp.float64),
+        "gamma": jnp.zeros((n, 2), dtype=jnp.float64),
+        "e_int": jnp.zeros((n, 2), dtype=jnp.float64),
     }
-    cond_base = {"transfer": model, "depth": jnp.asarray(24.5, dtype=jnp.float64)}
+    cond_base = {
+        "transfer": model,
+        "depth": jnp.asarray(24.5, dtype=jnp.float64),
+        "e_psf": jnp.zeros(2, dtype=jnp.float64),
+    }
     lat0 = emulated.draw_latents(jax.random.key(0), cond_base, n, dtype=jnp.float64)
 
     def expected_count(m_cut):
@@ -350,48 +368,56 @@ def test_pixels_observe_recovers_flux_and_shape_sign():
         "dec": dec,
         "mag": mag_true,
         "hlr": rng.uniform(0.35, 0.70, 36),
-        "e1_int": rng.uniform(-0.35, 0.35, 36),
-        "e2_int": rng.uniform(-0.35, 0.35, 36),
-        "gamma1": np.full(36, 0.02),
-        "gamma2": np.full(36, -0.02),
+        "e_int": rng.uniform(-0.35, 0.35, (36, 2)),
+        "gamma": np.tile([0.02, -0.02], (36, 1)),
         "kappa": np.zeros(36),
     }
 
-    c_hat = pixels.observe(c, {"survey": survey, "band": BAND_R}, seed=42)
+    c_hat = pixels.observe(c, {"survey": survey, "band": BAND_R, "coadd": "python", "measure": "sep"}, seed=42)
     det = c_hat["p_det"] > 0.5
     assert det.sum() >= 30
     dmag = c_hat["mag"][det] - mag_true[det]
     assert abs(float(np.nanmedian(dmag))) < 0.15
-    ok_e = det & np.isfinite(c_hat["e1"]) & np.isfinite(c_hat["e2"])
+    ok_e = det & np.isfinite(c_hat["e"][:, 0]) & np.isfinite(c_hat["e"][:, 1])
     assert ok_e.sum() >= 25
-    assert float(np.corrcoef(c["e1_int"][ok_e], c_hat["e1"][ok_e])[0, 1]) > 0.85
-    assert float(np.corrcoef(c["e2_int"][ok_e], c_hat["e2"][ok_e])[0, 1]) > 0.85
+    assert float(np.corrcoef(c["e_int"][ok_e, 0], c_hat["e"][ok_e, 0])[0, 1]) > 0.85
+    assert float(np.corrcoef(c["e_int"][ok_e, 1], c_hat["e"][ok_e, 1])[0, 1]) > 0.85
 
 
 def test_closure_metrics_and_clustered_power_spectrum():
-    """`closure` recovers completeness, calibration, residuals, shear response, trends, and C_ell ratio."""
+    """`closure` recovers completeness, calibration, residuals, shear response, trends, and HEALPix C_ell ratio."""
+    import ducc0
+    from narcissus.fields import sht
+
     rng = np.random.default_rng(2026)
-    n = 8000
-    # Clustered positions on a 2 deg x 2 deg flat patch from a Gaussian random field.
-    ng = 64
-    k1 = np.fft.fftfreq(ng) * ng
-    k2 = np.fft.rfftfreq(ng) * ng
-    kk = np.hypot(k1[:, None], k2[None, :])
-    pk = np.where(kk > 0, (kk / 4.0) ** (-1.5) * np.exp(-0.5 * (kk / 12.0) ** 2), 0.0)
-    z_k = (rng.normal(size=kk.shape) + 1j * rng.normal(size=kk.shape)) * np.sqrt(pk)
-    field = np.fft.irfft2(z_k, s=(ng, ng))
-    field = field / field.std()
-    dens = np.exp(0.6 * field - 0.5 * 0.6**2)
-    prob = (dens / dens.sum()).ravel()
-    cells = rng.choice(ng * ng, size=n, p=prob)
-    cy, cx = np.divmod(cells, ng)
-    ra = 150.0 + (cx + rng.random(n)) * (2.0 / ng)
-    dec = 0.0 + (cy + rng.random(n)) * (2.0 / ng)
+    nside = 32
+    lmax = 64
+    base = ducc0.healpix.Healpix_Base(nside, "RING")
+    npix = 12 * nside * nside
+
+    # Generate a curved-sky lognormal clustered field on a 40 deg x 40 deg footprint.
+    ells = np.arange(lmax + 1, dtype=np.float64)
+    cl_in = np.where(ells >= 2, 1e-2 * (np.maximum(ells, 1.0) / 10.0) ** (-1.2) * np.exp(-0.5 * (ells / 35.0) ** 2), 0.0)
+    ell_idx, m_idx = sht.alm_ell_m(lmax)
+    z = np.where(m_idx == 0, rng.normal(size=len(ell_idx)), (rng.normal(size=len(ell_idx)) + 1j * rng.normal(size=len(ell_idx))) / np.sqrt(2.0))
+    alm = jnp.asarray(z * np.sqrt(cl_in[ell_idx]))
+    gfield = np.asarray(sht.alm2map(alm, nside=nside, lmax=lmax), dtype=np.float64)
+    gfield = gfield / gfield.std()
+
+    ang = base.pix2ang(np.arange(npix, dtype=np.int64))
+    pix_ra = np.degrees(ang[:, 1])
+    pix_dec = 90.0 - np.degrees(ang[:, 0])
+    fp = (pix_ra >= 140.0) & (pix_ra <= 180.0) & (pix_dec >= -10.0) & (pix_dec <= 30.0)
+    fp_pix = np.flatnonzero(fp)
+    dens = np.exp(0.7 * gfield[fp_pix] - 0.5 * 0.7**2)
+    n = 12000
+    chosen = rng.choice(fp_pix, size=n, p=dens / dens.sum())
+    ra = pix_ra[chosen] + rng.uniform(-0.3, 0.3, n)
+    dec = pix_dec[chosen] + rng.uniform(-0.3, 0.3, n)
 
     mag = rng.uniform(20.0, 25.0, n)
-    depth = 24.0 + 0.4 * (ra - 151.0)
-    gamma1 = rng.normal(0.0, 0.04, n)
-    gamma2 = rng.normal(0.0, 0.04, n)
+    depth = 24.0 + 0.02 * (ra - 160.0)
+    gamma = rng.normal(0.0, 0.04, (n, 2))
     p_true = 1.0 / (1.0 + np.exp(3.0 * (mag - depth + 0.5)))
 
     det_ora = (rng.random(n) < p_true).astype(np.float64)
@@ -402,8 +428,7 @@ def test_closure_metrics_and_clustered_power_spectrum():
         "p_det": det_ora,
         "weight": det_ora,
         "mag": np.where(det_ora > 0, mag + rng.normal(0.02, 0.12, n), np.nan),
-        "e1": np.where(det_ora > 0, r_true * gamma1 + rng.normal(0.0, 0.25, n), np.nan),
-        "e2": np.where(det_ora > 0, r_true * gamma2 + rng.normal(0.0, 0.25, n), np.nan),
+        "e": np.where(det_ora[:, None] > 0, r_true * gamma + rng.normal(0.0, 0.25, (n, 2)), np.nan),
     }
     emulated_cat = {
         "ra": ra,
@@ -411,12 +436,11 @@ def test_closure_metrics_and_clustered_power_spectrum():
         "p_det": p_true,
         "weight": p_true,
         "mag": mag + rng.normal(0.02, 0.12, n),
-        "e1": r_true * gamma1 + rng.normal(0.0, 0.25, n),
-        "e2": r_true * gamma2 + rng.normal(0.0, 0.25, n),
+        "e": r_true * gamma + rng.normal(0.0, 0.25, (n, 2)),
     }
-    truth = {"ra": ra, "dec": dec, "mag": mag, "gamma1": gamma1, "gamma2": gamma2}
+    truth = {"ra": ra, "dec": dec, "mag": mag, "gamma": gamma}
 
-    rep = closure.closure(oracle, emulated_cat, bins=8, truth=truth, conditions={"depth": depth})
+    rep = closure.closure(oracle, emulated_cat, bins=8, truth=truth, conditions={"depth": depth}, nside=nside)
     assert rep["completeness"]["max_abs_diff"] < 0.05
     assert rep["calibration"]["ece"] < 0.03
     assert rep["calibration"]["auc"] > 0.85
@@ -426,6 +450,24 @@ def test_closure_metrics_and_clustered_power_spectrum():
     assert abs(rep["shear_response"]["emulated_R"] - r_true) < 0.10
     assert rep["condition_density"]["depth"]["max_abs_diff"] < 0.06
     aps = rep["angular_power_spectrum"]
-    assert aps["geometry"] == "flat"
+    assert aps["nside"] == nside
     assert aps["clustered"] is True
     assert 0.80 < aps["mean_ratio"] < 1.20
+
+    # Paired sheared-arm response mode recovers exact R_gamma and R_sel.
+    step = 0.02
+    e_int = rng.normal(0.0, 0.25, (n, 2))
+    noise = rng.normal(0.0, 0.02, (n, 2))
+    arms_o, arms_e = {}, {}
+    for key, gvec in (("1p", [step, 0.0]), ("1m", [-step, 0.0]), ("2p", [0.0, step]), ("2m", [0.0, -step])):
+        g = np.asarray(gvec)[None, :]
+        arms_o[key] = {"e": np.where(det_ora[:, None] > 0, e_int + r_true * g + noise, np.nan), "weight": det_ora}
+        arms_e[key] = {"e": e_int + r_true * g + noise, "weight": p_true}
+    rep_arms = closure.closure(
+        oracle, emulated_cat, bins=6, truth=truth, oracle_arms=arms_o, emulated_arms=arms_e, shear_step=step, nside=nside
+    )
+    sr = rep_arms["shear_response"]
+    assert sr["mode"] == "paired_arms"
+    assert abs(sr["oracle_R"] - r_true) < 1e-6
+    assert abs(sr["emulated_R"] - r_true) < 1e-6
+    assert sr["oracle_R_err"] < 1e-6

@@ -23,8 +23,9 @@ from typing import Any
 import warnings
 
 from astropy.io import fits
-from astropy.wcs import FITSFixedWarning
+from astropy.wcs import FITSFixedWarning, WCS
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.images.injection import ImageSet, InjectedExposure
@@ -216,6 +217,132 @@ def _build_tile_swarp_head(tile_header: str | fits.Header) -> str:
     return out_hdr.tostring(sep="\n", endcard=True, padding=False) + "\n"
 
 
+def _parse_header(hdr: str | fits.Header) -> fits.Header:
+    if isinstance(hdr, fits.Header):
+        return hdr.copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return fits.Header.fromstring(str(hdr), sep="\n")
+
+
+def _same_wcs(h1: fits.Header, h2: fits.Header) -> bool:
+    for k in ("NAXIS1", "NAXIS2"):
+        if int(h1.get(k, -1)) != int(h2.get(k, -2)):
+            return False
+    for k in ("CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CD1_1", "CD1_2", "CD2_1", "CD2_2"):
+        if not np.isclose(float(h1.get(k, 0.0)), float(h2.get(k, 0.0)), rtol=1e-9, atol=1e-12):
+            return False
+    return True
+
+
+def _union_tan_header(items: list[InjectedExposure], zp_out: float) -> fits.Header:
+    if len(items) == 1:
+        hdr = _parse_header(items[0].header)
+        hdr["PHOTZP"] = float(zp_out)
+        return hdr
+    hdr0 = _parse_header(items[0].header)
+    det = abs(
+        float(hdr0["CD1_1"]) * float(hdr0["CD2_2"]) - float(hdr0["CD1_2"]) * float(hdr0["CD2_1"])
+    )
+    scale_deg = float(np.sqrt(det)) if det > 0.0 else (0.187 / 3600.0)
+    ra_all, dec_all = [], []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FITSFixedWarning)
+        for item in items:
+            w = WCS(_parse_header(item.header))
+            ny, nx = item.science.shape
+            c = w.all_pix2world([[0, 0], [nx - 1, 0], [0, ny - 1], [nx - 1, ny - 1]], 0)
+            ra_all.append(c[:, 0])
+            dec_all.append(c[:, 1])
+    ra_cat, dec_cat = np.concatenate(ra_all), np.concatenate(dec_all)
+    ra0 = 0.5 * float(ra_cat.min() + ra_cat.max())
+    dec0 = 0.5 * float(dec_cat.min() + dec_cat.max())
+    cos_d = max(float(np.cos(np.deg2rad(dec0))), 1e-6)
+    nx_out = int(np.ceil((float(ra_cat.max() - ra_cat.min()) * cos_d) / scale_deg)) + 4
+    ny_out = int(np.ceil(float(dec_cat.max() - dec_cat.min()) / scale_deg)) + 4
+    return fits.Header([
+        ("NAXIS", 2), ("NAXIS1", nx_out), ("NAXIS2", ny_out),
+        ("EQUINOX", 2000.0), ("RADESYS", "ICRS"),
+        ("CTYPE1", "RA---TAN"), ("CUNIT1", "deg"), ("CRVAL1", ra0), ("CRPIX1", 0.5 * (nx_out + 1)),
+        ("CD1_1", -scale_deg), ("CD1_2", 0.0),
+        ("CTYPE2", "DEC--TAN"), ("CUNIT2", "deg"), ("CRVAL2", dec0), ("CRPIX2", 0.5 * (ny_out + 1)),
+        ("CD2_1", 0.0), ("CD2_2", scale_deg), ("PHOTZP", float(zp_out)),
+    ])
+
+
+def _coadd_python(
+    image_set: ImageSet,
+    band: str,
+    resolved_tile_id: str,
+    resolved_tile_hdr: str | fits.Header | None,
+    work_path: Path,
+    dest_dir: Path,
+) -> CoaddSet:
+    items = [v for (_, _, b), v in image_set.exposures.items() if b == band]
+    if not items:
+        raise ValueError(f"ImageSet contains no exposures for band {band!r}.")
+    ordered_exps = sorted({item.exp_id for item in items})
+    zp_out = float(_parse_header(items[0].header).get("PHOTZP", 30.0))
+    parsed = _parse_header(resolved_tile_hdr) if resolved_tile_hdr else None
+    out_hdr = parsed if (parsed is not None and "NAXIS1" in parsed and "NAXIS2" in parsed) else _union_tan_header(items, zp_out)
+    out_hdr["PHOTZP"] = zp_out
+    nx_out, ny_out = int(out_hdr["NAXIS1"]), int(out_hdr["NAXIS2"])
+    num = np.zeros((ny_out, nx_out), dtype=np.float64)
+    den = np.zeros((ny_out, nx_out), dtype=np.float64)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FITSFixedWarning)
+        wcs_out = WCS(out_hdr)
+        for item in items:
+            ehdr = _parse_header(item.header)
+            fscale = 10.0 ** (-0.4 * (float(ehdr.get("PHOTZP", zp_out)) - zp_out))
+            sci_e = np.asarray(item.science, dtype=np.float64) * fscale
+            wht_e = np.asarray(item.weight, dtype=np.float64) / (fscale * fscale)
+            if _same_wcs(ehdr, out_hdr):
+                num += wht_e * sci_e
+                den += wht_e
+                continue
+            wcs_e = WCS(ehdr)
+            ny_e, nx_e = sci_e.shape
+            c_out = wcs_out.all_world2pix(
+                wcs_e.all_pix2world([[0, 0], [nx_e - 1, 0], [0, ny_e - 1], [nx_e - 1, ny_e - 1]], 0), 0
+            )
+            x0, x1 = max(0, int(np.floor(c_out[:, 0].min())) - 1), min(nx_out, int(np.ceil(c_out[:, 0].max())) + 2)
+            y0, y1 = max(0, int(np.floor(c_out[:, 1].min())) - 1), min(ny_out, int(np.ceil(c_out[:, 1].max())) + 2)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            xc, yc = 0.5 * (x0 + x1 - 1), 0.5 * (y0 + y1 - 1)
+            pts_e = wcs_e.all_world2pix(
+                wcs_out.all_pix2world([[xc, yc], [xc + 1.0, yc], [xc, yc + 1.0]], 0), 0
+            )
+            yy, xx = np.mgrid[y0:y1, x0:x1]
+            ex = pts_e[0, 0] + (pts_e[1, 0] - pts_e[0, 0]) * (xx - xc) + (pts_e[2, 0] - pts_e[0, 0]) * (yy - yc)
+            ey = pts_e[0, 1] + (pts_e[1, 1] - pts_e[0, 1]) * (xx - xc) + (pts_e[2, 1] - pts_e[0, 1]) * (yy - yc)
+            inside = (ex >= 0.0) & (ex <= nx_e - 1) & (ey >= 0.0) & (ey <= ny_e - 1)
+            sci_r = map_coordinates(sci_e, [ey, ex], order=1, mode="constant", cval=0.0)
+            wht_r = np.where(inside, np.maximum(map_coordinates(wht_e, [ey, ex], order=1, mode="constant", cval=0.0), 0.0), 0.0)
+            num[y0:y1, x0:x1] += wht_r * sci_r
+            den[y0:y1, x0:x1] += wht_r
+
+    sci_out = np.where(den > 0.0, num / np.where(den > 0.0, den, 1.0), 0.0).astype(np.float32)
+    tile_tag = str(resolved_tile_id).replace(".", "-")
+    arm_tag = f"-{image_set.arm_name}" if image_set.arm_name and image_set.arm_name != "default" else ""
+    sci_out_path = dest_dir / f"coadd_image-{tile_tag}{arm_tag}.fits"
+    wht_out_path = dest_dir / f"coadd_weight-{tile_tag}{arm_tag}.fits"
+    fits.PrimaryHDU(data=sci_out, header=out_hdr).writeto(sci_out_path, overwrite=True)
+    fits.PrimaryHDU(data=den.astype(np.float32), header=out_hdr).writeto(wht_out_path, overwrite=True)
+    return CoaddSet(
+        tile_id=str(resolved_tile_id),
+        band=band,
+        science_path=sci_out_path,
+        weight_path=wht_out_path,
+        backend="python",
+        exposure_ids=tuple(ordered_exps),
+        workdir=work_path,
+        metadata={"arm_name": image_set.arm_name, "n_exposures": len(ordered_exps), "n_ccds": len(items)},
+    )
+
+
 def coadd(
     image_set: ImageSet,
     cond: SurveyConditions,
@@ -234,7 +361,7 @@ def coadd(
     shapepipe_naming: bool = False,
     exp_outdir: str | Path | None = None,
 ) -> CoaddSet:
-    """Coadd single-exposure injected CCDs onto the UNIONS tile grid via `SWarp`.
+    """Coadd single-exposure injected CCDs onto a tile grid via `SWarp` or a Python inverse-variance stack.
 
     Parameters
     ----------
@@ -242,10 +369,11 @@ def coadd(
         Output of `images.inject` or `images.inject_arms`.
     cond : SurveyConditions
         Observing conditions carrying the target tile geometry (`tile_header`, `tile_id`).
-    backend : {"swarp"}
-        Coaddition backend. Slice 1 supports `"swarp"` exclusively.
+    backend : {"swarp", "python"}
+        Coaddition backend: `"swarp"` runs external `SWarp`; `"python"` performs a bilinear
+        inverse-variance stack in NumPy/SciPy.
     workdir : path-like or None
-        Node-local staging directory for MEF exposures and SWarp intermediates.
+        Node-local staging directory for MEF exposures and intermediates.
         Defaults to a unique directory inside `$SLURM_TMPDIR`.
     outdir : path-like or None
         Destination directory for final coadd science and weight FITS. Defaults to `workdir`.
@@ -268,10 +396,9 @@ def coadd(
     keep_intermediates : bool
         Keep staged single-epoch MEF FITS and SWarp resample files inside `workdir`.
     """
-    if backend.lower() != "swarp":
-        raise NotImplementedError(
-            f"coadd backend {backend!r} is not implemented in Slice 1; use backend='swarp'."
-        )
+    backend_norm = backend.lower()
+    if backend_norm not in ("swarp", "python"):
+        raise ValueError(f"coadd backend must be 'swarp' or 'python', got {backend!r}.")
 
     if band is None:
         bands = sorted({b for (_, _, b) in image_set.exposures.keys()})
@@ -281,19 +408,22 @@ def coadd(
 
     resolved_tile_id = tile_id or getattr(cond, "tile_id", "tile")
     resolved_tile_hdr = tile_header if tile_header is not None else getattr(cond, "tile_header", None)
+    work_path = _resolve_workdir(workdir)
+    dest_dir = Path(outdir) if outdir is not None else work_path
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    if backend_norm == "python":
+        return _coadd_python(image_set, band, resolved_tile_id, resolved_tile_hdr, work_path, dest_dir)
+
     if resolved_tile_hdr is None:
         raise ValueError("tile_header is required on cond or as an explicit argument to coadd().")
 
-    work_path = _resolve_workdir(workdir)
     stage_dir = work_path / "swarp_stage"
     exp_dir = stage_dir / "exp"
     resamp_dir = stage_dir / "resample"
     sp_cache_dir = stage_dir / "sp_cache"
     resamp_dir.mkdir(parents=True, exist_ok=True)
     sp_cache_dir.mkdir(parents=True, exist_ok=True)
-
-    dest_dir = Path(outdir) if outdir is not None else work_path
-    dest_dir.mkdir(parents=True, exist_ok=True)
 
     mef_prefix = "simu" if shapepipe_naming else "inj"
     mef_dir = Path(exp_outdir) if exp_outdir is not None else exp_dir
