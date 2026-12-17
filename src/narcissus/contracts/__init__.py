@@ -1,4 +1,4 @@
-"""Data contracts connecting cosmological lightcones, observing conditions and catalogues."""
+"""Data contracts connecting observing conditions, catalogues, and Parquet files."""
 
 from .conditions import (
     BackgroundMode,
@@ -22,7 +22,6 @@ from .truth import (
     Reddening,
     Spin2Convention,
     TruthCatalog,
-    matched_arrow_schema,
 )
 
 __all__ = [
@@ -45,5 +44,4 @@ __all__ = [
     "StampOrigin",
     "SurveyConditions",
     "TruthCatalog",
-    "matched_arrow_schema",
 ]

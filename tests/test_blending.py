@@ -16,7 +16,7 @@ from narcissus.contracts import (
     Spin2Convention,
     TruthCatalog,
 )
-from narcissus.measure import match
+from narcissus.measure.match import match
 from narcissus.images.sampling import (
     assign_shear_slices,
     make_paired_arms,

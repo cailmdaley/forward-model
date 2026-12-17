@@ -129,7 +129,6 @@ def test_one_tile_truth_fixture_roundtrip(tmp_path: Path) -> None:
     assert np.any(cat["inj_weight"] < 1.0)
     assert np.any(cat["pair_id"] >= 0)
     assert np.any(np.isclose(cat["rot_angle"], 0.5 * np.pi))
-    assert cat.flux_matrix().shape == (500, 1)
 
     out_path = tmp_path / "truth_roundtrip.parquet"
     cat.write_parquet(out_path)
@@ -140,7 +139,7 @@ def test_one_tile_truth_fixture_roundtrip(tmp_path: Path) -> None:
         np.testing.assert_array_equal(reloaded[col], cat[col])
 
 
-def test_truth_catalog_column_projection_and_to_jax() -> None:
+def test_truth_catalog_column_projection_and_dict_roundtrip() -> None:
     fixture_path = FIXTURE_DIR / "truth_catalog.parquet"
     subset = TruthCatalog.read_parquet(
         fixture_path, columns=["object_id", "ra", "dec", "gamma1", "gamma2"]
@@ -152,11 +151,19 @@ def test_truth_catalog_column_projection_and_to_jax() -> None:
     leaves, _ = jax.tree_util.tree_flatten(subset)
     assert leaves == [subset]
 
-    jax_cols = subset.to_jax(["gamma1", "gamma2"])
-    assert set(jax_cols.keys()) == {"gamma1", "gamma2"}
-    assert isinstance(jax_cols["gamma1"], jax.Array)
-    assert jax_cols["gamma1"].shape == (500,)
-    np.testing.assert_allclose(np.asarray(jax_cols["gamma1"]), subset["gamma1"])
+    sub_dict = subset.to_dict()
+    assert sub_dict["gamma"].shape == (500, 2)
+    np.testing.assert_array_equal(sub_dict["gamma"][:, 0], subset["gamma1"])
+
+    full = TruthCatalog.read_parquet(fixture_path)
+    as_dict = full.to_dict(band=BAND_R)
+    rebuilt = TruthCatalog.from_dict(as_dict, band=BAND_R, metadata=full.metadata)
+    np.testing.assert_array_equal(rebuilt["ra"], full["ra"])
+    np.testing.assert_array_equal(rebuilt["dec"], full["dec"])
+    np.testing.assert_array_equal(rebuilt["e1_int"], full["e1_int"])
+    np.testing.assert_array_equal(rebuilt["gamma2"], full["gamma2"])
+    pos = full[f"flux_{BAND_R}"] > 0.0
+    np.testing.assert_allclose(rebuilt[f"flux_{BAND_R}"][pos], full[f"flux_{BAND_R}"][pos], rtol=1e-6)
 
 
 def test_truth_catalog_with_added_shear_and_position_shearing(tmp_path: Path) -> None:
@@ -349,7 +356,6 @@ def test_measured_catalog_roundtrip_metadetect_and_missing_metadata(tmp_path: Pa
     meas = _make_measured_catalog(truth, with_metadetect=True)
     assert "sp_tile_id" in meas.extra_columns
     assert "r11" in meas.extra_columns
-    assert meas.flux_err_matrix().shape == (500, 1)
     assert meas.metadata.detection_bands == (BAND_R,)
     assert meas.metadata.adapter_version == "shapepipe-v2.0"
 
@@ -359,8 +365,8 @@ def test_measured_catalog_roundtrip_metadetect_and_missing_metadata(tmp_path: Pa
     assert reloaded.metadata == meas.metadata
     assert reloaded.table.equals(meas.table)
 
-    jax_e = reloaded.to_jax(["e1", "e2", "hlr_obs", "snr", "r11"])
-    assert jax_e["hlr_obs"].shape == (500,)
+    meas_dict = reloaded.to_dict(["e1", "e2", "hlr_obs", "snr", "r11"])
+    assert meas_dict["hlr_obs"].shape == (500,)
 
     # Invalid mdet_step value is refused.
     bad_cols = {name: meas[name] for name in meas.column_names}

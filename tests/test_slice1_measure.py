@@ -24,11 +24,10 @@ from narcissus.contracts import (
 )
 from narcissus.measure import (
     ShapePipeConfig,
-    match,
     sextractor_fits_to_measured_catalog,
     shapepipe_cat_to_measured_catalog,
 )
-from narcissus.measure.match import BaselineMatchFlag, BlendFlag
+from narcissus.measure.match import BaselineMatchFlag, BlendFlag, match
 from narcissus.measure.shapepipe import _format_sp_run_yaml
 
 BAND_R = "cfis_megacam_r"

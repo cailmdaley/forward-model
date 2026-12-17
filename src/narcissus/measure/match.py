@@ -31,7 +31,6 @@ from narcissus.contracts import (
     MatchedTable,
     MeasuredCatalog,
     TruthCatalog,
-    matched_arrow_schema,
 )
 
 
@@ -883,7 +882,6 @@ def match(
         n_det_out[eligible_idx] = ndet_el
         blend_flag_out[eligible_idx] = bf_el
 
-    opt_cols: list[str] = []
     base_arrays: dict[str, pa.Array] = {
         "object_id": pa.array(truth["object_id"], type=pa.int64()),
         "meas_id": pa.array(meas_id_out, type=pa.int64()),
@@ -908,7 +906,6 @@ def match(
             band=match_band,
             radius_arcsec=real_neighbor_radius_arcsec,
         )
-        opt_cols.extend(["has_real_within_1p5", "match_flag_1p5"])
         base_arrays["has_real_within_1p5"] = pa.array(has_real, type=pa.bool_())
         base_arrays["match_flag_1p5"] = pa.array(match_flag_1p5, type=pa.uint8())
 
@@ -938,11 +935,9 @@ def match(
         extra_arrow_cols[out_name] = pa.array(joined)
         used_names.add(out_name)
 
-    schema = matched_arrow_schema(truth.metadata, optional_columns=opt_cols)
-    fields = list(schema) + [
+    fields = [pa.field(name, arr.type, nullable=False) for name, arr in base_arrays.items()] + [
         pa.field(name, arr.type, nullable=True) for name, arr in extra_arrow_cols.items()
     ]
-    full_schema = pa.schema(fields, metadata=schema.metadata)
-    col_arrays = [base_arrays[f.name] for f in schema] + list(extra_arrow_cols.values())
-    table = pa.Table.from_arrays(col_arrays, schema=full_schema)
+    col_arrays = list(base_arrays.values()) + list(extra_arrow_cols.values())
+    table = pa.Table.from_arrays(col_arrays, schema=pa.schema(fields))
     return MatchedTable(table=table, metadata=truth.metadata)

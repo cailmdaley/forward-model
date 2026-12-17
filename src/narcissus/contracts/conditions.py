@@ -1,9 +1,4 @@
-"""Observing-conditions contracts for sky maps, single-exposure pixels, PSFs, and CMB lensing.
-
-Separates physical truth PSF (`psf_true`) from fitted/assumed PSF (`psf_model`),
-tracks pixel-level observing state strictly per `(exp_id, ccd_id, band)` exposure,
-and encodes noise ordering, variance scaling, and injection mask bits as typed contracts.
-"""
+"""Observing-conditions contracts for single-exposure pixels and PSFs."""
 
 from __future__ import annotations
 
@@ -12,21 +7,21 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-if TYPE_CHECKING:
-    import jax
-
 from .truth import (
     CONVENTIONS_META_KEY,
     Spin2Convention,
-    _ARROW_TO_NUMPY,
     _SCHEMA_VERSION,
-    _validate_seed_manifest,
+    _arrow_schema,
+    _load_conventions_payload,
+    _normalize_seed_manifest,
+    _table_from_arrays,
+    _validate_columns,
 )
 
 
@@ -62,19 +57,10 @@ class PsfStamp:
     offset: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
-        img = np.asarray(self.image)
-        if img.ndim != 2:
-            raise ValueError(f"PsfStamp.image must be 2D, got shape {img.shape}")
-        if self.pixel_scale <= 0.0:
-            raise ValueError(f"pixel_scale must be > 0, got {self.pixel_scale!r}")
-        if not isinstance(self.includes_pixel, bool):
-            raise ValueError(f"includes_pixel must be a bool, got {self.includes_pixel!r}")
         if self.stamp_origin is not StampOrigin.TRUE_CENTER:
             raise ValueError(
                 f"stamp_origin must be StampOrigin.TRUE_CENTER, got {self.stamp_origin!r}"
             )
-        if not isinstance(self.interpolant, str) or not self.interpolant:
-            raise ValueError(f"interpolant must be a non-empty string, got {self.interpolant!r}")
 
     @property
     def draw_method(self) -> Literal["no_pixel", "auto"]:
@@ -89,9 +75,6 @@ class PsfField(Protocol):
     includes_pixel: bool
     stamp_origin: StampOrigin
     interpolant: str
-    color_bounds: Mapping[str, tuple[float, float]] | None
-    apodize_params: tuple[float, float] | None
-    calib_flux_radius: float | None
 
     def eval(
         self,
@@ -117,11 +100,7 @@ class ExposureMetadata:
     survey: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.spin2, Spin2Convention):
-            raise ValueError(f"spin2 must be a Spin2Convention, got {self.spin2!r}")
-        object.__setattr__(self, "seed_manifest", _validate_seed_manifest(self.seed_manifest))
-        if self.survey is not None and (not isinstance(self.survey, str) or not self.survey):
-            raise ValueError(f"survey must be a non-empty string or None, got {self.survey!r}")
+        object.__setattr__(self, "seed_manifest", _normalize_seed_manifest(self.seed_manifest))
 
     def to_json(self) -> bytes:
         payload: dict[str, Any] = {
@@ -136,23 +115,8 @@ class ExposureMetadata:
         return json.dumps(payload, sort_keys=True).encode("utf-8")
 
     @classmethod
-    def from_arrow_metadata(
-        cls, raw_metadata: Mapping[bytes, bytes] | None
-    ) -> ExposureMetadata:
-        if not raw_metadata or CONVENTIONS_META_KEY not in raw_metadata:
-            raise ValueError(
-                f"Missing required Parquet convention metadata key "
-                f"{CONVENTIONS_META_KEY.decode('utf-8')!r}."
-            )
-        try:
-            payload = json.loads(raw_metadata[CONVENTIONS_META_KEY].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("Invalid JSON in Parquet convention metadata.") from exc
-        if not isinstance(payload, dict):
-            raise ValueError("Parquet convention metadata must be a JSON object.")
-        catalog_type = payload.get("catalog_type")
-        if catalog_type != "exposures":
-            raise ValueError(f"Expected catalog_type='exposures', got {catalog_type!r}.")
+    def from_arrow_metadata(cls, raw_metadata: Mapping[bytes, bytes] | None) -> ExposureMetadata:
+        payload = _load_conventions_payload(raw_metadata, expected_type="exposures")
         if "spin2" not in payload:
             raise ValueError("Missing required convention metadata key 'spin2'.")
         try:
@@ -204,23 +168,6 @@ _EXPOSURE_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
 )
 
 
-def _exposure_arrow_schema(
-    metadata: ExposureMetadata | None = None,
-    *,
-    optional_columns: Sequence[str] = (),
-) -> pa.Schema:
-    """Return the canonical Arrow schema for an `ExposureTable`."""
-    meta = ExposureMetadata() if metadata is None else metadata
-    opt_map = dict(_EXPOSURE_OPTIONAL_FIELDS)
-    unknown = [c for c in optional_columns if c not in opt_map]
-    if unknown:
-        raise ValueError(f"Unknown ExposureTable optional columns: {unknown}")
-    fields = [pa.field(name, dtype, nullable=False) for name, dtype in _EXPOSURE_FIELDS]
-    for name in optional_columns:
-        fields.append(pa.field(name, opt_map[name], nullable=False))
-    return pa.schema(fields, metadata={CONVENTIONS_META_KEY: meta.to_json()})
-
-
 @dataclass(frozen=True)
 class ExposureTable:
     """Single-exposure per-CCD metadata table keyed by `(exp_id, ccd_id, band)`."""
@@ -229,20 +176,13 @@ class ExposureTable:
     metadata: ExposureMetadata = field(default_factory=ExposureMetadata)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.metadata, ExposureMetadata):
-            raise ValueError(f"metadata must be an ExposureMetadata, got {self.metadata!r}")
-        expected = dict(_EXPOSURE_FIELDS)
-        optional = dict(_EXPOSURE_OPTIONAL_FIELDS)
-        present = {f.name: f.type for f in self.table.schema}
-        missing = [name for name in expected if name not in present]
-        if missing:
-            raise ValueError(f"ExposureTable missing required columns: {missing}")
-        for name, expected_type in {**expected, **optional}.items():
-            if name in present and present[name] != expected_type:
-                raise ValueError(
-                    f"ExposureTable column {name!r} has type {present[name]}, "
-                    f"expected {expected_type}."
-                )
+        _validate_columns(
+            self.table,
+            dict(_EXPOSURE_FIELDS),
+            dict(_EXPOSURE_OPTIONAL_FIELDS),
+            allow_extra=True,
+            partial=False,
+        )
         existing_meta = dict(self.table.schema.metadata or {})
         existing_meta[CONVENTIONS_META_KEY] = self.metadata.to_json()
         object.__setattr__(self, "table", self.table.replace_schema_metadata(existing_meta))
@@ -257,6 +197,11 @@ class ExposureTable:
     def __getitem__(self, name: str) -> np.ndarray:
         return self.table[name].to_numpy(zero_copy_only=False)
 
+    def to_dict(self, columns: Sequence[str] | None = None) -> dict[str, np.ndarray]:
+        """Return selected columns (all by default) as a dict of NumPy arrays."""
+        cols = self.column_names if columns is None else columns
+        return {name: self[name] for name in cols}
+
     @classmethod
     def from_columns(
         cls,
@@ -266,63 +211,8 @@ class ExposureTable:
     ) -> ExposureTable:
         """Construct an `ExposureTable` from column sequences or NumPy arrays."""
         meta = ExposureMetadata() if metadata is None else metadata
-        schema = _exposure_arrow_schema(meta)
-        expected = {f.name: f.type for f in schema}
-        optional = dict(_EXPOSURE_OPTIONAL_FIELDS)
-        known = {**expected, **optional}
-        missing = [name for name in expected if name not in columns]
-        if missing:
-            raise ValueError(f"ExposureTable missing required columns: {missing}")
-
-        arrays: dict[str, pa.Array] = {}
-        n_rows: int | None = None
-        for name, values in columns.items():
-            if name in known and pa.types.is_list(known[name]):
-                rows = list(values)
-                length = len(rows)
-                if n_rows is None:
-                    n_rows = length
-                elif length != n_rows:
-                    raise ValueError(f"Column {name!r} has length {length}, expected {n_rows}.")
-                arrays[name] = pa.array(rows, type=known[name])
-                continue
-
-            arr = np.asarray(values)
-            if arr.ndim != 1:
-                raise ValueError(f"Column {name!r} must be 1D, got shape {arr.shape}.")
-            if n_rows is None:
-                n_rows = arr.shape[0]
-            elif arr.shape[0] != n_rows:
-                raise ValueError(
-                    f"Column {name!r} has length {arr.shape[0]}, expected {n_rows}."
-                )
-            if name in known:
-                dtype = known[name]
-                if name in ("ra_min", "ra_max", "dec_min", "dec_max") and arr.dtype != np.float64:
-                    raise ValueError(
-                        f"Bounding-box column {name!r} must be float64, got {arr.dtype}."
-                    )
-                if pa.types.is_string(dtype):
-                    arrays[name] = pa.array([str(v) for v in values], type=dtype)
-                else:
-                    arrays[name] = pa.array(
-                        arr.astype(_ARROW_TO_NUMPY[dtype], copy=False), type=dtype
-                    )
-            else:
-                arrays[name] = pa.array(arr)
-
-        ordered = (
-            [f.name for f in schema]
-            + [n for n in optional if n in columns]
-            + [n for n in columns if n not in known]
-        )
-        fields = [
-            pa.field(name, arrays[name].type, nullable=(name not in known))
-            for name in ordered
-        ]
-        table = pa.Table.from_arrays(
-            [arrays[n] for n in ordered], schema=pa.schema(fields, metadata=schema.metadata)
-        )
+        schema = _arrow_schema(_EXPOSURE_FIELDS, meta.to_json())
+        table = _table_from_arrays(columns, schema, dict(_EXPOSURE_OPTIONAL_FIELDS), allow_extra=True)
         return cls(table=table, metadata=meta)
 
     def query(
@@ -335,19 +225,15 @@ class ExposureTable:
         """Return exposures whose sky bounding box overlaps any `(ra, dec)` position."""
         ra_arr = np.atleast_1d(np.asarray(ra, dtype=np.float64))
         dec_arr = np.atleast_1d(np.asarray(dec, dtype=np.float64))
-        ra_min = self["ra_min"][:, None]
-        ra_max = self["ra_max"][:, None]
-        dec_min = self["dec_min"][:, None]
-        dec_max = self["dec_max"][:, None]
-
+        ra_min, ra_max = self["ra_min"][:, None], self["ra_max"][:, None]
+        dec_min, dec_max = self["dec_min"][:, None], self["dec_max"][:, None]
         # Handle boxes that cross the RA = 0 / 360 boundary (ra_min > ra_max).
         ra_ok = np.where(
             ra_min <= ra_max,
             (ra_arr[None, :] >= ra_min) & (ra_arr[None, :] <= ra_max),
             (ra_arr[None, :] >= ra_min) | (ra_arr[None, :] <= ra_max),
         )
-        dec_ok = (dec_arr[None, :] >= dec_min) & (dec_arr[None, :] <= dec_max)
-        hit = np.any(ra_ok & dec_ok, axis=1)
+        hit = np.any(ra_ok & (dec_arr[None, :] >= dec_min) & (dec_arr[None, :] <= dec_max), axis=1)
         if band is not None:
             hit = hit & (self["band"] == band)
         return ExposureTable(table=self.table.filter(pa.array(hit)), metadata=self.metadata)
@@ -366,27 +252,10 @@ class ExposureTable:
 
 @runtime_checkable
 class SurveyConditions(Protocol):
-    """Observing state shared by catalogue-level, pixel-level, and CMB-lensing tools."""
+    """Observing state consumed by pixel-level injection and coaddition tools."""
 
     spin2: Spin2Convention
     instrument: Any
-    sky: Any
     exposures: ExposureTable | None
     psf_true: PsfField | None
     psf_model: PsfField | None
-    cmb_lensing: Any
-
-    def query_sky(
-        self,
-        ra: np.ndarray | jax.Array,
-        dec: np.ndarray | jax.Array,
-        fields: Sequence[str],
-    ) -> dict[str, np.ndarray | jax.Array]: ...
-
-    def query_exposures(
-        self,
-        ra: np.ndarray,
-        dec: np.ndarray,
-        *,
-        band: str | None = None,
-    ) -> ExposureTable: ...
