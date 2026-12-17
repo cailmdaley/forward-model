@@ -68,9 +68,11 @@ _L_SUN_W = 3.828e26
 _JY = 1e-26  # W m^-2 Hz^-1
 
 # CIB of Shang et al. (2012) with Websky's parameters (Stein et al. 2020, sec. 3.2.3), as XGPaint's
-# `CIB_Planck2013`. `sigma2_LM` is the variance of log10 M in the luminosity-mass relation. `L0`
-# converts `L_sun / Hz / Mpc^2` from XGPaint's unnormalised luminosities (`shang_I0 = 92`) to Jy, with
-# the overall normalisation of the Websky v0.4 maps.
+# `CIB_Planck2013`. `sigma2_LM` is the variance of log10 M in the luminosity-mass relation. `L0` sets
+# the overall normalisation: XGPaint's luminosity unit (`L_sun / Hz` over its `shang_I0 = 92`, per Mpc^2,
+# in Jy) divided by 47.3, which matches the mean intensity of the Websky v0.4 CIB maps at 143, 353 and
+# 545 GHz to 2% (`scripts/validate_extragalactic.py websky_cl`).
+XGPAINT_L0 = _L_SUN_W / _MPC_M**2 / _JY / 92.0
 CIB_PARAMS = dict(
     T0=20.7,
     alpha=0.2,
@@ -79,7 +81,7 @@ CIB_PARAMS = dict(
     z_plateau=2.0,
     log10_M_eff=12.3,
     sigma2_LM=0.3,
-    L0=_L_SUN_W / _MPC_M**2 / _JY / 92.0,
+    L0=XGPAINT_L0 / 47.3,
 )
 
 # Jiang & van den Bosch (2014) subhalo mass function, `dN/dln m` in `mu = m / M`, and the lightest
