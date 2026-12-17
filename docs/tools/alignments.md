@@ -22,7 +22,8 @@ ia_alm = alignments.intrinsic_shear_alm(delta_alm, f, weights=p)   # (B, 2, nalm
 basis = alignments.tatt_basis_pk(k, pk_lin_z0)                     # one-loop TATT basis
 basis_cls = alignments.tatt_shell_spectra(cosmo, shells, lmax, k, basis)
 c1, c1d, c2 = alignments.tatt_amplitudes(cosmo, z_eff, a1=0.7, bias_ta=1.0, a2=-1.4)
-ia_alm = alignments.tatt_intrinsic_shear_alm(delta_alm, cls, basis_cls, c1, c1d, c2, key, weights=p)
+latents = lognormal.white_noise_latents(key, lmax, (2, len(shells)))
+ia_alm = alignments.tatt_intrinsic_shear_alm(delta_alm, cls, basis_cls, c1, c1d, c2, latents, weights=p)
 
 g1_i, g2_i = alignments.intrinsic_shear_at(ra, dec, ia_alm, index=tomo_bin)
 ```

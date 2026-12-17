@@ -136,7 +136,7 @@ class TanWcs:
 
     def pixel_to_sky(
         self, x: float | np.ndarray, y: float | np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray | np.floating, np.ndarray | np.floating]:
         """Convert 0-based pixel coordinates `(x, y)` to `float64` ICRS `(ra, dec)` [deg]."""
         x_arr = np.asarray(x, dtype=np.float64)
         y_arr = np.asarray(y, dtype=np.float64)

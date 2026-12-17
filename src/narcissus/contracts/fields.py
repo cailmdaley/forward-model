@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 import jax
 
@@ -59,14 +60,14 @@ class SkyFields:
         pixel_window: `None` for unwindowed harmonic or `GL` fields; `PixelWindow` if gridded.
     """
 
-    z_eff: jax.Array
+    z_eff: Any
     lmax: int
-    w_lens: jax.Array | None = None
-    delta_alm: jax.Array | None = None
-    kappa_alm: jax.Array | None = None
-    gamma_alm: jax.Array | None = None
-    kappa_cmb_alm: jax.Array | None = None
-    truth_cls: jax.Array | None = None
+    w_lens: Any = None
+    delta_alm: Any = None
+    kappa_alm: Any = None
+    gamma_alm: Any = None
+    kappa_cmb_alm: Any = None
+    truth_cls: Any = None
     spin2: Spin2Convention = Spin2Convention.HEALPIX
     grid: GridType = GridType.HARMONIC
     pixel_window: PixelWindow | None = None

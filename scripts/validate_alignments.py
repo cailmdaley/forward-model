@@ -189,14 +189,15 @@ def narcissus_expected(par):
 
 # ----------------------------------------------------------------------------- mocks
 @jax.jit
-def _tatt_draw(d_alm, cls_m, basis_m, w, c1, cd, c2, key):
-    return alignments.tatt_intrinsic_shear_alm(d_alm, cls_m, basis_m, c1, cd, c2, key, weights=w)
+def _tatt_draw(d_alm, cls_m, basis_m, w, c1, cd, c2, latents):
+    return alignments.tatt_intrinsic_shear_alm(d_alm, cls_m, basis_m, c1, cd, c2, latents, weights=w)
 
 
 def tatt_draw(d_alm, c1, cd, c2, key):
     lm = LMAX_MOCK
+    latents = jax.random.normal(key, (2, S, (lm + 1) ** 2))
     return _tatt_draw(d_alm, jnp.asarray(cls[:, :, : lm + 1]), {n: v[:, :, : lm + 1] for n, v in basis_cls.items()},
-                      jnp.asarray(p_ia), c1, cd, c2, key)
+                      jnp.asarray(p_ia), c1, cd, c2, latents)
 
 
 def mock_spectra(par, n_mock, key):
@@ -314,9 +315,10 @@ for name, par in TATT_CASES.items():
 c1, cd, c2 = alignments.tatt_amplitudes(cosmo, jnp.asarray(z_eff), a1=1.0, a1delta=1.0, a2=1.0)
 d_alm = jnp.asarray(np.random.default_rng(1).normal(size=(S, sht.nalm(LMAX)))).astype(jnp.complex128)
 nla_fn = jax.jit(lambda d: alignments.intrinsic_shear_alm(d, c1, weights=jnp.asarray(p_ia)))
-tatt_fn = jax.jit(lambda d, k: alignments.tatt_intrinsic_shear_alm(
-    d, jnp.asarray(cls), basis_cls, c1, cd, c2, k, weights=jnp.asarray(p_ia)))
-for fn, args, label in [(nla_fn, (d_alm,), "nla_shear_alm"), (tatt_fn, (d_alm, key), "tatt_shear_alm")]:
+tatt_lat = jax.random.normal(key, (2, S, (LMAX + 1) ** 2))
+tatt_fn = jax.jit(lambda d, z: alignments.tatt_intrinsic_shear_alm(
+    d, jnp.asarray(cls), basis_cls, c1, cd, c2, z, weights=jnp.asarray(p_ia)))
+for fn, args, label in [(nla_fn, (d_alm,), "nla_shear_alm"), (tatt_fn, (d_alm, tatt_lat), "tatt_shear_alm")]:
     jax.block_until_ready(fn(*args))
     t0 = time.perf_counter()
     for _ in range(3):

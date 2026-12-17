@@ -21,6 +21,7 @@ from typing import Literal, NamedTuple, Sequence
 
 import jax
 import jax.numpy as jnp
+from jaxtyping import ArrayLike
 import numpy as np
 
 __all__ = [
@@ -86,8 +87,8 @@ def _legendre(ell: int, mu: jax.Array) -> jax.Array:
 
 
 def pk_from_multipoles(
-    poles: jax.Array,
-    mu: jax.Array,
+    poles: ArrayLike,
+    mu: ArrayLike,
     ells: Sequence[int] = (0, 2, 4),
 ) -> jax.Array:
     """Reconstruct `P(k, mu) = sum_l P_l(k) L_l(mu)` from multipoles `(n_ells, n_k)`."""
@@ -100,9 +101,9 @@ def pk_from_multipoles(
 
 
 def fkp_covariance_integrals(
-    randoms_weights: jax.Array,
-    randoms_nbar: jax.Array,
-    alpha: float | jax.Array,
+    randoms_weights: ArrayLike,
+    randoms_nbar: ArrayLike,
+    alpha: ArrayLike,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute FKP normalization integrals `(I22, I44, I34, I24)` from a random catalog.
 
@@ -155,9 +156,9 @@ def _sigma2_ell1_ell2(
 
 
 def _fkp_coefficients(
-    volume: float | jax.Array | None,
-    shot_noise: float | jax.Array,
-    fkp_integrals: tuple[jax.Array, jax.Array, jax.Array, jax.Array] | None,
+    volume: ArrayLike | None,
+    shot_noise: ArrayLike,
+    fkp_integrals: tuple[ArrayLike, ArrayLike, ArrayLike, ArrayLike] | None,
     dtype,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     if fkp_integrals is not None:
@@ -177,14 +178,14 @@ def _fkp_coefficients(
 
 
 def gaussian_pk_covariance(
-    poles: jax.Array,
-    k_edges: jax.Array | Sequence[float],
+    poles: ArrayLike,
+    k_edges: ArrayLike | Sequence[float],
     *,
     ells: Sequence[int] = (0, 2, 4),
-    volume: float | jax.Array | None = None,
-    shot_noise: float | jax.Array = 0.0,
-    fkp_integrals: tuple[jax.Array, jax.Array, jax.Array, jax.Array] | None = None,
-    n_modes: jax.Array | None = None,
+    volume: ArrayLike | None = None,
+    shot_noise: ArrayLike = 0.0,
+    fkp_integrals: tuple[ArrayLike, ArrayLike, ArrayLike, ArrayLike] | None = None,
+    n_modes: ArrayLike | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Analytic Gaussian 3D power-spectrum multipole covariance `C^G_{l1 l2}(k_i, k_j)`.
 
@@ -248,9 +249,9 @@ def gaussian_pk_covariance(
 
 
 def sigma_b_sq_sphere(
-    k: jax.Array,
-    pk_lin: jax.Array,
-    volume: float | jax.Array,
+    k: ArrayLike,
+    pk_lin: ArrayLike,
+    volume: ArrayLike,
 ) -> jax.Array:
     """Background-mode variance `sigma_b^2(R)` of a spherical survey of volume `V = 4/3 pi R^3`."""
     k_arr = jnp.asarray(k)
@@ -268,11 +269,11 @@ def sigma_b_sq_sphere(
 
 
 def ssc_pk_covariance(
-    k: jax.Array,
-    poles: jax.Array,
-    sigma_b_sq: float | jax.Array,
+    k: ArrayLike,
+    poles: ArrayLike,
+    sigma_b_sq: ArrayLike,
     *,
-    response: jax.Array | None = None,
+    response: ArrayLike | None = None,
     growth_coeff: float = 68.0 / 21.0,
     local_average: bool = True,
 ) -> tuple[jax.Array, jax.Array]:
@@ -307,8 +308,8 @@ def ssc_pk_covariance(
 
 
 def window_coupled_pk_covariance(
-    cov_pk: jax.Array,
-    window_matrix: jax.Array,
+    cov_pk: ArrayLike,
+    window_matrix: ArrayLike,
 ) -> jax.Array:
     """Propagate a survey window mixing matrix `M` onto a P_l(k) covariance: `M @ C @ M^T`."""
     M = jnp.asarray(window_matrix)
@@ -321,7 +322,7 @@ def window_coupled_pk_covariance(
 # ---------------------------------------------------------------------------
 
 
-def spherical_bessel_j(ell: int, x: jax.Array) -> jax.Array:
+def spherical_bessel_j(ell: int, x: ArrayLike) -> jax.Array:
     """Exact spherical Bessel function `j_l(x)` for `ell in (0, 2, 4)` with safe small-x expansion."""
     x = jnp.asarray(x)
     x2 = x * x
@@ -371,8 +372,8 @@ def spherical_bessel_j(ell: int, x: jax.Array) -> jax.Array:
 
 def bin_averaged_spherical_bessel(
     ell: int,
-    k: jax.Array,
-    s_edges: jax.Array | Sequence[float],
+    k: ArrayLike,
+    s_edges: ArrayLike | Sequence[float],
     *,
     n_quad: int = 16,
 ) -> jax.Array:
@@ -404,14 +405,14 @@ def bin_averaged_spherical_bessel(
 
 
 def gaussian_xi_covariance(
-    k: jax.Array,
-    poles: jax.Array,
-    s_edges: jax.Array | Sequence[float],
+    k: ArrayLike,
+    poles: ArrayLike,
+    s_edges: ArrayLike | Sequence[float],
     *,
     ells: Sequence[int] = (0, 2, 4),
-    volume: float | jax.Array | None = None,
-    shot_noise: float | jax.Array = 0.0,
-    fkp_integrals: tuple[jax.Array, jax.Array, jax.Array, jax.Array] | None = None,
+    volume: ArrayLike | None = None,
+    shot_noise: ArrayLike = 0.0,
+    fkp_integrals: tuple[ArrayLike, ArrayLike, ArrayLike, ArrayLike] | None = None,
     n_quad: int = 16,
 ) -> tuple[jax.Array, jax.Array]:
     """Analytic Gaussian configuration-space multipole covariance `C^G_{l1 l2}(s_i, s_j)`.
@@ -495,12 +496,12 @@ def gaussian_xi_covariance(
 
 
 def pk_cov_to_xi_cov(
-    cov_pk: jax.Array,
-    k: jax.Array,
-    s_edges: jax.Array | Sequence[float],
+    cov_pk: ArrayLike,
+    k: ArrayLike,
+    s_edges: ArrayLike | Sequence[float],
     *,
     ells: Sequence[int] = (0, 2, 4),
-    dk: jax.Array | None = None,
+    dk: ArrayLike | None = None,
     n_quad: int = 16,
 ) -> tuple[jax.Array, jax.Array]:
     """Double-Hankel transform an arbitrary (e.g. SSC or window-coupled) `P_l(k)` covariance to `xi_l(s)`.
@@ -541,19 +542,19 @@ def pk_cov_to_xi_cov(
 
 
 def multipole_covariance(
-    poles: jax.Array,
-    edges: jax.Array | Sequence[float],
+    poles: ArrayLike,
+    edges: ArrayLike | Sequence[float],
     *,
     space: Literal["pk", "xi"] = "pk",
-    k: jax.Array | None = None,
+    k: ArrayLike | None = None,
     ells: Sequence[int] = (0, 2, 4),
-    volume: float | jax.Array | None = None,
-    shot_noise: float | jax.Array = 0.0,
-    fkp_integrals: tuple[jax.Array, jax.Array, jax.Array, jax.Array] | None = None,
-    n_modes: jax.Array | None = None,
-    sigma_b_sq: float | jax.Array | None = None,
-    ssc_response: jax.Array | None = None,
-    window_matrix: jax.Array | None = None,
+    volume: ArrayLike | None = None,
+    shot_noise: ArrayLike = 0.0,
+    fkp_integrals: tuple[ArrayLike, ArrayLike, ArrayLike, ArrayLike] | None = None,
+    n_modes: ArrayLike | None = None,
+    sigma_b_sq: ArrayLike | None = None,
+    ssc_response: ArrayLike | None = None,
+    window_matrix: ArrayLike | None = None,
     local_average: bool = True,
 ) -> MultipoleCovariance:
     """High-level analytic covariance builder for `P_l(k)` or `xi_l(s)` multipoles.
