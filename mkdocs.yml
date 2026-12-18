@@ -80,6 +80,7 @@ nav:
   - Home: index.md
   - Benchmarks and references: benchmarks.md
   - Design: design.md
+  - Recipes: recipes.md
   - Tools:
       - Contracts:
           - contracts: tools/contracts.md
