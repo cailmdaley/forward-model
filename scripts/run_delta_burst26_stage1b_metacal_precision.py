@@ -2,9 +2,9 @@
 """Curiosity Delta Burst 26 (Stage 1b): Ultra-Precision 90-deg CRN Metacal
 `dm / d(delta_b_img / sigma)` Closure (`mcal_0.707`, `mcal_0.707_smooth`, `mcal_0.5`).
 
-Achieves `<= 0.03 / sigma` precision (`>= 6x` tighter than the prior `+/- 0.18 / sigma`
-constraint in `sextractor-background-over-subtracts-three-times-the-mesh`) in < 0.8 core-hours
-by combining:
+Tightens Metacal slope precision to `~0.060-0.069 / sigma` (`2.6-3.0x` tighter than the
+prior `+/- 0.18 / sigma` constraint in `sextractor-background-over-subtracts-three-times-the-mesh`)
+in ~2.4 core-hours by combining:
 1. 12,000 90-deg CRN Euclid DR1 galaxy pairs (24,000 galaxies) on 20 diverse real UNIONS
    CFIS MegaCam r-band coadd tiles with noise-replaced uberseg sky;
 2. Exact paired `fixnoise` RNG seeds across both members of each 90-deg CRN pair and across

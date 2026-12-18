@@ -4,7 +4,7 @@ Radial Sky-Background Moats around Foreground `frostz` Lenses (`L1-L5`) & Bright
 Galaxies on >= 20 UNIONS CFIS MegaCam `r`-band Coadd Tiles.
 
 HARD BLINDING WALL:
-- Strictly EMPTY-SKY PIXELS outside Euclid DR1 MER + image SExtractor-style source masks!
+- Strictly EMPTY-SKY PIXELS outside 2.5-sigma 6-px-dilated image SExtractor-style source masks!
 - NEVER loads or touches real UNIONS galaxy ellipticities or real galaxy shear!
 - Uses ONLY lens & bright-galaxy sky positions + magnitudes (Euclid DR1 MER + frostz).
 """

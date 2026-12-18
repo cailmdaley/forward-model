@@ -6,7 +6,7 @@ Measures:
 1. Uniform sky-pedestal sensitivity `dm / d(delta_b_img / sigma)`, curvature `d^2 m / db^2`,
    and selection/shear response decomposition (`R_gamma`, `R_sel`, `n_eff`) across
    `delta_b_img in {-0.05, -0.02, 0.0, +0.02, +0.05} sigma_sky` on 20 diverse real UNIONS
-   CFIS MegaCam r-band coadd tiles (`8,000` 90-deg CRN pairs = `16,000` galaxies across
+   CFIS MegaCam r-band coadd tiles (`4,800` 90-deg CRN pairs = `9,600` galaxies across
    `S1-S4`, noise-replaced uberseg real sky, strictly Euclid DR1 Wide North MER/VIS
    morphology). Compares:
    - `gs_0.4_smooth` (decoupled 0.02" centroid, smooth Stein weights)
