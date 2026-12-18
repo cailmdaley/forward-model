@@ -109,6 +109,16 @@ def shells_and_spectra():
     return theory.linear_windows(zb), dict(np.load(f))
 
 
+def cached(name, fn):
+    """`fn()`, pickled to `$DATA/bias/<name>.pkl` on the first call and read back after."""
+    import pickle
+
+    f = DATA / f"{name}.pkl"
+    if not f.exists():
+        f.write_bytes(pickle.dumps(fn()))
+    return pickle.loads(f.read_bytes())
+
+
 def cap_map(nside, deg):
     theta, _ = hp.pix2ang(nside, np.arange(12 * nside**2))
     return (theta < math.radians(deg)).astype(np.float64)
@@ -124,9 +134,9 @@ def foregrounds(s, sh, delta, key, vis):
     """CIB, radio and tSZ temperature (uK) at 150 GHz from the halos of shell `s`, drawn in the cap."""
     fg = {k: np.zeros(12 * NSIDE**2) for k in ("cib", "radio", "tsz")}
     z_halo = np.linspace(0.0, Z_MAX, 161)
-    dens, bias = tinker_tables(LOG10_M, z_halo)
+    dens, bias = cached("tinker", lambda: tinker_tables(LOG10_M, z_halo))
     zg = np.expm1(np.linspace(0.0, math.log1p(Z_MAX + 0.2), 10))
-    table = halo_table_by_z(zg, np.geomspace(5e12, 5e15, 14), np.array([1.5, 2.5, 3.5, 4.5, 6.0]))
+    table = cached("tsz_table", lambda: halo_table_by_z(zg, np.geomspace(5e12, 5e15, 14), np.array([1.5, 2.5, 3.5, 4.5, 6.0])))
     z_tab = np.linspace(0.0, Z_MAX + 0.5, 2001)
     chi_tab = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z_tab)))
     hod = dict(log10_m_min=-10.0, sigma_log10_m=1.0, log10_m0=30.0, log10_m1=31.0, alpha_sat=1.0)
