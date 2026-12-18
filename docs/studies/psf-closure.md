@@ -1,6 +1,6 @@
 # PSF oracle realism, exposure-time scaling, and benchmark ladder
 
-This study documents the physical PSF oracle in [`narcissus.images.psf`](../tools/psf.md), its calibration against real MegaCam star measurements, how atmospheric turbulence scales from 20 s to 200 s exposures, and the 7-level common-random-number (CRN) benchmark comparing per-CCD polynomial interpolation (`fit_predict_poly_ccd`, a PSFEx-like baseline) against `fp6` + `gp8` (`fit_predict_fp6_gp8`) with standard errors, paired differences, and both single-exposure and pooled cross-exposure Wiener bounds.
+This study documents the physical PSF oracle in [`narcissus.images.psf`](../tools/psf.md), its calibration against real MegaCam star measurements (including the UNIONS sky floor statistic on 5.4M reserve stars), how atmospheric turbulence scales from 20 s to 200 s exposures, and the 7-level common-random-number (CRN) benchmark comparing unregularized per-CCD polynomial interpolation (`fit_predict_poly_ccd`), a tuned-PSFEx-like single-exposure joint focal-plane + per-CCD baseline (`fit_predict_psfex_tuned`), `fp6` + `gp8` (`fit_predict_fp6_gp8`), and both single-exposure and pooled cross-exposure oracle Wiener predictors.
 
 ## Exposure-time scaling: 20 s to 200 s
 
@@ -38,9 +38,9 @@ Every pathology below is an optional component in `PhysicalPsfField` and `simula
 | Component | Target measured on MegaCam stars | Oracle implementation | Verified result |
 |---|---|---|---|
 | Guiding jitter | Per-exposure $e$ RMS $0.0151 \to 0.0264$ | `JitterKernel`, `DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857"`, `sigma_iso = 0.030"` | Adds $0.0216$ per-component RMS at $T_0 = 0.310\,\mathrm{arcsec}^2$, giving $0.02635$ combined |
-| Instrument-state drift | Per-CCD correlation 0.71–0.80 (< 4 min), ~0.4 (1–2 h), ~0.2 (next night) | Two-timescale OU `DriftConfig` (`w_fast=0.47, tau=0.85 h`, `w_slow=0.33, tau=48 h`, `w_fresh=0.20`) | Ensemble autocorrelation 0.77 at 3 min, 0.40 at 1.5 h, 0.20 at 24 h |
+| Instrument-state drift | Per-CCD correlation 0.71–0.80 (< 4 min), ~0.4 (1–2 h), ~0.2 (next night); post-`fp6` 2–4 min correlation 0.20 / 0.17 / 0.09 (deg 0/1/2) | Two-timescale OU `DriftConfig` (`w_fast=0.47, tau=0.85 h`, `w_slow=0.33, tau=48 h`, `w_fresh=0.20`, `sigma_ccd_defocus_waves=0.017`, `sigma_ccd_tilt_waves=0.028`) | Ensemble autocorrelation 0.77 at 3 min, 0.40 at 1.5 h, 0.20 at 24 h; post-`fp6` 2–4 min correlation 0.27 / 0.18 / 0.08 |
 | Chip non-flatness | 0.5% deep along 4612-px axis, additive in $\mathrm{arcsec}^2$ | `chip_flatness_delta_t` 2-harmonic cosine ripple (`0.0015 arcsec^2`), Gaussian convolution | Exact $0.0015\,\mathrm{arcsec}^2$ peak-to-trough depth, invariant across seeing |
-| Seeing scaling and fresh field | Fixed pattern $\propto T^{-0.72}$ to $T^{-0.86}$; fresh per-exposure part seeing-independent | `OpticsConfig.astig_mult_shear = 0.008` + `FreshSpatialConfig` | Fixed-pattern slope $d\ln|e|/d\ln T = -0.801$; fresh field RMS independent of seeing |
+| Seeing scaling and fresh field | Fixed pattern $\propto T^{-0.72}$ to $T^{-0.86}$; post-`fp6` fresh per-CCD field $49.7\times10^{-6}$ (27/16/6 across deg 0/1/2), $6.8\times$ fit noise ($7.35\times10^{-6}$) | `OpticsConfig.astig_mult_shear = 0.008` + isotropic 2D Matérn-3/2 `FreshSpatialConfig(e_rms=0.0046, corr_arcmin=3.2, n_modes=48)` active from `atmosphere` onward; UNIONS star counts (55–120 dense, 24–48 sparse) and S/N (35–380) | 36-CCD `drift` leaves $53.2 \pm 3.0 \times 10^{-6}$ (28.4 / 18.6 / 6.2) against $7.17 \pm 0.65 \times 10^{-6}$ fit noise ($7.42\times$, $W/\mathrm{fit} = 0.77$) |
 | Chromatic PSF | $T \propto \lambda^{-0.73}$ with focal-plane colour-slope wedge | `ChromaticConfig(size_alpha=-0.73, focal_plane_slope=(0.25, -0.15))` | Stamp-measured slope $-0.73$ at center, $-0.48$ at $+u$ edge (within 0.05) |
 | Gaia binaries & brighter-fatter | Unresolved companions (~25% of same-chip error); flux-dependent broadening | `binary_moments_from_latents` ($q/(1+q)^2 \mathbf{d}\mathbf{d}^T$) and `brighter_fatter_moments` | Contaminates `measured` only; `total` stays clean |
 
@@ -53,81 +53,72 @@ On the exact same `atmosphere` key (`fold_in(key(20260), 0)`), switching from th
 
 Component additivity on the 20 s, 8-CCD benchmark (`OMP_NUM_THREADS=2 python scripts/validate_psf_closure.py`, 3,120 stars, $10^5$ photons/stamp) holds to 0.33% RMS in $T$ (mean $-0.13\%$) and $0.00125 / 0.00144$ RMS in $M_{1,2}/T$.
 
-## CRN benchmark ladder with error bars and pooled Wiener floor (200 s)
+## Calibration to the UNIONS sky floor statistic (36 CCDs, 200 s)
 
-Every key in `psf.benchmark` draws one set of UNIONS-covering observing conditions (seeing, airmass, wind speed and direction, outer scale, optical baseline, exposure cadence) and one full star pool, then reuses those exact draws across all six progressive levels in `BENCHMARK_LEVELS` (`sparse_binaries` takes a strict prefix of the dense training stars and adds 6% binaries to `measured`).
-`heldout` hashes the same base key into a disjoint seed family and adds the $\lambda^{-0.73}$ chromatic wedge (with bluer held-out galaxies), brighter-fatter broadening, sub-unity seeing scaling, and seeing-independent fresh spatial variation.
+To verify that `psf.benchmark` reproduces the real-sky PSF floor rather than under-predicting unmodeled per-CCD structure, we project each CCD-exposure's noise-free ellipticity field onto orthonormal Legendre polynomials of degrees 0–2, remove the exact static camera map (`optics`, `ccd_terms`, `chip_flatness`, `diffusion`), subtract a leave-one-CCD-out degree-6 focal-plane polynomial fitted to the exposure's other 35 CCDs, and compare what remains with the S/N-weighted per-CCD degree-2 fit noise:
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
+    python scripts/validate_psf_sky_floor.py --level drift --n-keys 8 --workers 8 --with-models
+```
+
+| Dataset (36 CCDs, 200 s) | Field left [$10^{-6}$] (deg 0 / 1 / 2) | Fit noise [$10^{-6}$] | Left / fit | Wiener / fit | 2–4 min corr (deg 0 / 1 / 2) |
+|---|---:|---:|---:|---:|---:|
+| UNIONS sky (5.4M reserve stars) | 27.4 / 16.0 / 6.4 (**49.7**) | **7.35** | **6.8** | **0.82** | **0.20 / 0.17 / 0.09** |
+| Calibrated Narcissus (`drift`, $N=8$) | 28.4 / 18.6 / 6.2 (**53.2 ± 3.0**) | **7.17 ± 0.65** | **7.42** | **0.77** | **0.27±0.05 / 0.18±0.02 / 0.08±0.03** |
+
+On those same 36-CCD `drift` cases ($W_{1\mathrm{exp}} = 0.00211$, $W_{\mathrm{pool}} = 0.00209$, so cross-exposure pooling lowers variance by only $2.7\%$):
+
+| Model (36 CCDs, `drift`, $N=8$) | $e$ RMS | $e / W_{1\mathrm{exp}}$ | $(e / W_{1\mathrm{exp}})^2$ | $(e / W_{\mathrm{pool}})^2$ | Shrinkage slope |
+|---|---:|---:|---:|---:|---:|
+| `poly_ccd` (unregularized) | 0.00254 ± 0.00009 | 1.199 ± 0.013 | 1.439 ± 0.031 | 1.478 ± 0.035 | -0.0097 ± 0.0018 |
+| `psfex_tuned` (rc.2-like) | **0.00221 ± 0.00005** | **1.047 ± 0.006** | **1.096 ± 0.013** | **1.126 ± 0.012** | -0.0202 ± 0.0030 |
+| `fp6+gp8` | 0.00282 ± 0.00010 | 1.333 ± 0.026 | 1.780 ± 0.070 | 1.831 ± 0.078 | -0.0196 ± 0.0025 |
+| `wiener_1exp` (oracle) | 0.00221 ± 0.00005 | 1.046 ± 0.006 | 1.094 ± 0.012 | 1.123 ± 0.012 | -0.0194 ± 0.0027 |
+| `wiener_pooled` (oracle) | 0.00218 ± 0.00005 | 1.030 ± 0.007 | 1.060 ± 0.014 | 1.089 ± 0.012 | -0.0192 ± 0.0029 |
+
+![Sky-floor calibration and calibrated 36-CCD headroom](../figures/psf_sky_calibration.png)
+
+## Calibrated CRN benchmark ladder with error bars and Wiener floors (200 s)
+
+Every key in `psf.benchmark` draws one set of UNIONS-covering observing conditions (seeing, airmass, wind speed and direction, outer scale, optical baseline, exposure cadence) and one full star pool (55–120 dense and 24–48 sparse training stars/CCD, log-uniform $\mathrm{S/N} \in [35, 380]$), then reuses those exact draws across all six progressive levels in `BENCHMARK_LEVELS` (`sparse_binaries` takes a strict prefix of the dense training stars and adds 6% binaries to `measured`).
+`heldout` hashes the same base key into a disjoint seed family and adds the $\lambda^{-0.73}$ chromatic wedge (with bluer held-out galaxies), brighter-fatter broadening, and sub-unity seeing scaling.
 
 `wiener_bound` reports two information-theoretic floors in linear moment space converted to ellipticity units:
 
 - **Single-exposure per-CCD bound ($W_{1\mathrm{exp}}$):** optimal Bayesian degree-2 polynomial posterior on each `(exposure, ccd)` independently.
 - **Pooled cross-exposure bound ($W_{\mathrm{pool}}$):** exact joint Schur-complement Wiener posterior pooling static camera-fixed optics across all exposures, drifting camera modes with the exact temporal correlation matrix $R_{\mathrm{drift}}(|t_e - t_{e'}|)$ (`0.77` at 3 min, `0.40` at 1.5 h, `0.20` at 24 h), and exposure-wide constant jitter/seeing across all CCDs in each exposure.
 
-We ran $N = 10$ independent keys on this host (load average 14–18 on 8 cores, 56.4 wall-minutes, 93.5 CPU core-minutes total):
+We ran $N = 16$ independent keys on 8 cores of a Fir Slurm node (11.6 wall-minutes, 89.3 CPU core-minutes total):
 
 ```bash
-OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py --n-keys 10 --workers 2
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
+    python scripts/run_psf_benchmark_ladder.py --n-keys 16 --workers 8
 ```
 
-### Headline shear bias, paired differences, and $N$ sizing
+### Calibrated 7-level ladder: ellipticity RMS, variance over Wiener floors, and oracle verification
 
-| Level (200 s, $N=10$) | `poly_ccd` $\sigma_{\delta\gamma}$ | `fp6+gp8` $\sigma_{\delta\gamma}$ | Paired diff (`fp6 - poly`) | $z$ | SE / gap | $N_{10\%}$ | `poly` $\Delta m$ [$10^{-3}$] | `fp6` $\Delta m$ [$10^{-3}$] | Cost [core-min/key] |
-|---|---|---|---|---|---|---|---|---|---|
-| `optics` | 0.00185 ± 0.00006 | 0.00126 ± 0.00003 | -0.00059 ± 0.00005 | -12.8 | 7.8% | 7 | +0.12 ± 0.12 | +0.08 ± 0.08 | 0.69 |
-| `atmosphere` | 0.00188 ± 0.00006 | 0.00143 ± 0.00005 | -0.00045 ± 0.00007 | -6.4 | 15.7% | 25 | +0.14 ± 0.14 | +0.11 ± 0.09 | 1.11 |
-| `jitter` | 0.00197 ± 0.00006 | 0.00158 ± 0.00006 | -0.00038 ± 0.00008 | -4.9 | 20.5% | 42 | +0.13 ± 0.13 | +0.10 ± 0.08 | 0.79 |
-| `chip_edges` | 0.00196 ± 0.00006 | 0.00159 ± 0.00006 | -0.00037 ± 0.00008 | -5.0 | 20.2% | 41 | +0.16 ± 0.14 | +0.05 ± 0.10 | 0.91 |
-| `drift` | 0.00196 ± 0.00006 | 0.00163 ± 0.00006 | -0.00033 ± 0.00008 | -4.0 | 24.8% | 62 | +0.17 ± 0.15 | +0.08 ± 0.12 | 1.23 |
-| `sparse_binaries` | 0.00465 ± 0.00040 | 0.00236 ± 0.00013 | -0.00229 ± 0.00036 | -6.4 | 15.7% | 25 | -0.45 ± 0.32 | -0.88 ± 0.27 | 0.25 |
-| `heldout` | 0.00466 ± 0.00044 | 0.00251 ± 0.00011 | -0.00215 ± 0.00041 | -5.2 | 19.2% | 37 | -2.15 ± 0.37 | -1.32 ± 0.23 | 4.38 |
+| Level (200 s, $N=16$) | `poly_ccd` $e$ RMS | `psfex_tuned` $e$ RMS | `fp6+gp8` $e$ RMS | $W_{1\mathrm{exp}}$ | $W_{\mathrm{pool}}$ | `tuned`² / $W_1$² | `tuned`² / $W_p$² | `wiener_1exp` | `wiener_pool` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `optics` | 0.00186 ± 0.00006 | 0.00088 ± 0.00003 | 0.00177 ± 0.00006 | 0.00090 ± 0.00004 | 0.00063 ± 0.00002 | 1.058 ± 0.121 | 2.074 ± 0.175 | 0.00095 | 0.00059 |
+| `atmosphere` | 0.00249 ± 0.00005 | 0.00214 ± 0.00003 | 0.00252 ± 0.00006 | 0.00202 ± 0.00003 | 0.00202 ± 0.00003 | 1.115 ± 0.013 | 1.120 ± 0.014 | 0.00211 | 0.00211 |
+| `jitter` | 0.00249 ± 0.00005 | 0.00214 ± 0.00003 | 0.00251 ± 0.00006 | 0.00203 ± 0.00003 | 0.00202 ± 0.00003 | 1.106 ± 0.013 | 1.118 ± 0.013 | 0.00212 | 0.00210 |
+| `chip_edges` | 0.00249 ± 0.00005 | 0.00217 ± 0.00003 | 0.00253 ± 0.00006 | 0.00204 ± 0.00003 | 0.00203 ± 0.00003 | 1.132 ± 0.010 | 1.145 ± 0.011 | 0.00213 | 0.00211 |
+| `drift` | 0.00249 ± 0.00006 | 0.00217 ± 0.00003 | 0.00253 ± 0.00006 | 0.00204 ± 0.00003 | 0.00203 ± 0.00003 | 1.132 ± 0.012 | 1.145 ± 0.012 | 0.00214 | 0.00212 |
+| `sparse_binaries` | 0.00453 ± 0.00014 | 0.00294 ± 0.00007 | 0.00383 ± 0.00007 | 0.00259 ± 0.00004 | 0.00254 ± 0.00004 | 1.288 ± 0.041 | 1.333 ± 0.043 | 0.00295 | 0.00288 |
+| `heldout` | 0.00465 ± 0.00017 | 0.00309 ± 0.00008 | 0.00377 ± 0.00007 | 0.00260 ± 0.00004 | 0.00255 ± 0.00004 | 1.416 ± 0.053 | 1.467 ± 0.057 | 0.00310 | 0.00302 |
 
-### Ellipticity RMS against single-exposure and pooled Wiener floors, shrinkage, and chip edges
+![Calibrated 7-level CRN benchmark ladder](../figures/psf_calibrated_ladder.png)
 
-| Level (200 s, $N=10$) | `poly_ccd` $e$ RMS | `fp6+gp8` $e$ RMS | $W_{1\mathrm{exp}}$ | $W_{\mathrm{pool}}$ | `poly` / $W_1$, $W_p$ | `fp6` / $W_1$, $W_p$ | `poly` / `fp6` shrink | `poly` / `fp6` edge jump |
-|---|---|---|---|---|---|---|---|---|
-| `optics` | 0.00328 ± 0.00010 | 0.00223 ± 0.00005 | 0.00116 ± 0.00008 | 0.00083 ± 0.00004 | 2.95×, 4.03× | 2.02×, 2.75× | -0.018 / -0.125 | 0.00276 / 0.00021 |
-| `atmosphere` | 0.00337 ± 0.00009 | 0.00273 ± 0.00009 | 0.00131 ± 0.00003 | 0.00112 ± 0.00002 | 2.57×, 3.02× | 2.08×, 2.44× | -0.094 / -0.183 | 0.00280 / 0.00051 |
-| `jitter` | 0.00337 ± 0.00009 | 0.00268 ± 0.00008 | 0.00141 ± 0.00003 | 0.00111 ± 0.00003 | 2.39×, 3.06× | 1.90×, 2.42× | -0.009 / -0.013 | 0.00280 / 0.00045 |
-| `chip_edges` | 0.00338 ± 0.00009 | 0.00271 ± 0.00007 | 0.00158 ± 0.00003 | 0.00130 ± 0.00003 | 2.14×, 2.60× | 1.72×, 2.08× | -0.008 / -0.013 | 0.00279 / 0.00054 |
-| `drift` | 0.00338 ± 0.00009 | 0.00273 ± 0.00008 | 0.00160 ± 0.00003 | 0.00136 ± 0.00002 | 2.11×, 2.49× | 1.71×, 2.01× | -0.008 / -0.014 | 0.00278 / 0.00058 |
-| `sparse_binaries` | 0.00785 ± 0.00064 | 0.00390 ± 0.00017 | 0.00206 ± 0.00004 | 0.00160 ± 0.00004 | 3.79×, 4.91× | 1.89×, 2.44× | -0.028 / -0.021 | 0.00671 / 0.00080 |
-| `heldout` | 0.00751 ± 0.00055 | 0.00394 ± 0.00012 | 0.00244 ± 0.00007 | 0.00231 ± 0.00007 | 3.06×, 3.24× | 1.62×, 1.71× | -0.012 / -0.030 | 0.00611 / 0.00080 |
+What the calibrated ladder shows:
 
-### Verification of the Wiener floors with oracle Wiener predictors
+- **No large interpolation headroom remains once the fresh per-CCD field matches the sky.** Across every realistic clean-star level (`atmosphere`, `jitter`, `chip_edges`, `drift`), `psfex_tuned` sits within **10–15% of both $W_{1\mathrm{exp}}^2$ and $W_{\mathrm{pool}}^2$ in variance** (and within **3–5%** of the realized pooled oracle `wiener_pooled`). Cross-exposure pooling lowers the Wiener floor by only **1.1–2.7% in variance**, matching the 1–2% measured on 5.4M UNIONS reserve stars.
+- **`fp6+gp8` loses to `psfex_tuned` and `poly_ccd` on realistic exposures.** Once the 6′ × 14′ per-CCD field sits at sky amplitude, coarse $2 \times 4$ static cells plus a 180-star GP under-fit real per-CCD structure (`0.00253` vs `0.00217` on 6-CCD `drift`, and `0.00282` vs `0.00221` on 36-CCD `drift`), reproducing the real-sky ranking.
+- **Remaining gap on `sparse_binaries` and `heldout` is star contamination and chromaticity, not interpolation.** `psfex_tuned` ties `wiener_1exp` (`0.992×` and `0.996×` in variance) and sits within `4–5%` of `wiener_pooled` on both levels. The 29–42% variance excess above the binary-free $W_{1\mathrm{exp}}^2$ bound comes from the 6% unresolved Gaia binaries and brighter-fatter broadening (`wiener_1exp` itself jumps from `0.00264` clean to `0.00295` on `sparse_binaries` and `0.00268` to `0.00310` on `heldout`), while chromaticity plus brighter-fatter drives $\Delta m = -5.34 \times 10^{-3}$ on `heldout`.
 
-To verify that the single-exposure ($W_{1\mathrm{exp}}$) and cross-exposure pooled ($W_{\mathrm{pool}}$) floors represent realizable accuracy — and therefore genuine headroom for a new PSF model — we added `fit_predict_wiener_oracle` (`OracleWienerFitter(pooled=False)` and `OracleWienerFitter(pooled=True)`), the exact linear-Gaussian posterior mean using the true component covariances and star noise variances from `wiener_bound`, and scored both through `psf.benchmark` on the exact same $N = 10$ CRN keys (`OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py --n-keys 10 --workers 2`):
+### Cluster command
 
-| Level (200 s, $N=10$) | `poly_ccd` $e$ RMS | `fp6+gp8` $e$ RMS | $W_{1\mathrm{exp}}$ | `wiener_1exp` $e$ RMS (`w1/W1`) | $W_{\mathrm{pool}}$ | `wiener_pool` $e$ RMS (`wp/Wp`) | $\sigma_{\delta\gamma}$ (`poly` / `fp6` / `w1` / `wp`) |
-|---|---|---|---|---|---|---|---|
-| `optics` | 0.00328 ± 0.00010 | 0.00223 ± 0.00005 | 0.00116 ± 0.00008 | 0.00124 ± 0.00010 (`1.069×`) | 0.00083 ± 0.00004 | 0.00081 ± 0.00005 (`0.977×`) | 0.00185 / 0.00126 / 0.00112 / 0.00069 |
-| `atmosphere` | 0.00337 ± 0.00009 | 0.00273 ± 0.00009 | 0.00131 ± 0.00003 | 0.00129 ± 0.00004 (`0.982×`) | 0.00112 ± 0.00002 | 0.00108 ± 0.00003 (`0.965×`) | 0.00188 / 0.00143 / 0.00103 / 0.00079 |
-| `jitter` | 0.00337 ± 0.00009 | 0.00268 ± 0.00008 | 0.00141 ± 0.00003 | 0.00140 ± 0.00004 (`0.988×`) | 0.00111 ± 0.00003 | 0.00108 ± 0.00003 (`0.971×`) | 0.00197 / 0.00158 / 0.00120 / 0.00090 |
-| `chip_edges` | 0.00338 ± 0.00009 | 0.00271 ± 0.00007 | 0.00158 ± 0.00003 | 0.00154 ± 0.00004 (`0.978×`) | 0.00130 ± 0.00003 | 0.00125 ± 0.00004 (`0.960×`) | 0.00196 / 0.00159 / 0.00124 / 0.00099 |
-| `drift` | 0.00338 ± 0.00009 | 0.00273 ± 0.00008 | 0.00160 ± 0.00003 | 0.00156 ± 0.00004 (`0.975×`) | 0.00136 ± 0.00002 | 0.00130 ± 0.00003 (`0.959×`) | 0.00196 / 0.00163 / 0.00126 / 0.00103 |
-| `sparse_binaries` | 0.00785 ± 0.00064 | 0.00390 ± 0.00017 | 0.00206 ± 0.00004 | 0.00223 ± 0.00008 (`1.080×`) | 0.00160 ± 0.00004 | 0.00165 ± 0.00005 (`1.036×`) | 0.00465 / 0.00236 / 0.00186 / 0.00130 |
-| `heldout` | 0.00751 ± 0.00055 | 0.00394 ± 0.00012 | 0.00244 ± 0.00007 | 0.00257 ± 0.00010 (`1.054×`) | 0.00231 ± 0.00007 | 0.00244 ± 0.00009 (`1.056×`) | 0.00466 / 0.00251 / 0.00218 / 0.00210 |
-
-What this verification confirms:
-
-- **Exact match where the linear-Gaussian assumptions hold (`atmosphere`, `jitter`, `chip_edges`, `drift`):** `wiener_1exp` equals $W_{1\mathrm{exp}}$ within $1.0$–$1.5\,\mathrm{SE}$ (`0.975×`–`0.988×`; e.g. `0.00129 ± 0.00004` vs `0.00131 ± 0.00003` on `atmosphere`), and `wiener_pooled` reaches $W_{\mathrm{pool}}$ (`0.959×`–`0.977×`). The small $2$–$4\%$ conservative margin of $W_{\mathrm{pool}}$ comes from diagonal prior shrinkage over 6 CCDs in `_second_moment_prior`.
-- **`optics` (`wiener_1exp` $+6.9\%$ above $W_{1\mathrm{exp}}$, `wiener_pooled` $0.977\times W_{\mathrm{pool}}$):** without atmospheric seeing, $T \approx 0.08\,\mathrm{arcsec}^2$ and the deterministic radial optical astigmatism across outer vs inner CCDs is non-Gaussian, causing extra single-exposure prior shrinkage bias plus second-order $e\,\delta T/T$ linearization error; pooling 5 exposures increases Fisher information $5\times$ and brings `wiener_pooled` straight onto $W_{\mathrm{pool}}$ (`0.00081` vs `0.00083`, $z = -0.78$).
-- **`sparse_binaries` (`1.080×` / `1.036×`) and `heldout` (`1.054×` / `1.056×`):** both linear Gaussian predictors exceed the bound because 6% unresolved Gaia binaries and brighter-fatter add non-Gaussian contamination to `measured` that the bound omits from `noise_sigma`. Re-running both predictors with `use_clean_measured=True` (`total + noise` only) brings them back onto the floor (`0.969×` / `0.942×` on `sparse_binaries`, `0.970×` / `0.971×` on `heldout`) and separates the two opposing size biases on `heldout`: binaries plus brighter-fatter drive $\Delta m = -2.32 \times 10^{-3}$ while the $\lambda^{-0.73}$ bluer-galaxy chromatic shift alone produces $\Delta m = +2.67 \times 10^{-3}$.
-- **Realizable headroom:** `wiener_pooled` directly achieves $0.00108$ in $e$ RMS ($\sigma_{\delta\gamma} = 0.00079$) on `atmosphere` and $0.00165$ ($\sigma_{\delta\gamma} = 0.00130$) on `sparse_binaries`, proving that `fp6+gp8`'s $2.0$–$2.7\times$ gap above $W_{\mathrm{pool}}$ is genuine reducible error.
-
-### Headroom for a new PSF model at each level
-
-- **`optics`:** `fp6+gp8` sits $2.75\times$ above the pooled Wiener floor (`0.00223` vs `0.00083`, 63% RMS headroom) because its coarse $2 \times 4$ static cells under-resolve smooth intra-chip optical gradients.
-- **`atmosphere`:** `fp6+gp8` sits $2.44\times$ above the pooled floor (`0.00273` vs `0.00112`, 59% headroom), adding `+0.00017 ± 0.00004` ($+3.8\sigma$ CRN step) in $\sigma_{\delta\gamma}$ from 200 s turbulence that isotropic `gp8` and coarse static cells leave uncaptured.
-- **`jitter`:** `fp6+gp8` sits $2.42\times$ above the pooled floor (`0.00268` vs `0.00111`, 59% headroom) while $W_{\mathrm{pool}}$ stays flat (`0.00112 -> 0.00111`) because cross-CCD pooling nails exposure-wide jitter cleanly.
-- **`chip_edges`:** `fp6+gp8` sits $2.08\times$ above the pooled floor (`0.00271` vs `0.00130`, 52% headroom), with zero CRN degradation (`+0.00001 ± 0.00002` in $\sigma_{\delta\gamma}$) because static `fp6` absorbs per-CCD height, tilt, and 4612-px flatness jumps.
-- **`drift`:** `fp6+gp8` sits $2.01\times$ above the drift-aware pooled floor (`0.00273` vs `0.00136`, 50% headroom) and degrades by `+0.00004 ± 0.00002` ($+2.2\sigma$ CRN step) while per-exposure `poly_ccd` is unchanged (`-0.00000 ± 0.00001`), showing direct headroom for temporal correlation pooling across exposures.
-- **`sparse_binaries`:** `fp6+gp8` sits $2.44\times$ above the pooled floor (`0.00390` vs `0.00160`, 59% headroom) after jumping `+0.00073 ± 0.00014` ($+5.3\sigma$) in $\sigma_{\delta\gamma}$, making binary outlier rejection plus smooth optical pooling the single largest gain on sparse sky.
-- **`heldout`:** `fp6+gp8` sits $1.71\times$ above the pooled floor (`0.00394` vs `0.00231`, 41% ellipticity headroom), and reducing its multiplicative bias ($\Delta m = -1.32 \times 10^{-3} \pm 0.23 \times 10^{-3}$) and $-3.0\%$ shrinkage requires a colour- and flux-aware model.
-
-### Choosing $N$, cost in core-minutes, and cluster command
-
-To keep the paired-difference standard error below 10% of the `fp6+gp8` vs `poly_ccd` $\sigma_{\delta\gamma}$ gap across every level requires $N = 64$ (`DEFAULT_N_KEYS = 64`: $N_{10\%} = 7$ on `optics`, $25$ on `atmosphere` and `sparse_binaries`, $37$–$42$ on `heldout`, `chip_edges`, and `jitter`, and $62$ on `drift`, where temporal drift narrows the static-`fp6` gap to `0.00033`).
-At `9.35 core-min/key` across all 7 levels (`0.69` `optics`, `1.11` `atmosphere`, `0.79` `jitter`, `0.91` `chip_edges`, `1.23` `drift`, `0.25` `sparse_binaries`, `4.38` `heldout`), $N = 64$ costs `~598 core-min` (~10.0 CPU core-hours, or `~19 min` wall time on 32 cores):
+At `5.6 core-min/key` across all 7 levels on Fir, $N = 64$ costs `~358 core-min` (~6.0 CPU core-hours, or `~12 min` wall time on 32 cores):
 
 ```bash
 sbatch --cpus-per-task=32 --mem=64G --time=01:00:00 slurm/run.sh \

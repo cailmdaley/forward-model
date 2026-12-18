@@ -35,6 +35,7 @@ from narcissus.images.psf import (
     draw_psf_latents,
     fit_predict_fp6_gp8,
     fit_predict_poly_ccd,
+    fit_predict_psfex_tuned,
     fit_predict_wiener_oracle,
     fresh_spatial_from_latents,
     generate_benchmark_case,
@@ -1111,4 +1112,133 @@ def test_oracle_wiener_predictors_match_dense_gp_and_floors():
     )
     assert res_w1["headline"]["rms_e"] > res_w1["baseline"]["headline"]["rms_e"]
     assert res_w1["paired_diff"]["rms_e"]["mean"] > 0.0
+
+
+def test_fresh_spatial_isotropic_matern_and_sky_floor_spectrum():
+    """Calibrated FreshSpatialConfig reproduces the UNIONS per-CCD degree 0-2 residual spectrum."""
+    layout, _ = megacam_layout(nx_ccd=9, ny_ccd=4)
+    n_ccd = layout.n_ccd
+    rng = np.random.default_rng(7)
+    n_per = 80
+    n_exp = 6
+    cc = np.repeat(np.arange(n_ccd), n_per)
+    uv = layout.pixel_to_uv(
+        cc,
+        rng.uniform(0.0, layout.ccd_shape_px[0], size=n_ccd * n_per),
+        rng.uniform(0.0, layout.ccd_shape_px[1], size=n_ccd * n_per),
+    )
+    u, v = uv[:, 0], uv[:, 1]
+    u_all = np.tile(u, n_exp)
+    v_all = np.tile(v, n_exp)
+    exp_all = np.repeat(np.arange(n_exp), len(u))
+
+    cfg = FreshSpatialConfig()
+    z = rng.normal(size=(n_exp, 3, cfg.n_modes))
+    fresh = fresh_spatial_from_latents(z, u_all, v_all, exp_all, config=cfg)
+
+    # Stationary point variance matches e_rms^2.
+    rms_e = float(np.sqrt(0.5 * (fresh[:, 1].var() + fresh[:, 2].var())))
+    assert abs(rms_e - cfg.e_rms) / cfg.e_rms < 0.20
+
+    # After leave-one-CCD-out degree-6 focal-plane subtraction, deg 0/1/2 variance sums to ~35-55e-6
+    # with monotonically decreasing power across degrees 0 > 1 > 2.
+    su, sv = float(np.abs(u).max()), float(np.abs(v).max())
+    a_fp6 = np.stack([(u / su) ** i * (v / sv) ** j for i in range(7) for j in range(7 - i)], axis=1)
+    gram = a_fp6.T @ a_fp6 + 1e-10 * np.eye(a_fp6.shape[1])
+    fe = fresh[:, 1:3].reshape(n_exp, len(u), 2)
+    deg = np.array([0, 1, 1, 2, 2, 2])
+    rb = np.zeros((n_exp, n_ccd, 6, 2))
+    for c in range(n_ccd):
+        mc = cc == c
+        at = a_fp6[mc]
+        go_inv = np.linalg.inv(gram - at.T @ at)
+        um, uh = 0.5 * (u[mc].min() + u[mc].max()), 0.5 * (u[mc].max() - u[mc].min())
+        vm, vh = 0.5 * (v[mc].min() + v[mc].max()), 0.5 * (v[mc].max() - v[mc].min())
+        x, y = (u[mc] - um) / uh, (v[mc] - vm) / vh
+        p_mat = np.stack(
+            [
+                np.ones_like(x),
+                np.sqrt(3.0) * x,
+                np.sqrt(3.0) * y,
+                np.sqrt(5.0) * (3.0 * x * x - 1.0) / 2.0,
+                3.0 * x * y,
+                np.sqrt(5.0) * (3.0 * y * y - 1.0) / 2.0,
+            ],
+            axis=1,
+        )
+        p_inv = np.linalg.solve(p_mat.T @ p_mat + 1e-12 * np.eye(6), p_mat.T)
+        for e in range(n_exp):
+            ft = fe[e, mc]
+            beta = go_inv @ (a_fp6.T @ fe[e] - at.T @ ft)
+            rb[e, c] = p_inv @ (ft - at @ beta)
+    v_deg = np.array([float(np.mean(np.sum(rb[:, :, deg == g, :] ** 2, axis=(2, 3)))) * 1e6 for g in range(3)])
+    assert 30.0 < float(v_deg.sum()) < 60.0
+    assert v_deg[0] > v_deg[1] > v_deg[2] > 2.0
+
+
+def test_psfex_tuned_beats_poly_ccd_and_avoids_jitter_rounding():
+    """Single-exposure joint focal-plane + per-CCD baseline beats poly_ccd without rounding jitter."""
+    rng = np.random.default_rng(2026)
+    n_exp, n_ccd = 4, 6
+    n_tr_ec, n_te_ec = 60, 20
+    n_per = n_tr_ec + n_te_ec
+    layout, _ = megacam_layout(nx_ccd=3, ny_ccd=2)
+    t0 = 0.30
+
+    exp_list, ccd_list, u_list, v_list, snr_list, test_list = [], [], [], [], [], []
+    tot_list, meas_list, ns_list = [], [], []
+    jit_e = rng.normal(0.0, 0.025, size=(n_exp, 2))
+    for e in range(n_exp):
+        for c in range(n_ccd):
+            uc, vc = layout.ccd_centers_arcmin[c]
+            u = uc + rng.uniform(-3.0, 3.0, size=n_per)
+            v = vc + rng.uniform(-7.0, 7.0, size=n_per)
+            # Smooth focal-plane optics + moderate per-CCD fresh departure + exposure-wide jitter.
+            e1_fp = 0.015 * (u / 15.0) ** 2 - 0.010 * (v / 15.0) ** 2 + jit_e[e, 0]
+            e2_fp = 0.018 * (u * v) / 225.0 + jit_e[e, 1]
+            e1_ccd = rng.normal(0.0, 0.003) + rng.normal(0.0, 0.0015) * (u - uc) / 3.0
+            e2_ccd = rng.normal(0.0, 0.003) + rng.normal(0.0, 0.0015) * (v - vc) / 7.0
+            tot = np.column_stack([np.full(n_per, t0), (e1_fp + e1_ccd) * t0, (e2_fp + e2_ccd) * t0])
+            snr = np.exp(rng.uniform(np.log(35.0), np.log(380.0), size=n_per))
+            ns = np.column_stack([np.sqrt(2.0) * t0 / snr, t0 / snr, t0 / snr])
+            meas = tot + rng.normal(size=(n_per, 3)) * ns
+            # Inject 6% binary outliers in training stars only.
+            is_te = np.zeros(n_per, dtype=bool)
+            is_te[n_tr_ec:] = True
+            bins = (~is_te) & (rng.uniform(size=n_per) < 0.06)
+            meas[bins, 0] += 0.025
+            meas[bins, 1] += 0.012
+
+            exp_list.append(np.full(n_per, e, dtype=np.int64))
+            ccd_list.append(np.full(n_per, c, dtype=np.int64))
+            u_list.append(u)
+            v_list.append(v)
+            snr_list.append(snr)
+            test_list.append(is_te)
+            tot_list.append(tot)
+            meas_list.append(meas)
+            ns_list.append(ns)
+
+    trace = {
+        "exp_idx": np.concatenate(exp_list),
+        "ccd": np.concatenate(ccd_list),
+        "u_arcmin": np.concatenate(u_list),
+        "v_arcmin": np.concatenate(v_list),
+        "snr": np.concatenate(snr_list),
+        "total": np.vstack(tot_list),
+        "measured": np.vstack(meas_list),
+        "noise_sigma": np.vstack(ns_list),
+        "ccd_centers_arcmin": layout.ccd_centers_arcmin,
+    }
+    is_te = np.concatenate(test_list)
+    tr, te = slice_trace(trace, ~is_te), slice_trace(trace, is_te)
+
+    pred_poly = fit_predict_poly_ccd(tr, te, degree=2)
+    pred_tuned = fit_predict_psfex_tuned(tr, te)
+    sc_poly = psf.closure(te, pred_poly, train_truth=tr)
+    sc_tuned = psf.closure(te, pred_tuned, train_truth=tr)
+
+    assert sc_tuned["frames"]["total"]["rms_e"] < sc_poly["frames"]["total"]["rms_e"]
+    assert abs(sc_tuned["shrinkage_bias"]["slope_e"]) < 0.03
+
 
