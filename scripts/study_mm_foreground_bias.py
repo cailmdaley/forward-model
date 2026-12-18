@@ -341,16 +341,16 @@ def plot():
         out[k] = {"frac_mean": m.tolist(), "frac_err": e.tolist()}
         if k in ("tsz", "cib", "radio", "all", "all_hardened"):
             ax[0].errorbar(lc * (1 + 0.02 * len(ax[0].lines)), m, e, marker=".", capsize=0,
-                           label={"all": "all, plain QE", "all_hardened": "all, point-source hardened"}.get(k, k))
+                           label={"tsz": "tSZ", "cib": "CIB", "all": "all, plain QE", "all_hardened": "all, point-source hardened"}.get(k, k))
         if k in ("all", "all_fgfg", "all_2TF"):
             ax[1].errorbar(lc * (1 + 0.02 * len(ax[1].lines)), m, e, marker=".", capsize=0,
-                           label={"all": "total", "all_fgfg": r"$Q(f, f)$ (trispectrum)", "all_2TF": r"$2Q(T, f)$ (bispectrum)"}[k])
+                           label={"all": "total", "all_fgfg": r"$Q(f, f)$: $\langle f f g\rangle$", "all_2TF": r"$2Q(T, f)$: $\langle f \kappa g\rangle$"}[k])
     for a in ax:
         a.axhline(0, color="k", lw=0.6)
         a.set(xscale="log", xlabel="$L$", ylabel=r"$\Delta C_L^{\hat\kappa g} / C_L^{\kappa g}$")
         a.legend(fontsize=8)
     ax[0].set_title("Foreground bias at 150 GHz, by component")
-    ax[1].set_title("Plain TT QE, by order in the foreground")
+    ax[1].set_title("All foregrounds, plain TT QE, by term")
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "extragalactic_bias.png", dpi=150)
     (ROOT / "results" / "extragalactic_bias.json").write_text(json.dumps(out, indent=2) + "\n")
