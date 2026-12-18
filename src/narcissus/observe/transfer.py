@@ -398,18 +398,27 @@ def _sub_gaussian(
     logits, mu, prec = _mixture_params(model.params, xs, model.n_components, n_out)
     eye = jnp.broadcast_to(jnp.eye(n_out, dtype=prec.dtype), prec.shape)
     inv_l = jax.lax.linalg.triangular_solve(prec, eye, left_side=True, lower=True, transpose_a=False)
+    # Guard dead near-zero-weight MDN components whose triangular inverse can overflow before weighting.
+    inv_l = jnp.clip(jnp.nan_to_num(inv_l, nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
     sub_idx = np.array([model.output_names.index(name) for name in outputs], dtype=np.int32)
     inv_sub = inv_l[..., :, sub_idx]
     scale_s = model.out_scale[sub_idx]
     mean_s = model.out_mean[sub_idx]
     mu_raw = mu[..., sub_idx] * scale_s + mean_s
-    cov_raw = jnp.einsum("...ki,...kj->...ij", inv_sub, inv_sub) * (scale_s[:, None] * scale_s[None, :])
+    inv_raw = inv_sub * scale_s[None, None, None, :]
     d = len(outputs)
     if d == 1:
-        chol = jnp.sqrt(cov_raw[..., 0:1, 0:1] + 1e-24 * (scale_s[0] ** 2))
+        chol = jnp.sqrt(jnp.sum(inv_raw**2, axis=-2) + 1e-12 * (scale_s[0] ** 2))[..., None]
     else:
-        jitter = 1e-12 * jnp.diag(scale_s ** 2)
-        chol = jnp.linalg.cholesky(cov_raw + jitter)
+        # QR of inv_raw gives R with R^T R = inv_raw^T inv_raw = cov_raw without squaring the condition number.
+        r = jnp.linalg.qr(inv_raw, mode="r")
+        chol = jnp.swapaxes(r, -1, -2)
+        diag = jnp.diagonal(chol, axis1=-2, axis2=-1)
+        sign = jnp.where(diag < 0.0, -1.0, 1.0)
+        chol = chol * sign[..., None, :]
+        min_diag = 1e-6 * scale_s
+        eye_d = jnp.eye(d, dtype=chol.dtype)
+        chol = jnp.where(eye_d.astype(bool), jnp.maximum(chol, min_diag), chol)
     return jax.nn.softmax(logits, axis=-1), mu_raw, chol
 
 
@@ -451,35 +460,24 @@ def measurement_marginal_cdf(
     logits, mu, prec = _mixture_params(model.params, xs, model.n_components, n_out)
     eye = jnp.broadcast_to(jnp.eye(n_out, dtype=prec.dtype), prec.shape)
     inv_l = jax.lax.linalg.triangular_solve(prec, eye, left_side=True, lower=True, transpose_a=False)
-    sd = jnp.sqrt(jnp.sum(inv_l ** 2, axis=-2) + 1e-24)
+    inv_l = jnp.clip(jnp.nan_to_num(inv_l, nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
+    sd = jnp.sqrt(jnp.sum(inv_l ** 2, axis=-2) + 1e-12)
     cdf = _norm_cdf((ys[:, None, :] - mu) / sd)
     pit = jnp.sum(jax.nn.softmax(logits, axis=-1)[..., None] * cdf, axis=1)
     return {name: pit[:, i] for i, name in enumerate(model.output_names)}
 
 
-def measurement_box_prob(
-    model: Measurement,
-    inputs: Mapping[str, Float[ArrayLike, " n"]],
+def _box_prob_from_gaussian(
+    weights: Array,
+    mu: Array,
+    chol: Array,
+    outputs: tuple[str, ...],
     bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]],
     *,
     n_quad: int = 6,
-) -> Float[Array, " n"]:
-    """Exact smooth probability ``P(lo <= y <= hi | inputs)`` under the measurement MDN.
-
-    Supports cuts on 1, 2, or 3 measured outputs using Genz's Cholesky transform
-    with Gauss-Legendre quadrature (closed-form normal CDF in 1D, 1D quadrature
-    in 2D, 2D quadrature in 3D). Differentiable with respect to ``inputs`` and
-    every finite bound in ``bounds``.
-    """
-    outputs = tuple(bounds)
+) -> Array:
+    """Evaluate Genz-Cholesky box probability from precomputed Gaussian-mixture moments."""
     d = len(outputs)
-    if d == 0:
-        n = jnp.asarray(next(iter(inputs.values()))).shape[0]
-        return jnp.ones(n, dtype=model.out_mean.dtype)
-    if d > 3:
-        raise ValueError(f"measurement_box_prob supports up to 3 bounded outputs; got {d}")
-
-    weights, mu, chol = _sub_gaussian(model, inputs, outputs)
     n = weights.shape[0]
     dtype = weights.dtype
     lo_list = [bounds[name][0] for name in outputs]
@@ -515,30 +513,44 @@ def measurement_box_prob(
     return jnp.sum(weights * prob_c, axis=-1)
 
 
-def measurement_expectation(
+def measurement_box_prob(
     model: Measurement,
     inputs: Mapping[str, Float[ArrayLike, " n"]],
-    fn: Callable[[dict[str, Array]], Any],
+    bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]],
     *,
-    outputs: Sequence[str],
+    n_quad: int = 6,
+) -> Float[Array, " n"]:
+    """Exact smooth probability ``P(lo <= y <= hi | inputs)`` under the measurement MDN.
+
+    Supports cuts on 1, 2, or 3 measured outputs using Genz's Cholesky transform
+    with Gauss-Legendre quadrature (closed-form normal CDF in 1D, 1D quadrature
+    in 2D, 2D quadrature in 3D). Differentiable with respect to ``inputs`` and
+    every finite bound in ``bounds``.
+    """
+    outputs = tuple(bounds)
+    d = len(outputs)
+    if d == 0:
+        n = jnp.asarray(next(iter(inputs.values()))).shape[0]
+        return jnp.ones(n, dtype=model.out_mean.dtype)
+    if d > 3:
+        raise ValueError(f"measurement_box_prob supports up to 3 bounded outputs; got {d}")
+
+    weights, mu, chol = _sub_gaussian(model, inputs, outputs)
+    return _box_prob_from_gaussian(weights, mu, chol, outputs, bounds, n_quad=n_quad)
+
+
+def _expectation_from_gaussian(
+    weights: Array,
+    mu: Array,
+    chol: Array,
+    fn: Callable[[dict[str, Array]], Any],
+    out_names: tuple[str, ...],
     bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]] | None = None,
+    *,
     n_quad: int = 4,
 ) -> Any:
-    """Exact smooth expectation ``E[1_{y in bounds} fn(y) | inputs]`` under the measurement MDN.
-
-    Supports 1, 2, or 3 outputs in ``outputs``. Without finite bounds, uses
-    tensor-product Gauss-Hermite quadrature on each Gaussian component; with
-    any finite bound, uses Genz's transform with tensor-product Gauss-Legendre
-    quadrature on ``[0, 1]^D``. ``fn`` receives a dict mapping each name in
-    ``outputs`` to an array of shape ``(N, C, M)`` and returns an array or
-    pytree of arrays with leading shape ``(N, C, M)``. Differentiable.
-    """
-    out_names = tuple(outputs)
+    """Evaluate exact quadrature expectation from precomputed Gaussian-mixture moments."""
     d = len(out_names)
-    if d < 1 or d > 3:
-        raise ValueError(f"measurement_expectation supports 1 to 3 outputs; got {d}")
-
-    weights, mu, chol = _sub_gaussian(model, inputs, out_names)
     n, n_comp = weights.shape
     dtype = weights.dtype
     has_bounds = bounds is not None and any(
@@ -550,13 +562,13 @@ def measurement_expectation(
         nodes_1d = math.sqrt(2.0) * gh_x
         wts_1d = gh_w / math.sqrt(math.pi)
         grids = np.meshgrid(*([nodes_1d] * d), indexing="ij")
-        z_pts = jnp.asarray(np.stack([g.ravel() for g in grids], axis=-1), dtype=dtype)  # (M, D)
+        z_pts = jnp.asarray(np.stack([g.ravel() for g in grids], axis=-1), dtype=dtype)
         w_grids = np.meshgrid(*([wts_1d] * d), indexing="ij")
-        w_pts = jnp.asarray(np.prod(np.stack([g.ravel() for g in w_grids], axis=0), axis=0), dtype=dtype)  # (M,)
-        y_pts = mu[:, :, None, :] + jnp.einsum("ncjk,mk->ncmj", chol, z_pts)  # (N, C, M, D)
+        w_pts = jnp.asarray(np.prod(np.stack([g.ravel() for g in w_grids], axis=0), axis=0), dtype=dtype)
+        y_pts = mu[:, :, None, :] + jnp.einsum("ncjk,mk->ncmj", chol, z_pts)
         y_dict = {name: y_pts[..., k] for k, name in enumerate(out_names)}
         vals = fn(y_dict)
-        comp_w = weights[:, :, None] * w_pts[None, None, :]  # (N, C, M)
+        comp_w = weights[:, :, None] * w_pts[None, None, :]
         return jax.tree_util.tree_map(
             lambda v: jnp.sum(comp_w.reshape(comp_w.shape + (1,) * (v.ndim - 3)) * v, axis=(1, 2)),
             vals,
@@ -571,7 +583,7 @@ def measurement_expectation(
     pe0 = _bound_prob(lo_list[0], mu[..., 0], chol[..., 0, 0], is_upper=False, n=n, dtype=dtype)
     pd0 = _bound_prob(hi_list[0], mu[..., 0], chol[..., 0, 0], is_upper=True, n=n, dtype=dtype)
     p0 = jnp.maximum(pd0 - pe0, 0.0)
-    z0 = _norm_ppf(pe0[..., None] + p0[..., None] * u[None, None, :])  # (N, C, Q)
+    z0 = _norm_ppf(pe0[..., None] + p0[..., None] * u[None, None, :])
     y0 = mu[..., 0:1] + chol[..., 0, 0:1] * z0
 
     if d == 1:
@@ -583,7 +595,7 @@ def measurement_expectation(
         pe1 = _bound_prob(lo_list[1], m1, s1, is_upper=False, n=n, dtype=dtype)
         pd1 = _bound_prob(hi_list[1], m1, s1, is_upper=True, n=n, dtype=dtype)
         p1 = jnp.maximum(pd1 - pe1, 0.0)
-        z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])  # (N, C, Q, Q)
+        z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])
         y1 = m1[..., None] + s1[..., None] * z1
         y0_2 = jnp.broadcast_to(y0[..., None], y1.shape)
         m_pts = n_quad * n_quad
@@ -598,14 +610,14 @@ def measurement_expectation(
         pe1 = _bound_prob(lo_list[1], m1, s1, is_upper=False, n=n, dtype=dtype)
         pd1 = _bound_prob(hi_list[1], m1, s1, is_upper=True, n=n, dtype=dtype)
         p1 = jnp.maximum(pd1 - pe1, 0.0)
-        z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])  # (N, C, Q, Q)
+        z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])
         y1 = m1[..., None] + s1[..., None] * z1
         m2 = mu[..., 2:3, None] + chol[..., 2, 0:1, None] * z0[..., None] + chol[..., 2, 1:2, None] * z1
         s2 = chol[..., 2, 2:3, None]
         pe2 = _bound_prob(lo_list[2], m2, s2, is_upper=False, n=n, dtype=dtype)
         pd2 = _bound_prob(hi_list[2], m2, s2, is_upper=True, n=n, dtype=dtype)
         p2 = jnp.maximum(pd2 - pe2, 0.0)
-        z2 = _norm_ppf(pe2[..., None] + p2[..., None] * u[None, None, None, None, :])  # (N, C, Q, Q, Q)
+        z2 = _norm_ppf(pe2[..., None] + p2[..., None] * u[None, None, None, None, :])
         y2 = m2[..., None] + s2[..., None] * z2
         y0_3 = jnp.broadcast_to(y0[..., None, None], y2.shape)
         y1_3 = jnp.broadcast_to(y1[..., None], y2.shape)
@@ -630,6 +642,33 @@ def measurement_expectation(
         lambda v: jnp.sum(comp_w.reshape(comp_w.shape + (1,) * (v.ndim - 3)) * v, axis=(1, 2)),
         vals,
     )
+
+
+def measurement_expectation(
+    model: Measurement,
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    fn: Callable[[dict[str, Array]], Any],
+    *,
+    outputs: Sequence[str],
+    bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]] | None = None,
+    n_quad: int = 4,
+) -> Any:
+    """Exact smooth expectation ``E[1_{y in bounds} fn(y) | inputs]`` under the measurement MDN.
+
+    Supports 1, 2, or 3 outputs in ``outputs``. Without finite bounds, uses
+    tensor-product Gauss-Hermite quadrature on each Gaussian component; with
+    any finite bound, uses Genz's transform with tensor-product Gauss-Legendre
+    quadrature on ``[0, 1]^D``. ``fn`` receives a dict mapping each name in
+    ``outputs`` to an array of shape ``(N, C, M)`` and returns an array or
+    pytree of arrays with leading shape ``(N, C, M)``. Differentiable.
+    """
+    out_names = tuple(outputs)
+    d = len(out_names)
+    if d < 1 or d > 3:
+        raise ValueError(f"measurement_expectation supports 1 to 3 outputs; got {d}")
+
+    weights, mu, chol = _sub_gaussian(model, inputs, out_names)
+    return _expectation_from_gaussian(weights, mu, chol, fn, out_names, bounds=bounds, n_quad=n_quad)
 
 
 def sample_measurement(

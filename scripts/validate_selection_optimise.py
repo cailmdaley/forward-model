@@ -394,7 +394,8 @@ def _lup10_from_mag1_jax(mag1):
 def _mag1_from_lup10_jax(lup10):
     import jax.numpy as jnp
 
-    flux = 2.0 * SOFT_MEAS * jnp.sinh((ZP - 2.5 * math.log10(SOFT_MEAS) - lup10) * math.log(10.0) / 2.5)
+    lup_safe = jnp.clip(lup10, 10.0, 40.0)
+    flux = 2.0 * SOFT_MEAS * jnp.sinh((ZP - 2.5 * math.log10(SOFT_MEAS) - lup_safe) * math.log(10.0) / 2.5)
     return ZP - 2.5 * math.log10(SOFT_TRUE) - 2.5 / math.log(10.0) * jnp.arcsinh(flux / (2.0 * SOFT_TRUE))
 
 
@@ -606,6 +607,19 @@ def _save_results(res: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _ensure_density_scale(model, pop, density_scale):
+    import jax.numpy as jnp
+    from narcissus.observe import selection
+
+    if density_scale is not None and math.isfinite(density_scale) and density_scale > 0.0:
+        return density_scale
+    cond_cal = _make_cut_cond(density_scale=1.0, n_quad=4)
+    cond_cal["cache"] = selection.prepare_sample_cache(model, pop, cond_cal)
+    fid_sample = selection.selected_sample(jnp.asarray(FIDUCIAL_CUT, dtype=jnp.float64), model, pop, cond_cal)
+    fid_frac = float(jnp.sum(fid_sample["fraction"]))
+    return DES_N_TOTAL_ARCMIN2 / fid_frac
+
+
 def gradcheck() -> None:
     """Compare smooth `selected_sample` + `jax.grad` against hard-cut sampled scans."""
     t0 = time.perf_counter()
@@ -615,10 +629,12 @@ def gradcheck() -> None:
 
     model = transfer.load(TRANSFER_WORK / "des_y6_metadetect.npz")
     pop, density_scale = _load_pop(WORK / "opt_pop.npz")
+    density_scale = _ensure_density_scale(model, pop, density_scale)
     # Use 20k objects for fast 32-draw Monte Carlo hard-cut scanning, exact same subset for smooth check.
     n_sub = 20_000
     pop_s = {k: v[:n_sub] for k, v in pop.items()}
     cond = _make_cut_cond(density_scale, n_quad=4, chunk_size=4096)
+    cond["cache"] = selection.prepare_sample_cache(model, pop_s, cond)
     fisher_fn = _make_fisher_fn()
 
     def smooth_obj(phi):
@@ -804,8 +820,12 @@ def optimise() -> None:
 
     model = transfer.load(TRANSFER_WORK / "des_y6_metadetect.npz")
     pop, density_scale = _load_pop(WORK / "opt_pop.npz")
+    density_scale = _ensure_density_scale(model, pop, density_scale)
     cond_cut = _make_cut_cond(density_scale, n_quad=4, chunk_size=4096)
+    cache_opt = selection.prepare_sample_cache(model, pop, cond_cut)
+    cond_cut["cache"] = cache_opt
     cond_w = _make_weight_cond(density_scale, n_quad=4, chunk_size=4096)
+    cond_w["cache"] = cache_opt
     fisher_fn = _make_fisher_fn()
 
     sample_cut_jit = jax.jit(lambda phi: selection.selected_sample(phi, model, pop, cond_cut))
@@ -1182,7 +1202,10 @@ def closure() -> None:
     density_scale = float(res["setup"]["density_scale_arcmin2"])
     pop_te, _ = _load_pop(WORK / "emu_test_pop.npz")
     cond_cut = _make_cut_cond(density_scale, n_quad=4, chunk_size=4096)
+    cache_te = selection.prepare_sample_cache(model, pop_te, cond_cut)
+    cond_cut["cache"] = cache_te
     cond_w = _make_weight_cond(density_scale, n_quad=4, chunk_size=4096)
+    cond_w["cache"] = cache_te
     fisher_jit = jax.jit(_make_fisher_fn())
     sample_cut_jit = jax.jit(lambda phi: selection.selected_sample(phi, model, pop_te, cond_cut))
     sample_w_jit = jax.jit(lambda phi: selection.selected_sample(phi, model, pop_te, cond_w))

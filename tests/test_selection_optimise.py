@@ -184,6 +184,17 @@ def test_selected_sample_shapes_and_gradients_cuts_and_weights():
     np.testing.assert_allclose(jnp.sum(out["nz"] * jnp.diff(z_edges)[None, :], axis=-1), 1.0, atol=1e-6)
     assert bool(jnp.all(out["n_eff"] > 0.0)) and bool(jnp.all(out["sigma_e"] > 0.0))
 
+    # Precomputed cache matches uncached selected_sample values and gradients to machine precision.
+    cond_cached = {
+        **cond_base,
+        "outputs": ("mag", "snr", "hlr"),
+    }
+    cond_cached["cache"] = selection.prepare_sample_cache(model, pop, cond_cached)
+    out_cached = selection.selected_sample(phi_cut, model, pop, cond_cached)
+    for k in ("n_eff", "sigma_e", "nz", "R_gamma", "R_sel", "R_total", "magnification_slope"):
+        np.testing.assert_allclose(out_cached[k], out[k], rtol=1e-11, atol=1e-12)
+    np.testing.assert_allclose(out_cached["moments"]["mean_mag"], out["moments"]["mean_mag"], rtol=1e-11, atol=1e-12)
+
     # Every output smoothly differentiates wrt all three cut parameters.
     def cut_scalar(m_hi, s_lo, h_lo):
         phi = {"mag": (None, m_hi), "snr": (s_lo, None), "hlr": (h_lo, None)}
