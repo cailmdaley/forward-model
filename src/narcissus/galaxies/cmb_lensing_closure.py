@@ -1119,7 +1119,7 @@ class SixByTwoTheoryModel:
         cl_all = spectra.angular_cls(
             cosmo,
             [tr_l, tr_s, tr_k],
-            self.ell_nodes,
+            np.asarray(self.ell_nodes),
             theory.nonlinear_matter_power,
             pk_lin_fn=theory.linear_matter_power,
             ell_limber=0,
