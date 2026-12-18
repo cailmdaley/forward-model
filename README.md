@@ -1,86 +1,125 @@
 <p align="center"><img src="docs/assets/header.svg" alt="narcissus: a flower leaning over water, its reflection made of noisy pixels" width="100%"></p>
 
-`narcissus` is a toolbox for forward-modeling any piece of a cosmology analysis, from matter fields and galaxy catalogs to raw images and summary statistics.
-We wrote it in JAX, so you can take gradients through every differentiable stage.
-Each tool is a plain function with explicit inputs and outputs.
-We check each tool against an established code, an analytic limit, or survey data.
+Narcissus lets you build a differentiable simulator of your actual survey, from cosmology down to the catalog, and fit it straight to your data.
+We wrote it in JAX, so you can take gradients through it.
+You assemble a probabilistic forward model conditioned on your survey's real observing conditions (masks, depth, seeing, PSFs, and selection), pass explicit random latents through the chain, and compare simulated catalogs, maps, or summary statistics directly with observations.
+We check each component against an established code, an analytic limit, or survey data.
 
-**[Documentation](https://cailmdaley.github.io/narcissus/)** | **[Benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/)** | **[Design](https://cailmdaley.github.io/narcissus/design/)**
+```python
+draw_latents(key, cond) -> dict
+simulate(theta, latents, cond) -> dict
+log_density(theta, latents, data, cond) -> scalar
+```
 
-<p align="center"><img src="docs/assets/design.svg" alt="The core design: parameters, field, catalog, and image above a waterline, their observed versions below it, and the operators that join them" width="100%"></p>
+`simulate` returns a dict holding every intermediate product keyed by object name (`f`, `c`, `i`, `i_hat`, `c_hat`, `f_hat`, `d`), `draw_latents` is the only place a PRNG key appears, and `log_density` evaluates the log posterior on observed `data`.
 
-We describe every analysis with the same few objects: parameters θ, a field f, a catalog c, a true image or sky map i, and a data vector d.
-An operator maps one object to the next, and you can condition an operator on other objects, such as a PSF, a beam, or a mask.
-A survey records an observed version of each true object, which we mark with a hat.
-To get one, you either observe and measure an image or call a faster emulator that skips the image.
+**[Documentation](https://cailmdaley.github.io/narcissus/)** | **[Design](https://cailmdaley.github.io/narcissus/design/)** | **[Recipes](https://cailmdaley.github.io/narcissus/recipes/)** | **[Benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/)**
+
+<p align="center"><img src="docs/assets/design.svg" alt="The core design: true objects above a waterline, observed objects below it, recipe steps, conditioning objects, and closure tests between oracles and emulators" width="100%"></p>
 
 ## Performance
 
-`narcissus` draws a lognormal lightcone and lenses it 6.6 to 8.0 times faster than [GLASS](https://github.com/glass-dev/glass), from a random seed to a full-sky shear map at `nside` 1024 to 4096 on 32 CPU cores, and its maps match GLASS's to floating-point precision.
-If you stream the shells in single precision, `narcissus` runs 11 to 14 times faster than GLASS in 26% to 46% of its peak memory.
-For the conditions behind these numbers, and the codes we check each component against, see [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/).
+`narcissus` draws a lognormal lightcone and lenses it at least 6 times faster than [GLASS](https://github.com/glass-dev/glass) in double precision, and its maps match GLASS's to floating-point precision.
+When you stream the shells in single precision, `narcissus` runs over 10 times faster than GLASS in less than half the peak memory.
+See [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/) for the measured ranges, hardware conditions, and component validations.
 
-## Components
+## Organization
 
-`narcissus` has eight forward-modeling components:
+`narcissus` has three layers:
 
-- [`cosmology`](https://cailmdaley.github.io/narcissus/tools/spectra/): shell power spectra, and the tomographic 3×2pt and 6×2pt theory vector without the Limber approximation.
-- [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): lognormal and particle-mesh matter shells, Born lensing and ray tracing, intrinsic alignments, baryons, CMB lensing, and constrained realizations.
-- [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions, a multi-band population model, source-sample shear effects, and halo-based intrinsic alignments.
-- [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps, clustering systematics, and an emulator of detection and measurement trained on injections.
-- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): PSF models, image rendering, injection into real exposures, and coaddition.
-- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): shape-measurement adapters matched back to the truth, shear response, and blending calibration.
-- [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): redshift calibration with self-organizing maps, clustering redshifts, and template photo-$z$.
-- [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering, with EFT theory, survey window, estimators, and mocks.
+1. **Core.** Four rules govern the codebase without a framework: plain functions, explicit random latents, a full simulation trace, and closure-tested shortcuts ([design](https://cailmdaley.github.io/narcissus/design/)).
+2. **Recipes.** Short analysis modules in [`recipes`](https://cailmdaley.github.io/narcissus/recipes/) (`cmb_lensing`, `shear`) that compose the stage libraries into `draw_latents`, `simulate`, and `log_density`.
+3. **Stage libraries.** Plain functions grouped by stage of the forward model, with [`contracts`](https://cailmdaley.github.io/narcissus/tools/contracts/) defining convention tags and Parquet file boundaries, and [`inference`](https://cailmdaley.github.io/narcissus/tools/inference/) available as an optional extra.
 
-The components exchange data through shared typed interfaces, which the [`contracts`](https://cailmdaley.github.io/narcissus/tools/contracts/) module defines.
-Each tool has one page in the [documentation](https://cailmdaley.github.io/narcissus/): what it does, how to call it, how we validated it, and its limitations.
+Each stage subpackage loads on first use:
+
+- [`cosmology`](https://cailmdaley.github.io/narcissus/tools/spectra/): background, shell power spectra (`theory`), and tomographic 3×2pt and 6×2pt angular power spectra without the Limber approximation (`spectra`).
+- [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): spherical harmonic transforms (`sht`), lognormal, point-transformed (`gptg`), and particle-mesh (`nbody`) matter shells, high-redshift extensions (`extend`), constrained realizations (`condition`), Born lensing and ray tracing (`lensing`, `raytrace`), intrinsic alignments (`alignments`), baryons and baryonification (`baryons`, `baryonify`), and CMB lensing (`cmb`).
+- [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions and hybrid Lagrangian bias (`clustering`), multi-band populations (`population`), source-sample shear effects (`sources`), halo intrinsic alignments (`halo_alignments`), and off-grid shear painting and weighted maps (`catalog`).
+- [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps and randoms (`skymaps`) and survey-specific loaders (`surveys`) that build `cond`.
+- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): physical PSF oracle, PSF models, and 7-level closure benchmark (`psf`), paired truth sampling (`sampling`), rendering (`rendering`), single-exposure injection (`injection`), and coaddition (`coaddition`).
+- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): shape-measurement adapters (`sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`), truth matching (`match`), neighbor masks (`neighbours`), shear response (`response`), and blending calibration (`blending`).
+- [`observe`](https://cailmdaley.github.io/narcissus/tools/observe/): true catalog to measured catalog under one signature `observe(c, cond, latents)`, holding the pixel oracle (`pixels`), neural transfer emulator (`emulated`, `transfer`), analytic model (`analytic`), selection systematics (`selection`), and closure checks (`closure`).
+- [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): SOM calibration (`calibration`), clustering redshifts (`redshift_clustering`), and differentiable template photo-$z$ (`frostz`).
+- [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering with 1-loop EFT (`eft`), survey window (`window`), estimators and covariance (`estimators`, `covariance`), differentiable mocks (`mocks`), and joint 3D×2D forecasts (`joint`).
+- [`inference`](https://cailmdaley.github.io/narcissus/tools/inference/) (optional extra): smooth box transforms (`transforms`), one `sample` adapter over NUTS, MCLMC, and Nautilus, and conditional normalizing flows for neural posterior estimation and coverage checks (`posterior`).
+
+Each tool has one page in the [documentation](https://cailmdaley.github.io/narcissus/) covering its purpose, usage, validation, and limitations.
+
+## Oracle and emulator
+
+Every slow, faithful code in `narcissus` (particle-mesh N-body, the pixel path through GalSim and SExtractor-style measurement, a physical PSF simulation, or an ensemble of full simulations) serves as an oracle.
+A learned or approximate function with the same signature serves as its emulator, and a closure test between them licenses the emulator for production use.
+
+| Step | Oracle | Emulator | Closure test |
+|---|---|---|---|
+| Matter | Particle-mesh N-body (`fields.nbody.pm_shells`) | Lognormal or point-transformed shells (`fields.lognormal`, `fields.gptg`) | Spectra, one-point distribution, peaks and minima |
+| Matter to galaxies | Halo occupation (`galaxies.clustering.sample_halo_galaxies`) | Hybrid Lagrangian bias (`fields.nbody` operators, `galaxies.clustering.hybrid_bias`) | Auto- and cross-spectra with matter |
+| PSF | Physical optics and atmosphere (`images.psf.PhysicalPsfField`) | Focal-plane and GP models (`images.psf.fit_predict_fp6_gp8`, `fit_predict_poly_ccd`) | 7-level CRN benchmark against the pooled Wiener floor (`images.psf.benchmark`) |
+| True catalog to measured catalog | Pixel path (`observe.pixels` via `images` and `measure`) | Neural transfer emulator (`observe.emulated`, `observe.transfer`) | Completeness, measured-minus-true residuals, shear and selection response, clustering (`observe.closure`) |
+| Parameters to data vector | `simulate` then summarize over an ensemble (`recipes`) | Theory prediction (`cosmology.spectra.angular_cls`, `observe.selection.expected_cls`) | $\chi^2$ of the ensemble mean, posterior coverage (`inference.coverage`) |
 
 ## Quickstart
 
-This example computes shear at galaxy positions from a cosmology, at `nside = 128`.
-It takes 35.5 s on 4 CPU cores ([`examples/quickstart.py`](examples/quickstart.py)).
-`key` and `key2` are JAX random keys, and `ra` and `dec` are galaxy positions in degrees.
+This example builds a small tomographic cosmic-shear `cond` (`nside = 32`, `lmax = 40`, 8 shells, 2 bins, 4,000 galaxies), draws explicit latents, runs `shear.simulate`, reads the trace, and differentiates `shear.log_density` with respect to `theta`.
+It runs in 46.6 s on 2 CPU threads (`OMP_NUM_THREADS=2 python examples/quickstart.py`), including JAX compilation for both `simulate` and the gradient ([`examples/quickstart.py`](examples/quickstart.py)).
 
 ```python
-import jax, jax.numpy as jnp
-from narcissus.cosmology import theory
-from narcissus.fields import lensing, lognormal, sht
-from narcissus.galaxies import catalog
+import jax
 jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp, numpy as np, numpyro.distributions as dist
+from narcissus.cosmology import theory
+from narcissus.observe import analytic
+from narcissus.recipes import shear
 
-cosmo = theory.Cosmology(sigma_8=0.811, A_s=None)
-shells = theory.linear_windows(theory.distance_grid(cosmo, 0.0, 2.0, num=12))
-cls = theory.shell_cls(cosmo, shells, lmax=255)                  # shell spectra, (S, S, lmax + 1)
+rng = np.random.default_rng(0)
+n_gal = 4000
+ra = rng.uniform(0.0, 360.0, n_gal)
+dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, n_gal)))
+z_nz = np.linspace(0.0, 1.8, 181)
+nz = np.stack([
+    np.exp(-0.5 * ((z_nz - 0.55) / 0.18) ** 2),
+    np.exp(-0.5 * ((z_nz - 0.95) / 0.22) ** 2),
+])
 
-latents = jax.random.normal(key, (len(shells), 2 * sht.nalm(255) - 256))
-deltas = lognormal.lognormal_shells(cls, latents, 128, lmax=255, ncorr=3)   # matter shells
+cond = {
+    "shells": theory.linear_windows(np.linspace(0.0, 1.8, 8)),
+    "z_nz": z_nz, "nz": nz, "nside": 32, "lmax": 40,
+    "ra": ra, "dec": dec, "tomo_bin": rng.integers(0, 2, n_gal), "weight": np.ones(n_gal),
+    "ell_edges": np.array([4, 12, 20, 28, 36]),
+    "sigma_e": 0.26, "sigma_meas": 0.02, "response": 0.85,
+    "observe": analytic.observe, "draw_observe_latents": analytic.draw_latents,
+    "cosmo_fixed": {"omega_b": 0.049, "h": 0.674, "n_s": 0.965, "m_nu": 0.06},
+    "priors": {"omega_m": dist.Normal(0.315, 0.05), "sigma_8": dist.Normal(0.811, 0.08)},
+}
+theta = {
+    "omega_m": jnp.asarray(0.315), "sigma_8": jnp.asarray(0.811),
+    "a_ia": jnp.asarray(0.5), "m": jnp.zeros(2), "dz": jnp.zeros(2),
+}
 
-z_eff = jnp.array([s.zeff for s in shells])
-w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
-nz = jnp.exp(-0.5 * ((z_eff - 0.8) / 0.3) ** 2)                 # one source bin
-kappa = lensing.born_lensing(deltas, z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff),
-                             cosmo.omega_m, nz_weights=nz, return_shells=False).kappa_sources
-
-kappa_alm = lensing.kappa_to_alm(kappa, lmax=255)
-shear_alm = lensing.kappa_alm_to_shear_alm(kappa_alm, lmax=255)
-gals = catalog.paint_sources(ra, dec, jnp.zeros(len(ra)), kappa_alm=kappa_alm,
-                             shear_alm=shear_alm, key=key2)    # gals.g1_true, gals.g2_true, gals.kappa_true
+latents = shear.draw_latents(jax.random.key(0), cond)
+trace = jax.jit(lambda th, z: shear.simulate(th, z, cond))(theta, latents)
+grads = jax.jit(jax.grad(lambda th: shear.log_density(th, latents, trace["f_hat"], cond)))(theta)
+# trace["f"]["kappa"]: (2, 12288), trace["c_hat"]["e"]: (4000, 2), trace["d"]: (3, 4)
+# grads["sigma_8"] = 0.34, grads["omega_m"] = -0.16
 ```
+
+To replace the analytic observation step with a fitted transfer-function emulator without changing the recipe, set `"observe": emulated.observe`, `"draw_observe_latents": emulated.draw_latents`, and `"transfer": model` in `cond`.
 
 ## Installation
 
 You need Python 3.11 or later.
 
 ```bash
-pip install -e .                 # core: lightcone, lensing, conditioning, painting, contracts
+pip install -e .                 # core: JAX, ducc0, jaxbind, jaxtyping, numpyro, pyarrow, scipy
 pip install -e ".[theory]"       # power spectra via cloelib and cosmopower-jax
 pip install -e ".[pixel]"        # rendering, injection, and coaddition with GalSim
 pip install -e ".[jax-galsim]"   # optional differentiable JAX renderer
 pip install -e ".[measure,psf]"  # measurement adapters and PSF modeling (Piff, treegp)
-pip install -e ".[emulators]"    # Equinox / FlowJAX dependencies for emulator tools
-pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy) and pytest
+pip install -e ".[emulators]"    # Equinox, Optax, and FlowJAX for transfer and population emulators
+pip install -e ".[inference]"    # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE
+pip install -e ".[clustering]"   # TreeCorr correlation functions and PSF rho statistics
+pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy), beartype, and pytest
 ```
 
 To install on an offline HPC cluster or run the tests through Slurm, see [development](https://cailmdaley.github.io/narcissus/development/).
