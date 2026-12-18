@@ -4,8 +4,8 @@ This is a shared toolbox for forward-modeling a survey: lightcone mocks, survey 
 
 ## How we work
 
-- **Work on `main` and push straight to `main`.** Do not open pull requests, do not cut branches for review, and do not gate merges on an orchestrator or reviewer reading the diff. The loop is: make a change, run it against something real, look at the result, push to `main`, and let the next experiment catch what is wrong. Fast cycles of testing against reality improve this codebase much faster than waiting to merge pristine PRs.
-- **Coordinate concurrent edits with git, not PRs.** Use a separate git worktree only when several agents are writing at once to keep working trees from colliding, then rebase onto `main` and push directly as soon as your piece runs—no review step, no PR.
+- **Push to `main` by default.** The loop is: make a change, run it against something real, look at the result, push to `main`, and let the next experiment catch what is wrong. Fast cycles of testing against reality beat waiting for pristine merges.
+- **Use PRs and quick reviews only when they verify something.** Verification is good; theater is not. Splitting work into a PR for a focused check or minor review is fine, and nothing waits on Cail reading a PR before merging. Use a separate git worktree when several agents write at once, then rebase and push.
 - **Nothing here is precious.** Rewrite, rename, or delete code that is in your way, including code the other person wrote. Git keeps the past.
 - **A tool is a plain function** with explicit inputs (including random keys or latents) and outputs. Write the simplest thing that works; skip configuration layers and defensive code.
 - **Check against something real** before you rely on a tool: an existing code, an analytic result, or the data. Say in `docs/` what it was checked against and how well it agreed. That is the only quality bar.
