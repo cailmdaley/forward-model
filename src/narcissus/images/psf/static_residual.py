@@ -14,23 +14,30 @@ Not differentiable (NumPy/linear-algebra fits).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from jaxtyping import ArrayLike, Float, Int
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import minimize
 
+from .atmosphere_gp import Gp8Hyperparams, matern_5_6
 from .scoring import moments_to_et
 
 __all__ = [
     "StaticPsfTemplate",
     "build_static_template_from_stars",
     "eval_static_template",
+    "fit_gp8_hyperparams_fast",
     "fit_predict_static_res_deg1",
+    "fit_predict_static_res_gp8",
+    "fit_predict_static_res_gp8_eb",
+    "fit_predict_static_res_gp8_warm",
     "fit_predict_static_res_rbf",
     "fit_predict_static_res_rbf_fp",
     "fit_predict_static_residual",
@@ -691,4 +698,508 @@ def fit_predict_static_res_rbf_fp(
         ny_grid=ny_grid,
         shrink_n0=shrink_n0,
         cross_ccd=True,
+    )
+
+
+def _gp8_geom_matrices(
+    uv_a: np.ndarray,
+    ccd_a: np.ndarray,
+    uv_b: np.ndarray,
+    ccd_b: np.ndarray,
+    ccd_centers: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute pairwise distance, same-CCD indicator, and centered-gradient dot products."""
+    ua = np.asarray(uv_a, dtype=np.float64)
+    ub = np.asarray(uv_b, dtype=np.float64)
+    ca = np.asarray(ccd_a, dtype=np.int64)
+    cb = np.asarray(ccd_b, dtype=np.int64)
+    diff = ua[:, None, :] - ub[None, :, :]
+    dist = np.sqrt(np.sum(diff * diff, axis=-1))
+    same_ccd = (ca[:, None] == cb[None, :]).astype(np.float64)
+    du_a = ua - ccd_centers[ca]
+    du_b = ub - ccd_centers[cb]
+    grad_dot = same_ccd * (du_a @ du_b.T)
+    return dist, same_ccd, grad_dot
+
+
+def _gp8_base_kernel_from_geom(
+    dist: np.ndarray,
+    same_ccd: np.ndarray,
+    grad_dot: np.ndarray,
+    params: Gp8Hyperparams,
+) -> np.ndarray:
+    return (
+        params.s_spatial * matern_5_6(dist / params.l_spatial)
+        + params.s_ccd * same_ccd
+        + params.s_grad * grad_dot
+    )
+
+
+def _gp8_params_to_log6(params: Gp8Hyperparams) -> np.ndarray:
+    return np.log(
+        np.array(
+            [
+                params.s_spatial,
+                params.l_spatial,
+                params.s_ccd,
+                params.s_grad,
+                params.s_noise0,
+                params.s_noise_snr,
+            ],
+            dtype=np.float64,
+        )
+    )
+
+
+def _gp8_params_from_log6(log6: np.ndarray) -> Gp8Hyperparams:
+    vals = np.exp(np.asarray(log6, dtype=np.float64))
+    return Gp8Hyperparams(
+        s_spatial=float(vals[0]),
+        l_spatial=float(vals[1]),
+        s_ccd=float(vals[2]),
+        s_grad=float(vals[3]),
+        s_mode=1.0,
+        s_noise0=float(vals[4]),
+        s_noise_snr=float(vals[5]),
+    )
+
+
+def _gp8_nll_from_geom(
+    log6: np.ndarray,
+    blocks: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+) -> float:
+    """Exact block-diagonal GP8 negative log marginal likelihood summed over exposure blocks.
+
+    For `field="e"` (2 components) with no low-rank `wmodes`, `gp8_kernel` is block-diagonal
+    `I_2 kron K_base`, so factoring the single `N x N` block `K_base + D` once and solving for
+    both columns simultaneously is algebraically identical to factoring the `2N x 2N` matrix
+    at 1/8th the Cholesky cost.
+    """
+    p = _gp8_params_from_log6(log6)
+    total_nll = 0.0
+    for dist, same_ccd, grad_dot, q_norm, y_2d in blocks:
+        k_mat = _gp8_base_kernel_from_geom(dist, same_ccd, grad_dot, p)
+        diag_idx = np.diag_indices(k_mat.shape[0])
+        k_mat[diag_idx] += (p.s_noise0 + p.s_noise_snr * q_norm) + 1e-12
+        try:
+            cf = cho_factor(k_mat, lower=True, check_finite=False)
+        except np.linalg.LinAlgError:
+            return 1e30
+        alpha = cho_solve(cf, y_2d, check_finite=False)
+        logdet_1 = 2.0 * float(np.sum(np.log(np.diag(cf[0]))))
+        n_comp = y_2d.shape[1]
+        total_nll += 0.5 * (float(np.sum(y_2d * alpha)) + n_comp * logdet_1)
+    return total_nll
+
+
+def fit_gp8_hyperparams_fast(
+    uv: Float[ArrayLike, "n_stars 2"],
+    ccd: Int[ArrayLike, "n_stars"],
+    y: Float[ArrayLike, "..."],
+    snr: Float[ArrayLike, "n_stars"],
+    *,
+    ccd_centers: Float[ArrayLike, "n_ccd 2"],
+    field: Literal["e", "t"] = "e",
+    init: Gp8Hyperparams | None = None,
+    maxiter: int = 30,
+    min_length: float = 1.5,
+) -> Gp8Hyperparams:
+    """Fit `gp8` hyperparameters via exact precomputed-geometry block-diagonal Cholesky.
+
+    Algebraically identical to :func:`narcissus.images.psf.fit_gp8_hyperparams` when
+    ``mode_vectors is None``, while avoiding redundant `2N x 2N` factorizations and
+    repeated pairwise distance evaluations inside L-BFGS-B.
+    """
+    uv_arr = np.asarray(uv, dtype=np.float64)
+    ccd_arr = np.asarray(ccd, dtype=np.int64)
+    centers_arr = np.asarray(ccd_centers, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    if field == "e":
+        if y_arr.ndim != 2 or y_arr.shape[1] != 2:
+            raise ValueError("y must have shape (N, 2) for field='e'.")
+    else:
+        y_arr = y_arr.reshape(-1, 1)
+
+    q_raw = 1.0 / np.maximum(np.asarray(snr, dtype=np.float64), 1.0) ** 2
+    q_norm = q_raw / max(float(np.median(q_raw)), 1e-30)
+    dist, same_ccd, grad_dot = _gp8_geom_matrices(uv_arr, ccd_arr, uv_arr, ccd_arr, centers_arr)
+    blocks = [(dist, same_ccd, grad_dot, q_norm, y_arr)]
+
+    x0 = _gp8_params_to_log6(Gp8Hyperparams() if init is None else init)
+    x0[1] = max(x0[1], float(np.log(min_length)))
+    bounds = [
+        (-20.0, 2.0),
+        (float(np.log(min_length)), 6.0),
+        (-20.0, 2.0),
+        (-20.0, 2.0),
+        (-20.0, 2.0),
+        (-20.0, 2.0),
+    ]
+    res = minimize(
+        _gp8_nll_from_geom,
+        x0,
+        args=(blocks,),
+        method="L-BFGS-B",
+        bounds=bounds,
+        options={"maxiter": int(maxiter)},
+    )
+    return _gp8_params_from_log6(res.x)
+
+
+def _predict_gp8_block_diag(
+    uv_tr: np.ndarray,
+    ccd_tr: np.ndarray,
+    q_tr: np.ndarray,
+    y_c: np.ndarray,
+    mean_res: np.ndarray,
+    uv_te: np.ndarray,
+    ccd_te: np.ndarray,
+    ccd_centers: np.ndarray,
+    params_e: Gp8Hyperparams,
+    params_t: Gp8Hyperparams,
+) -> np.ndarray:
+    """Exact block-diagonal `gp8` prediction returning `(n_te, 3)` for `(e1_res, e2_res, 1 + dT/T)`."""
+    dist_tt, same_tt, grad_tt = _gp8_geom_matrices(uv_tr, ccd_tr, uv_tr, ccd_tr, ccd_centers)
+    dist_qt, same_qt, grad_qt = _gp8_geom_matrices(uv_te, ccd_te, uv_tr, ccd_tr, ccd_centers)
+    n_te = uv_te.shape[0]
+    pred = np.zeros((n_te, 3), dtype=np.float64)
+
+    for cols, params in (([0, 1], params_e), ([2], params_t)):
+        k_tt = _gp8_base_kernel_from_geom(dist_tt, same_tt, grad_tt, params)
+        diag_idx = np.diag_indices(k_tt.shape[0])
+        k_tt[diag_idx] += (params.s_noise0 + params.s_noise_snr * q_tr) + 1e-12
+        cf = cho_factor(k_tt, lower=True, check_finite=False)
+        k_qt = _gp8_base_kernel_from_geom(dist_qt, same_qt, grad_qt, params)
+        pred[:, cols] = k_qt @ cho_solve(cf, y_c[:, cols], check_finite=False)
+
+    total = mean_res[None, :] + pred
+    return np.column_stack([total[:, 0], total[:, 1], total[:, 2] + 1.0])
+
+
+def fit_predict_static_res_gp8(
+    train: Mapping[str, Any],
+    test: Mapping[str, Any],
+    *,
+    template: StaticPsfTemplate | None = None,
+    ccd_centers_arcmin: Float[ArrayLike, "n_ccd 2"] | None = None,
+    nx_grid: int | None = None,
+    ny_grid: int | None = None,
+    shrink_n0: float = 5.0,
+    t_mode: str = "additive",
+    min_length_arcmin: float = 1.5,
+    maxiter: int = 30,
+    maxiter_warm: int = 8,
+    n_hyper: int = 250,
+    hyper_mode: str = "per_exposure",
+    n_calib_exps: int = 3,
+    seed: int = 0,
+) -> Float[np.ndarray, "n_test 3"]:
+    """Hybrid 40-CCD static optical template + `gp8` cross-CCD atmospheric GP PSF interpolator.
+
+    Subtracts a pre-built (e.g., 9-year 10.5M-star MegaCam) or multi-exposure learned
+    :class:`StaticPsfTemplate` to zero the repeating focal-plane optical floor in ``< 1 ms``,
+    then fits Cail's Matérn-5/6 + per-CCD constant/gradient + S/N-weighted ``gp8`` GP directly
+    to the per-exposure residuals — eliminating ``fp6_gp8``'s multi-exposure ``fp6`` fit.
+
+    Parameters
+    ----------
+    hyper_mode : {"per_exposure", "warm_start", "empirical_bayes"}
+        Hyperparameter optimization strategy:
+        - ``"per_exposure"``: full exact L-BFGS-B optimization per exposure (``maxiter``).
+        - ``"warm_start"``: full optimization on the first exposure, then warm-started
+          ``maxiter_warm`` L-BFGS-B refinement on subsequent exposures.
+        - ``"empirical_bayes"``: pools the marginal likelihood across ``n_calib_exps``
+          exposures once and reuses the shared `(params_e, params_t)` for all exposures.
+    """
+    if hyper_mode not in ("per_exposure", "warm_start", "empirical_bayes"):
+        raise ValueError(
+            f"hyper_mode must be 'per_exposure', 'warm_start', or 'empirical_bayes', got {hyper_mode!r}"
+        )
+
+    tr_exp = np.asarray(train["exp_idx"], dtype=np.int64)
+    tr_ccd = np.asarray(train["ccd"], dtype=np.int64)
+    tr_uv = np.column_stack([train["u_arcmin"], train["v_arcmin"]]).astype(np.float64)
+    tr_snr = np.asarray(train["snr"], dtype=np.float64)
+    tr_m = np.asarray(train["measured"], dtype=np.float64)
+
+    te_exp = np.asarray(test["exp_idx"], dtype=np.int64)
+    te_ccd = np.asarray(test["ccd"], dtype=np.int64)
+    te_uv = np.column_stack([test["u_arcmin"], test["v_arcmin"]]).astype(np.float64)
+
+    if ccd_centers_arcmin is None:
+        if "ccd_centers_arcmin" in train:
+            centers = np.asarray(train["ccd_centers_arcmin"], dtype=np.float64)
+        else:
+            nc_tmp = max(int(tr_ccd.max()) if tr_ccd.size else 0, int(te_ccd.max()) if te_ccd.size else 0) + 1
+            centers = np.array(
+                [tr_uv[tr_ccd == c].mean(axis=0) if np.any(tr_ccd == c) else [0.0, 0.0] for c in range(nc_tmp)],
+                dtype=np.float64,
+            )
+    else:
+        centers = np.asarray(ccd_centers_arcmin, dtype=np.float64)
+
+    n_ccd = max(
+        int(centers.shape[0]),
+        int(tr_ccd.max()) + 1 if tr_ccd.size else 1,
+        int(te_ccd.max()) + 1 if te_ccd.size else 1,
+    )
+    n_exp = max(int(tr_exp.max()) if tr_exp.size else -1, int(te_exp.max()) if te_exp.size else -1) + 1
+    tr_u_norm, tr_v_norm, te_u_norm, te_v_norm = _chip_normalized_uv(train, test)
+
+    if template is None:
+        n_unique_exp = int(len(np.unique(tr_exp)))
+        gx = int(nx_grid) if nx_grid is not None else (8 if n_unique_exp >= 20 else 2)
+        gy = int(ny_grid) if ny_grid is not None else (16 if n_unique_exp >= 20 else 4)
+        ccd_shape = train.get("ccd_shape_px", (2048, 4612))
+        tpl = build_static_template_from_stars(
+            tr_exp,
+            tr_ccd,
+            tr_u_norm,
+            tr_v_norm,
+            tr_m,
+            snr=tr_snr,
+            n_ccds=n_ccd,
+            nx=gx,
+            ny=gy,
+            ccd_nx=float(ccd_shape[0]),
+            ccd_ny=float(ccd_shape[1]),
+            shrink_n0=shrink_n0,
+            t_mode=t_mode,
+        )
+    else:
+        tpl = template
+
+    tr_et = moments_to_et(tr_m)
+    tr_tpl = eval_static_template(tpl, tr_ccd, tr_u_norm, tr_v_norm)
+    te_tpl = eval_static_template(tpl, te_ccd, te_u_norm, te_v_norm)
+
+    # Remove static optical template from training star moments.
+    tr_notpl_t = (
+        np.maximum(tr_et[:, 0] - tr_tpl[:, 0], 1e-6)
+        if tpl.t_mode == "additive"
+        else tr_et[:, 0] / np.clip(1.0 + tr_tpl[:, 0], 0.5, 1.5)
+    )
+    tr_notpl_e1 = tr_et[:, 1] - tr_tpl[:, 1]
+    tr_notpl_e2 = tr_et[:, 2] - tr_tpl[:, 2]
+
+    rng = np.random.default_rng(seed)
+
+    # Pre-package per-exposure residuals so empirical_bayes can pool cleanly.
+    exp_data: dict[int, dict[str, Any]] = {}
+    for e in range(n_exp):
+        em_tr = tr_exp == e
+        if not np.any(em_tr):
+            continue
+        snr_e = tr_snr[em_tr]
+        w_e = np.maximum(np.where(np.isfinite(snr_e), snr_e, 1.0), 1.0) ** 2
+        t_exp = float(np.sum(w_e * tr_notpl_t[em_tr]) / max(float(np.sum(w_e)), 1e-12))
+        t_exp = max(t_exp, 1e-6)
+        res_dt = (tr_notpl_t[em_tr] - t_exp) / t_exp
+        y_res = np.column_stack([tr_notpl_e1[em_tr], tr_notpl_e2[em_tr], res_dt])
+        mean_res = y_res.mean(axis=0)
+        y_c = y_res - mean_res
+        q_raw = 1.0 / np.maximum(snr_e, 1.0) ** 2
+        q_norm = q_raw / max(float(np.median(q_raw)), 1e-30)
+        exp_data[e] = {
+            "uv": tr_uv[em_tr],
+            "ccd": tr_ccd[em_tr],
+            "snr": snr_e,
+            "q_norm": q_norm,
+            "y_c": y_c,
+            "mean_res": mean_res,
+            "t_exp": t_exp,
+        }
+
+    # Optional empirical-Bayes pooled hyperparameter fit across calibration exposures.
+    shared_pe: Gp8Hyperparams | None = None
+    shared_pt: Gp8Hyperparams | None = None
+    if hyper_mode == "empirical_bayes" and exp_data:
+        active_exps = sorted(exp_data.keys())
+        n_cal = min(max(int(n_calib_exps), 1), len(active_exps))
+        calib_idx = np.linspace(0, len(active_exps) - 1, n_cal, dtype=int)
+        calib_exps = [active_exps[i] for i in np.unique(calib_idx)]
+        blocks_e = []
+        blocks_t = []
+        for ce in calib_exps:
+            ed = exp_data[ce]
+            n_e = len(ed["y_c"])
+            sub = (
+                rng.choice(n_e, size=min(int(n_hyper), n_e), replace=False)
+                if n_e > n_hyper
+                else np.arange(n_e)
+            )
+            dist, same_ccd, grad_dot = _gp8_geom_matrices(
+                ed["uv"][sub], ed["ccd"][sub], ed["uv"][sub], ed["ccd"][sub], centers
+            )
+            q_sub_raw = 1.0 / np.maximum(ed["snr"][sub], 1.0) ** 2
+            q_sub = q_sub_raw / max(float(np.median(q_sub_raw)), 1e-30)
+            blocks_e.append((dist, same_ccd, grad_dot, q_sub, ed["y_c"][sub, :2]))
+            blocks_t.append((dist, same_ccd, grad_dot, q_sub, ed["y_c"][sub, 2:3]))
+
+        x0 = _gp8_params_to_log6(Gp8Hyperparams())
+        x0[1] = max(x0[1], float(np.log(min_length_arcmin)))
+        bounds = [
+            (-20.0, 2.0),
+            (float(np.log(min_length_arcmin)), 6.0),
+            (-20.0, 2.0),
+            (-20.0, 2.0),
+            (-20.0, 2.0),
+            (-20.0, 2.0),
+        ]
+        res_e = minimize(
+            _gp8_nll_from_geom,
+            x0,
+            args=(blocks_e,),
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={"maxiter": int(maxiter)},
+        )
+        res_t = minimize(
+            _gp8_nll_from_geom,
+            x0,
+            args=(blocks_t,),
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={"maxiter": int(maxiter)},
+        )
+        shared_pe = _gp8_params_from_log6(res_e.x)
+        shared_pt = _gp8_params_from_log6(res_t.x)
+
+    pred = np.zeros((len(te_exp), 3), dtype=np.float64)
+    prev_pe: Gp8Hyperparams | None = None
+    prev_pt: Gp8Hyperparams | None = None
+
+    for e in range(n_exp):
+        em_te = te_exp == e
+        if not np.any(em_te):
+            continue
+        if e not in exp_data:
+            t_fb = np.maximum(0.31 + te_tpl[em_te, 0], 1e-6) if tpl.t_mode == "additive" else np.full(int(em_te.sum()), 0.31)
+            pred[em_te] = np.column_stack([t_fb, te_tpl[em_te, 1] * t_fb, te_tpl[em_te, 2] * t_fb])
+            continue
+
+        ed = exp_data[e]
+        if hyper_mode == "empirical_bayes":
+            assert shared_pe is not None and shared_pt is not None
+            pe, pt = shared_pe, shared_pt
+        else:
+            n_e = len(ed["y_c"])
+            sub = (
+                rng.choice(n_e, size=min(int(n_hyper), n_e), replace=False)
+                if n_e > n_hyper
+                else np.arange(n_e)
+            )
+            use_warm = hyper_mode == "warm_start" and prev_pe is not None and prev_pt is not None
+            it_lim = int(maxiter_warm) if use_warm else int(maxiter)
+            pe = fit_gp8_hyperparams_fast(
+                ed["uv"][sub],
+                ed["ccd"][sub],
+                ed["y_c"][sub, :2],
+                ed["snr"][sub],
+                ccd_centers=centers,
+                field="e",
+                init=prev_pe if use_warm else None,
+                maxiter=it_lim,
+                min_length=min_length_arcmin,
+            )
+            pt = fit_gp8_hyperparams_fast(
+                ed["uv"][sub],
+                ed["ccd"][sub],
+                ed["y_c"][sub, 2],
+                ed["snr"][sub],
+                ccd_centers=centers,
+                field="t",
+                init=prev_pt if use_warm else None,
+                maxiter=it_lim,
+                min_length=min_length_arcmin,
+            )
+            prev_pe, prev_pt = pe, pt
+
+        gp_pred = _predict_gp8_block_diag(
+            ed["uv"],
+            ed["ccd"],
+            ed["q_norm"],
+            ed["y_c"],
+            ed["mean_res"],
+            te_uv[em_te],
+            te_ccd[em_te],
+            centers,
+            pe,
+            pt,
+        )
+        t_notpl = np.maximum(ed["t_exp"] * gp_pred[:, 2], 1e-6)
+        if tpl.t_mode == "additive":
+            t_out = np.maximum(t_notpl + te_tpl[em_te, 0], 1e-6)
+        else:
+            t_out = np.maximum(t_notpl * np.clip(1.0 + te_tpl[em_te, 0], 0.5, 1.5), 1e-6)
+        e1_out = gp_pred[:, 0] + te_tpl[em_te, 1]
+        e2_out = gp_pred[:, 1] + te_tpl[em_te, 2]
+        pred[em_te] = np.column_stack([t_out, e1_out * t_out, e2_out * t_out])
+
+    return pred
+
+
+def fit_predict_static_res_gp8_warm(
+    train: Mapping[str, Any],
+    test: Mapping[str, Any],
+    *,
+    template: StaticPsfTemplate | None = None,
+    ccd_centers_arcmin: Float[ArrayLike, "n_ccd 2"] | None = None,
+    nx_grid: int | None = None,
+    ny_grid: int | None = None,
+    shrink_n0: float = 5.0,
+    min_length_arcmin: float = 1.5,
+    maxiter: int = 30,
+    maxiter_warm: int = 8,
+    n_hyper: int = 250,
+    seed: int = 0,
+) -> Float[np.ndarray, "n_test 3"]:
+    """Warm-started hybrid ``static_res_gp8_warm`` (full fit on exp 0, warm-started refinement thereafter)."""
+    return fit_predict_static_res_gp8(
+        train,
+        test,
+        template=template,
+        ccd_centers_arcmin=ccd_centers_arcmin,
+        nx_grid=nx_grid,
+        ny_grid=ny_grid,
+        shrink_n0=shrink_n0,
+        min_length_arcmin=min_length_arcmin,
+        maxiter=maxiter,
+        maxiter_warm=maxiter_warm,
+        n_hyper=n_hyper,
+        hyper_mode="warm_start",
+        seed=seed,
+    )
+
+
+def fit_predict_static_res_gp8_eb(
+    train: Mapping[str, Any],
+    test: Mapping[str, Any],
+    *,
+    template: StaticPsfTemplate | None = None,
+    ccd_centers_arcmin: Float[ArrayLike, "n_ccd 2"] | None = None,
+    nx_grid: int | None = None,
+    ny_grid: int | None = None,
+    shrink_n0: float = 5.0,
+    min_length_arcmin: float = 1.5,
+    maxiter: int = 30,
+    n_hyper: int = 250,
+    n_calib_exps: int = 3,
+    seed: int = 0,
+) -> Float[np.ndarray, "n_test 3"]:
+    """Empirical-Bayes amortized ``static_res_gp8_eb`` (pooled GP8 hyperparams + fast per-exposure Cholesky)."""
+    return fit_predict_static_res_gp8(
+        train,
+        test,
+        template=template,
+        ccd_centers_arcmin=ccd_centers_arcmin,
+        nx_grid=nx_grid,
+        ny_grid=ny_grid,
+        shrink_n0=shrink_n0,
+        min_length_arcmin=min_length_arcmin,
+        maxiter=maxiter,
+        n_hyper=n_hyper,
+        hyper_mode="empirical_bayes",
+        n_calib_exps=n_calib_exps,
+        seed=seed,
     )

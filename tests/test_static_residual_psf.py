@@ -11,18 +11,26 @@ import numpy as np
 import pytest
 
 from narcissus.images.psf import (
+    Gp8Hyperparams,
+    Gp8Model,
     StaticPsfTemplate,
     benchmark,
     build_static_template_from_stars,
     eval_static_template,
+    fit_gp8_hyperparams_fast,
     fit_predict_poly_ccd,
     fit_predict_static_res_deg1,
+    fit_predict_static_res_gp8,
+    fit_predict_static_res_gp8_eb,
+    fit_predict_static_res_gp8_warm,
     fit_predict_static_res_rbf,
     fit_predict_static_res_rbf_fp,
     fit_predict_static_residual,
     load_static_template,
+    moments_to_et,
+    predict_gp8,
 )
-from narcissus.images.psf.static_residual import _sha256_arrays
+from narcissus.images.psf.static_residual import _predict_gp8_block_diag, _sha256_arrays
 
 
 def _make_synthetic_template(n_ccds: int = 4, ny: int = 8, nx: int = 4, seed: int = 42) -> StaticPsfTemplate:
@@ -163,6 +171,7 @@ def test_static_residual_integrates_with_psf_benchmark_harness():
         fit_predict_static_res_rbf,
         key,
         level="optics",
+        n_keys=1,
         n_exp=3,
         nx_ccd=2,
         ny_ccd=1,
@@ -174,6 +183,19 @@ def test_static_residual_integrates_with_psf_benchmark_harness():
         fit_predict_static_res_deg1,
         key,
         level="optics",
+        n_keys=1,
+        n_exp=3,
+        nx_ccd=2,
+        ny_ccd=1,
+        test_per_ccd=10,
+        n_photons=20_000,
+        stamp_size=29,
+    )
+    res_gp8 = benchmark(
+        lambda tr, te: fit_predict_static_res_gp8(tr, te, maxiter=15, n_hyper=100),
+        key,
+        level="optics",
+        n_keys=1,
         n_exp=3,
         nx_ccd=2,
         ny_ccd=1,
@@ -185,6 +207,7 @@ def test_static_residual_integrates_with_psf_benchmark_harness():
         lambda tr, te: fit_predict_poly_ccd(tr, te, degree=3),
         key,
         level="optics",
+        n_keys=1,
         n_exp=3,
         nx_ccd=2,
         ny_ccd=1,
@@ -192,13 +215,137 @@ def test_static_residual_integrates_with_psf_benchmark_harness():
         n_photons=20_000,
         stamp_size=29,
     )
-    for res in (res_rbf, res_deg1, res_poly3):
+    for res in (res_rbf, res_deg1, res_gp8, res_poly3):
         assert np.isfinite(res["headline"]["rms_e"])
         assert np.isfinite(res["headline"]["rms_dT_over_T"])
         assert res["headline"]["rms_e"] > 0.0
-    # Verify fractional t_mode and invalid method guard.
+    # Verify invalid method and hyper_mode guards.
     with pytest.raises(ValueError, match="method must be"):
         fit_predict_static_residual({}, {}, method="invalid")
+    with pytest.raises(ValueError, match="hyper_mode must be"):
+        fit_predict_static_res_gp8({}, {}, hyper_mode="invalid")
+
+
+def test_block_diag_gp8_matches_reference_predict_gp8():
+    """Block-diagonal GP8 prediction matches `atmosphere_gp.predict_gp8` to machine precision."""
+    rng = np.random.default_rng(77)
+    n_tr, n_te, n_ccd = 60, 25, 4
+    centers = np.array([[-5.0, -5.0], [5.0, -5.0], [-5.0, 5.0], [5.0, 5.0]], dtype=np.float64)
+    ccd_tr = rng.integers(0, n_ccd, size=n_tr)
+    ccd_te = rng.integers(0, n_ccd, size=n_te)
+    uv_tr = centers[ccd_tr] + rng.uniform(-3.0, 3.0, size=(n_tr, 2))
+    uv_te = centers[ccd_te] + rng.uniform(-3.0, 3.0, size=(n_te, 2))
+    snr_tr = rng.uniform(50.0, 200.0, size=n_tr)
+    q_raw = 1.0 / snr_tr**2
+    q_norm = q_raw / float(np.median(q_raw))
+    y_c = rng.normal(0.0, 0.02, size=(n_tr, 3))
+    mean_res = np.array([0.005, -0.003, 0.01], dtype=np.float64)
+    pe = Gp8Hyperparams(s_spatial=2e-4, l_spatial=6.5, s_ccd=1e-5, s_grad=2e-6, s_noise0=1e-5, s_noise_snr=5e-5)
+    pt = Gp8Hyperparams(s_spatial=5e-4, l_spatial=8.0, s_ccd=2e-5, s_grad=1e-6, s_noise0=2e-5, s_noise_snr=8e-5)
+
+    ref_model = Gp8Model(
+        uv_train=uv_tr,
+        ccd_train=ccd_tr,
+        fine_train=None,
+        q_train=q_norm,
+        residuals_train=y_c,
+        mean_offset=mean_res,
+        t_median=1.0,
+        ccd_centers=centers,
+        params_e=pe,
+        params_t=pt,
+    )
+    ref_pred = predict_gp8(ref_model, uv_te, ccd_te)
+    fast_pred = _predict_gp8_block_diag(uv_tr, ccd_tr, q_norm, y_c, mean_res, uv_te, ccd_te, centers, pe, pt)
+    np.testing.assert_allclose(fast_pred, ref_pred, rtol=1e-11, atol=1e-12)
+
+
+def test_static_res_gp8_variants_recover_static_plus_atmosphere():
+    """`static_res_gp8`, `_warm`, and `_eb` beat `psfex_deg3` and recover static+atmosphere fields."""
+    rng = np.random.default_rng(13)
+    n_exp, n_ccds, n_tr_ccd, n_te_ccd = 5, 4, 10, 6
+    centers = np.array([[-5.0, -5.0], [5.0, -5.0], [-5.0, 5.0], [5.0, 5.0]], dtype=np.float64)
+    tpl = _make_synthetic_template(n_ccds=n_ccds, ny=4, nx=2, seed=19)
+
+    def _sample_split(n_per_ccd: int, add_noise: bool):
+        exp_l, ccd_l, u_l, v_l, un_l, vn_l, snr_l, mom_l, et_l = [], [], [], [], [], [], [], [], []
+        for e in range(n_exp):
+            t_exp = 0.30 + 0.02 * e
+            ang = 0.7 * e
+            for c in range(n_ccds):
+                un = rng.uniform(0.05, 0.95, size=n_per_ccd)
+                vn = rng.uniform(0.05, 0.95, size=n_per_ccd)
+                u = centers[c, 0] + (un - 0.5) * 6.4
+                v = centers[c, 1] + (vn - 0.5) * 14.4
+                cc = np.full(n_per_ccd, c, dtype=np.int64)
+                st = eval_static_template(tpl, cc, u_norm=un, v_norm=vn)
+                # Smooth cross-CCD atmospheric field
+                atmo_e1 = 0.015 * np.sin(0.15 * u + ang) * np.cos(0.12 * v)
+                atmo_e2 = 0.015 * np.cos(0.14 * u - ang) * np.sin(0.11 * v)
+                atmo_t = t_exp * (1.0 + 0.02 * np.sin(0.1 * u + 0.1 * v + ang))
+                t_val = np.maximum(atmo_t + st[:, 0], 0.1)
+                e1 = atmo_e1 + st[:, 1]
+                e2 = atmo_e2 + st[:, 2]
+                snr = rng.uniform(80.0, 220.0, size=n_per_ccd)
+                if add_noise:
+                    e1 = e1 + rng.normal(0.0, 0.002, size=n_per_ccd)
+                    e2 = e2 + rng.normal(0.0, 0.002, size=n_per_ccd)
+                    t_val = np.maximum(t_val + rng.normal(0.0, 0.002, size=n_per_ccd), 0.1)
+                exp_l.append(np.full(n_per_ccd, e, dtype=np.int64))
+                ccd_l.append(cc)
+                u_l.append(u)
+                v_l.append(v)
+                un_l.append(un)
+                vn_l.append(vn)
+                snr_l.append(snr)
+                et_l.append(np.column_stack([t_val, e1, e2]))
+                mom_l.append(np.column_stack([t_val, e1 * t_val, e2 * t_val]))
+        d = {
+            "exp_idx": np.concatenate(exp_l),
+            "ccd": np.concatenate(ccd_l),
+            "u_arcmin": np.concatenate(u_l),
+            "v_arcmin": np.concatenate(v_l),
+            "x_px": np.concatenate(un_l) * 2048.0 + 1.0,
+            "y_px": np.concatenate(vn_l) * 4612.0 + 1.0,
+            "snr": np.concatenate(snr_l),
+            "measured": np.concatenate(mom_l),
+            "ccd_centers_arcmin": centers,
+            "ccd_shape_px": (2048, 4612),
+        }
+        return d, np.concatenate(et_l)
+
+    train, _ = _sample_split(n_tr_ccd, add_noise=True)
+    test, truth_et = _sample_split(n_te_ccd, add_noise=False)
+
+    pred_poly3 = fit_predict_poly_ccd(train, test, degree=3)
+    pred_gp8 = fit_predict_static_res_gp8(train, test, template=tpl, maxiter=20, n_hyper=150, seed=0)
+    pred_warm = fit_predict_static_res_gp8_warm(train, test, template=tpl, maxiter=20, maxiter_warm=6, n_hyper=150, seed=0)
+    pred_eb = fit_predict_static_res_gp8_eb(train, test, template=tpl, maxiter=20, n_hyper=150, n_calib_exps=2, seed=0)
+
+    def _rms_e(pred: np.ndarray) -> float:
+        et = moments_to_et(pred)
+        return float(np.sqrt(0.5 * np.mean((et[:, 1] - truth_et[:, 1]) ** 2 + (et[:, 2] - truth_et[:, 2]) ** 2)))
+
+    rms_poly3 = _rms_e(pred_poly3)
+    for pred in (pred_gp8, pred_warm, pred_eb):
+        assert pred.shape == (len(test["ccd"]), 3)
+        assert np.all(np.isfinite(pred))
+        assert np.all(pred[:, 0] > 0.0)
+        assert _rms_e(pred) < rms_poly3
+
+    # Verify fast hyperparam fitter returns positive finite Gp8Hyperparams.
+    uv = np.column_stack([train["u_arcmin"][:40], train["v_arcmin"][:40]])
+    pe = fit_gp8_hyperparams_fast(
+        uv,
+        train["ccd"][:40],
+        np.zeros((40, 2), dtype=np.float64),
+        train["snr"][:40],
+        ccd_centers=train["ccd_centers_arcmin"],
+        field="e",
+        maxiter=5,
+    )
+    assert pe.l_spatial >= 1.5 - 1e-9
+    assert pe.s_spatial > 0.0
 
 
 def test_observe_emulated_and_closure_psf_propagation():
