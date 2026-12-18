@@ -175,6 +175,7 @@ def _sample_nautilus(
     return samples, diag
 
 
+# @sc [decision:end_to_end_studies.inference_sampler]
 def sample(
     log_density: Callable[[Any], Float[Array, ""]],
     init: Any,

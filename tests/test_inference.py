@@ -15,6 +15,8 @@ pytest.importorskip("optax")
 
 from narcissus.inference import coverage, fit_posterior, sample, transforms, unconstrain
 
+pytestmark = pytest.mark.decision("end_to_end_studies.inference_sampler")
+
 jax.config.update("jax_enable_x64", True)
 
 

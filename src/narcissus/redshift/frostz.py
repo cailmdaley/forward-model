@@ -52,6 +52,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:redshift_calibration.photometric_nz_method]
 def make_zgrid(
     zmax: float = 3.5,
     step: float = 0.008,
@@ -758,6 +759,8 @@ def tomographic_nz(
     return nz_bins, bin_weights
 
 
+# @sc [decision:redshift_calibration.photometric_nz_method,label:adjoint] frostz-masked-ad-guard
+# Double-jnp.where guards log and sqrt on masked/zero-flux entries so reverse-mode autodiff never produces NaN gradients.
 def tomographic_weights(pz: ArrayLike, zg: ArrayLike, bin_edges: ArrayLike | Sequence[float]) -> jax.Array:
     """Probability of each galaxy to lie in each tomographic bin, ``w_gb = int_bin p_g(z) dz``.
 

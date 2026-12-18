@@ -13,6 +13,9 @@ from scipy.special import ndtr
 from narcissus.cosmology import theory
 from narcissus.fields import sht
 from narcissus.observe import selection
+import pytest
+
+pytestmark = pytest.mark.decision("observe_and_transfer.variable_depth_mode_coupling")
 
 jax.config.update("jax_enable_x64", True)
 

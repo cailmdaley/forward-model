@@ -267,6 +267,7 @@ def solve_gptg_spectrum(
     )
 
 
+# @sc [decision:lightcone_engine.matter_field_model]
 def solve_gptg_spectra(
     shell_cls: jax.Array,
     params: jax.Array,

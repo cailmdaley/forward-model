@@ -79,6 +79,7 @@ __all__ = [
 Observer = Callable[[Mapping[str, Any], Mapping[str, Any], Any], Mapping[str, Any]]
 Cut = Callable[[Any], Float[Array, "..."]]
 
+# @sc [decision:observe_and_transfer.variable_depth_mode_coupling]
 _FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
 
 
@@ -253,6 +254,7 @@ def _pixel_index(nside: int, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:observe_and_transfer.variable_depth_mode_coupling]
 def flux_error(
     depth: ArrayLike,
     *,
@@ -1370,6 +1372,7 @@ def _to_cl(xi: jax.Array, d: np.ndarray, wts: np.ndarray, lmax: int) -> jax.Arra
     return 2 * math.pi * (xi * jnp.asarray(wts)) @ jnp.asarray(d[:, : lmax + 1])
 
 
+# @sc [decision:observe_and_transfer.variable_depth_mode_coupling]
 def expected_cls(
     cls: ArrayLike,
     weights_a: ArrayLike,

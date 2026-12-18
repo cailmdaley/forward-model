@@ -19,6 +19,8 @@ from narcissus.galaxies import catalog, clustering
 from narcissus.observe import analytic, emulated, selection, transfer
 from narcissus.recipes import cmb_lensing, shear, threextwopt
 
+pytestmark = [pytest.mark.decision("recipe_observation_contract"), pytest.mark.decision("spin2_convention")]
+
 jax.config.update("jax_enable_x64", True)
 
 _COSMO_FIXED = dict(omega_b=0.049, h=0.674, n_s=0.965, m_nu=0.06)

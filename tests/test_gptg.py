@@ -7,6 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.fields import gptg, lognormal
+import pytest
+
+pytestmark = pytest.mark.decision("lightcone_engine.matter_field_model")
 
 jax.config.update("jax_enable_x64", True)
 

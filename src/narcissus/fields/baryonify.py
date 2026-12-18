@@ -71,13 +71,17 @@ _SIGMA_T = 6.652458e-29  # m^2
 _M_E = 9.10938e-31  # kg
 _M_P = 1.67262e-27  # kg
 _C = 2.99792458e8  # m s^-1
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 _Y_HE = 0.24
 _PTH_TO_PE = (4 - 2 * _Y_HE) / (8 - 5 * _Y_HE)  # electron share of the thermal pressure
 _MU_E = 1.0 / (1.0 - _Y_HE / 2)  # mass per electron in proton masses
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 T_CMB_UK = 2.7255e6  # CMB monopole temperature in microkelvin
 
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 _DELTA_C = 1.686
 _CUTOFF = 1000.0  # Mpc, BaryonForge's soft cutoff of every 3D profile
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 _N_RELAX = 30  # adiabatic-relaxation iterations
 
 S19_PARAMS: dict[str, float] = {
@@ -561,6 +565,7 @@ def _projection_weights(r, R, L, n_t=1025):
     return K
 
 
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 def halo_table(
     params: dict,
     cosmo: theory.Cosmology,
@@ -916,6 +921,8 @@ def _paint(curves, consts, chunk):
     return pix[s], jnp.where(valid, out, 0.0)
 
 
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback,label:invariant] baryonify-mass-conservation
+# 4-pixel HEALPix bilinear redistribution weights sum identically to 1 so total shell mass is conserved.
 def baryonify_shell(
     shell: jax.Array, pairs: HaloPairs, table: HaloTable, z: jax.Array, M: jax.Array, c: jax.Array
 ) -> jax.Array:
@@ -984,6 +991,8 @@ def paint_shell(
     return _pair_sum(_paint, (12 * pairs.nside**2,), (curves, w), consts, (pairs.slot, pairs.halo, pairs.valid))
 
 
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback,label:convention] ksz-receding-velocity-sign
+# Delta T_kSZ = -T_cmb * sum_h tau_h * (v_los_h / c) where positive v_los is receding from the observer.
 def paint_ksz(
     pairs: HaloPairs,
     table: HaloTable,

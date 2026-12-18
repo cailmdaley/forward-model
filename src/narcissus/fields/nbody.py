@@ -167,6 +167,7 @@ def _supereasy_from_k2(
     return jnp.where(k_pos, factor, jnp.ones_like(factor))
 
 
+# @sc [decision:lightcone_engine.nbody_neutrino_response]
 def supereasy_factor(
     k: jax.Array,
     a: float | jax.Array,
@@ -603,6 +604,8 @@ def _n_channels(operators: Sequence[str]) -> int:
     return sum(2 if o in SPIN2_OPERATORS else 1 for o in operators)
 
 
+# @sc [decision:spin2_convention,label:coupling] nbody-spin2-operator-sign
+# Spin-2 Lagrangian operators project as (O_phiphi - O_thetatheta, -2*O_thetaphi) to match HEALPix convention of lensing.kappa_alm_to_shear_alm.
 def _operator_channels(operators: Sequence[str], background_of: Callable):
     """`channels(lag, params, r, a) -> (m, K)`: each particle's basis weights at its crossing.
 
@@ -777,6 +780,8 @@ def lpt_shells(
     return _basis(counts, operators, edges, n**3, box_size)
 
 
+# @sc [decision:lightcone_engine.matter_field_model,decision:lightcone_engine.nbody_neutrino_response,label:adjoint] pm-kdk-reversible-pgd-decoupled
+# Reverse-mode KDK checkpointing relies on exact dynamics reversibility; PGD sub-grid shifts apply only to painted particle positions, never to KDK steps.
 def pm_shells(
     cosmo: Cosmology,
     delta: ArrayLike,
@@ -1024,6 +1029,7 @@ def emulator_displacement(psi1: jax.Array, omega_m: ArrayLike, d1: ArrayLike, *,
     return (out / h).astype(dtype)
 
 
+# @sc [decision:lightcone_engine.matter_field_model]
 def emulator_shells(
     cosmo: Cosmology,
     delta: jax.Array,

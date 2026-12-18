@@ -343,6 +343,7 @@ def _coadd_python(
     )
 
 
+# @sc [decision:images_and_psf.coadd_resampling]
 def coadd(
     image_set: ImageSet,
     cond: SurveyConditions,
@@ -537,6 +538,7 @@ def coadd(
     )
 
 
+# @sc [decision:images_and_psf.coadd_resampling]
 def coadd_psf_stamps(
     stamps: Sequence[np.ndarray] | np.ndarray,
     weights: np.ndarray,
