@@ -170,7 +170,7 @@ def test_selected_sample_shapes_and_gradients_cuts_and_weights():
         "hlr": (jnp.asarray(0.42, dtype=jnp.float64), None),
     }
 
-    shapes = jax.eval_shape(selection.selected_sample, phi_cut, model, pop, cond_base)
+    shapes = jax.eval_shape(lambda p: selection.selected_sample(p, model, pop, cond_base), phi_cut)
     assert shapes["n_eff"].shape == (2,)
     assert shapes["sigma_e"].shape == (2,)
     assert shapes["nz"].shape == (2, 16)
