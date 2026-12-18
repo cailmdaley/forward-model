@@ -216,9 +216,10 @@ def stage_qe(seed):
     k_cmb, k_noise, k_gal = jax.random.split(jax.random.fold_in(jax.random.key(seed), 2), 3)
     kappa = np.load(DATA / "kappa.npy")
     f = np.load(DATA / "fg.npz")
-    fg = {k: f[k].astype(np.float64) for k in ("cib", "radio", "tsz")}
-    n_halo = int(f["n_halo"])
     vis = cap_map(NSIDE, CAP_DEG)
+    # the monopole is unobservable; removing the in-cap mean also removes the step at the cap edge
+    fg = {k: (m := f[k].astype(np.float64)) - m[vis > 0].mean() * vis for k in ("cib", "radio", "tsz")}
+    n_halo = int(f["n_halo"])
 
     # galaxies: a Euclid-like n(z) with b(z) = 1 + 0.8 z, 1 per arcmin^2, in the cap
     zg = np.linspace(0.0, Z_MAX, 400)
