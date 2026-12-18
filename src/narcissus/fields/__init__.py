@@ -12,6 +12,7 @@
 - `baryons`: baryonic feedback on power spectra and shells.
 - `baryonify`: baryonification of shells around haloes, halo gas (Compton-y, optical depth, kSZ) painting, and linear-theory velocity shells.
 - `cmb`: CMB-lensing tail, observation model, lensed CMB maps, and full-sky quadratic estimator.
+- `extragalactic`: cosmic infrared background, radio sources and per-frequency tSZ painted from haloes.
 """
 
 from .._lazy import lazy_exports
@@ -19,5 +20,5 @@ from .._lazy import lazy_exports
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
     ["sht", "lognormal", "gptg", "extend", "nbody", "condition", "lensing", "raytrace", "alignments", "baryons",
-     "baryonify", "cmb"],
+     "baryonify", "cmb", "extragalactic"],
 )

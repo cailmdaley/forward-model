@@ -41,6 +41,7 @@ __all__ = [
     "closure",
     "fit_predict_fp6_gp8",
     "fit_predict_poly_ccd",
+    "fit_predict_psfex_tuned",
     "fit_predict_wiener_oracle",
     "moments_to_et",
     "rho_statistics",
@@ -1506,6 +1507,225 @@ def _poly_basis_2d(x: np.ndarray, y: np.ndarray, degree: int) -> np.ndarray:
         for i in range(d + 1):
             cols.append((x ** (d - i)) * (y**i))
     return np.column_stack(cols)
+
+
+def _legendre_basis_2d(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Orthonormal Legendre degree-2 basis on ``[-1, 1]^2`` (6 modes: deg 0, 1, 1, 2, 2, 2)."""
+    s3 = np.sqrt(3.0)
+    s5 = np.sqrt(5.0)
+    return np.column_stack(
+        [
+            np.ones_like(x),
+            s3 * x,
+            s3 * y,
+            s5 * 0.5 * (3.0 * x * x - 1.0),
+            3.0 * x * y,
+            s5 * 0.5 * (3.0 * y * y - 1.0),
+        ]
+    )
+
+
+def fit_predict_psfex_tuned(
+    train: Mapping[str, Any],
+    test: Mapping[str, Any],
+    *,
+    fp_degree: int | None = None,
+    clip_sigma: float | None = 3.5,
+    ccd_rms_e: tuple[float, float, float] | None = None,
+) -> Float[np.ndarray, "n_test 3"]:
+    """Tuned-PSFEx-like single-exposure baseline: per-CCD degree-2 fits shrunk toward the exposure's focal plane.
+
+    Mirrors ShapePipe rc.2's ``fit_exposure_jointly``: on each exposure independently, models
+    star moments about the exposure's S/N-weighted mean as a smooth focal-plane polynomial plus
+    independent per-CCD Legendre degree-0..2 departures, solving the exact joint linear-Gaussian
+    posterior ``P (I + W P)^-1 b`` using S/N inverse-variance star weights. Per-CCD departure
+    variances are estimated via noise-debiased Empirical Bayes from `train` unless `ccd_rms_e`
+    is supplied; optional `clip_sigma` rejects binary/outlier training stars like PSFEx's sigma
+    clipping.
+    """
+    tr_exp = np.asarray(train["exp_idx"], dtype=np.int64)
+    tr_ccd = np.asarray(train["ccd"], dtype=np.int64)
+    tr_u = np.asarray(train["u_arcmin"], dtype=np.float64)
+    tr_v = np.asarray(train["v_arcmin"], dtype=np.float64)
+    tr_snr = np.maximum(np.asarray(train["snr"], dtype=np.float64), 1.0)
+    tr_m = np.asarray(train["measured"], dtype=np.float64)
+
+    te_exp = np.asarray(test["exp_idx"], dtype=np.int64)
+    te_ccd = np.asarray(test["ccd"], dtype=np.int64)
+    te_u = np.asarray(test["u_arcmin"], dtype=np.float64)
+    te_v = np.asarray(test["v_arcmin"], dtype=np.float64)
+
+    pred = np.zeros((len(te_exp), 3), dtype=np.float64)
+    n_exp = max(int(tr_exp.max()) if tr_exp.size else -1, int(te_exp.max()) if te_exp.size else -1) + 1
+    n_ccd = max(int(tr_ccd.max()) if tr_ccd.size else -1, int(te_ccd.max()) if te_ccd.size else -1) + 1
+    if n_exp == 0 or n_ccd == 0 or tr_m.size == 0:
+        return pred
+
+    # Chip normalisation boxes and focal-plane normalisation.
+    u_mid = np.zeros(n_ccd, dtype=np.float64)
+    v_mid = np.zeros(n_ccd, dtype=np.float64)
+    u_half = np.ones(n_ccd, dtype=np.float64)
+    v_half = np.ones(n_ccd, dtype=np.float64)
+    for c in range(n_ccd):
+        mc = tr_ccd == c
+        if np.any(mc):
+            u_mid[c] = 0.5 * (tr_u[mc].min() + tr_u[mc].max())
+            v_mid[c] = 0.5 * (tr_v[mc].min() + tr_v[mc].max())
+            u_half[c] = max(0.5 * (tr_u[mc].max() - tr_u[mc].min()), 1e-3)
+            v_half[c] = max(0.5 * (tr_v[mc].max() - tr_v[mc].min()), 1e-3)
+
+    su = max(float(np.abs(tr_u).max()), 1e-3)
+    sv = max(float(np.abs(tr_v).max()), 1e-3)
+    fp_deg = int(fp_degree) if fp_degree is not None else (6 if n_ccd >= 16 else 3)
+
+    # Project focal-plane monomials onto each CCD's 6 orthonormal Legendre modes via 4x4 Gauss-Legendre.
+    nodes, weights = np.polynomial.legendre.leggauss(4)
+    qx, qy = (a.ravel() for a in np.meshgrid(nodes, nodes))
+    proj = _legendre_basis_2d(qx, qy) * (np.outer(weights, weights).ravel() / 4.0)[:, None]
+    phi_blocks = []
+    for c in range(n_ccd):
+        fp_q = _poly_basis_2d((u_mid[c] + u_half[c] * qx) / su, (v_mid[c] + v_half[c] * qy) / sv, fp_deg)
+        phi_blocks.append(proj.T @ fp_q)
+    phi_fp = np.vstack(phi_blocks)  # (6 * n_ccd, n_fp)
+
+    deg_idx = np.array([0, 1, 1, 2, 2, 2], dtype=np.int64)
+    comp_noise_scale = np.array([np.sqrt(2.0), 1.0, 1.0], dtype=np.float64)
+
+    # First pass per exposure: optional outlier clipping + per-exposure mean + Empirical Bayes residuals.
+    exp_data: list[dict[str, Any] | None] = [None] * n_exp
+    eb_var_accum = np.zeros((3, 3), dtype=np.float64)  # (deg, comp) in fractional units^2
+    eb_cnt = 0
+
+    for e in range(n_exp):
+        em = tr_exp == e
+        if not np.any(em):
+            continue
+        u_e, v_e, c_e, snr_e, m_e = tr_u[em], tr_v[em], tr_ccd[em], tr_snr[em], tr_m[em]
+        w0 = snr_e**2
+        mean_e = np.sum(w0[:, None] * m_e, axis=0) / float(w0.sum())
+        t_e = max(float(mean_e[0]), 1e-3)
+
+        keep = np.ones(len(u_e), dtype=bool)
+        if clip_sigma is not None and len(u_e) >= 12:
+            # Fit an exposure-wide focal-plane polynomial (or per-CCD deg-1) to flag bright binary outliers.
+            a_fp_e = _poly_basis_2d(u_e / su, v_e / sv, fp_deg)
+            w_fp = w0 / float(w0.mean())
+            ata = a_fp_e.T @ (w_fp[:, None] * a_fp_e) + 1e-2 * np.eye(a_fp_e.shape[1])
+            atb = a_fp_e.T @ (w_fp[:, None] * (m_e - mean_e))
+            r_init = (m_e - mean_e) - a_fp_e @ np.linalg.solve(ata, atb)
+            # Also remove per-CCD median offset so genuine CCD jumps are never clipped.
+            for c in range(n_ccd):
+                mc = c_e == c
+                if int(mc.sum()) >= 4:
+                    r_init[mc] -= np.median(r_init[mc], axis=0, keepdims=True)
+            mad = 1.4826 * np.median(np.abs(r_init - np.median(r_init, axis=0, keepdims=True)), axis=0)
+            sig_star = (t_e / snr_e)[:, None] * comp_noise_scale[None, :]
+            thresh = float(clip_sigma) * np.maximum(mad[None, :], sig_star)
+            cand = np.all(np.abs(r_init) <= thresh, axis=1)
+            if int(cand.sum()) >= max(6, len(u_e) // 2):
+                keep = cand
+
+        u_e, v_e, c_e, snr_e, m_e = u_e[keep], v_e[keep], c_e[keep], snr_e[keep], m_e[keep]
+        w_e = snr_e**2
+        mean_e = np.sum(w_e[:, None] * m_e, axis=0) / float(w_e.sum())
+        t_e = max(float(mean_e[0]), 1e-3)
+        y_e = m_e - mean_e[None, :]
+        inv_var_e = 1.0 / np.maximum(((t_e / snr_e)[:, None] * comp_noise_scale[None, :]) ** 2, 1e-30)
+
+        # Estimate focal-plane residual per CCD for Empirical Bayes departure variance.
+        if ccd_rms_e is None:
+            a_fp_e = _poly_basis_2d(u_e / su, v_e / sv, fp_deg)
+            w_fp = w_e / float(w_e.mean())
+            ata = a_fp_e.T @ (w_fp[:, None] * a_fp_e) + 1e-2 * np.eye(a_fp_e.shape[1])
+            fp_res = y_e - a_fp_e @ np.linalg.solve(ata, a_fp_e.T @ (w_fp[:, None] * y_e))
+            for c in range(n_ccd):
+                mc = c_e == c
+                if int(mc.sum()) < 8:
+                    continue
+                psi = _legendre_basis_2d((u_e[mc] - u_mid[c]) / u_half[c], (v_e[mc] - v_mid[c]) / v_half[c])
+                for j in range(3):
+                    wj = inv_var_e[mc, j]
+                    gram = psi.T @ (wj[:, None] * psi)
+                    gram_reg = gram + 1e-12 * np.eye(6)
+                    coef_c = np.linalg.solve(gram_reg, psi.T @ (wj * fp_res[mc, j]))
+                    noise_var_diag = np.diag(np.linalg.inv(gram_reg))
+                    excess = (coef_c**2 - noise_var_diag) / (t_e * t_e)
+                    for d in range(3):
+                        eb_var_accum[d, j] += float(np.mean(excess[deg_idx == d]))
+                eb_cnt += 1
+
+        exp_data[e] = {
+            "u": u_e,
+            "v": v_e,
+            "c": c_e,
+            "y": y_e,
+            "inv_var": inv_var_e,
+            "mean": mean_e,
+            "t_e": t_e,
+        }
+
+    # Per-CCD fractional departure variances (3 degrees x 3 components).
+    if ccd_rms_e is not None:
+        c0, c1, c2 = (float(x) for x in ccd_rms_e)
+        ccd_var_frac = np.column_stack(
+            [
+                np.array([c0, c1, c2]) ** 2 * 4.0,  # size ~2x ellipticity RMS
+                np.array([c0, c1, c2]) ** 2,
+                np.array([c0, c1, c2]) ** 2,
+            ]
+        )
+    else:
+        raw_eb = eb_var_accum / max(eb_cnt, 1)
+        # Pool e1 and e2 variances for spin-2 isotropy.
+        e_var = np.maximum(0.5 * (raw_eb[:, 1] + raw_eb[:, 2]), 1e-8)
+        t_var = np.maximum(raw_eb[:, 0], 1e-8)
+        ccd_var_frac = np.column_stack([t_var, e_var, e_var])
+
+    # Second pass: exact single-exposure joint posterior P (I + W P)^-1 b.
+    dim = 6 * n_ccd
+    eye_dim = np.eye(dim, dtype=np.float64)
+    fp_prior_mat = phi_fp @ phi_fp.T
+
+    for e in range(n_exp):
+        em_te = te_exp == e
+        if not np.any(em_te):
+            continue
+        ed = exp_data[e]
+        if ed is None:
+            continue
+        u_e, v_e, c_e, y_e, inv_var_e = ed["u"], ed["v"], ed["c"], ed["y"], ed["inv_var"]
+        mean_e, t_e = ed["mean"], ed["t_e"]
+        fp_scale2 = (0.20 * t_e) ** 2
+
+        coef_e = np.zeros((n_ccd, 6, 3), dtype=np.float64)
+        for j in range(3):
+            d_var = ccd_var_frac[:, j] * (t_e * t_e)
+            diag_ccd = np.tile([d_var[0], d_var[1], d_var[1], d_var[2], d_var[2], d_var[2]], n_ccd)
+            prior = fp_scale2 * fp_prior_mat + np.diag(diag_ccd)
+            info = np.zeros((dim, dim), dtype=np.float64)
+            rhs = np.zeros(dim, dtype=np.float64)
+            for c in range(n_ccd):
+                mc = c_e == c
+                if not np.any(mc):
+                    continue
+                psi = _legendre_basis_2d((u_e[mc] - u_mid[c]) / u_half[c], (v_e[mc] - v_mid[c]) / v_half[c])
+                wj = inv_var_e[mc, j]
+                sl = slice(6 * c, 6 * c + 6)
+                info[sl, sl] = psi.T @ (wj[:, None] * psi)
+                rhs[sl] = psi.T @ (wj * y_e[mc, j])
+            solved = np.linalg.solve(eye_dim + info @ prior, rhs)
+            coef_e[:, :, j] = (prior @ solved).reshape(n_ccd, 6)
+
+        for c in range(n_ccd):
+            m_te = em_te & (te_ccd == c)
+            if not np.any(m_te):
+                continue
+            psi_te = _legendre_basis_2d(
+                (te_u[m_te] - u_mid[c]) / u_half[c], (te_v[m_te] - v_mid[c]) / v_half[c]
+            )
+            pred[m_te] = mean_e[None, :] + psi_te @ coef_e[c]
+
+    return pred
 
 
 def fit_predict_poly_ccd(

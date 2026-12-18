@@ -78,7 +78,7 @@ Numbers in `results/nbody_neutrinos_validation.json`, from `scripts/validate_nbo
 
 ## Limitations
 
-- PM forces are softened at the mesh cell: with $512^3$ particles, the shells below $z \approx 0.3$ lose 20% to 45% of their power at $\ell \ge 450$, and `nbody` applies no sub-grid correction.
+- PM forces are softened at the mesh cell: with $512^3$ particles, the shells below $z \approx 0.3$ lose 20% to 45% of their power at $\ell \ge 450$; [beyond the mesh](nbody-subgrid.md) compares a fitted PGD correction and the N-body emulator.
 - `nbody` doesn't subtract particle shot noise, which raises the power of distant shells by 4% to 19% at $\ell \ge 1400$ at $512^3$ in $1000\,h^{-1}$Mpc.
 - Bilinear painting smooths like a one-pixel tent filter (power down 9% at $\ell = $ `nside`); paint at twice the `nside` you analyze.
 - Lognormal shells with fitted shifts match the N-body skewness better than PM, but you need an N-body run to fit the shifts.
