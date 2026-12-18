@@ -66,6 +66,8 @@ __all__ = [
     "MagnificationResponse",
     "magnification_response",
     "selection_function",
+    "prepare_sample_cache",
+    "selected_sample",
     "shell_visibility",
     "overdensity_weights",
     "expected_cls",
@@ -780,6 +782,444 @@ def selection_function(
         return jnp.dot(prob, w), prob @ hist
 
     return jax.lax.map(one_pixel, conditions, batch_size=batch_size)
+
+
+def _default_lensing(
+    inputs: Mapping[str, Array],
+    kappa: Array,
+    shear_u: Array,
+    e_abs: Array,
+) -> dict[str, Array]:
+    """Apply convergence ``kappa`` and radial shear tangent ``shear_u`` to emulator inputs."""
+    mu = (1.0 - kappa) ** (-2.0)
+    dm = -2.5 * jnp.log10(mu)
+    shear_t = 1.0 + shear_u * (4.0 * e_abs / (1.0 + e_abs**2))
+    out: dict[str, Array] = {}
+    for k, v in inputs.items():
+        if k == "mag" or k.startswith("mag_"):
+            out[k] = v + dm
+        elif k.startswith("margin_"):
+            out[k] = v - dm
+        elif k == "e_abs":
+            out[k] = v + shear_u * (1.0 - v**2)
+        elif k == "size":
+            out[k] = jnp.arcsinh(jnp.sinh(v) * mu * shear_t)
+        elif k == "hlr":
+            out[k] = v * jnp.sqrt(mu * shear_t)
+        elif k == "blend_flux":
+            out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)
+        elif k == "blend_dmag":
+            out[k] = jnp.where(v < 10.0, v - dm, v)
+        else:
+            out[k] = v
+    return out
+
+
+def _extract_population_arrays(
+    model: Any,
+    population: Mapping[str, ArrayLike],
+    cond: Mapping[str, Any],
+) -> tuple[dict[str, Array], Array, Array, Array, Array, Array, Array, Array, Array, Any]:
+    """Unpack population inputs, weights, bin probabilities, redshift indices, and shapes."""
+    z = jnp.asarray(population["z"])
+    dtype = z.dtype if jnp.issubdtype(z.dtype, jnp.floating) else jnp.float32
+    z = z.astype(dtype)
+    n = z.shape[0]
+
+    bin_prob = (
+        jnp.asarray(population["bin_prob"], dtype=dtype)
+        if "bin_prob" in population
+        else jnp.ones((n, 1), dtype=dtype)
+    )
+    if bin_prob.ndim == 1:
+        bin_prob = bin_prob[:, None]
+
+    pop_w = (
+        jnp.asarray(population["pop_weight"], dtype=dtype)
+        if "pop_weight" in population
+        else jnp.ones(n, dtype=dtype)
+    )
+
+    z_edges = jnp.asarray(cond["z_edges"], dtype=dtype)
+    n_z = z_edges.shape[0] - 1
+    z_idx = jnp.clip(jnp.searchsorted(z_edges, z, side="right") - 1, 0, n_z - 1)
+    z_in = ((z >= z_edges[0]) & (z < z_edges[-1])).astype(dtype)
+
+    if "features" in cond:
+        inp_all = {k: jnp.asarray(v, dtype=dtype) for k, v in cond["features"](population, cond).items()}
+    else:
+        req_names = dict.fromkeys(
+            name
+            for layer in (model.detection, model.measurement, model.shapes, model.response)
+            if layer is not None
+            for name in layer.input_names
+        )
+        inp_all = {
+            name: (
+                jnp.asarray(population[name], dtype=dtype)
+                if name in population
+                else jnp.broadcast_to(jnp.asarray(cond[name], dtype=dtype), (n,))
+            )
+            for name in req_names
+        }
+
+    if "e_abs" in inp_all:
+        e_abs = inp_all["e_abs"]
+    elif "e_abs" in population:
+        e_abs = jnp.asarray(population["e_abs"], dtype=dtype)
+    elif "e_int" in population:
+        e_abs = jnp.sqrt(jnp.sum(jnp.asarray(population["e_int"], dtype=dtype) ** 2, axis=-1) + 1e-24)
+    else:
+        e_abs = jnp.zeros(n, dtype=dtype)
+
+    if "e_psf" in population:
+        e_psf_sq = jnp.sum(jnp.asarray(population["e_psf"], dtype=dtype) ** 2, axis=-1)
+    elif "e_psf" in cond:
+        ep = jnp.asarray(cond["e_psf"], dtype=dtype)
+        e_psf_sq = jnp.broadcast_to(jnp.sum(ep**2, axis=-1), (n,))
+    else:
+        e_psf_sq = jnp.zeros(n, dtype=dtype)
+
+    return inp_all, pop_w, bin_prob, z_edges, z_idx, z_in, e_abs, e_psf_sq, z, dtype
+
+
+def _layer_state_for_chunk(
+    model: Any,
+    chunk_inputs: Mapping[str, Array],
+    c_e_abs: Array,
+    c_e_psf_sq: Array,
+    outputs: tuple[str, ...],
+    lensing_fn: Callable[..., dict[str, Array]] | None,
+    dtype: Any,
+):
+    """Evaluate static layer outputs and (kappa, shear) JVP tangents of detection + MDN moments."""
+    from . import transfer
+
+    chunk_size = c_e_abs.shape[0]
+    if model.response is not None:
+        xr = (transfer._stack(chunk_inputs, model.response.input_names) - model.response.mean) / model.response.scale
+        r_obj = transfer._mlp(model.response.params, xr)[:, 0].astype(dtype)
+    else:
+        r_obj = jnp.ones(chunk_size, dtype=dtype)
+
+    if model.shapes is not None:
+        xsh = (transfer._stack(chunk_inputs, model.shapes.input_names) - model.shapes.mean) / model.shapes.scale
+        a_obj, alpha_obj, log_sig = transfer._shape_coefficients(model.shapes.params, xsh)
+        a_obj = a_obj.astype(dtype)
+        alpha_obj = alpha_obj.astype(dtype)
+        sig_obj = jnp.exp(log_sig.astype(dtype))
+    else:
+        a_obj = jnp.ones(chunk_size, dtype=dtype)
+        alpha_obj = jnp.zeros(chunk_size, dtype=dtype)
+        sig_obj = jnp.zeros(chunk_size, dtype=dtype)
+
+    var_e_obj = 0.5 * (a_obj**2 * c_e_abs**2 + alpha_obj**2 * c_e_psf_sq) + sig_obj**2
+
+    def _state(kap: Array, shu: Array):
+        inp_l = lensing_fn(chunk_inputs, kap, shu, c_e_abs) if lensing_fn is not None else _default_lensing(
+            chunk_inputs, kap, shu, c_e_abs
+        )
+        p_det = transfer.detection_probability(model.detection, inp_l).astype(dtype)
+        if model.measurement is not None and len(outputs) > 0:
+            w_m, mu_m, chol_m = transfer._sub_gaussian(model.measurement, inp_l, outputs)
+            return p_det, w_m.astype(dtype), mu_m.astype(dtype), chol_m.astype(dtype), inp_l
+        return p_det, jnp.zeros((chunk_size, 1), dtype=dtype), jnp.zeros((chunk_size, 1, 1), dtype=dtype), jnp.ones((chunk_size, 1, 1, 1), dtype=dtype), inp_l
+
+    zero = jnp.asarray(0.0, dtype=dtype)
+    one = jnp.asarray(1.0, dtype=dtype)
+    state0, d_kap = jax.jvp(lambda k: _state(k, zero), (zero,), (one,))
+    _, d_shr = jax.jvp(lambda s: _state(zero, s), (zero,), (one,))
+    return r_obj, a_obj, var_e_obj, state0, d_kap, d_shr
+
+
+def prepare_sample_cache(
+    model: Any,
+    population: Mapping[str, ArrayLike],
+    cond: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Precompute `TransferModel` outputs and lensing tangents for repeated `selected_sample` calls.
+
+    When passed as ``cond["cache"]``, `selected_sample` skips re-evaluating the
+    neural networks across optimisation steps while producing identical values
+    and gradients with respect to ``phi``.
+    """
+    inp_all, pop_w, bin_prob, z_edges, z_idx, z_in, e_abs, e_psf_sq, _, dtype = _extract_population_arrays(
+        model, population, cond
+    )
+    outputs = tuple(cond.get("outputs", ()))
+    lensing_fn = cond.get("lensing_fn")
+    n = pop_w.shape[0]
+    chunk_size = min(int(cond.get("chunk_size", 4096)), n)
+    n_chunks = -(-n // chunk_size)
+    pad = n_chunks * chunk_size - n
+
+    def _chunk_arr(a: Array) -> Array:
+        if pad:
+            a = jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)], axis=0)
+        return a.reshape(n_chunks, chunk_size, *a.shape[1:])
+
+    mask_valid = jnp.ones(n, dtype=dtype)
+    if pad:
+        mask_valid = jnp.concatenate([mask_valid, jnp.zeros(pad, dtype=dtype)], axis=0)
+    mask_chunks = mask_valid.reshape(n_chunks, chunk_size)
+
+    def _eval(c_inp, c_ea, c_ep):
+        return _layer_state_for_chunk(model, c_inp, c_ea, c_ep, outputs, lensing_fn, dtype)
+
+    if n_chunks == 1:
+        layer_chunks = _eval(inp_all, e_abs, e_psf_sq)
+        layer_chunks = jax.tree_util.tree_map(lambda x: x[None], layer_chunks)
+    else:
+        layer_chunks = jax.lax.map(
+            lambda c: _eval(*c),
+            ({k: _chunk_arr(v) for k, v in inp_all.items()}, _chunk_arr(e_abs), _chunk_arr(e_psf_sq)),
+        )
+
+    return {
+        "outputs": outputs,
+        "dtype": dtype,
+        "n_chunks": n_chunks,
+        "chunk_size": chunk_size,
+        "n_bins": bin_prob.shape[1],
+        "pop_w_tot": jnp.sum(pop_w),
+        "z_edges": z_edges,
+        "layer_chunks": layer_chunks,
+        "pop_w_chunks": _chunk_arr(pop_w),
+        "bin_prob_chunks": _chunk_arr(bin_prob),
+        "z_idx_chunks": _chunk_arr(z_idx),
+        "z_in_chunks": _chunk_arr(z_in),
+        "e_abs_chunks": _chunk_arr(e_abs),
+        "mask_chunks": mask_chunks,
+    }
+
+
+def selected_sample(
+    phi: Any,
+    model: Any,
+    population: Mapping[str, ArrayLike],
+    cond: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Smooth per-bin sample statistics of a selection ``phi`` through a `TransferModel`.
+
+    Evaluates exact expected selection weights over ``model.measurement`` (via
+    `transfer.measurement_box_prob` or `transfer.measurement_expectation`) and
+    computes per tomographic bin:
+
+    - ``n_eff``: effective source number density ``(n_bins,)`` in ``arcmin^-2``
+      (scaled by ``cond.get("density_scale", 1.0)``);
+    - ``sigma_e``: per-component RMS raw measured ellipticity ``(n_bins,)``;
+    - ``nz``: normalised redshift distributions ``(n_bins, n_z)`` on ``z_mid``,
+      weighted by ``pop_weight * bin_prob * E[W] * R_gamma``;
+    - ``z_mid``: redshift bin centres ``(n_z,)``;
+    - ``R_gamma``, ``R_sel``, ``R_total``: mean per-object shear response,
+      selection response (via exact forward-mode shear JVP), and their sum,
+      each ``(n_bins,)``;
+    - ``magnification_slope``, ``alpha_mag``, ``s_mag``: ``d ln N / d kappa``,
+      ``0.5 * d ln N / d kappa``, and ``0.2 * d ln N / d kappa``, each ``(n_bins,)``;
+    - ``fraction``: expected selected fraction of the parent population ``(n_bins,)``;
+    - ``moments``: dict of weighted expected summaries per bin ``(n_bins,)`` when
+      ``cond["summary_fn"]`` is supplied.
+
+    Every output is smooth and differentiable with respect to ``phi``.
+    Pass ``cond["cache"] = prepare_sample_cache(model, population, cond)`` to
+    reuse precomputed layer evaluations and lensing tangents across steps.
+    """
+    from . import transfer
+
+    cuts_fn = cond.get("cuts_fn")
+    weight_fn = cond.get("weight_fn")
+    summary_fn = cond.get("summary_fn")
+    lensing_fn = cond.get("lensing_fn")
+    outputs_cfg = cond.get("outputs")
+    n_quad = int(cond.get("n_quad", 6 if (weight_fn is None and summary_fn is None) else 4))
+    cache = cond.get("cache")
+
+    if cache is not None:
+        dtype = cache["dtype"]
+        n_bins = cache["n_bins"]
+        pop_w_tot = cache["pop_w_tot"]
+        z_edges = cache["z_edges"]
+        n_z = z_edges.shape[0] - 1
+        dz = jnp.diff(z_edges)
+        z_mid = 0.5 * (z_edges[:-1] + z_edges[1:])
+        outputs = cache["outputs"]
+        n_chunks = cache["n_chunks"]
+    else:
+        inp_all, pop_w, bin_prob, z_edges, z_idx, z_in, e_abs, e_psf_sq, _, dtype = _extract_population_arrays(
+            model, population, cond
+        )
+        n = pop_w.shape[0]
+        n_bins = bin_prob.shape[1]
+        pop_w_tot = jnp.sum(pop_w)
+        n_z = z_edges.shape[0] - 1
+        dz = jnp.diff(z_edges)
+        z_mid = 0.5 * (z_edges[:-1] + z_edges[1:])
+        if outputs_cfg is not None:
+            outputs = tuple(outputs_cfg)
+        elif cuts_fn is None and weight_fn is None and isinstance(phi, Mapping):
+            outputs = tuple(phi)
+        elif model.measurement is not None and cuts_fn is not None:
+            sample_b = cuts_fn(phi, {k: v[:1] for k, v in inp_all.items()})
+            outputs = tuple(sample_b) if sample_b else ()
+        else:
+            outputs = ()
+        chunk_size = min(int(cond.get("chunk_size", 4096)), n)
+        n_chunks = -(-n // chunk_size)
+        pad = n_chunks * chunk_size - n
+
+        def _chunk_arr(a: Array) -> Array:
+            if pad:
+                a = jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)], axis=0)
+            return a.reshape(n_chunks, chunk_size, *a.shape[1:])
+
+        mask_valid = jnp.ones(n, dtype=dtype)
+        if pad:
+            mask_valid = jnp.concatenate([mask_valid, jnp.zeros(pad, dtype=dtype)], axis=0)
+        mask_chunks = mask_valid.reshape(n_chunks, chunk_size)
+
+    def _eval_from_layer(layer_state, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid):
+        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr = layer_state
+        p_det0, w_m0, mu_m0, chol_m0, inp0 = state0
+
+        def _expected_weight_from_state(st):
+            p_d, wm, mum, chm, inp_l = st
+            if model.measurement is None:
+                return p_d
+            bounds = cuts_fn(phi, inp_l) if cuts_fn is not None else (phi if weight_fn is None else None)
+            if weight_fn is None:
+                if not bounds:
+                    return p_d
+                return p_d * transfer._box_prob_from_gaussian(wm, mum, chm, outputs, bounds, n_quad=n_quad).astype(dtype)
+            ew = transfer._expectation_from_gaussian(
+                wm, mum, chm, lambda y: weight_fn(y, phi, inp_l), outputs, bounds=bounds, n_quad=n_quad
+            )
+            return p_d * ew.astype(dtype)
+
+        bounds0 = cuts_fn(phi, inp0) if cuts_fn is not None else (phi if weight_fn is None else None)
+        if model.measurement is None:
+            e_w1 = p_det0
+            e_w2 = p_det0
+            e_mom: dict[str, Array] = {}
+        elif weight_fn is None and summary_fn is None:
+            p_box = (
+                transfer._box_prob_from_gaussian(w_m0, mu_m0, chol_m0, outputs, bounds0, n_quad=n_quad).astype(dtype)
+                if bounds0
+                else jnp.ones_like(p_det0)
+            )
+            e_w1 = p_det0 * p_box
+            e_w2 = e_w1
+            e_mom = {}
+        else:
+            def _fused(y: dict[str, Array]) -> tuple[Array, Array, dict[str, Array]]:
+                if weight_fn is not None:
+                    w_y = weight_fn(y, phi, inp0).astype(dtype)
+                else:
+                    w_y = jnp.ones_like(next(iter(y.values())), dtype=dtype)
+                moms = summary_fn(y, inp0) if summary_fn is not None else {}
+                return w_y, w_y * w_y, {k: w_y * v.astype(dtype) for k, v in moms.items()}
+
+            w1_c, w2_c, mom_c = transfer._expectation_from_gaussian(
+                w_m0, mu_m0, chol_m0, _fused, outputs, bounds=bounds0, n_quad=n_quad
+            )
+            e_w1 = p_det0 * w1_c.astype(dtype)
+            e_w2 = p_det0 * w2_c.astype(dtype)
+            e_mom = {k: p_det0 * v.astype(dtype) for k, v in mom_c.items()}
+
+        _, dw_dkappa = jax.jvp(_expected_weight_from_state, (state0,), (d_kap,))
+        _, dw_dshear = jax.jvp(_expected_weight_from_state, (state0,), (d_shr,))
+
+        if model.detection.ellipticity_slope is not None:
+            beta = model.detection.ellipticity_slope[0].astype(dtype)
+            rsel_extra = 2.0 * beta * r_obj * e_w1 * (1.0 - p_det0) * var_e_obj
+        else:
+            rsel_extra = jnp.zeros_like(p_det0)
+
+        wb = (c_pop_w * c_valid)[:, None] * c_bin_prob
+        s1 = jnp.einsum("nb,n->b", wb, e_w1)
+        s2 = jnp.einsum("nb,n->b", wb, e_w2)
+        ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
+        sr = jnp.einsum("nb,n->b", wb, e_w1 * r_obj)
+        ssel = jnp.einsum("nb,n->b", wb, 0.5 * dw_dshear * a_obj * c_e_abs + rsel_extra)
+        skap = jnp.einsum("nb,n->b", wb, dw_dkappa)
+
+        w_nz = wb * (e_w1 * r_obj * c_z_in)[:, None]
+        nz_chunk = jnp.zeros((n_bins, n_z), dtype=dtype).at[:, c_z_idx].add(w_nz.T)
+        mom_sums = {k: jnp.einsum("nb,n->b", wb, v) for k, v in e_mom.items()}
+        return s1, s2, ve, sr, ssel, skap, nz_chunk, mom_sums
+
+    if cache is not None:
+        chunks = (
+            cache["layer_chunks"],
+            cache["pop_w_chunks"],
+            cache["bin_prob_chunks"],
+            cache["z_idx_chunks"],
+            cache["z_in_chunks"],
+            cache["e_abs_chunks"],
+            cache["mask_chunks"],
+        )
+        if n_chunks == 1:
+            one = jax.tree_util.tree_map(lambda x: x[0], chunks)
+            s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _eval_from_layer(*one)
+        else:
+            outs = jax.lax.map(lambda c: _eval_from_layer(*c), chunks)
+            s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
+            mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
+    else:
+        def _chunk_eval(c_inp, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_e_psf_sq, c_valid):
+            ls = _layer_state_for_chunk(model, c_inp, c_e_abs, c_e_psf_sq, outputs, lensing_fn, dtype)
+            return _eval_from_layer(ls, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid)
+
+        if n_chunks == 1:
+            s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _chunk_eval(
+                inp_all, pop_w, bin_prob, z_idx, z_in, e_abs, e_psf_sq, mask_chunks[0]
+            )
+        else:
+            chunks = (
+                {k: _chunk_arr(v) for k, v in inp_all.items()},
+                _chunk_arr(pop_w),
+                _chunk_arr(bin_prob),
+                _chunk_arr(z_idx),
+                _chunk_arr(z_in),
+                _chunk_arr(e_abs),
+                _chunk_arr(e_psf_sq),
+                mask_chunks,
+            )
+            outs = jax.lax.map(lambda c: _chunk_eval(*c), chunks)
+            s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
+            mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
+
+    density_scale = jnp.asarray(cond.get("density_scale", 1.0), dtype=dtype)
+    eps = jnp.asarray(1e-30, dtype=dtype)
+    s1_safe = jnp.maximum(s1, eps)
+    s2_safe = jnp.maximum(s2, eps)
+
+    frac = s1 / jnp.maximum(pop_w_tot, eps)
+    n_eff = density_scale * (s1**2) / (jnp.maximum(pop_w_tot, eps) * s2_safe)
+    sigma_e = jnp.sqrt(jnp.maximum(ve / s2_safe, eps))
+    r_gamma = sr / s1_safe
+    r_sel = ssel / s1_safe
+    r_total = r_gamma + r_sel
+    dlnn_dkappa = skap / s1_safe
+
+    nz_norm = jnp.sum(nz_raw * dz[None, :], axis=-1, keepdims=True)
+    nz = nz_raw / jnp.maximum(nz_norm, eps)
+
+    result: dict[str, Any] = {
+        "n_eff": n_eff,
+        "sigma_e": sigma_e,
+        "nz": nz,
+        "z_mid": z_mid,
+        "R_gamma": r_gamma,
+        "R_sel": r_sel,
+        "R_total": r_total,
+        "magnification_slope": dlnn_dkappa,
+        "alpha_mag": 0.5 * dlnn_dkappa,
+        "s_mag": 0.2 * dlnn_dkappa,
+        "fraction": frac,
+    }
+    if mom_sums:
+        result["moments"] = {k: v / s1_safe for k, v in mom_sums.items()}
+    return result
 
 
 # ---------------------------------------------------------------------------
