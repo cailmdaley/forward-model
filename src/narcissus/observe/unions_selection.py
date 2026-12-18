@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 from typing import Any
 
@@ -35,6 +36,10 @@ __all__ = [
     "ARCMIN2_PER_SR",
     "UnionsCalibrationPrior",
     "UnionsFisherSpec",
+    "EmpiricalShearSusceptibility",
+    "area_preserving_lensing",
+    "fit_empirical_shear_susceptibility",
+    "prepare_calibrated_sample_cache",
     "unions_prior_for_estimator",
     "default_unions_fisher_spec",
     "unions_summary_moments",
@@ -45,6 +50,7 @@ __all__ = [
     "build_selection_objective",
     "optimise_global_cuts",
     "optimise_smooth_weights",
+    "optimise_joint_cuts_and_weights",
     "evaluate_balrog_oracle",
 ]
 
@@ -159,6 +165,231 @@ class UnionsFisherSpec:
 def default_unions_fisher_spec(n_ell: int = 20) -> UnionsFisherSpec:
     """Return the fiducial UNIONS `4,582.4 deg²` S1–S4 Fisher forecast specification."""
     return UnionsFisherSpec(n_ell=n_ell)
+
+
+def area_preserving_lensing(
+    inputs: Mapping[str, Array],
+    kappa: Array,
+    shear_u: Array,
+    e_abs: Array,
+) -> dict[str, Array]:
+    """Area-preserving lensing map for circularized half-light radius ``hlr = sqrt(a b)``.
+
+    Under pure shear ``shear_u`` at ``kappa = 0``, the area-preserving circularized
+    half-light radius is invariant (``det J = 1``), while the intrinsic ellipticity
+    magnitude transforms as ``e_abs -> e_abs + shear_u * (1 - e_abs^2)``. Unlike
+    `selection._default_lensing`, this avoids double-counting the shear-trace
+    coupling when ``e_abs`` is already an input to the MDN `TransferModel`.
+    """
+    del e_abs
+    mu = (1.0 - kappa) ** (-2.0)
+    dm = -2.5 * jnp.log10(mu)
+    out: dict[str, Array] = {}
+    for k, v in inputs.items():
+        if k == "mag" or k.startswith("mag_"):
+            out[k] = v + dm
+        elif k.startswith("margin_"):
+            out[k] = v - dm
+        elif k == "e_abs":
+            out[k] = v + shear_u * (1.0 - v**2)
+        elif k == "size":
+            out[k] = jnp.arcsinh(jnp.sinh(v) * mu)
+        elif k == "hlr":
+            out[k] = v * jnp.sqrt(mu)
+        elif k == "blend_flux":
+            out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)
+        elif k == "blend_dmag":
+            out[k] = jnp.where(v < 10.0, v - dm, v)
+        else:
+            out[k] = v
+    return out
+
+
+@dataclass(frozen=True)
+class EmpiricalShearSusceptibility:
+    """Response-aware empirical shear-susceptibility model for ``(mag_r, log_s2n, log_T_ratio)``.
+
+    Models the radial-shear derivative of each MDN measurement mean as
+
+    ``d mu_k / d shear_u = (4 e_abs / (1 + e_abs^2)) * (c_{0,k} + c_{1,k} R + c_{2,k} (mag_r - 23))``
+
+    where ``R = hlr^2 / (hlr^2 + (psf_fwhm / 2)^2)`` is the Gaussian resolution factor
+    and ``coeffs`` has shape ``(3, 3)`` (features x outputs), fitted by population-weighted
+    ridge regression of ``e_ns * d y_k / d g`` against ``0.5 * a_obj * e_abs * d mu_k / d shear_u``
+    strictly on the training tiles' paired sheared Balrog arms.
+    """
+
+    estimator: str
+    coeffs: np.ndarray
+    output_names: tuple[str, ...] = ("mag_r", "log_s2n", "log_T_ratio")
+    feature_names: tuple[str, ...] = ("1", "resolution", "mag_r_minus_23")
+    n_objects: int = 0
+    mean_emp_cov: tuple[float, ...] = ()
+    mean_true_cov: tuple[float, ...] = ()
+
+
+def fit_empirical_shear_susceptibility(
+    train_catalog: Mapping[str, np.ndarray],
+    model: transfer.TransferModel,
+    *,
+    estimator: str,
+    g_step: float,
+    t_ratio_max: float = 15.0,
+    ridge: float = 1e-6,
+) -> EmpiricalShearSusceptibility:
+    """Fit response-aware empirical shear susceptibility from training-tile sheared Balrog arms.
+
+    Expects per-object arrays in ``train_catalog``:
+    - truth/conditions: ``mag_r_true``, ``hlr_true``, ``e_abs_true``, ``e1_true``,
+      ``psf_fwhm``, ``depth``, ``pop_weight`` (and ``e2_true`` if ``2p/2m`` present);
+    - noshear and sheared arms ``ns, 1p, 1m`` (and optional ``2p, 2m``):
+      ``det_{arm}``, ``mag_r_{arm}``, ``s2n_{arm}``, ``t_ratio_{arm}``, ``e1_ns``
+      (and ``e2_ns`` if ``2p/2m`` present).
+    """
+    mag_true = np.asarray(train_catalog["mag_r_true"], dtype=np.float64)
+    hlr_true = np.asarray(train_catalog["hlr_true"], dtype=np.float64)
+    e_abs = np.asarray(train_catalog["e_abs_true"], dtype=np.float64)
+    psf_fwhm = np.asarray(train_catalog["psf_fwhm"], dtype=np.float64)
+    depth = np.asarray(train_catalog["depth"], dtype=np.float64)
+    pop_w = np.asarray(train_catalog.get("pop_weight", np.ones_like(mag_true)), dtype=np.float64)
+
+    if model.shapes is not None:
+        inp_all = {
+            "mag_r": jnp.asarray(mag_true, dtype=jnp.float64),
+            "hlr": jnp.asarray(hlr_true, dtype=jnp.float64),
+            "e_abs": jnp.asarray(e_abs, dtype=jnp.float64),
+            "psf_fwhm": jnp.asarray(psf_fwhm, dtype=jnp.float64),
+            "depth": jnp.asarray(depth, dtype=jnp.float64),
+        }
+        xsh = (transfer._stack(inp_all, model.shapes.input_names) - model.shapes.mean) / model.shapes.scale
+        a_obj, _, _ = transfer._shape_coefficients(model.shapes.params, xsh)
+        a_obj_np = np.asarray(a_obj, dtype=np.float64)
+    else:
+        a_obj_np = np.ones_like(mag_true)
+
+    res_r = (hlr_true / (0.5 * psf_fwhm)) ** 2 / (1.0 + (hlr_true / (0.5 * psf_fwhm)) ** 2)
+    mag_c = mag_true - 23.0
+    det_ns = np.asarray(train_catalog["det_ns"], dtype=bool)
+
+    def _collect_arm(arm_p: str, arm_m: str, e_ns_key: str, e_tr_key: str):
+        ok = det_ns & np.asarray(train_catalog[f"det_{arm_p}"], dtype=bool) & np.asarray(
+            train_catalog[f"det_{arm_m}"], dtype=bool
+        )
+        for arm in ("ns", arm_p, arm_m):
+            m_a = np.asarray(train_catalog[f"mag_r_{arm}"], dtype=np.float64)
+            s_a = np.asarray(train_catalog[f"s2n_{arm}"], dtype=np.float64)
+            t_a = np.asarray(train_catalog[f"t_ratio_{arm}"], dtype=np.float64)
+            ok &= np.isfinite(m_a) & np.isfinite(s_a) & np.isfinite(t_a)
+            ok &= (s_a > 2.0) & (t_a > 0.1) & (t_a < t_ratio_max)
+        e_ns = np.asarray(train_catalog[e_ns_key], dtype=np.float64)
+        e_tr = np.asarray(train_catalog[e_tr_key], dtype=np.float64)
+        ok &= np.isfinite(e_ns) & (np.abs(e_ns) < 1.5) & np.isfinite(e_tr)
+
+        dm = (
+            np.asarray(train_catalog[f"mag_r_{arm_p}"], dtype=np.float64)[ok]
+            - np.asarray(train_catalog[f"mag_r_{arm_m}"], dtype=np.float64)[ok]
+        ) / (2.0 * g_step)
+        ds = (
+            np.log10(np.asarray(train_catalog[f"s2n_{arm_p}"], dtype=np.float64)[ok])
+            - np.log10(np.asarray(train_catalog[f"s2n_{arm_m}"], dtype=np.float64)[ok])
+        ) / (2.0 * g_step)
+        dt = (
+            np.log10(np.asarray(train_catalog[f"t_ratio_{arm_p}"], dtype=np.float64)[ok])
+            - np.log10(np.asarray(train_catalog[f"t_ratio_{arm_m}"], dtype=np.float64)[ok])
+        ) / (2.0 * g_step)
+
+        good = (np.abs(dm) < 20.0) & (np.abs(ds) < 10.0) & (np.abs(dt) < 10.0)
+        idx = np.flatnonzero(ok)[good]
+        dy = np.stack([dm[good], ds[good], dt[good]], axis=-1)
+        pref = 0.5 * a_obj_np[idx] * e_abs[idx] * (4.0 * e_abs[idx] / (1.0 + e_abs[idx] ** 2))
+        x_mat = pref[:, None] * np.stack([np.ones_like(pref), res_r[idx], mag_c[idx]], axis=-1)
+        y_ns = e_ns[idx][:, None] * dy
+        y_tr = (a_obj_np[idx] * e_tr[idx])[:, None] * dy
+        return x_mat, y_ns, y_tr, pop_w[idx]
+
+    x_list, y_ns_list, y_tr_list, w_list = [], [], [], []
+    x1, y1_ns, y1_tr, w1 = _collect_arm("1p", "1m", "e1_ns", "e1_true")
+    x_list.append(x1)
+    y_ns_list.append(y1_ns)
+    y_tr_list.append(y1_tr)
+    w_list.append(w1)
+
+    if "det_2p" in train_catalog and "det_2m" in train_catalog and "e2_ns" in train_catalog:
+        x2, y2_ns, y2_tr, w2 = _collect_arm("2p", "2m", "e2_ns", "e2_true")
+        x_list.append(x2)
+        y_ns_list.append(y2_ns)
+        y_tr_list.append(y2_tr)
+        w_list.append(w2)
+
+    x_all = np.concatenate(x_list, axis=0)
+    y_ns_all = np.concatenate(y_ns_list, axis=0)
+    y_tr_all = np.concatenate(y_tr_list, axis=0)
+    w_all = np.concatenate(w_list, axis=0)
+
+    sw = np.sqrt(np.maximum(w_all, 0.0))[:, None]
+    xw = x_all * sw
+    yw = y_ns_all * sw
+    coeffs = np.linalg.solve(xw.T @ xw + float(ridge) * np.eye(3, dtype=np.float64), xw.T @ yw)
+    mean_emp = tuple(float(v) for v in np.average(y_ns_all, axis=0, weights=w_all))
+    mean_tr = tuple(float(v) for v in np.average(y_tr_all, axis=0, weights=w_all))
+    return EmpiricalShearSusceptibility(
+        estimator=estimator,
+        coeffs=np.asarray(coeffs, dtype=np.float64),
+        n_objects=int(len(w_all)),
+        mean_emp_cov=mean_emp,
+        mean_true_cov=mean_tr,
+    )
+
+
+def prepare_calibrated_sample_cache(
+    model: transfer.TransferModel,
+    population: Mapping[str, ArrayLike],
+    cond: Mapping[str, Any],
+    susceptibility: EmpiricalShearSusceptibility | None = None,
+    *,
+    area_preserving: bool = True,
+) -> dict[str, Any]:
+    """Build a `selection.selected_sample` cache with calibrated empirical shear tangents.
+
+    When ``area_preserving=True`` (default) and no custom ``lensing_fn`` is supplied in
+    ``cond``, uses `area_preserving_lensing` for the base detection and magnification JVPs.
+    When ``susceptibility`` is supplied, replaces the MDN measurement mean shear tangent
+    ``dmu_m / d shear_u`` with the empirically calibrated response-aware susceptibility
+    (preserving ``dp_det / d shear_u`` and the exact ``d_kap`` magnification tangent).
+    """
+    cond_work = dict(cond)
+    cond_work.pop("cache", None)
+    if area_preserving and "lensing_fn" not in cond_work:
+        cond_work["lensing_fn"] = area_preserving_lensing
+    cache = selection.prepare_sample_cache(model, population, cond_work)
+    if susceptibility is None:
+        return cache
+
+    outputs = tuple(cache["outputs"])
+    if outputs != susceptibility.output_names:
+        raise ValueError(
+            f"Cache outputs {outputs!r} do not match susceptibility.output_names "
+            f"{susceptibility.output_names!r}."
+        )
+
+    r_obj, a_obj, var_e_obj, state0, d_kap, d_shr = cache["layer_chunks"]
+    dp_det, dw_m, dmu_m, dchol_m, dinp = d_shr
+    inp0 = state0[4]
+    hlr = inp0["hlr"]
+    psf = inp0["psf_fwhm"]
+    e_abs = cache["e_abs_chunks"]
+    res_r = (hlr / (0.5 * psf)) ** 2 / (1.0 + (hlr / (0.5 * psf)) ** 2)
+    mag_c = inp0["mag_r"] - 23.0
+    geom = 4.0 * e_abs / (1.0 + e_abs**2)
+    feats = jnp.stack([jnp.ones_like(res_r), res_r, mag_c], axis=-1)
+    c_j = jnp.asarray(susceptibility.coeffs, dtype=dmu_m.dtype)
+    dy_dshu = geom[..., None] * jnp.einsum("...f,fk->...k", feats, c_j)
+    dmu_cal = jnp.broadcast_to(dy_dshu[:, :, None, :], dmu_m.shape)
+    d_shr_cal = (dp_det, jnp.zeros_like(dw_m), dmu_cal, jnp.zeros_like(dchol_m), dinp)
+
+    out = dict(cache)
+    out["layer_chunks"] = (r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_cal)
+    return out
 
 
 def _ell_grid(spec: UnionsFisherSpec) -> tuple[np.ndarray, np.ndarray]:
@@ -386,17 +617,28 @@ def build_selection_objective(
     fixed_sigmas: tuple[ArrayLike, ArrayLike] | None = None,
     base_cuts: tuple[float, float, float] | None = None,
     n_quad: int | None = None,
+    susceptibility: EmpiricalShearSusceptibility | None = None,
+    area_preserving: bool = False,
 ) -> tuple[Callable[[ArrayLike], Array], Callable[[ArrayLike], dict[str, Any]]]:
     """Construct ``(loss_fn, eval_fn)`` mapping ``phi`` to marginalized ``sigma(S_8)`` and full diagnostics.
 
     Parameters
     ----------
     mode
-        ``"cuts"`` for 3-parameter global cuts ``(r_max, snr_min, t_ratio_min)`` or
-        ``"weights"`` for 9-parameter smooth per-object weights over ``base_cuts``.
+        ``"cuts"`` for 3-parameter global cuts ``(r_max, snr_min, t_ratio_min)``,
+        ``"weights"`` for 9-parameter smooth per-object weights over ``base_cuts``, or
+        ``"joint"`` for 12-parameter joint global cuts ``phi[:3]`` and smooth per-object
+        weights ``phi[3:12]``.
     fixed_sigmas
         If provided, ``(sigma_dz, sigma_m)`` are held constant at those arrays
         (testing the fixed-prior boundary-collapse failure mode).
+    susceptibility
+        Optional `EmpiricalShearSusceptibility` fitted on training-tile sheared Balrog arms.
+        When supplied, uses `prepare_calibrated_sample_cache` (with ``area_preserving=True``)
+        if ``cond_base`` does not already provide a precomputed ``cache``.
+    area_preserving
+        If ``True`` (automatically enabled when ``susceptibility`` is provided), uses
+        `area_preserving_lensing` when building the cache.
     """
     sp = default_unions_fisher_spec() if fisher_spec is None else fisher_spec
     cond = dict(cond_base)
@@ -410,11 +652,24 @@ def build_selection_objective(
         cond["cuts_fn"] = lambda _phi, inp=None: unions_cuts_bounds(bc, inp)
         cond["weight_fn"] = quadratic_log_weight
         cond["n_quad"] = int(4 if n_quad is None else n_quad)
+    elif mode == "joint":
+        cond["cuts_fn"] = lambda phi, inp=None: unions_cuts_bounds(jnp.asarray(phi)[:3], inp)
+        cond["weight_fn"] = lambda y, phi, inp=None: quadratic_log_weight(y, jnp.asarray(phi)[3:12], inp)
+        cond["n_quad"] = int(4 if n_quad is None else n_quad)
     else:
-        raise ValueError(f"mode must be 'cuts' or 'weights', got {mode!r}")
+        raise ValueError(f"mode must be 'cuts', 'weights', or 'joint', got {mode!r}")
 
     if "cache" not in cond:
-        cond["cache"] = selection.prepare_sample_cache(model, population, cond)
+        if susceptibility is not None or area_preserving:
+            cond["cache"] = prepare_calibrated_sample_cache(
+                model,
+                population,
+                cond,
+                susceptibility=susceptibility,
+                area_preserving=True,
+            )
+        else:
+            cond["cache"] = selection.prepare_sample_cache(model, population, cond)
 
     fixed_dz = None if fixed_sigmas is None else jnp.asarray(fixed_sigmas[0], dtype=jnp.float64)
     fixed_m = None if fixed_sigmas is None else jnp.asarray(fixed_sigmas[1], dtype=jnp.float64)
@@ -478,6 +733,8 @@ def optimise_global_cuts(
     fixed_sigmas: tuple[ArrayLike, ArrayLike] | None = None,
     maxiter: int = 40,
     n_quad: int = 4,
+    susceptibility: EmpiricalShearSusceptibility | None = None,
+    area_preserving: bool = False,
 ) -> dict[str, Any]:
     """Optimise global cuts ``(r_max, snr_min, t_ratio_min)`` via L-BFGS-B + ``jax.value_and_grad``."""
     loss_fn, eval_fn = build_selection_objective(
@@ -489,6 +746,8 @@ def optimise_global_cuts(
         fisher_spec=fisher_spec,
         fixed_sigmas=fixed_sigmas,
         n_quad=n_quad,
+        susceptibility=susceptibility,
+        area_preserving=area_preserving,
     )
     val_grad = jax.jit(jax.value_and_grad(loss_fn))
     eval_jit = jax.jit(eval_fn)
@@ -560,6 +819,8 @@ def optimise_smooth_weights(
     maxiter: int = 60,
     l2_reg: float = 1e-5,
     n_quad: int = 4,
+    susceptibility: EmpiricalShearSusceptibility | None = None,
+    area_preserving: bool = False,
 ) -> dict[str, Any]:
     """Optimise 9-parameter smooth per-object weights ``w(mag_r, S/N, T/T_PSF)`` via L-BFGS-B."""
     loss_fn, eval_fn = build_selection_objective(
@@ -571,6 +832,8 @@ def optimise_smooth_weights(
         base_cuts=base_cuts,
         fisher_spec=fisher_spec,
         n_quad=n_quad,
+        susceptibility=susceptibility,
+        area_preserving=area_preserving,
     )
 
     def reg_loss(p: Array) -> Array:
@@ -630,6 +893,112 @@ def optimise_smooth_weights(
             "sigma_m": [float(v) for v in final_ev["honest_sigma_m"]],
         },
     }
+
+
+def optimise_joint_cuts_and_weights(
+    model: transfer.TransferModel,
+    population: Mapping[str, ArrayLike],
+    cond_base: Mapping[str, Any],
+    prior: UnionsCalibrationPrior,
+    cuts_init: ArrayLike | Sequence[float] | None = None,
+    weights_init: ArrayLike | Sequence[float] | None = None,
+    *,
+    fisher_spec: UnionsFisherSpec | None = None,
+    maxiter: int = 60,
+    l2_reg: float = 1e-5,
+    n_quad: int = 4,
+    susceptibility: EmpiricalShearSusceptibility | None = None,
+    area_preserving: bool = False,
+) -> dict[str, Any]:
+    """Jointly optimise 3 global cuts and 9 smooth per-object weight parameters via L-BFGS-B."""
+    loss_fn, eval_fn = build_selection_objective(
+        model,
+        population,
+        cond_base,
+        prior,
+        mode="joint",
+        fisher_spec=fisher_spec,
+        n_quad=n_quad,
+        susceptibility=susceptibility,
+        area_preserving=area_preserving,
+    )
+
+    def reg_loss(p: Array) -> Array:
+        return loss_fn(p) + l2_reg * jnp.sum(p[3:12] ** 2)
+
+    val_grad = jax.jit(jax.value_and_grad(reg_loss))
+    eval_jit = jax.jit(eval_fn)
+
+    c0 = np.clip(
+        np.asarray(prior.fiducial_cuts if cuts_init is None else cuts_init, dtype=np.float64),
+        prior.cut_lo,
+        prior.cut_hi,
+    )
+    w0 = np.zeros(9, dtype=np.float64) if weights_init is None else np.asarray(weights_init, dtype=np.float64)
+    x0 = np.concatenate([c0, w0])
+    bounds = list(zip(prior.cut_lo, prior.cut_hi)) + [(-4.0, 4.0)] * 9
+    history: list[dict[str, Any]] = []
+
+    def _cb(xk: np.ndarray) -> None:
+        ev = eval_jit(jnp.asarray(xk, dtype=jnp.float64))
+        history.append(
+            {
+                "phi": [float(v) for v in xk],
+                "sigma_s8": float(ev["sigma_s8"]),
+                "fom_s8_om": float(ev["fom_s8_om"]),
+            }
+        )
+
+    _cb(x0)
+
+    def _obj(x: np.ndarray) -> tuple[float, np.ndarray]:
+        v, g = val_grad(jnp.asarray(x, dtype=jnp.float64))
+        return float(v), np.asarray(g, dtype=np.float64)
+
+    res = minimize(
+        _obj,
+        x0,
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds,
+        callback=_cb,
+        options={"maxiter": maxiter, "ftol": 1e-10, "gtol": 1e-6},
+    )
+    final_ev = eval_jit(jnp.asarray(res.x, dtype=jnp.float64))
+    return {
+        "phi_init": [float(v) for v in x0],
+        "phi_opt": [float(v) for v in res.x],
+        "cuts_opt": [float(v) for v in res.x[:3]],
+        "weights_opt": [float(v) for v in res.x[3:12]],
+        "success": bool(res.success),
+        "nfev": int(res.nfev),
+        "nit": int(res.nit),
+        "message": str(res.message),
+        "history": history,
+        "summary": {
+            "sigma_s8": float(final_ev["sigma_s8"]),
+            "honest_sigma_s8": float(final_ev["honest_sigma_s8"]),
+            "fom_s8_om": float(final_ev["honest_fom_s8_om"]),
+            "n_eff": [float(v) for v in final_ev["n_eff"]],
+            "sigma_e": [float(v) for v in final_ev["sigma_e"]],
+            "R_gamma": [float(v) for v in final_ev["R_gamma"]],
+            "R_sel": [float(v) for v in final_ev["R_sel"]],
+            "R_total": [float(v) for v in final_ev["R_total"]],
+            "magnification_slope": [float(v) for v in final_ev["magnification_slope"]],
+            "sigma_dz": [float(v) for v in final_ev["honest_sigma_dz"]],
+            "sigma_m": [float(v) for v in final_ev["honest_sigma_m"]],
+        },
+    }
+
+
+@lru_cache(maxsize=8)
+def _jitted_fisher_metrics(spec: UnionsFisherSpec):
+    """Compile `unions_fisher_metrics` once per `UnionsFisherSpec` to avoid repeated LLVM traces."""
+    return jax.jit(
+        lambda z_mid, nz, n_eff, sigma_e, r_tot, sig_dz, sig_m: unions_fisher_metrics(
+            z_mid, nz, n_eff, sigma_e, r_tot, sig_dz, sig_m, spec
+        )
+    )
 
 
 def evaluate_balrog_oracle(
@@ -787,7 +1156,7 @@ def evaluate_balrog_oracle(
             },
             prior,
         )
-        fm = unions_fisher_metrics(
+        fm = _jitted_fisher_metrics(sp)(
             jnp.asarray(z_mid),
             jnp.asarray(nz),
             jnp.asarray(n_eff),
@@ -795,7 +1164,6 @@ def evaluate_balrog_oracle(
             jnp.asarray(r_tot),
             sig_dz,
             sig_m,
-            sp,
         )
         return {
             "n_eff": n_eff,

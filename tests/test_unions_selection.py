@@ -251,3 +251,138 @@ def test_optimisers_and_balrog_oracle_evaluator():
     assert np.all(np.isfinite(out["full"]["R_sel"]))
     assert np.all(np.isfinite(out["full"]["magnification_slope"]))
     assert np.isfinite(out["jk_err"]["sigma_s8"]) and out["jk_err"]["sigma_s8"] > 0.0
+
+
+def test_area_preserving_lensing_and_empirical_susceptibility():
+    """Area-preserving lensing keeps `hlr` shear-invariant; empirical susceptibility calibrates `R_sel`."""
+    inp = {
+        "mag_r": jnp.array([22.0, 23.5], dtype=jnp.float64),
+        "hlr": jnp.array([0.30, 0.50], dtype=jnp.float64),
+        "e_abs": jnp.array([0.20, 0.40], dtype=jnp.float64),
+    }
+    out_shr = usel.area_preserving_lensing(
+        inp,
+        jnp.asarray(0.0, dtype=jnp.float64),
+        jnp.asarray(0.02, dtype=jnp.float64),
+        inp["e_abs"],
+    )
+    np.testing.assert_allclose(out_shr["hlr"], inp["hlr"], rtol=1e-12)
+    np.testing.assert_allclose(out_shr["mag_r"], inp["mag_r"], rtol=1e-12)
+    np.testing.assert_allclose(out_shr["e_abs"], inp["e_abs"] + 0.02 * (1.0 - inp["e_abs"] ** 2), rtol=1e-12)
+
+    out_kap = usel.area_preserving_lensing(
+        inp,
+        jnp.asarray(0.01, dtype=jnp.float64),
+        jnp.asarray(0.0, dtype=jnp.float64),
+        inp["e_abs"],
+    )
+    np.testing.assert_allclose(out_kap["hlr"], inp["hlr"] / 0.99, rtol=1e-12)
+
+    # Fit empirical susceptibility on synthetic paired sheared arms
+    model = _toy_unions_model(seed=21)
+    rng = np.random.default_rng(101)
+    n = 256
+    mag_t = rng.uniform(20.5, 24.2, size=n)
+    hlr_t = rng.uniform(0.18, 0.85, size=n)
+    psf = rng.uniform(0.60, 0.85, size=n)
+    depth = rng.uniform(24.5, 25.1, size=n)
+    e1_t = rng.normal(0.0, 0.22, size=n)
+    e2_t = rng.normal(0.0, 0.22, size=n)
+    e_abs = np.sqrt(e1_t**2 + e2_t**2 + 1e-12)
+    g_step = 0.02
+
+    # Inject known shear susceptibility in log10(T_ratio): d log10(T)/dg1 = 0.30 * 4 e1 / (1 + e^2)
+    s2n_ns = 30.0 * 10.0 ** (-0.3 * (mag_t - 22.0))
+    tr_ns = 1.2 * (hlr_t / 0.35) ** 1.5
+    geom1 = 4.0 * e1_t / (1.0 + e_abs**2)
+    geom2 = 4.0 * e2_t / (1.0 + e_abs**2)
+    train_cat = {
+        "mag_r_true": mag_t,
+        "hlr_true": hlr_t,
+        "e_abs_true": e_abs,
+        "e1_true": e1_t,
+        "e2_true": e2_t,
+        "psf_fwhm": psf,
+        "depth": depth,
+        "pop_weight": np.ones(n),
+        "det_ns": np.ones(n, dtype=bool),
+        "mag_r_ns": mag_t,
+        "s2n_ns": s2n_ns,
+        "t_ratio_ns": tr_ns,
+        "e1_ns": 0.8 * e1_t,
+        "e2_ns": 0.8 * e2_t,
+        "det_1p": np.ones(n, dtype=bool),
+        "mag_r_1p": mag_t + g_step * 0.05 * geom1,
+        "s2n_1p": s2n_ns * 10.0 ** (-g_step * 0.08 * geom1),
+        "t_ratio_1p": tr_ns * 10.0 ** (g_step * 0.30 * geom1),
+        "det_1m": np.ones(n, dtype=bool),
+        "mag_r_1m": mag_t - g_step * 0.05 * geom1,
+        "s2n_1m": s2n_ns * 10.0 ** (g_step * 0.08 * geom1),
+        "t_ratio_1m": tr_ns * 10.0 ** (-g_step * 0.30 * geom1),
+        "det_2p": np.ones(n, dtype=bool),
+        "mag_r_2p": mag_t + g_step * 0.05 * geom2,
+        "s2n_2p": s2n_ns * 10.0 ** (-g_step * 0.08 * geom2),
+        "t_ratio_2p": tr_ns * 10.0 ** (g_step * 0.30 * geom2),
+        "det_2m": np.ones(n, dtype=bool),
+        "mag_r_2m": mag_t - g_step * 0.05 * geom2,
+        "s2n_2m": s2n_ns * 10.0 ** (g_step * 0.08 * geom2),
+        "t_ratio_2m": tr_ns * 10.0 ** (-g_step * 0.30 * geom2),
+    }
+
+    susc = usel.fit_empirical_shear_susceptibility(
+        train_cat, model, estimator="gs_0.4_smooth", g_step=g_step
+    )
+    assert susc.coeffs.shape == (3, 3)
+    assert susc.n_objects > 0
+    assert np.all(np.isfinite(susc.coeffs))
+    assert susc.mean_emp_cov[2] > 0.0  # positive T/T_PSF shear susceptibility
+    assert susc.mean_emp_cov[1] < 0.0  # negative S/N shear susceptibility
+
+    # Verify calibrated objective exact jax.grad parity (< 1e-4) for weights and joint cuts+weights
+    pop = _toy_unions_population(n=32, seed=29)
+    prior = usel.unions_prior_for_estimator("gs_0.4_smooth")
+    spec = usel.default_unions_fisher_spec(n_ell=4)
+    cond_base = {
+        "z_edges": jnp.linspace(0.0, 2.0, 17, dtype=jnp.float64),
+        "density_scale": jnp.asarray(5.0, dtype=jnp.float64),
+        "e_psf": jnp.array([0.012, -0.008], dtype=jnp.float64),
+        "chunk_size": 32,
+    }
+
+    loss_w, eval_w = usel.build_selection_objective(
+        model, pop, cond_base, prior, mode="weights", fisher_spec=spec, n_quad=3, susceptibility=susc
+    )
+    phi_w = jnp.array([-0.15, 0.35, 0.25, -0.04, -0.08, -0.05, 0.02, 0.01, -0.01], dtype=jnp.float64)
+    ev_w = eval_w(phi_w)
+    assert np.isfinite(float(ev_w["sigma_s8"])) and np.all(np.isfinite(ev_w["R_sel"]))
+    g_jax_w = np.asarray(jax.grad(loss_w)(phi_w))
+    g_fd_w = np.zeros_like(g_jax_w)
+    eps = 1e-5
+    for i in range(len(phi_w)):
+        dp = np.zeros(len(phi_w), dtype=np.float64)
+        dp[i] = eps
+        g_fd_w[i] = float(loss_w(phi_w + dp) - loss_w(phi_w - dp)) / (2.0 * eps)
+    rel_err_w = np.linalg.norm(g_jax_w - g_fd_w) / max(np.linalg.norm(g_fd_w), 1e-12)
+    assert rel_err_w < 1e-4
+
+    loss_j, eval_j = usel.build_selection_objective(
+        model, pop, cond_base, prior, mode="joint", fisher_spec=spec, n_quad=3, susceptibility=susc
+    )
+    phi_j = jnp.concatenate([jnp.array([23.6, 13.5, 0.60], dtype=jnp.float64), phi_w])
+    ev_j = eval_j(phi_j)
+    assert np.isfinite(float(ev_j["sigma_s8"])) and np.all(np.isfinite(ev_j["R_sel"]))
+    g_jax_j = np.asarray(jax.grad(loss_j)(phi_j))
+    g_fd_j = np.zeros_like(g_jax_j)
+    for i in range(len(phi_j)):
+        dp = np.zeros(len(phi_j), dtype=np.float64)
+        dp[i] = eps
+        g_fd_j[i] = float(loss_j(phi_j + dp) - loss_j(phi_j - dp)) / (2.0 * eps)
+    rel_err_j = np.linalg.norm(g_jax_j - g_fd_j) / max(np.linalg.norm(g_fd_j), 1e-12)
+    assert rel_err_j < 1e-4
+
+    # Verify joint optimiser reduces sigma_s8
+    res_j = usel.optimise_joint_cuts_and_weights(
+        model, pop, cond_base, prior, cuts_init=[23.6, 14.0, 0.65], fisher_spec=spec, maxiter=4, n_quad=3, susceptibility=susc
+    )
+    assert len(res_j["cuts_opt"]) == 3 and len(res_j["weights_opt"]) == 9
+    assert res_j["summary"]["sigma_s8"] <= res_j["history"][0]["sigma_s8"] + 1e-8
