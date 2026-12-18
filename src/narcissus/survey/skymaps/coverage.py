@@ -40,6 +40,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ...contracts import ExposureTable
+
 __all__ = [
     "Coverage",
     "ccd_corners",
@@ -96,7 +98,7 @@ class Coverage:
     fracarea: np.ndarray
 
 
-def ccd_corners(exposures: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+def ccd_corners(exposures: Mapping[str, np.ndarray] | ExposureTable) -> tuple[np.ndarray, np.ndarray]:
     """Sky corners of each CCD from its WCS header.
 
     Parameters
@@ -291,10 +293,10 @@ def coverage_max(coverage: Coverage, values: np.ndarray | jax.Array) -> jax.Arra
 
 
 def flux_ivar(
-    zeropoint: np.ndarray | jax.Array,
-    noise_var: np.ndarray | jax.Array,
+    zeropoint: np.ndarray | jax.Array | float,
+    noise_var: np.ndarray | jax.Array | float,
     *,
-    psf_fwhm: np.ndarray | jax.Array | None = None,
+    psf_fwhm: np.ndarray | jax.Array | float | None = None,
     pixel_scale: np.ndarray | jax.Array | float,
     psf_beta: float | None = None,
     aperture_diameter: float | None = None,
@@ -348,7 +350,7 @@ def flux_ivar(
     return 1.0 / (sigma2 * nea)
 
 
-def depth_mag(ivar: np.ndarray | jax.Array, *, nsigma: float = 5.0) -> jax.Array:
+def depth_mag(ivar: np.ndarray | jax.Array | float, *, nsigma: float = 5.0) -> jax.Array:
     """AB magnitude of an `nsigma` detection given a flux inverse variance in nanomaggies^-2.
 
     `m = 22.5 - 2.5 log10(nsigma / sqrt(ivar))`. Differentiable.
@@ -358,7 +360,7 @@ def depth_mag(ivar: np.ndarray | jax.Array, *, nsigma: float = 5.0) -> jax.Array
 
 def property_maps(
     coverage: Coverage,
-    exposures: Mapping[str, np.ndarray],
+    exposures: Mapping[str, np.ndarray] | ExposureTable,
     *,
     nsigma: float = 5.0,
     psf_beta: float | None = None,

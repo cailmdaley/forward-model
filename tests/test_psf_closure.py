@@ -20,6 +20,7 @@ from narcissus.images.psf import (
     FreshSpatialConfig,
     JitterKernel,
     OpticsConfig,
+    OracleWienerFitter,
     PhysicalPsfConfig,
     PhysicalPsfField,
     SiteConfig,
@@ -34,6 +35,7 @@ from narcissus.images.psf import (
     draw_psf_latents,
     fit_predict_fp6_gp8,
     fit_predict_poly_ccd,
+    fit_predict_wiener_oracle,
     fresh_spatial_from_latents,
     generate_benchmark_case,
     generate_benchmark_ladder_cases,
@@ -958,4 +960,155 @@ def test_low_variance_shear_and_dilation_sign():
     de2 = m_sh[2] / m_sh[0] - m0[2] / m0[0]
     assert abs(de1 - 0.04) < 0.008
     assert abs(de2 - (-0.03)) < 0.008
+
+
+def test_oracle_wiener_predictors_match_dense_gp_and_floors():
+    # Build an exact linear-Gaussian degree-2 synthetic PSF dataset with static optics + drifting
+    # camera modes + exposure-wide jitter + per-(exp, ccd) fresh residuals + Gaussian star noise,
+    # and check:
+    # (a) Schur-complement pooled Wiener posterior mean matches brute-force dense (C*E*p) GP solve to 1e-11.
+    # (b) Empirical ellipticity RMS of single and pooled oracle Wiener predictors matches W_1exp and W_pool.
+    from narcissus.images.psf.scoring import _drift_correlation_matrix, _poly_basis_2d, _solve_wiener_state
+
+    rng = np.random.default_rng(123)
+    n_exp, n_ccd = 5, 4
+    n_tr_ec, n_te_ec = 36, 20
+    n_per = n_tr_ec + n_te_ec
+    layout, _ = megacam_layout(nx_ccd=2, ny_ccd=2)
+    times_s = np.array([0.0, 180.0, 360.0, 5400.0, 86_400.0])
+    r_drift = _drift_correlation_matrix(times_s, DriftConfig())
+    chol_r = np.linalg.cholesky(r_drift)
+    p = 6
+
+    # True Gaussian coefficients per (e, c) in moment units (T0 = 0.30).
+    t0 = 0.30
+    sig_s = np.array([0.004, 0.002, 0.002, 0.001, 0.001, 0.001]) * t0
+    sig_d = np.array([0.002, 0.001, 0.001, 0.0005, 0.0005, 0.0005]) * t0
+    sig_f = np.array([0.0015, 0.0008, 0.0008, 0.0004, 0.0004, 0.0004]) * t0
+    sig_j = 0.020 * t0
+
+    c_stat = rng.normal(size=(n_ccd, p, 3)) * sig_s[None, :, None]
+    c_dr_z = rng.normal(size=(n_exp, n_ccd, p, 3))
+    c_dr = np.einsum("ef,fcpm->ecpm", chol_r, c_dr_z) * sig_d[None, None, :, None]
+    c_fr = rng.normal(size=(n_exp, n_ccd, p, 3)) * sig_f[None, None, :, None]
+    c_jit = rng.normal(0.0, sig_j, size=(n_exp, 3))
+
+    exp_list, ccd_list, u_list, v_list, snr_list, test_list = [], [], [], [], [], []
+    opt_list, dr_list, jit_list, atm_list, tot_list, ns_list, meas_list = [], [], [], [], [], [], []
+    for e in range(n_exp):
+        for c in range(n_ccd):
+            x_n = rng.uniform(-1.0, 1.0, size=n_per)
+            y_n = rng.uniform(-1.0, 1.0, size=n_per)
+            uc, vc = layout.ccd_centers_arcmin[c]
+            u = uc + x_n * 3.0
+            v = vc + y_n * 7.0
+            a = _poly_basis_2d(x_n, y_n, 2)
+            m_st = a @ c_stat[c]
+            m_dr = a @ c_dr[e, c]
+            m_fr = a @ c_fr[e, c]
+            m_jt = np.broadcast_to(c_jit[e], (n_per, 3)).copy()
+            m_tot = m_st + m_dr + m_fr + m_jt
+            m_tot[:, 0] += t0
+            snr = rng.uniform(50.0, 140.0, size=n_per)
+            ns = np.column_stack([np.sqrt(2.0) * m_tot[:, 0] / snr, m_tot[:, 0] / snr, m_tot[:, 0] / snr])
+            noise = rng.normal(size=(n_per, 3)) * ns
+            is_te = np.zeros(n_per, dtype=bool)
+            is_te[n_tr_ec:] = True
+
+            exp_list.append(np.full(n_per, e, dtype=np.int64))
+            ccd_list.append(np.full(n_per, c, dtype=np.int64))
+            u_list.append(u)
+            v_list.append(v)
+            snr_list.append(snr)
+            test_list.append(is_te)
+            opt_list.append(m_st)
+            dr_list.append(m_dr)
+            jit_list.append(m_jt)
+            atm_list.append(m_fr + np.column_stack([np.full(n_per, t0), np.zeros(n_per), np.zeros(n_per)]))
+            tot_list.append(m_tot)
+            ns_list.append(ns)
+            meas_list.append(m_tot + noise)
+
+    tot_all = np.vstack(tot_list)
+    trace = {
+        "exp_idx": np.concatenate(exp_list),
+        "ccd": np.concatenate(ccd_list),
+        "u_arcmin": np.concatenate(u_list),
+        "v_arcmin": np.concatenate(v_list),
+        "snr": np.concatenate(snr_list),
+        "exposure_times_s": times_s,
+        "optics": np.vstack(opt_list),
+        "ccd_terms": np.zeros_like(tot_all),
+        "chip_flatness": np.zeros_like(tot_all),
+        "drift": np.vstack(dr_list),
+        "jitter": np.vstack(jit_list),
+        "atmosphere": np.vstack(atm_list),
+        "diffusion": np.zeros_like(tot_all),
+        "total": tot_all,
+        "component_sum": tot_all,
+        "noise_sigma": np.vstack(ns_list),
+        "measured": np.vstack(meas_list),
+        "ccd_centers_arcmin": layout.ccd_centers_arcmin,
+    }
+    is_te_all = np.concatenate(test_list)
+    tr = slice_trace(trace, ~is_te_all)
+    te = slice_trace(trace, is_te_all)
+
+    # (a) Compare Schur-complement pooled posterior mean against brute-force dense (C*E*p) GP solve.
+    pred_p = fit_predict_wiener_oracle(tr, te, pooled=True, degree=2)
+    state = _solve_wiener_state(tr, te, degree=2)
+    assert state is not None
+    # Build the full dense (C*E*p) joint prior covariance, Fisher info, and data score for M1 (j=1).
+    j = 1
+    dim = n_ccd * n_exp * p
+    ep = n_exp * p
+    sigma_ccd = (
+        np.kron(np.ones((n_exp, n_exp)), state["sigma_static"][j])
+        + np.kron(state["r_drift"], state["sigma_drift"][j])
+        + np.kron(np.eye(n_exp), state["sigma_fresh"][j])
+    )
+    e00 = np.zeros((p, p), dtype=np.float64)
+    e00[0, 0] = state["var_const"][j]
+    sigma_jit_block = np.kron(np.eye(n_exp), e00)
+    sigma_full = np.kron(np.eye(n_ccd), sigma_ccd) + np.kron(np.ones((n_ccd, n_ccd)), sigma_jit_block)
+    j_full = np.zeros((dim, dim), dtype=np.float64)
+    b_full = np.zeros(dim, dtype=np.float64)
+    y_tr = tr["measured"][:, j]
+    for (e, c), (a_tr, idx_tr) in state["a_tr_map"].items():
+        s = slice(c * ep + e * p, c * ep + (e + 1) * p)
+        j_full[s, s] = state["info_ec"][e, c, j]
+        b_full[s] = a_tr.T @ (y_tr[idx_tr] / state["tr_var"][idx_tr, j])
+    c_hat_dense = np.linalg.solve(np.eye(dim) + sigma_full @ j_full, sigma_full @ b_full)
+    pred_dense_m1 = np.zeros(len(te["exp_idx"]), dtype=np.float64)
+    for (e, c), (a_te, _t_te, _ntr, idx_te) in state["eval_items"].items():
+        s = slice(c * ep + e * p, c * ep + (e + 1) * p)
+        pred_dense_m1[idx_te] = a_te @ c_hat_dense[s]
+    np.testing.assert_allclose(pred_p[:, j], pred_dense_m1, atol=1e-11)
+
+    pred_s = fit_predict_wiener_oracle(tr, te, pooled=False, degree=2)
+    wb = wiener_bound(tr, te, degree=2)
+    sc_s = psf.closure(te, pred_s, train_truth=tr)
+    sc_p = psf.closure(te, pred_p, train_truth=tr)
+
+    # Empirical ellipticity RMS of single & pooled oracle Wiener predictors matches W_1exp & W_pool!
+    assert abs(sc_s["frames"]["total"]["rms_e"] - wb["mean_rms_e"]) / wb["mean_rms_e"] < 0.15
+    assert abs(sc_p["frames"]["total"]["rms_e"] - wb["mean_rms_e_pooled"]) / wb["mean_rms_e_pooled"] < 0.15
+    # Pooled predictor strictly beats single-exposure predictor when static optics & jitter are present.
+    assert sc_p["frames"]["total"]["rms_e"] < sc_s["frames"]["total"]["rms_e"]
+
+    # (b) Verify OracleWienerFitter runs cleanly through psf.benchmark on optics level.
+    res_w1 = psf.benchmark(
+        OracleWienerFitter(pooled=False),
+        jax.random.key(5),
+        level="optics",
+        baseline=OracleWienerFitter(pooled=True),
+        n_keys=2,
+        n_exp=3,
+        nx_ccd=2,
+        ny_ccd=1,
+        test_per_ccd=10,
+        stamp_size=33,
+    )
+    assert res_w1["headline"]["rms_e"] > res_w1["baseline"]["headline"]["rms_e"]
+    assert res_w1["paired_diff"]["rms_e"]["mean"] > 0.0
 
