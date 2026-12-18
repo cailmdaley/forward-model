@@ -1,5 +1,5 @@
 site_name: narcissus
-site_description: A toolbox for forward-modeling any piece of a cosmology analysis
+site_description: Build a differentiable simulator of your actual survey, from cosmology down to the catalog, and fit it straight to your data
 site_url: https://cailmdaley.github.io/narcissus/
 repo_url: https://github.com/cailmdaley/narcissus
 repo_name: cailmdaley/narcissus
@@ -80,6 +80,7 @@ nav:
   - Home: index.md
   - Benchmarks and references: benchmarks.md
   - Design: design.md
+  - Recipes: recipes.md
   - Tools:
       - Contracts:
           - contracts: tools/contracts.md
@@ -132,7 +133,10 @@ nav:
           - window: tools/fullshape_window.md
           - estimators & covariance: tools/fullshape-estimators.md
           - mocks: tools/fullshape-mocks.md
+      - Inference:
+          - inference: tools/inference.md
   - API:
+      - recipes: api/recipes.md
       - contracts: api/contracts.md
       - cosmology: api/cosmology.md
       - fields: api/fields.md
@@ -143,6 +147,7 @@ nav:
       - observe: api/observe.md
       - redshift: api/redshift.md
       - fullshape: api/fullshape.md
+      - inference: api/inference.md
   - Studies:
       - 3x2pt closure to cosmology: studies/closure.md
       - DES Y6 source redshifts: studies/des-y6.md
