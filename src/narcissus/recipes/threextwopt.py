@@ -1,0 +1,189 @@
+"""Tomographic 3x2pt forward-model recipe with per-bin galaxy bias in `theta`.
+
+Chain:
+    theta -> shell spectra (`cosmology.theory`) -> lognormal shells (`fields.lognormal`)
+          -> lens operator basis + projected `galaxies.clustering.hybrid_bias`
+          -> expected lens count maps `i`, noisy count maps `i_hat`, weighted
+             overdensity maps `f_hat["lens"]`
+          -> shared source chain from `recipes.shear` (Born lensing, NLA alignments,
+             `paint_catalog`, `cond["observe"]`, `weighted_shear_maps`)
+          -> 3x2pt pseudo-C_l bandpowers `d = {"gg", "gs", "ss"}` (`fields.sht`)
+
+Bias coefficients (`b1`, `b2`, `bs`, `bnabla` per lens bin) follow the Lagrangian
+convention of `galaxies.clustering.hybrid_bias`: `delta_g = delta_m + b1 O_delta +
+(b2 / 2) O_delta2 + bs O_s2 + bnabla O_nabla2delta`, so the large-scale Eulerian
+linear bias is `1 + b1` and `bnabla` has units of Mpc^2. On lognormal shells, the
+operator basis uses the angular tidal field `clustering.tidal_field` and the Limber
+angular Laplacian `-ell (ell + 1) / chi_eff^2` in place of advected particle
+operators (which `nbody.pm_shells(..., operators=nbody.SCALAR_OPERATORS)` supplies
+in the HOD closure check).
+
+Lens galaxies are represented on a fixed HEALPix grid as a count map multiplied by
+a pixel weight (mask times selection), keeping shapes static and differentiable.
+`simulate` adds unit-normal Gaussian shot noise with variance `max(lambda, 0)`; for
+discrete Poisson counts outside the differentiable path, draw
+`jax.random.poisson(key, trace["i"])`. `log_density` evaluates a joint field-level
+posterior using a pixel-space Gaussian count likelihood `Normal(lambda, sqrt(lambda))`
+on observed lens pixels (`data["lens"]`) plus the pixel-space Gaussian shear
+likelihood of `recipes.shear` on `data["shear"]`.
+
+The galaxy-galaxy lensing cross-spectra `d["gs"]` negate the HEALPix spin-2 E-mode
+cross-spectrum (`-alm2cl(g_alm, E_alm)`) so that positive `C_ell^{g kappa}` produces
+positive `d["gs"]`, matching `cosmology.spectra.angular_cls`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+from jaxtyping import Array, ArrayLike, Float, PRNGKeyArray
+import numpy as np
+import numpyro.distributions as dist
+
+from ..cosmology import spectra, theory
+from ..fields import alignments, lognormal, sht
+from ..galaxies import clustering
+from . import shear
+
+__all__ = ["draw_latents", "simulate", "log_density"]
+
+
+def _forward_matter(
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    latents: Mapping[str, Any],
+    cond: Mapping[str, Any],
+) -> tuple[theory.Cosmology, Float[Array, "n_shells npix"]]:
+    cosmo = theory.cosmology_from_theta(theta, cond["cosmo_fixed"])
+    nside, lmax = int(cond["nside"]), int(cond["lmax"])
+    shell_cls = theory.shell_cls_from_pk(cosmo, cond["shells"], lmax, theory.nonlinear_matter_power)
+    delta = lognormal.lognormal_shells(shell_cls, latents["matter"], nside, lmax=lmax)
+    return cosmo, delta
+
+
+def _lens_fields(
+    cosmo: theory.Cosmology,
+    delta: Float[Array, "n_shells npix"],
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    cond: Mapping[str, Any],
+) -> tuple[Float[Array, "n_lens npix"], dict[str, Array], Float[Array, "n_lens npix"], Float[Array, "n_lens npix"]]:
+    shells = cond["shells"]
+    nside, lmax = int(cond["nside"]), int(cond["lmax"])
+    rdtype = delta.dtype
+    z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
+    chi_eff = theory.comoving_distance(cosmo, z_eff)
+    ell = jnp.arange(lmax + 1, dtype=rdtype)
+
+    delta_alm = jnp.stack([sht.map2alm(d, lmax, spin=0, niter=1) for d in delta], axis=0)
+    s2 = jnp.stack([clustering.tidal_field(a, nside, lmax=lmax) for a in delta_alm], axis=0)
+    lap = jnp.stack(
+        [
+            sht.alm2map(
+                sht.almxfl(delta_alm[s], -ell * (ell + 1.0) / (chi_eff[s] * chi_eff[s]), lmax=lmax),
+                nside, lmax=lmax, spin=0,
+            )
+            for s in range(delta.shape[0])
+        ],
+        axis=0,
+    )
+    basis = {
+        "1": 1.0 + delta,
+        "delta": delta,
+        "delta2": delta * delta - jnp.mean(delta * delta, axis=-1, keepdims=True),
+        "s2": s2 - jnp.mean(s2, axis=-1, keepdims=True),
+        "nabla2delta": lap,
+    }
+
+    z_lens = jnp.asarray(cond["z_lens"], dtype=rdtype)
+    nz_lens = spectra.shift_stretch_nz(z_lens, jnp.asarray(cond["nz_lens"], dtype=rdtype), shift=theta["dz_lens"])
+    p_lens = alignments.shell_nz_weights(shells, np.asarray(cond["z_lens"]), nz_lens)
+    proj_basis = {name: p_lens @ field for name, field in basis.items()}
+    delta_g = clustering.hybrid_bias(
+        proj_basis, b1=theta["b1"], b2=theta["b2"], bs=theta["bs"], bnabla=theta["bnabla"],
+    )
+
+    n_lens, npix = delta_g.shape
+    ngal = jnp.broadcast_to(jnp.asarray(cond["ngal_lens"], dtype=rdtype), (n_lens,))[:, None]
+    w_lens = jnp.broadcast_to(jnp.asarray(cond["lens_weight"], dtype=rdtype), (n_lens, npix))
+    mean_counts = ngal * (clustering.ARCMIN2_SPHERE / npix) * w_lens
+    lam = mean_counts * jnp.maximum(1.0 + delta_g, 0.0)
+    return delta_g, proj_basis, lam, mean_counts
+
+
+def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
+    """Draw unit-normal and uniform-[0, 1) latents for matter, lens shot noise, shapes, and observation."""
+    k_shear, k_lens = jax.random.split(key, 2)
+    dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+    n_lens = int(np.asarray(cond["nz_lens"]).shape[0])
+    latents = shear.draw_latents(k_shear, cond)
+    latents["lens"] = jax.random.normal(k_lens, (n_lens, sht.nside2npix(int(cond["nside"]))), dtype=dtype)
+    return latents
+
+
+def simulate(
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    latents: Mapping[str, Any],
+    cond: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Run the deterministic tomographic 3x2pt forward model and return the full trace."""
+    cosmo, delta = _forward_matter(theta, latents, cond)
+    fields, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
+    delta_g, proj_basis, lam, mean_counts = _lens_fields(cosmo, delta, theta, cond)
+    fields = {**fields, "delta_g": delta_g, "basis": proj_basis}
+
+    obs_lens = lam > 0.0
+    sigma_lens = jnp.where(obs_lens, jnp.sqrt(jnp.where(obs_lens, lam, 1.0)), 0.0)
+    counts = lam + sigma_lens * jnp.asarray(latents["lens"], dtype=delta.dtype)
+    delta_hat = (counts - mean_counts) / jnp.mean(mean_counts, axis=-1, keepdims=True)
+
+    e_mod, rotation_angle = shear._intrinsic_shapes(latents, cond, delta.dtype)
+    c, c_hat, shear_maps, _ = shear._paint_and_observe(theta, tuple(alms), e_mod, rotation_angle, latents["observe"], cond)
+
+    lmax = int(cond["lmax"])
+    ell_edges = cond["ell_edges"]
+    g_alm = jnp.stack([sht.map2alm(m, lmax, spin=0, niter=0) for m in delta_hat], axis=0)
+    e_alm = jnp.stack([sht.map2alm(m, lmax, spin=2, niter=0)[0] for m in shear_maps], axis=0)
+    win = jnp.asarray(sht._tophat_bandpower_windows(ell_edges, lmax), dtype=delta.dtype)
+    d = {
+        "gg": sht.alm_bandpowers(g_alm, ell_edges, lmax=lmax),
+        "gs": jnp.stack(
+            [win @ (-sht.alm2cl(g_alm[i], e_alm[j], lmax=lmax)) for i in range(g_alm.shape[0]) for j in range(e_alm.shape[0])],
+            axis=0,
+        ),
+        "ss": sht.alm_bandpowers(e_alm, ell_edges, lmax=lmax),
+    }
+    return {
+        "f": fields, "c": c, "i": lam, "i_hat": counts, "c_hat": c_hat,
+        "f_hat": {"lens": delta_hat, "shear": shear_maps}, "d": d,
+    }
+
+
+def log_density(
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    latents: Mapping[str, Any],
+    data: Mapping[str, ArrayLike],
+    cond: Mapping[str, Any],
+) -> Float[Array, ""]:
+    """Field-level log posterior of `theta` and `latents['matter']` given lens counts and shear maps.
+
+    Expects `data = {"lens": counts, "shear": shear_maps}` matching `trace["i_hat"]` and
+    `trace["f_hat"]["shear"]`. Evaluates `Normal(lambda, sqrt(lambda))` on observed lens
+    pixels (`lambda > 0`) and the pixel-space Gaussian shear likelihood from `recipes.shear`.
+    """
+    z_matter = jnp.asarray(latents["matter"])
+    log_latents = -0.5 * jnp.sum(z_matter * z_matter)
+    cosmo, delta = _forward_matter(theta, latents, cond)
+    _, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
+    _, _, lam, _ = _lens_fields(cosmo, delta, theta, cond)
+
+    obs_lens = lam > 0.0
+    sigma_lens = jnp.sqrt(jnp.where(obs_lens, lam, 1.0))
+    log_like_lens = jnp.where(
+        obs_lens,
+        dist.Normal(lam, sigma_lens).log_prob(jnp.asarray(data["lens"], dtype=delta.dtype)),
+        0.0,
+    ).sum()
+    log_like_shear = shear._source_log_like(theta, tuple(alms), delta.dtype, data["shear"], cond, latents)
+    return shear._log_prior(theta, cond["priors"]) + log_latents + log_like_lens + log_like_shear

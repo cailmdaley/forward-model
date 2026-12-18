@@ -15,9 +15,10 @@ import functools
 import math
 from typing import Literal
 
+import ducc0
 import jax
 import jax.numpy as jnp
-from jaxtyping import ArrayLike
+from jaxtyping import Array, ArrayLike, Float, Int
 import numpy as np
 
 from ..fields import lensing, sht
@@ -721,3 +722,144 @@ def inject_systematics(
         inj2 = inj2 + c_vec * t2
 
     return e1_j + inj1, e2_j + inj2, inj1, inj2
+
+
+def _ang2pix_ring(ra: ArrayLike, dec: ArrayLike, nside: int) -> np.ndarray:
+    ra_np = np.asarray(ra, dtype=np.float64)
+    dec_np = np.asarray(dec, dtype=np.float64)
+    theta = np.radians(90.0 - dec_np)
+    phi = np.radians(np.mod(ra_np, 360.0))
+    return ducc0.healpix.Healpix_Base(int(nside), "RING").ang2pix(np.column_stack([theta, phi]))
+
+
+def per_galaxy(
+    value: ArrayLike, tomo_bin: ArrayLike, n_gal: int, dtype
+) -> Float[Array, "n_gal"]:
+    """Broadcast a scalar, per-bin `(n_bins,)`, or per-galaxy `(n_gal,)` value to `(n_gal,)`."""
+    arr = jnp.asarray(value, dtype=dtype)
+    if arr.ndim == 0:
+        return jnp.broadcast_to(arr, (n_gal,))
+    if arr.shape == (n_gal,):
+        return arr
+    return arr[jnp.asarray(tomo_bin, dtype=jnp.int32)]
+
+
+def paint_catalog(
+    ra: ArrayLike,
+    dec: ArrayLike,
+    e_mod: ArrayLike,
+    *,
+    kappa_alm: ArrayLike,
+    shear_alm: ArrayLike,
+    tomo_bin: ArrayLike,
+    rotation_angle: ArrayLike,
+    intrinsic_shear: tuple[ArrayLike, ArrayLike] | None = None,
+    weight: ArrayLike | None = None,
+    reduced_shear: bool = True,
+    composition: Composition = "seitz_schneider",
+    spin2: Spin2Convention = "IAU",
+    lmax: int | None = None,
+    nthreads: int = 1,
+) -> dict[str, Array]:
+    """Paint off-grid lensing and intrinsic shear into the shared catalogue dict schema.
+
+    Returns equal-length arrays with shapes and shears packed as `(n, 2)` under
+    `e_int`, `gamma`, and `e`, alongside `ra`, `dec`, `kappa`, `weight`, and
+    `tomo_bin`.
+    """
+    painted = paint_sources(
+        ra,
+        dec,
+        e_mod,
+        weight=weight,
+        kappa_alm=kappa_alm,
+        shear_alm=shear_alm,
+        tomo_bin=tomo_bin,
+        rotation_angle=rotation_angle,
+        intrinsic_shear=intrinsic_shear,
+        reduced_shear=reduced_shear,
+        composition=composition,
+        spin2=spin2,
+        lmax=lmax,
+        nthreads=nthreads,
+    )
+    return {
+        "ra": jnp.asarray(painted.ra),
+        "dec": jnp.asarray(painted.dec),
+        "e_int": jnp.stack([painted.e1_noise, painted.e2_noise], axis=-1),
+        "gamma": jnp.stack([painted.g1_true, painted.g2_true], axis=-1),
+        "e": jnp.stack([painted.e1, painted.e2], axis=-1),
+        "kappa": jnp.asarray(painted.kappa_true),
+        "weight": jnp.asarray(painted.weight),
+        "tomo_bin": jnp.asarray(painted.tomo_bin),
+    }
+
+
+def weighted_shear_maps(
+    ra: Float[ArrayLike, "n_gal"],
+    dec: Float[ArrayLike, "n_gal"],
+    e: Float[ArrayLike, "n_gal 2"],
+    weight: Float[ArrayLike, "n_gal"],
+    tomo_bin: Int[ArrayLike, "n_gal"],
+    nside: int,
+    n_bins: int,
+    *,
+    response: ArrayLike = 1.0,
+    spin2: Spin2Convention = "IAU",
+) -> tuple[Float[Array, "n_bins 2 npix"], Float[Array, "n_bins"]]:
+    """Bin catalogue ellipticities `e` `(n_gal, 2)` into HEALPix RING spin-2 shear maps.
+
+    Returns `(maps, norms)` where `maps` has shape `(n_bins, 2, npix)` in the
+    HEALPix spin-2 convention (`e2` sign flipped when `spin2 == "IAU"`) and
+    `norms[b] = mean_b(response) * sum_b(weight) / npix` is the per-bin map
+    normalisation factor.
+    """
+    npix = sht.nside2npix(int(nside))
+    pix = jnp.asarray(_ang2pix_ring(ra, dec, nside), dtype=jnp.int32)
+    tb = jnp.asarray(tomo_bin, dtype=jnp.int32)
+    e_arr = jnp.asarray(e)
+    dtype = e_arr.dtype
+    n_gal = e_arr.shape[0]
+    w = jnp.asarray(weight, dtype=dtype)
+    resp = per_galaxy(response, tb, n_gal, dtype)
+    sign = _spin2_sign(spin2)
+
+    maps = []
+    norms = []
+    for b in range(int(n_bins)):
+        w_b = jnp.where(tb == b, w, 0.0)
+        w_sum = jnp.maximum(jnp.sum(w_b), 1e-30)
+        r_mean = jnp.sum(w_b * resp) / w_sum
+        norm = r_mean * (w_sum / npix)
+        g1 = jnp.zeros(npix, dtype=dtype).at[pix].add(w_b * e_arr[:, 0]) / norm
+        g2 = jnp.zeros(npix, dtype=dtype).at[pix].add(w_b * (sign * e_arr[:, 1])) / norm
+        maps.append(jnp.stack([g1, g2], axis=0))
+        norms.append(norm)
+    return jnp.stack(maps, axis=0), jnp.stack(norms, axis=0)
+
+
+def weighted_shear_variance(
+    ra: Float[ArrayLike, "n_gal"],
+    dec: Float[ArrayLike, "n_gal"],
+    gal_var: ArrayLike,
+    weight: Float[ArrayLike, "n_gal"],
+    tomo_bin: Int[ArrayLike, "n_gal"],
+    nside: int,
+    n_bins: int,
+    norms: Float[ArrayLike, "n_bins"],
+) -> Float[Array, "n_bins npix"]:
+    """Per-pixel shear-map variance `sum_{i in p} w_i^2 gal_var_i / norms[b]^2`."""
+    npix = sht.nside2npix(int(nside))
+    pix = jnp.asarray(_ang2pix_ring(ra, dec, nside), dtype=jnp.int32)
+    tb = jnp.asarray(tomo_bin, dtype=jnp.int32)
+    w = jnp.asarray(weight)
+    dtype = w.dtype
+    gv = per_galaxy(gal_var, tb, w.shape[0], dtype)
+    norms_j = jnp.asarray(norms, dtype=dtype)
+
+    out = []
+    for b in range(int(n_bins)):
+        w_b = jnp.where(tb == b, w, 0.0)
+        v_b = jnp.zeros(npix, dtype=dtype).at[pix].add((w_b * w_b) * gv) / (norms_j[b] ** 2)
+        out.append(v_b)
+    return jnp.stack(out, axis=0)

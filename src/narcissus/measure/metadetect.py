@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import lru_cache
 import os
 from typing import Any
@@ -24,13 +25,23 @@ import numpy as np
 from narcissus.contracts import (
     CatalogMetadata,
     EllipticityType,
-    MdetStep,
     MeasuredCatalog,
     Reddening,
     Spin2Convention,
 )
 
+
+class MdetStep(StrEnum):
+    """Metadetect shear step label."""
+
+    NOSHEAR = "noshear"
+    STEP_1P = "1p"
+    STEP_1M = "1m"
+    STEP_2P = "2p"
+    STEP_2M = "2m"
+
 __all__ = [
+    "MdetStep",
     "MetadetectConfig",
     "build_metadetect_config",
     "capped_recon_psf",

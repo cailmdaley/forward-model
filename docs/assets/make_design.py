@@ -19,13 +19,13 @@ CELL = 8
 INK, TEAL = "#0c121b", "#2f7f86"
 IVORY, SAFFRON = "#f2ead6", "#eeb02c"
 SERIF = "'Iowan Old Style','Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif"
-DISC, SYMBOL, OPERATOR, CONDITION, CAPTION = 27, 34, 18, 14, 13  # disc radius and font sizes, in dot points
+DISC, SYMBOL, OPERATOR, SUBTITLE, CONDITION, CAPTION = 27, 34, 18, 13, 14, 13
 
 rng = np.random.default_rng(1907)
 
 
 def load_design(path):
-    """Return the objects, conditioning objects, and operators of the design as plain dictionaries."""
+    """Return the objects, conditioning objects, operators, and closure links as plain dictionaries."""
     design = tomllib.loads(path.read_text())
     objects = {}
     for key, obj in design["objects"].items():
@@ -38,14 +38,20 @@ def load_design(path):
         }
     operators = [
         {
+            "id": op.get("id", op["name"]),
             "name": op["name"],
+            "subtitle": op.get("subtitle", ""),
             "from": [op["from"]] if isinstance(op["from"], str) else op["from"],
             "to": op["to"],
             "conditioned_on": op.get("conditioned_on", []),
         }
         for op in design["operators"]
     ]
-    return objects, design.get("conditions", {}), operators
+    closures = [
+        {"label": c["label"], "between": c["between"]}
+        for c in design.get("closures", [])
+    ]
+    return objects, design.get("conditions", {}), operators, closures
 
 
 def longest_path(nodes, edges):
@@ -66,9 +72,10 @@ def text_width(text, size):
     return 0.52 * size * len(text)
 
 
-def layout(objects, conditions, operators):
-    """Ask `dot` for a layout. Return node positions and sizes, edge curves, and the bounding box, in points."""
+def layout(objects, conditions, operators, closures):
+    """Ask `dot` for a layout. Return node positions and sizes, edge curves, closures, and bounding box."""
     nodes, edges = {}, []  # edges: (tail, head, kind); "in" and "out" join an operator to its objects
+    op_by_id = {}
     for key, obj in objects.items():
         nodes[key] = {"kind": "object", "w": 2 * DISC, "h": 2 * DISC, **obj}
     for key, cond in conditions.items():
@@ -77,11 +84,33 @@ def layout(objects, conditions, operators):
             edges.append((cond["is"], f"cond_{key}", "is"))
     for k, op in enumerate(operators):
         sides = {objects[o]["side"] for o in [*op["from"], op["to"]]}
-        nodes[f"op_{k}"] = {"kind": "operator", "name": op["name"], "side": sides.pop() if len(sides) == 1 else "crossing",
-                            "w": text_width(op["name"], OPERATOR) + 16, "h": 26}
-        edges += [(o, f"op_{k}", "in") for o in op["from"]]
-        edges.append((f"op_{k}", op["to"], "out"))
-        edges += [(f"cond_{c}", f"op_{k}", "condition") for c in op["conditioned_on"]]
+        node_id = f"op_{k}"
+        op_by_id[op["id"]] = node_id
+        w = max(text_width(op["name"], OPERATOR), text_width(op["subtitle"], SUBTITLE)) + 16
+        h = 38 if op["subtitle"] else 26
+        nodes[node_id] = {
+            "kind": "operator",
+            "name": op["name"],
+            "subtitle": op["subtitle"],
+            "side": sides.pop() if len(sides) == 1 else "crossing",
+            "w": w,
+            "h": h,
+        }
+        edges += [(o, node_id, "in") for o in op["from"]]
+        edges.append((node_id, op["to"], "out"))
+        edges += [(f"cond_{c}", node_id, "condition") for c in op["conditioned_on"]]
+
+    closure_pairs = []
+    for k, cl in enumerate(closures):
+        a, b = op_by_id[cl["between"][0]], op_by_id[cl["between"][1]]
+        same_crossing = nodes[a].get("side") == "crossing" and nodes[b].get("side") == "crossing"
+        if same_crossing:
+            cid = f"closure_{k}"
+            nodes[cid] = {"kind": "closure", "name": cl["label"], "side": "crossing",
+                          "w": text_width(cl["label"], CONDITION) + 28, "h": 22}
+            closure_pairs.append((a, b, cl["label"], cid))
+        else:
+            closure_pairs.append((a, b, cl["label"], None))
 
     # Each side has one line: its longest chain of objects and operators. `dot` keeps a line on one rank.
     # The survey line runs back under the sky line, so an observed object sits below the true object it reflects.
@@ -89,16 +118,27 @@ def layout(objects, conditions, operators):
     lines = {side: longest_path([n for n, v in nodes.items() if v.get("side") == side], flow) for side in ("sky", "survey")}
     on_line = {n for line in lines.values() for n in line}
 
+    # Order the crossing rank so same-rank closure badges sit between the two operators they compare.
+    crossing_nodes = [n for n, v in nodes.items() if v.get("side") == "crossing" and v["kind"] == "operator"]
+    for a, b, _, cid in closure_pairs:
+        if cid is not None and a in crossing_nodes and b in crossing_nodes:
+            ia, ib = crossing_nodes.index(a), crossing_nodes.index(b)
+            crossing_nodes.insert(min(ia, ib) + 1, cid)
+
     # Without `mclimit=0`, `dot` reorders a line when that removes an edge crossing.
-    dot = ["digraph design {", "rankdir=TB; nodesep=0.22; ranksep=0.62; splines=true; mclimit=0;",
+    dot = ["digraph design {", "rankdir=TB; nodesep=0.22; ranksep=0.66; splines=true; mclimit=0;",
            'node [shape=box fixedsize=true label=""]; edge [dir=none];']
     for name, node in nodes.items():
         shape = " shape=circle" if node["kind"] == "object" else ""
         dot.append(f'{name} [width={node["w"] / 72:.3f} height={node["h"] / 72:.3f}{shape}];')
     for line in lines.values():
         dot.append("{rank=same; " + "; ".join(line) + ";}")
-    dot.append("{rank=same; " + "; ".join(n for n, v in nodes.items() if v.get("side") == "crossing") + ";}")
+    dot.append("{rank=same; " + "; ".join(crossing_nodes) + ";}")
     dot.append("{rank=min; " + "; ".join(n for n, v in nodes.items() if v["kind"] == "condition") + ";}")
+    for a, b, _, cid in closure_pairs:
+        if cid is not None:
+            dot.append(f"{a} -> {cid} [style=invis];")
+            dot.append(f"{cid} -> {b} [style=invis];")
     flipped = set()
     for k, (tail, head, kind) in enumerate(edges):
         side = nodes[head if tail in on_line else tail].get("side")
@@ -110,7 +150,14 @@ def layout(objects, conditions, operators):
             tail, head = head, tail
             flipped.add(k)
         weight = 8 if kind != "condition" and "crossing" in (nodes[tail].get("side"), nodes[head].get("side")) else 1
-        dot.append(f"{tail} -> {head} [id=e{k} weight={weight}];")
+        t_port, h_port = "", ""
+        if kind == "out" and head == "c_hat" and nodes[tail].get("side") == "crossing":
+            h_port = ":ne" if "pixel" in nodes[tail].get("subtitle", "") else ":n"
+        if kind == "in" and tail == "c_hat" and nodes[head]["name"] == "summarize":
+            t_port = ":nw"
+        if k in flipped:
+            t_port, h_port = h_port, t_port
+        dot.append(f"{tail}{t_port} -> {head}{h_port} [id=e{k} weight={weight}];")
     dot.append("}")
 
     out = json.loads(subprocess.run(["dot", "-Tjson0"], input="\n".join(dot), capture_output=True, text=True, check=True).stdout)
@@ -119,10 +166,12 @@ def layout(objects, conditions, operators):
             nodes[item["name"]]["xy"] = np.array(item["pos"].split(","), float)
     curves = []
     for edge in out["edges"]:
+        if "id" not in edge:
+            continue
         k = int(edge["id"][1:])
         pts = np.array([p.split(",") for p in edge["pos"].split()], float)
         curves.append((pts[::-1] if k in flipped else pts, *edges[k]))
-    return nodes, curves, np.array(out["bb"].split(","), float)
+    return nodes, curves, closure_pairs, np.array(out["bb"].split(","), float)
 
 
 def halo_text(x, y, text, size, fill, style="", anchor="middle", opacity=1.0):
@@ -134,7 +183,15 @@ def halo_text(x, y, text, size, fill, style="", anchor="middle", opacity=1.0):
     ]
 
 
-def draw(nodes, curves, bb):
+def arrowhead(tip, along, fill, length=9.0, half_width=3.8):
+    along = along / np.hypot(*along)
+    across = np.array([-along[1], along[0]])
+    a = tip - length * along + half_width * across
+    b = tip - length * along - half_width * across
+    return f'<path d="M{tip[0]:.1f},{tip[1]:.1f} L{a[0]:.1f},{a[1]:.1f} L{b[0]:.1f},{b[1]:.1f}Z" fill="{fill}"/>'
+
+
+def draw(nodes, curves, closure_pairs, bb):
     scale = (W - 2 * MARGIN) / (bb[2] - bb[0])
     height = TOP + scale * (bb[3] - bb[1]) + BOTTOM
 
@@ -154,12 +211,16 @@ def draw(nodes, curves, bb):
         return np.all(np.hypot(centers[:, 0] - x, centers[:, 1] - y) > reach + pad)
 
     svg = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {height:.0f}" width="{W}" height="{height:.0f}" role="img" '
-        'aria-label="The core design: true objects above a waterline, observed objects below it, and the operators that join them">',
-        '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#080c13"/>'
-        '<stop offset="1" stop-color="#121c29"/></linearGradient>'
-        '<linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#173540"/>'
-        f'<stop offset="1" stop-color="{INK}"/></linearGradient></defs>',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {height:.0f}" width="{W}" height="{height:.0f}" role="img" '
+            'aria-label="The core design: true objects above a waterline, observed objects below it, recipe steps, and closure tests between oracles and emulators">'
+        ),
+        (
+            '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#080c13"/>'
+            '<stop offset="1" stop-color="#121c29"/></linearGradient>'
+            '<linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#173540"/>'
+            f'<stop offset="1" stop-color="{INK}"/></linearGradient></defs>'
+        ),
         f'<rect width="{W}" height="{water:.1f}" fill="url(#sky)"/>',
         f'<rect y="{water:.1f}" width="{W}" height="{height - water:.1f}" fill="url(#water)"/>',
     ]
@@ -181,12 +242,13 @@ def draw(nodes, curves, bb):
                 svg.append(f'<rect x="{x - CELL / 2 + 0.5:.1f}" y="{y - CELL / 2 + 0.5:.1f}" width="{CELL - 1}" height="{CELL - 1}" '
                            f'fill="{rng.choice([TEAL, IVORY])}" opacity="{rng.uniform(0.05, 0.16):.2f}"/>')
 
-    # the waterline, broken where an operator crosses it
+    # the waterline, broken where an operator or closure badge crosses it
     gaps = sorted((v["xy"][0] - v["w"] / 2, v["xy"][0] + v["w"] / 2) for v in crossing)
     x = 0.0
     for left, right in [*gaps, (W, W)]:
-        svg.append(f'<line x1="{x:.1f}" y1="{water:.1f}" x2="{left:.1f}" y2="{water:.1f}" stroke="{TEAL}" stroke-width="1" opacity="0.7"/>')
-        x = right
+        if left > x:
+            svg.append(f'<line x1="{x:.1f}" y1="{water:.1f}" x2="{left:.1f}" y2="{water:.1f}" stroke="{TEAL}" stroke-width="1" opacity="0.7"/>')
+        x = max(x, right)
     for label, dy in (("the sky", -11), ("what a survey records", 23)):
         svg.append(f'<text x="{W - MARGIN / 2}" y="{water + dy:.1f}" font-family="{SERIF}" font-size="16" font-style="italic" '
                    f'letter-spacing="1" text-anchor="end" fill="{TEAL}">{label}</text>')
@@ -204,15 +266,51 @@ def draw(nodes, curves, bb):
         if kind == "out":
             tip = p[-1]
             along = tip - p[np.flatnonzero(np.hypot(*(p - tip).T) > 1)[-1]]
-            along /= np.hypot(*along)
-            across = np.array([-along[1], along[0]])
-            a, b = tip - 11 * along + 4.5 * across, tip - 11 * along - 4.5 * across
-            svg.append(f'<path d="M{tip[0]:.1f},{tip[1]:.1f} L{a[0]:.1f},{a[1]:.1f} L{b[0]:.1f},{b[1]:.1f}Z" fill="{IVORY}"/>')
+            svg.append(arrowhead(tip, along, IVORY, length=11.0, half_width=4.5))
+
+    # closure tests linking oracle and emulator paths
+    for a_id, b_id, label, cid in closure_pairs:
+        na, nb = nodes[a_id], nodes[b_id]
+        pa, pb = na["xy"], nb["xy"]
+        diff = pb - pa
+        dist = float(np.hypot(*diff))
+        u = diff / dist
+        if cid is not None:
+            if pa[0] > pb[0]:
+                na, nb, pa, pb, u = nb, na, pb, pa, -u
+            start = np.array([pa[0] + na["w"] / 2 + 4, pa[1]])
+            end = np.array([pb[0] - nb["w"] / 2 - 4, pb[1]])
+            mid = nodes[cid]["xy"]
+        else:
+            # Ray-box exit distance from each operator label box, with small breathing room.
+            def box_exit(node, vec):
+                dx = (0.5 * node["w"] + 4) / max(abs(vec[0]), 1e-6)
+                dy = (0.5 * node["h"] + 4) / max(abs(vec[1]), 1e-6)
+                return min(dx, dy)
+            start = pa + box_exit(na, u) * u
+            end = pb - box_exit(nb, u) * u
+            mid = 0.5 * (start + end)
+        svg.append(f'<line x1="{start[0]:.1f}" y1="{start[1]:.1f}" x2="{end[0]:.1f}" y2="{end[1]:.1f}" '
+                   f'stroke="{SAFFRON}" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.85"/>')
+        svg.append(arrowhead(start, start - end, SAFFRON, length=8.0, half_width=3.2))
+        svg.append(arrowhead(end, end - start, SAFFRON, length=8.0, half_width=3.2))
+        bw = (text_width(label, CONDITION - 1) + 18) * scale
+        bh = 20 * scale
+        svg.append(f'<rect x="{mid[0] - bw / 2:.1f}" y="{mid[1] - bh / 2:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{bh / 2:.1f}" '
+                   f'fill="{INK}" fill-opacity="0.85" stroke="{SAFFRON}" stroke-width="1.1" stroke-dasharray="3 2"/>')
+        svg.append(f'<text x="{mid[0]:.1f}" y="{mid[1] + 0.32 * (CONDITION - 1) * scale:.1f}" font-family="{SERIF}" '
+                   f'font-size="{(CONDITION - 1) * scale:.1f}" font-style="italic" text-anchor="middle" fill="{SAFFRON}">{label}</text>')
 
     for node in nodes.values():
         x, y = node["xy"]
+        if node["kind"] == "closure":
+            continue
         if node["kind"] == "operator":
-            svg += halo_text(x, y + 0.32 * OPERATOR * scale, node["name"], OPERATOR * scale, SAFFRON, 'font-style="italic"')
+            if node["subtitle"]:
+                svg += halo_text(x, y - 0.12 * OPERATOR * scale, node["name"], OPERATOR * scale, SAFFRON, 'font-style="italic"')
+                svg += halo_text(x, y + 0.92 * SUBTITLE * scale, node["subtitle"], SUBTITLE * scale, SAFFRON, 'font-style="italic"', opacity=0.88)
+            else:
+                svg += halo_text(x, y + 0.32 * OPERATOR * scale, node["name"], OPERATOR * scale, SAFFRON, 'font-style="italic"')
         elif node["kind"] == "condition":
             w, h = node["w"], node["h"]
             svg.append(f'<rect x="{x - w / 2:.1f}" y="{y - h / 2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h / 2:.1f}" '
