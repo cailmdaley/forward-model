@@ -2,7 +2,7 @@
 
 Every code is trained on the same training subset and evaluated on the same
 held-out test subset (sky regions never seen in training) built by
-`scripts/validate_transfer.py prepare`. Each code runs in its own process so
+`validation/validate_transfer.py prepare`. Each code runs in its own process so
 that peak memory is its own:
 
   data        draw the common training and test subsets
@@ -10,7 +10,7 @@ that peak memory is its own:
   edelweiss   ETH edelweiss: isotonic-calibrated XGBoost classifier + pzflow conditional flow
   photerr     photerr analytic error model with per-object depth and an S/N detection threshold
   lookup      binned Balrog lookup: detection fraction and resampled measured outputs per cell
-  merge       common metrics, results/landscape/transfer.json and the figure
+  merge       common metrics, validation/results/landscape/transfer.json and the figure
 
 Run each subcommand through Slurm with the same allocation (16 CPUs) for the
 CPU rows; ``narcissus --gpu`` repeats the narcissus timing on a GPU.
@@ -392,7 +392,7 @@ def merge() -> None:
         res.update(timing)
         summary[code] = res
         hw = hardware["gpu"] if code == "narcissus-gpu" else hardware["cpu"]
-        cmd = f"python scripts/bench_transfer.py {code.replace('-gpu', ' --gpu').replace('-full', ' --full')}"
+        cmd = f"python validation/bench_transfer.py {code.replace('-gpu', ' --gpu').replace('-full', ' --full')}"
         problem = f"DES Y6 Balrog metadetect, train {timing.get('n_train_detection', N_TRAIN):,} injections, test {N_TEST:,} held-out injections"
         for metric, value, units in (
             ("detection_auc", res["auc"], ""), ("detection_brier", res["brier"], ""),
@@ -410,10 +410,10 @@ def merge() -> None:
             rows.append({"stage": "transfer", "code": code, "version": timing.get("version", ""), "problem": problem,
                          "metric": metric, "value": float(value), "units": units, "hardware": hw,
                          "command": cmd, "note": timing.get("note", "")})
-    out = Path("results/landscape")
+    out = Path("validation/results/landscape")
     out.mkdir(parents=True, exist_ok=True)
     (out / "transfer.json").write_text(json.dumps(rows, indent=1))
-    (Path("results") / "transfer_bench_summary.json").write_text(json.dumps(summary, indent=1, default=float))
+    (Path("validation/results") / "transfer_bench_summary.json").write_text(json.dumps(summary, indent=1, default=float))
     print(json.dumps({c: {k: v for k, v in s.items() if not isinstance(v, dict)} for c, s in summary.items()},
                      indent=1, default=float))
 

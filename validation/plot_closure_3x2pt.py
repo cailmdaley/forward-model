@@ -1,6 +1,6 @@
 """Generate publication figures for the 3x2pt closure-to-cosmology validation.
 
-Reads compact JSON/NPZ outputs in `results/closure/` and writes four figures
+Reads compact JSON/NPZ outputs in `validation/results/closure/` and writes four figures
 to `docs/figures/` using `docs/assets/narcissus.mplstyle`:
 
 - `closure_recovery.png`: ensemble parameter recovery (NUTS vs Laplace) and
@@ -27,7 +27,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results" / "closure"
+RESULTS = ROOT / "validation" / "results" / "closure"
 FIGURES = ROOT / "docs" / "figures"
 
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))

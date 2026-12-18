@@ -8,7 +8,7 @@
 3. Measures the fraction of companions SEP deblends against separation and flux ratio, and compares
    the census with the `MERGED` blend flag of `measure.match`.
 
-Writes `results/neighbours_validation.json` and `docs/figures/neighbours_validation.png`.
+Writes `validation/results/neighbours_validation.json` and `docs/figures/neighbours_validation.png`.
 Needs `galsim`, `astropy` and `sep`.
 """
 
@@ -274,7 +274,7 @@ results["crowded_field"] |= dict(
     any_companion_fraction=float(any_companion[detected].mean()), expected_any=float(np.mean(1 - np.exp(-lam[detected]))))
 print(json.dumps(results["uberseg"]), json.dumps(results["crowded_field"], indent=1), flush=True)
 
-with open("results/neighbours_validation.json", "w") as fh:
+with open("validation/results/neighbours_validation.json", "w") as fh:
     json.dump(results, fh, indent=1)
 
 plt.style.use("docs/assets/narcissus.mplstyle")

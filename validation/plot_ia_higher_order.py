@@ -20,7 +20,7 @@ and added to the Born convergence of the catalogue's n(z). The total is
 smoothed with a 10 arcmin Gaussian and its PDF and cumulative peak counts are measured
 in the disc shrunk by 2 deg, relative to the no-IA map. No shape noise.
 
-Writes `results/ia_higher_order.json` and `docs/figures/ia_higher_order.png`.
+Writes `validation/results/ia_higher_order.json` and `docs/figures/ia_higher_order.png`.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ from narcissus.galaxies import clustering
 from narcissus.galaxies import halo_alignments as ha
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "validation"))
 from validate_galaxies import tinker_tables  # noqa: E402
 
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
@@ -259,12 +259,12 @@ out = dict(
     config=dict(nside=NSIDE, lmax=LMAX, shells=int(data["z_eff"].size), dx_mpc=150.0, z_max=1.25, area_deg2=AREA_DEG2,
                 smoothing_arcmin=SMOOTH_ARCMIN, edge_deg=EDGE_DEG, hod=HOD, halo=HALO,
                 galaxies=G, satellite_fraction=f_sat, sigma_kappa=sigma0,
-                command="uv run scripts/plot_ia_higher_order.py"),
+                command="uv run validation/plot_ia_higher_order.py"),
     nu=nu_mid.tolist(), nu_edges=nu_edges.tolist(), pdf_counts_no_ia=pdf0.tolist(), cumulative_peak_counts_no_ia=peaks0.tolist(),
     kaiser_squires_roundtrip_rms=roundtrip_rms, a_c=a_c, models=res,
 )
-(ROOT / "results").mkdir(exist_ok=True)
-(ROOT / "results" / "ia_higher_order.json").write_text(json.dumps(out, indent=2) + "\n")
+(ROOT / "validation" / "results").mkdir(exist_ok=True)
+(ROOT / "validation" / "results" / "ia_higher_order.json").write_text(json.dumps(out, indent=2) + "\n")
 
 # ----------------------------------------------------------------------------- figure
 fig, axes = plt.subplots(1, 2, figsize=(10, 4))

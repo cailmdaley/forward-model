@@ -7,7 +7,7 @@ Measures wall time, throughput (objects/s), and peak RSS on CPU for:
   - 3sDir sampling (10,000 draws, 4096 deep cells x 40 z bins)
 
 Runs each case with a warmup call to separate compilation from steady-state throughput,
-writes JSON results to `results/redshift_bench.json`, and generates `docs/figures/redshift_scaling.png`.
+writes JSON results to `validation/results/redshift_bench.json`, and generates `docs/figures/redshift_scaling.png`.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from narcissus.redshift import calibration as rz
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 FIGURES_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 
 
 def _peak_rss_gb() -> float:
@@ -244,7 +244,7 @@ def main():
     p.add_argument("--asinh-max", type=int, default=1_000_000, help="Max N for AsinhMetric sweep")
     p.add_argument("--fuzzy-max", type=int, default=10_000_000, help="Max N for fuzzyProb sweep")
     p.add_argument("--merge-log", type=Path, default=None, help="Reuse assignment records from an earlier run log")
-    p.add_argument("--plot-only", action="store_true", help="Regenerate scaling figure from results/redshift_bench.json")
+    p.add_argument("--plot-only", action="store_true", help="Regenerate scaling figure from validation/results/redshift_bench.json")
     args = p.parse_args()
 
     if args.plot_only:

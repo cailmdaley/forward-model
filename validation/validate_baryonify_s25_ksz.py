@@ -1,14 +1,14 @@
 """Validate Schneider et al. (2025) profiles, linear-theory velocities, and kSZ painting.
 
 Uses the same nside-1024 shell (z = 0.213-0.240) and 18,512 haloes above 1e14 Msun
-as `scripts/validate_baryonify.py`, plus a 6-shell Gaussian ensemble for the
+as `validation/validate_baryonify.py`, plus a 6-shell Gaussian ensemble for the
 linear-theory velocity field.
 
-    python scripts/validate_baryonify_s25_ksz.py --setup <workdir> [datadir]
-    bfvenv/bin/python scripts/baryonify_s25_reference.py <workdir> [datadir]
-    python scripts/validate_baryonify_s25_ksz.py <workdir> [datadir]
+    python validation/validate_baryonify_s25_ksz.py --setup <workdir> [datadir]
+    bfvenv/bin/python validation/baryonify_s25_reference.py <workdir> [datadir]
+    python validation/validate_baryonify_s25_ksz.py <workdir> [datadir]
 
-Writes `results/baryonify_s25_ksz_validation.json` and
+Writes `validation/results/baryonify_s25_ksz_validation.json` and
 `docs/figures/baryonify_s25_ksz_validation.png`.
 """
 
@@ -453,8 +453,8 @@ res["gradients"]["ksz_v_los_0"] = dict(grad=float(gv[0]), fd=fd_v0, rel_diff=flo
 
 res["peak_rss_gb_narcissus"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
 res["peak_rss_gb_baryonforge"] = ref_peak_rss
-os.makedirs("results", exist_ok=True)
-with open("results/baryonify_s25_ksz_validation.json", "w") as f:
+os.makedirs("validation/results", exist_ok=True)
+with open("validation/results/baryonify_s25_ksz_validation.json", "w") as f:
     json.dump(res, f, indent=1)
 
 # ----------------------------------------------------------------------------- 6. Figure

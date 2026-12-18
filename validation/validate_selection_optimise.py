@@ -25,7 +25,7 @@ Subcommands (run through Slurm from the repository root):
   gradcheck   1D brute-force hard-cut scan vs smooth autodiff gradients
   optimise    global-cut (2 starts), per-object weight, and fixed-prior failure optimisations
   closure     held-out Balrog oracle closure for fiducial, optimised, and failure selections
-  plot        draw all study figures in docs/figures/ from results/selection_optimisation.json
+  plot        draw all study figures in docs/figures/ from validation/results/selection_optimisation.json
   all         run prepare, gradcheck, optimise, closure, plot in order
 """
 
@@ -47,7 +47,7 @@ DESY6_STAGED = SCRATCH / "desy6" / "staged"
 DESY6_SOM = SCRATCH / "desy6" / "som_outputs"
 WORK = SCRATCH / "narcissus-campaign" / "selection-optimise" / "work"
 
-RESULTS = Path("results")
+RESULTS = Path("validation/results")
 FIGURES = Path("docs/figures")
 OUT_JSON = RESULTS / "selection_optimisation.json"
 

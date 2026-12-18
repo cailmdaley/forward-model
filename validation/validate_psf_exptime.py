@@ -5,15 +5,15 @@ the crossing scale against the MegaCam star-noise floor move from 20 s exposures
 UNIONS r-band 200 s exposures, using paired phase screens (1024 m periodic screens at 0.5 m
 pixels) across 4 exposures and 8 MegaCam CCDs (4 x 2, 786 arcmin^2).
 
-Writes `results/psf_exptime_scaling.json`.
+Writes `validation/results/psf_exptime_scaling.json`.
 
 Run locally:
-    OMP_NUM_THREADS=2 python scripts/validate_psf_exptime.py
+    OMP_NUM_THREADS=2 python validation/validate_psf_exptime.py
 
 For a full UNIONS 40-CCD, 100-exposure, 200 s run with 4096 m screens at 0.35 m pixels on a
 Slurm cluster:
-    sbatch --cpus-per-task=32 --mem=128G --time=02:00:00 slurm/run.sh \\
-        python scripts/validate_psf_exptime.py --full-cluster
+    sbatch --cpus-per-task=32 --mem=128G --time=02:00:00 validation/slurm/run.sh \\
+        python validation/validate_psf_exptime.py --full-cluster
 """
 
 from __future__ import annotations
@@ -262,9 +262,9 @@ def main() -> None:
         },
         "scaling": rows,
     }
-    Path("results").mkdir(exist_ok=True)
-    Path("results/psf_exptime_scaling.json").write_text(json.dumps(out, indent=2) + "\n")
-    print(f"Done in {time.time() - t0:.1f}s -> results/psf_exptime_scaling.json")
+    Path("validation/results").mkdir(exist_ok=True)
+    Path("validation/results/psf_exptime_scaling.json").write_text(json.dumps(out, indent=2) + "\n")
+    print(f"Done in {time.time() - t0:.1f}s -> validation/results/psf_exptime_scaling.json")
 
 
 if __name__ == "__main__":

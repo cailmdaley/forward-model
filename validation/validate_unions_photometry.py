@@ -12,7 +12,7 @@ Stages (--part):
             DESI DR1 and SDSS DR17 at 1.5-5 and 5-15 cMpc, forward clustering +
             magnification operators, and shift-stretch + mode fits across scale
             cuts, bias priors, magnification, w_mm(z), and covariance choices.
-  - plots : write results/unions_photometry_nz.json and three figures under
+  - plots : write validation/results/unions_photometry_nz.json and three figures under
             docs/figures/ in docs/assets/narcissus.mplstyle.
   - all   : run prep -> som -> wz -> plots sequentially.
 """
@@ -46,7 +46,7 @@ from narcissus.redshift import redshift_clustering as wz
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 FIGURES_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 FIGURES_DIR.mkdir(exist_ok=True)
 RESULTS_DIR.mkdir(exist_ok=True)
 

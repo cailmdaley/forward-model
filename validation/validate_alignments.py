@@ -9,7 +9,7 @@ HMcode-2020), so the comparison isolates the intrinsic-alignment construction:
 2. The same spectra measured on an ensemble of lognormal mocks.
 3. The NLA amplitude per shell against GLASS, BornRaytrace and UFalcon.
 
-Writes `results/alignments_validation.json` and `docs/figures/alignments_validation.png`.
+Writes `validation/results/alignments_validation.json` and `docs/figures/alignments_validation.png`.
 Needs `pyccl` (3.3), `fastpt` (4.1), and BornRaytrace and UFalcon on `PYTHONPATH`.
 """
 
@@ -326,7 +326,7 @@ for fn, args, label in [(nla_fn, (d_alm,), "nla_shear_alm"), (tatt_fn, (d_alm, t
     results["timing_s"][f"{label}_S{S}_B{B}_lmax{LMAX}"] = (time.perf_counter() - t0) / 3
 print("timing:", results["timing_s"], flush=True)
 
-with open("results/alignments_validation.json", "w") as f:
+with open("validation/results/alignments_validation.json", "w") as f:
     json.dump(results, f, indent=1)
 
 # ----------------------------------------------------------------------------- figure

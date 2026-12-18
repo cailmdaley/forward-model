@@ -17,9 +17,9 @@ The catalogues (LRG_NGC_clustering.dat.fits, LRG_NGC_{0,1}_clustering.ran.fits) 
 https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/LSS/iron/LSScats/v1.5/
 
     sbatch --account=<account> --cpus-per-task=16 --mem=96G --time=01:00:00 \
-        slurm/run.sh python scripts/fit_desi_dr1_lrg.py --desi-dir <directory>
+        validation/slurm/run.sh python validation/fit_desi_dr1_lrg.py --desi-dir <directory>
 
-Writes `results/desi_dr1_lrg.json` and `docs/figures/desi_dr1_lrg_window.png`.
+Writes `validation/results/desi_dr1_lrg.json` and `docs/figures/desi_dr1_lrg_window.png`.
 """
 
 from __future__ import annotations
@@ -209,7 +209,7 @@ def main() -> None:
         "fsigma8_planck18": fs8_planck,
         "fits": fits_out,
     }
-    Path("results/desi_dr1_lrg.json").write_text(json.dumps(out, indent=1))
+    Path("validation/results/desi_dr1_lrg.json").write_text(json.dumps(out, indent=1))
 
     fig, (ax, axq) = plt.subplots(1, 2, figsize=(11.5, 4.4), gridspec_kw={"width_ratios": [1.35, 1]})
     err = np.sqrt(np.diag(cov_w))

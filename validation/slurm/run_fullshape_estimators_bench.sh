@@ -9,7 +9,7 @@
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
-mkdir -p logs results docs/figures
+mkdir -p logs validation/results docs/figures
 
 module load python/3.12.4 gsl/2.7 mpi4py arrow
 source /project/6001537/cmurray/holiday_watershed/venvs/narcissus/bin/activate
@@ -26,8 +26,8 @@ echo "=== 1. Running fullshape estimators & covariance unit tests ==="
 pytest -v tests/test_fullshape_estimators_and_cov.py
 
 echo "=== 2. Running parity & timing benchmarks vs pypower / pycorr / Corrfunc ==="
-python scripts/benchmark_fullshape_estimators.py \
-    --out results/fullshape_estimators_bench.json \
+python validation/benchmark_fullshape_estimators.py \
+    --out validation/results/fullshape_estimators_bench.json \
     --fig docs/figures/fullshape_estimators_parity.png \
     --nmesh 128 \
     --nthreads "$SLURM_CPUS_PER_TASK"

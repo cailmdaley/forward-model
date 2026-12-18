@@ -11,12 +11,12 @@ Scores two PSF models on held-out stars with `narcissus.images.psf.closure`:
 2. `fp6` focal-plane static map + `gp8` cross-CCD atmospheric GP (`fit_predict_fp6_gp8`).
 
 Writes:
-- `results/psf_closure_validation.json`
+- `validation/results/psf_closure_validation.json`
 - `docs/figures/psf_closure_power.png`
 
 Run from the repository root:
 
-    OMP_NUM_THREADS=2 python scripts/validate_psf_closure.py
+    OMP_NUM_THREADS=2 python validation/validate_psf_closure.py
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ def _plot_from_summary(summary: dict) -> None:
     tc_e = float(atm_ps["theta_cross_e_arcmin"])
     tc_t = float(atm_ps["theta_cross_T_arcmin"])
 
-    exptime_path = Path("results/psf_exptime_scaling.json")
+    exptime_path = Path("validation/results/psf_exptime_scaling.json")
     row_200 = None
     if exptime_path.exists():
         ex_data = json.loads(exptime_path.read_text())
@@ -234,7 +234,7 @@ def _plot_from_summary(summary: dict) -> None:
     fig.tight_layout()
     Path("docs/figures").mkdir(parents=True, exist_ok=True)
     fig.savefig("docs/figures/psf_closure_power.png")
-    print("Saved docs/figures/psf_closure_power.png and results/psf_closure_validation.json")
+    print("Saved docs/figures/psf_closure_power.png and validation/results/psf_closure_validation.json")
 
 
 def main() -> None:
@@ -242,7 +242,7 @@ def main() -> None:
     parser.add_argument("--plot-only", action="store_true", help="Re-plot from saved JSON.")
     args = parser.parse_args()
     if args.plot_only:
-        summary = json.loads(Path("results/psf_closure_validation.json").read_text())
+        summary = json.loads(Path("validation/results/psf_closure_validation.json").read_text())
         _plot_from_summary(summary)
         return
     t0 = time.time()
@@ -508,8 +508,8 @@ def main() -> None:
         },
     }
 
-    Path("results").mkdir(exist_ok=True)
-    Path("results/psf_closure_validation.json").write_text(json.dumps(summary, indent=2) + "\n")
+    Path("validation/results").mkdir(exist_ok=True)
+    Path("validation/results/psf_closure_validation.json").write_text(json.dumps(summary, indent=2) + "\n")
 
     # Print concise summary table.
     print("\n=== Frame-by-frame error RMS in (dT/T, e_rms) ===")

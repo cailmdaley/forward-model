@@ -1,8 +1,8 @@
 """Stage 2 of DES Y6 redshift validation: SOMPZ calibration, ablations, 3sDir, ZPU, RU, and WL-modes.
 
 Uses `narcissus.redshift.calibration` and `narcissus.cosmology.theory` on the staged DES Y6 inputs and
-SOM assignments produced by `scripts/run_desy6_som.py`. Writes numerical results
-to `results/desy6_validation.json` and four comparison figures under `docs/figures/`
+SOM assignments produced by `validation/run_desy6_som.py`. Writes numerical results
+to `validation/results/desy6_validation.json` and four comparison figures under `docs/figures/`
 using `docs/assets/narcissus.mplstyle`.
 """
 
@@ -30,7 +30,7 @@ from narcissus.redshift import calibration as rz
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 FIGURES_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 
 SCRATCH_DIR = Path(os.environ.get("SCRATCH", "/scratch/cdaley")) / "desy6"
 STAGED_DIR = SCRATCH_DIR / "staged"

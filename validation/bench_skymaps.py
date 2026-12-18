@@ -17,11 +17,11 @@ Problems (Legacy Surveys DR9 BASS r band, 66,741 CCDs passing `ccd_cuts`):
   sub-pixels against dustmaps `SFDQuery` evaluated at the same sub-pixel centres).
 
 Each measurement runs in a fresh process under a wrapper that reads its peak
-resident memory, so wall time and memory are clean. Rows go to `results/landscape/survey-maps.json`.
+resident memory, so wall time and memory are clean. Rows go to `validation/results/landscape/survey-maps.json`.
 
-Stages can be run separately and merge into `results/skymaps_bench.json`:
+Stages can be run separately and merge into `validation/results/skymaps_bench.json`:
 Run: sbatch --account=<account> --cpus-per-task=8 --mem=64G --time=03:00:00 \
-       slurm/run.sh python scripts/bench_skymaps.py [patch] [full] [randoms] [dust]
+       validation/slurm/run.sh python validation/bench_skymaps.py [patch] [full] [randoms] [dust]
 """
 
 from __future__ import annotations
@@ -315,7 +315,7 @@ STAGES = {"patch": stage_patch, "full": stage_full}
 
 
 def landscape_rows(summary):
-    cmd = "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/bench_skymaps.py"
+    cmd = "sbatch --cpus-per-task=8 --mem=64G validation/slurm/run.sh python validation/bench_skymaps.py"
     out = []
     p, f = summary["patch"], summary["full"]
     problems = (
@@ -355,7 +355,7 @@ def main(stages):
     import healsparse
 
     WORK.mkdir(parents=True, exist_ok=True)
-    path = Path("results/skymaps_bench.json")
+    path = Path("validation/results/skymaps_bench.json")
     summary = json.loads(path.read_text()) if path.exists() else {}
     summary["decasu_version"] = decasu.__version__
     summary["healsparse_version"] = healsparse.__version__
@@ -371,8 +371,8 @@ def main(stages):
         path.write_text(json.dumps(summary, indent=1))
         print(stage, json.dumps(summary[stage], indent=1), flush=True)
     if all(k in summary for k in ("patch", "full", "randoms", "dust")):
-        Path("results/landscape").mkdir(parents=True, exist_ok=True)
-        Path("results/landscape/survey-maps.json").write_text(json.dumps(landscape_rows(summary), indent=1))
+        Path("validation/results/landscape").mkdir(parents=True, exist_ok=True)
+        Path("validation/results/landscape/survey-maps.json").write_text(json.dumps(landscape_rows(summary), indent=1))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,15 @@
-# Scripts
+# Validation
 
-Each script produces numbers in `results/` and figures in `docs/figures/` for one docs page.
-Run them from the repository root through `slurm/run.sh`; each docs page gives the exact `sbatch` command and resources.
+Each script produces numbers in `validation/results/` and figures in `docs/figures/` for one docs page.
+Run them from the repository root through `validation/slurm/run.sh`; each docs page gives the exact `sbatch` command and resources.
 The `.sh` files are sweeps that call the matching `.py` once per case, in a fresh process, so peak-memory readings stay clean.
+
+Subdirectories:
+
+- `validation/slurm/`: Slurm launchers (`run.sh`, `run_tests.sh`, and two full-shape launchers).
+- `validation/results/`: tracked JSON, JSONL, and NPZ files cited by `docs/` or read by plotting and validation scripts.
+- `validation/staging/`: cluster data-staging scripts and manifests for external survey catalogs (`desy6/`, `unions_nz/`).
+- `validation/upstream/`: minimal reproductions of upstream library bugs.
 
 | Script | What it checks | Feeds |
 |---|---|---|
@@ -15,7 +22,7 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `plot_benchmarks.py` | Wall-time and memory figures against GLASS | [benchmarks](../docs/benchmarks.md) |
 | `plot_speed.py` | Figures for the speed page | [speed](../docs/benchmarks.md) |
 | `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/benchmarks.md) |
-| `plot_scaling.py` | Figures and `results/scaling_summary.json` for the scaling page | [scaling](../docs/benchmarks.md) |
+| `plot_scaling.py` | Figures and `validation/results/scaling_summary.json` for the scaling page | [scaling](../docs/benchmarks.md) |
 | `validate_neutrinos.py` | What CAMB "counts" shells contain, and the lensing bias from weighting them by total $\Omega_m$ | [neutrinos](../docs/studies/neutrinos.md) |
 | `validate_born_weights.py` | Shell-discretisation bias of point and 16-node Born weights across shell widths and source redshifts | [`lensing`](../docs/tools/lensing.md) |
 | `validate_shear_to_kappa.py` | Kaiser-Squires inverse against GLASS and healpy, and its error near a survey edge | [`lensing`](../docs/tools/lensing.md) |

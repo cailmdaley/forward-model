@@ -1023,7 +1023,7 @@ def bench_jax_cpu(psf_arr: np.ndarray, profile: str, dtype_str: str, fft_n: int,
 
 
 def main():
-    out_dir = Path("results")
+    out_dir = Path("validation/results")
     out_dir.mkdir(parents=True, exist_ok=True)
     psf_arr = make_megacam_psf_array()
 
@@ -1082,7 +1082,7 @@ def main():
         jac_fwd=jac_sample["fwd"],
         jac_fd_gs=jac_sample["fd_gs"],
     )
-    print("\nSaved results/render_audit_cpu.json and results/render_audit_arrays.npz", flush=True)
+    print("\nSaved validation/results/render_audit_cpu.json and validation/results/render_audit_arrays.npz", flush=True)
 
 
 if __name__ == "__main__":

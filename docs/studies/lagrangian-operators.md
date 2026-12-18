@@ -50,7 +50,7 @@ Gradients flow to the white noise, the linear power spectrum and the cosmology t
 ## Results
 
 We checked the basis three ways: on a periodic box against hybrid-EFT codes, on a lightcone against Limber projections of the same codes, and through the growth of each operator across lightcone shells.
-`scripts/validate_lagrangian_operators.py` produces every number below; `results/lagrangian_operators.json` holds them.
+`validation/validate_lagrangian_operators.py` produces every number below; `validation/results/lagrangian_operators.json` holds them.
 
 **Box.** Paired fixed-amplitude PM boxes ($192^3$ particles in $384\,h^{-1}$Mpc, 20 steps to $z = 0.5$) carry the weights of `nbody._operator_channels`, the painter's own, with tensors projected with the line of sight along $z$.
 Against the Aemulus-ν HEFT emulator (`aemulus_heft`), the RMS of $(P^{\rm PM}_{ij} - P^{\rm emu}_{ij})/\sqrt{P_{ii}P_{jj}}$ at $k < 0.3\,h$/Mpc is 1.9% to 2.2% for every pair involving matter, $\delta$ or a single quadratic operator, and 11% for $\delta^2\times\delta^2$, $s^2\times\delta^2$ and $s^2\times s^2$; the lowest $k$ bins, where the pairs still scatter, dominate both.
@@ -89,15 +89,15 @@ The reverse-mode gradient through every operator matches central finite differen
 Reproduce (about two hours on 2 threads; the reference step needs a Python with `aemulus_heft`, `velocileptors`, `spinosaurus` and `pyyaml`):
 
 ```bash
-python scripts/validate_lagrangian_operators.py box        # three times: two PM runs, then the painting
-/path/to/refvenv/bin/python scripts/validate_lagrangian_operators.py reference
-python scripts/validate_lagrangian_operators.py lightcone
-/path/to/refvenv/bin/python scripts/validate_lagrangian_operators.py reference lightcone
-python scripts/validate_lagrangian_operators.py bench none  # and: bench all
-python scripts/validate_lagrangian_operators.py gradbench all grad   # and none forward, none grad, all forward; all grad 4194304
-python scripts/validate_lagrangian_operators.py plot       # main figure
-python scripts/validate_lagrangian_operators.py limber     # tensor and growth figure
-python scripts/validate_lagrangian_operators.py electrons
+python validation/validate_lagrangian_operators.py box        # three times: two PM runs, then the painting
+/path/to/refvenv/bin/python validation/validate_lagrangian_operators.py reference
+python validation/validate_lagrangian_operators.py lightcone
+/path/to/refvenv/bin/python validation/validate_lagrangian_operators.py reference lightcone
+python validation/validate_lagrangian_operators.py bench none  # and: bench all
+python validation/validate_lagrangian_operators.py gradbench all grad   # and none forward, none grad, all forward; all grad 4194304
+python validation/validate_lagrangian_operators.py plot       # main figure
+python validation/validate_lagrangian_operators.py limber     # tensor and growth figure
+python validation/validate_lagrangian_operators.py electrons
 ```
 
 ## Operators we omit

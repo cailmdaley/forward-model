@@ -1,11 +1,11 @@
 """Figures for docs/tools/skymaps.md and docs/validation/landscape/survey-maps.md.
 
-Reads results/skymaps_validation.json, results/skymaps_validation_hist.npz,
-results/skymaps_bass_r_nside256.npz, results/skymaps_synthetic_maps.npz
-and results/skymaps_bench.json; writes docs/figures/skymaps_validation.png,
+Reads validation/results/skymaps_validation.json, validation/results/skymaps_validation_hist.npz,
+validation/results/skymaps_bass_r_nside256.npz, validation/results/skymaps_synthetic_maps.npz
+and validation/results/skymaps_bench.json; writes docs/figures/skymaps_validation.png,
 docs/figures/skymaps_maps.png and docs/figures/skymaps_landscape.png.
 
-Run: sbatch --account=<account> --mem=4G --time=00:10:00 slurm/run.sh python scripts/plot_skymaps.py
+Run: sbatch --account=<account> --mem=4G --time=00:10:00 validation/slurm/run.sh python validation/plot_skymaps.py
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ import numpy as np
 
 plt.style.use("docs/assets/narcissus.mplstyle")
 
-val = json.loads(Path("results/skymaps_validation.json").read_text())
-hist = np.load("results/skymaps_validation_hist.npz")
+val = json.loads(Path("validation/results/skymaps_validation.json").read_text())
+hist = np.load("validation/results/skymaps_validation_hist.npz")
 
 
 def _steps(ax, bins, counts, **kw):
@@ -95,8 +95,8 @@ def _cart(ax, nside, pixels, values, lon, lat, **kw):
 
 
 def maps_figure():
-    ls = np.load("results/skymaps_bass_r_nside256.npz")
-    syn = np.load("results/skymaps_synthetic_maps.npz")
+    ls = np.load("validation/results/skymaps_bass_r_nside256.npz")
+    syn = np.load("validation/results/skymaps_synthetic_maps.npz")
     fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
     to_mag = lambda iv: 22.5 - 2.5 * np.log10(5.0 / np.sqrt(iv))  # noqa: E731
     lon, lat = (180.0, 230.0), (33.0, 60.0)
@@ -120,7 +120,7 @@ def maps_figure():
 
 
 def landscape_figure():
-    path = Path("results/skymaps_bench.json")
+    path = Path("validation/results/skymaps_bench.json")
     if not path.exists():
         return
     b = json.loads(path.read_text())

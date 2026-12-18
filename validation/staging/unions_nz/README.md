@@ -41,5 +41,5 @@ Clean spectroscopic galaxy counts in `zensus_20261122_specz_patch.parquet` (`wsp
 
 ```bash
 module load python/3.12.4 arrow
-python scratch/unions_nz/stage_unions_nz.py --stage all
+python validation/staging/unions_nz/stage_unions_nz.py --stage all
 ```

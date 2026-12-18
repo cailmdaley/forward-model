@@ -1,7 +1,7 @@
 """Figures and summary numbers for the `nbody` validation against Takahashi et al. (2017).
 
-Reads the per-model statistics written by `scripts/validate_nbody.py compare` and writes
-`results/nbody_validation.json` and the figures `docs/figures/nbody_*.png`.
+Reads the per-model statistics written by `validation/validate_nbody.py compare` and writes
+`validation/results/nbody_validation.json` and the figures `docs/figures/nbody_*.png`.
 
 Survey errors: a statistic's error for a survey of area `A` is its scatter between the
 12 HEALPix base pixels of the reference sky (3438 deg^2 each, about the UNIONS area),
@@ -179,7 +179,7 @@ def main() -> None:
         summary["painting_kernel_cl_ratio"] = {
             survey: (np.asarray(tp["kappa"][survey]["cl"]) / np.asarray(t["kappa"][survey]["cl"])).tolist() for survey in SURVEYS
         }
-    out = ROOT / "results" / "nbody_validation.json"
+    out = ROOT / "validation" / "results" / "nbody_validation.json"
     out.write_text(json.dumps(summary, indent=1))
     print(f"wrote {out}")
     figure_main(summary, t, models, ell, edges, nu_c, pdf_c)
@@ -342,8 +342,8 @@ def figure_main(summary, t, models, ell, edges, nu_c, pdf_c) -> None:
 
 def figure_landscape() -> None:
     """Box wall time and gradient memory per code, and lightcone accuracy against cost."""
-    rows = json.loads((ROOT / "results" / "landscape" / "beyond-lognormal.json").read_text())
-    val = json.loads((ROOT / "results" / "nbody_validation.json").read_text())
+    rows = json.loads((ROOT / "validation" / "results" / "landscape" / "beyond-lognormal.json").read_text())
+    val = json.loads((ROOT / "validation" / "results" / "nbody_validation.json").read_text())
     fig, axes = plt.subplots(1, 3, figsize=(13.0, 3.9))
     codes = ["narcissus", "pmwd", "discodj", "jaxpm"]
     names = {"narcissus": "narcissus", "pmwd": "pmwd", "discodj": "DISCO-DJ (BullFrog)", "jaxpm": "JaxPM"}
@@ -425,8 +425,8 @@ def figure_landscape() -> None:
 
 def figure_lowell() -> None:
     """Large-scale shell power against theory, and the reference's uncorrelated box boundaries."""
-    low = json.loads((ROOT / "results" / "nbody_lowell.json").read_text())
-    val = json.loads((ROOT / "results" / "nbody_validation.json").read_text())
+    low = json.loads((ROOT / "validation" / "results" / "nbody_lowell.json").read_text())
+    val = json.loads((ROOT / "validation" / "results" / "nbody_validation.json").read_text())
     edges = np.asarray(low["ell_edges"])
     ell = np.sqrt(edges[:-1] * edges[1:])
     fig, axes = plt.subplots(1, 3, figsize=(13.0, 3.9))

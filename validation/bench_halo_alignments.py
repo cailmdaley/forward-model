@@ -10,7 +10,7 @@ the concentration of satellite hosts, which narcissus takes as inputs
 process maximum. Run with 2 threads:
 
     OMP_NUM_THREADS=2 XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \
-        python scripts/bench_halo_alignments.py --code narcissus
+        python validation/bench_halo_alignments.py --code narcissus
 """
 
 from __future__ import annotations

@@ -4,10 +4,10 @@ Runs under a 4 GB memory cap on 2 CPU threads:
 
     OMP_NUM_THREADS=2 XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \
         systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 \
-        .venv/bin/python scripts/validate_ksz_velocity_variance.py --part abc
+        .venv/bin/python validation/validate_ksz_velocity_variance.py --part abc
     # then --part d, then --part plot (each stays well under 4 GB)
 
-Writes `results/ksz_velocity_variance.json` and `docs/figures/baryonify_ksz_variance_external.png`.
+Writes `validation/results/ksz_velocity_variance.json` and `docs/figures/baryonify_ksz_variance_external.png`.
 """
 
 from __future__ import annotations
@@ -675,8 +675,8 @@ if cli.part == "plot":
     ws_ell_h, ws_dl_h = ws["halo"]
 
 res["peak_rss_gb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
-os.makedirs("results", exist_ok=True)
-with open("results/ksz_velocity_variance.json", "w") as f:
+os.makedirs("validation/results", exist_ok=True)
+with open("validation/results/ksz_velocity_variance.json", "w") as f:
     json.dump(res, f, indent=1)
 
 # ---------------------------------------------------------------------------

@@ -13,8 +13,8 @@ CPython's finalization check and calls `pthread_exit`, which unwinds across a
     terminate called without an active exception
 
 Usage:
-    python scratch/upstream/jaxbind/repro_teardown_sigabrt.py         # aborts (rc=-6 / 134)
-    python scratch/upstream/jaxbind/repro_teardown_sigabrt.py --fix   # exits 0
+    python validation/upstream/jaxbind/repro_teardown_sigabrt.py         # aborts (rc=-6 / 134)
+    python validation/upstream/jaxbind/repro_teardown_sigabrt.py --fix   # exits 0
 """
 
 from __future__ import annotations

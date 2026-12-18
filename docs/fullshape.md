@@ -44,7 +44,7 @@ On real data, we fit 346,761 luminous red galaxies (LRGs) of DESI DR1 (North Gal
 The fit gives $f\sigma_8 = 0.442 \pm 0.029$, $1.2\sigma$ below Planck's 0.477.
 The window matters: the catalog's normalization is 1.38 times the survey's own ($Q_0(s \to 0) = 0.726$).
 Without the window, that offset looks like low amplitude, and the fit gives $f\sigma_8 = 0.358 \pm 0.032$, $3.7\sigma$ below Planck.
-`scripts/fit_desi_dr1_lrg.py` produces these numbers.
+`validation/fit_desi_dr1_lrg.py` produces these numbers.
 
 ![DESI DR1 LRG multipoles with and without the window, and the window multipoles](figures/desi_dr1_lrg_window.png)
 

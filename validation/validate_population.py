@@ -8,7 +8,7 @@ Stages (``--part``):
              own flux errors and stellar locus.
   - tune   : fit the galaxy, star and spectroscopic-selection parameters by gradient
              descent on importance-weighted expected histograms.
-  - plots  : figures and ``results/population_validation.json``.
+  - plots  : figures and ``validation/results/population_validation.json``.
   - all    : every stage in order.
 
 Data are read from ``$SCRATCH/unions-nz/staged`` (see docs/validation/unions-photometry.md);
@@ -27,7 +27,7 @@ import time
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 FIGURES_DIR = ROOT / "docs" / "figures"
 SCRATCH = Path(os.environ.get("SCRATCH", "/scratch/cdaley"))
 STAGED = SCRATCH / "unions-nz" / "staged"

@@ -1,13 +1,13 @@
 #!/bin/bash
 # Spherical harmonic transform sweep across backends, one fresh process per case.
-# Usage (from the repository root, inside slurm/run.sh): bash scripts/bench_sht.sh {cpu|threads|gpu}
+# Usage (from the repository root, inside validation/slurm/run.sh): bash validation/bench_sht.sh {cpu|threads|gpu}
 # COMPETITORS names the directories holding the competitor packages (s2fft, jax_healpy, shtns,
 # torch_harmonics), prepended to PYTHONPATH; for `gpu`, SHTns must be the CUDA build.
-# Rows go to results/landscape/sht_<set>.jsonl.
+# Rows go to validation/results/landscape/sht_<set>.jsonl.
 set -uo pipefail
 set_name=$1
-mkdir -p results/landscape
-out=results/landscape/sht_${set_name}.jsonl
+mkdir -p validation/results/landscape
+out=validation/results/landscape/sht_${set_name}.jsonl
 : > "$out"
 export PYTHONPATH="${COMPETITORS:+$COMPETITORS:}$PYTHONPATH"
 nt_alloc=${SLURM_CPUS_PER_TASK:-1}
@@ -20,7 +20,7 @@ run() {  # run <threads> <bench_sht.py arguments>, pinned to the first <threads>
     local nt=$1
     shift
     OMP_NUM_THREADS=$nt XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=$nt" \
-        timeout "${CASE_TIMEOUT:-1800}" taskset -c "$(first_cores "$nt")" python scripts/bench_sht.py --nthreads "$nt" "$@" \
+        timeout "${CASE_TIMEOUT:-1800}" taskset -c "$(first_cores "$nt")" python validation/bench_sht.py --nthreads "$nt" "$@" \
         2> >(tail -n 3 >&2) | grep '^{' | tail -n 1 | tee -a "$out"
 }
 

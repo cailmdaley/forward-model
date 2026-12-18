@@ -5,10 +5,10 @@ source bins. The same latents are run once with HEALPix shells (nside = 4096, th
 reference) and once on the Gauss-Legendre grid at each `gl_oversample`; the lognormal
 transform puts power above lmax, which aliases onto the GL grid. Shells are generated,
 transformed and summed into the convergence one at a time, so memory stays flat.
-Writes `results/thin_shells.json` and `docs/figures/thin_shell_aliasing.png`.
+Writes `validation/results/thin_shells.json` and `docs/figures/thin_shell_aliasing.png`.
 
     sbatch --account=<account> --cpus-per-task=32 --mem=128G --time=2:00:00 \
-        slurm/run.sh python scripts/validate_thin_shells.py
+        validation/slurm/run.sh python validation/validate_thin_shells.py
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def main():
         }
         print(f"GL x{os_}: {t_gl:.1f} s, excess at ell 7500-8192 {out['gl'][str(os_)]['excess_top']}", flush=True)
 
-    (ROOT / "results" / "thin_shells.json").write_text(json.dumps(out, indent=1))
+    (ROOT / "validation" / "results" / "thin_shells.json").write_text(json.dumps(out, indent=1))
     plot(out)
 
 
@@ -143,6 +143,6 @@ if __name__ == "__main__":
     import sys
 
     if "--replot" in sys.argv:
-        plot(json.loads((ROOT / "results" / "thin_shells.json").read_text()))
+        plot(json.loads((ROOT / "validation" / "results" / "thin_shells.json").read_text()))
     else:
         main()

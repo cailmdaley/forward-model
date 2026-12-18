@@ -961,7 +961,7 @@ def main():
     p_st.add_argument("--ncorr", type=int, default=3)
     p_st.add_argument("--nruns", type=int, default=3)
     p_st.add_argument("--skip-solve", action="store_true")
-    p_st.add_argument("--base-npz", default=str(Path(__file__).resolve().parent.parent / "results" / "bench_inputs_nside1024.npz"))
+    p_st.add_argument("--base-npz", default=str(Path(__file__).resolve().parent.parent / "validation" / "results" / "bench_inputs_nside1024.npz"))
 
     p_gr = sub.add_parser("grad")
     p_gr.add_argument("--mode", choices=["standard_f64", "ckpt_stream_f64", "standard_f32", "ckpt_stream_f32"], required=True)
@@ -971,7 +971,7 @@ def main():
     p_gr.add_argument("--ncorr", type=int, default=3)
     p_gr.add_argument("--nthreads", type=int, required=True)
     p_gr.add_argument("--nruns", type=int, default=2)
-    p_gr.add_argument("--base-npz", default=str(Path(__file__).resolve().parent.parent / "results" / "bench_inputs_nside1024.npz"))
+    p_gr.add_argument("--base-npz", default=str(Path(__file__).resolve().parent.parent / "validation" / "results" / "bench_inputs_nside1024.npz"))
 
     args = p.parse_args()
     if args.cmd == "raw":

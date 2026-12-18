@@ -11,9 +11,9 @@ against the input spectrum. The spectrum is the CAMB CMB-lensing convergence spe
 - `pixell`: `curvedsky.rand_alm` and `curvedsky.alm2map` onto a full-sky CAR map with
   about as many pixels as the HEALPix map.
 
-Usage, from the repository root inside `slurm/run.sh`:
+Usage, from the repository root inside `validation/slurm/run.sh`:
 
-    python scripts/bench_cmb.py --code narcissus --nside 2048 --nthreads 32
+    python validation/bench_cmb.py --code narcissus --nside 2048 --nthreads 32
 """
 
 from __future__ import annotations

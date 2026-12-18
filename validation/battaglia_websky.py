@@ -11,9 +11,9 @@ Schneider et al. (2019, 2025) gas. This script evaluates the one-halo term, `C_l
 - kSZ: B16 with `validate_ksz_velocity_variance.py`'s selection (`M_200c > 1e13`, `theta_200c > 0.5'`,
   10 R_200c), against its S25 one-halo curve and Websky's halo kSZ.
 
-    python scripts/battaglia_websky.py
+    python validation/battaglia_websky.py
 
-Writes `results/battaglia_websky.json`.
+Writes `validation/results/battaglia_websky.json`.
 """
 
 from __future__ import annotations
@@ -142,10 +142,10 @@ def hankel(profile, r, ell, chi):
 def main():
     import sys
 
-    sys.path.insert(0, str(ROOT / "scripts"))
+    sys.path.insert(0, str(ROOT / "validation"))
     from validate_extragalactic import halo_table_by_z, m200m_to_m200c
 
-    ksz_ref = json.load(open(ROOT / "results" / "ksz_velocity_variance.json"))["websky_comparison"]
+    ksz_ref = json.load(open(ROOT / "validation" / "results" / "ksz_velocity_variance.json"))["websky_comparison"]
     ell_k = np.array(ksz_ref["ell_hm"])
     ell_t = np.array([100, 200, 300, 500, 700, 1000, 1500, 2000, 2500, 3000])
     pref_k = (T_CMB_UK / C_KMS) ** 2 / (4.0 * math.pi)
@@ -216,7 +216,7 @@ def main():
                                     (("b16", dk), ("b16_comp", dkc), ("s25", s25), ("s25_comp", s25c))}
                                 for L, v in ws_k.items()},
     }
-    (ROOT / "results" / "battaglia_websky.json").write_text(json.dumps(out, indent=2) + "\n")
+    (ROOT / "validation" / "results" / "battaglia_websky.json").write_text(json.dumps(out, indent=2) + "\n")
     print(json.dumps({k: out[k] for k in ("b16_gas_fraction_no_fb", "tsz", "ksz_ratio_to_websky")}, indent=1))
 
 

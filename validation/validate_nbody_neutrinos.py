@@ -1,11 +1,11 @@
 """Validate SuperEasy massive neutrino linear response in `narcissus.fields.nbody`.
 
-Note: `scripts/validate_neutrinos.py` validates CAMB `delta_tot` vs `delta_cdm` shell spectra
+Note: `validation/validate_neutrinos.py` validates CAMB `delta_tot` vs `delta_cdm` shell spectra
 and Born lensing weights for the lognormal path. This script validates the dynamical
 SuperEasy factor on the particle-mesh Poisson kernel (Chen, Upadhye & Wong 2021,
 arXiv:2011.12504; Pierobon et al. 2024, arXiv:2410.05816).
 
-Produces `results/nbody_neutrinos_validation.json` and `docs/figures/nbody_neutrinos.png`:
+Produces `validation/results/nbody_neutrinos_validation.json` and `docs/figures/nbody_neutrinos.png`:
   1. `supereasy_factor` `S(k, a) = delta_m / delta_cb` vs CAMB `sqrt(P_tot / P_cb)` for
      sum m_nu in {0.06, 0.15, 0.315} eV (3 degenerate species) at z = 0, 1, 3.
   2. Paired-IC 3D PM box power suppression `P_m(k; m_nu) / P_m(k; 0)` at z = 0 (64^3 particles,
@@ -16,7 +16,7 @@ Produces `results/nbody_neutrinos_validation.json` and `docs/figures/nbody_neutr
 
 Run with:
     OMP_NUM_THREADS=2 XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \\
-        .venv/bin/python scripts/validate_nbody_neutrinos.py
+        .venv/bin/python validation/validate_nbody_neutrinos.py
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 

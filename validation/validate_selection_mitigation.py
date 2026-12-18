@@ -17,8 +17,8 @@ contamination; the bandpower difference between a cleaned contaminated mock
 and its clean twin is the method's residual bias, free of cosmic variance.
 
 Usage:
-    python scripts/validate_selection_mitigation.py run --scenario linear --first 0 --count 10 [--methods rf,nn]
-    python scripts/validate_selection_mitigation.py collect
+    python validation/validate_selection_mitigation.py run --scenario linear --first 0 --count 10 [--methods rf,nn]
+    python validation/validate_selection_mitigation.py collect
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ def _sysnet_weight(counts, t, pix):
         table["label"], table["hpix"], table["features"], table["fracgood"] = counts[pix], pix, t[:, pix].T, 1.0
         path = os.path.join(tmp, "in.fits")
         fitsio.write(path, table, clobber=True)
-        # DESI Y1 settings (desihub/LSS scripts/run_sysnet.sh: 4 x 20 network, Poisson likelihood, 5-fold,
+        # DESI Y1 settings (desihub/LSS validation/run_sysnet.sh: 4 x 20 network, Poisson likelihood, 5-fold,
         # 5 chains, batch 1024, learning rate 0.003 from their range test) with the 70 epochs of
         # Rezaie et al. 2024; 200 epochs cost 2.5 GPU-hours per mock.
         cmd = [sys.executable, "-m", "sysnet", "-i", path, "-o", os.path.join(tmp, "out"), "-ax",

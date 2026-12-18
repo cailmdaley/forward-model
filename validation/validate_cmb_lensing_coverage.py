@@ -7,11 +7,11 @@ field-level posterior `(sigma_8, latents["matter"], latents["tail"])` via
 90% interval coverage with binomial standard errors and PIT rank diagnostics.
 
 Example (laptop / small CPU):
-    OMP_NUM_THREADS=2 python scripts/validate_cmb_lensing_coverage.py \
+    OMP_NUM_THREADS=2 python validation/validate_cmb_lensing_coverage.py \
         --n-trials 12 --nside 8 --lmax 8 --n-shells 2
 
 Example (cluster, 100 trials at nside=16):
-    OMP_NUM_THREADS=4 python scripts/validate_cmb_lensing_coverage.py \
+    OMP_NUM_THREADS=4 python validation/validate_cmb_lensing_coverage.py \
         --n-trials 100 --nside 16 --lmax 16 --n-shells 3 \
         --noise-sigma 0.003 --method mclmc --num-warmup 200 --num-samples 400 --num-chains 4
 """

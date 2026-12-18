@@ -10,10 +10,10 @@ is the spurious chi^2 against both benchmark sets the challenge shipped
 (``tests/benchmarks_nl_full``, used for the paper, and ``tests/benchmarks_nl``, the default of
 its ``benchmarker.py``), computed with N5K's own tester class, over all multipoles and over
 ell <= 200. Peak memory is read before the scoring imports JAX. Rows go to
-``results/landscape/spectra.json``.
+``validation/results/landscape/spectra.json``.
 
     sbatch --account=<account> --cpus-per-task=1 --mem=16G --time=1:00:00 \\
-        slurm/run.sh python scripts/bench_spectra_n5k_entries.py --entry Levin --config confs/config_levin.yml
+        validation/slurm/run.sh python validation/bench_spectra_n5k_entries.py --entry Levin --config confs/config_levin.yml
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def main() -> None:
         chi2[name] = (float(per_ell.sum()), float(per_ell[ct.ls <= 200].sum()))
 
     sys.argv[0] = str(Path(sys.argv[0]).relative_to(ROOT) if Path(sys.argv[0]).is_absolute() else sys.argv[0])
-    sys.path.insert(0, str(ROOT / "scripts"))
+    sys.path.insert(0, str(ROOT / "validation"))
     import pyccl
 
     from bench_spectra import OUT, rows_for

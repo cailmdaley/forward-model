@@ -12,7 +12,7 @@ Run on Slurm:
 
     sbatch --account=def-waerbeke_cpu --cpus-per-task=4 --mem=16G --time=00:20:00 \
         --export=ALL,VENV=/project/def-waerbeke/cdaley/forward-model/.venv \
-        slurm/run.sh python scripts/validate_psf_chromatic.py
+        validation/slurm/run.sh python validation/validate_psf_chromatic.py
 """
 
 from __future__ import annotations
@@ -295,7 +295,7 @@ def main() -> None:
         },
     }
 
-    out_json = Path("results/psf_chromatic_validation.json")
+    out_json = Path("validation/results/psf_chromatic_validation.json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 

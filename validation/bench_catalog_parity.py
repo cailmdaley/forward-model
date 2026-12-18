@@ -3,7 +3,7 @@
 Paints the same 24 million galaxies at `lmax = 8192` once in a single call and once in
 8M-row blocks, compares every output column, and counts the Legendre passes
 (`ConvolverPlan.getPlane` calls) the chunked path makes. Writes
-`results/bench_catalog_parity.jsonl`, one line per precision.
+`validation/results/bench_catalog_parity.jsonl`, one line per precision.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def check(dtype: str, eps: float) -> dict:
 
 def main():
     lines = [check("float64", 1e-10), check("float64", 1e-12), check("float32", 1e-5)]
-    path = ROOT / "results" / "bench_catalog_parity.jsonl"
+    path = ROOT / "validation" / "results" / "bench_catalog_parity.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in lines))
     for r in lines:
         print(json.dumps(r))

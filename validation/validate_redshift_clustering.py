@@ -5,8 +5,8 @@ Supports `--part yaw` (head-to-head against `jlvdb/yet_another_wizz`),
 + DES Y6 low-reading diagnosis), or `--part all` (default).
 
 Outputs:
-  - `results/redshift_clustering_yaw.json`, `docs/figures/redshift_clustering_yaw.png`
-  - `results/redshift_clustering_closure.json`, `docs/figures/wz_closure_bins.png`,
+  - `validation/results/redshift_clustering_yaw.json`, `docs/figures/redshift_clustering_yaw.png`
+  - `validation/results/redshift_clustering_closure.json`, `docs/figures/wz_closure_bins.png`,
     `docs/figures/wz_systematics_ablations.png`
 """
 
@@ -37,7 +37,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 FIGURES_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR.mkdir(exist_ok=True)
 FIGURES_DIR.mkdir(exist_ok=True)

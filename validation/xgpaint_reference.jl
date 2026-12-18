@@ -1,10 +1,10 @@
-# XGPaint.jl reference for `narcissus.fields.extragalactic` (scripts/validate_extragalactic.py).
+# XGPaint.jl reference for `narcissus.fields.extragalactic` (validation/validate_extragalactic.py).
 #
 # Reads a halo catalog (`pos` (N, 3) in comoving Mpc, `mass` (N,) in solar masses) from an .npz,
 # draws XGPaint's Planck 2013 CIB and Sehgal radio sources on it, paints HEALPix maps, and writes the
 # drawn sources, their fluxes, the maps and the timings to another .npz.
 #
-#   julia --project=<env with XGPaint, Healpix, NPZ> scripts/xgpaint_reference.jl halos.npz out.npz nside
+#   julia --project=<env with XGPaint, Healpix, NPZ> validation/xgpaint_reference.jl halos.npz out.npz nside
 #
 # XGPaint's CIB `generate_sources` does not return satellite subhalo masses, so `process_sats_m!` below
 # repeats its `process_sats!` (serially) and also records them and the satellite counts.

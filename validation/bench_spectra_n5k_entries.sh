@@ -4,9 +4,9 @@
 # Submit from the repository root on one core, e.g.
 #   sbatch --account=<account> --cpus-per-task=1 --mem=16G --time=2:00:00 \
 #       --export=ALL,N5K_DIR=<N5K clone>,N5K_ENTRIES=<built N5K copy>,LEVINPOWER_SRC=<nonLimber clone>,PYTHONPATH=<pyccl, levinpower, matterlib>,MODULES="StdEnv/2023 gcc/12.3 python/3.12.4 arrow gsl/2.7 fftw/3.3.10" \
-#       slurm/run.sh bash scripts/bench_spectra_n5k_entries.sh
+#       validation/slurm/run.sh bash validation/bench_spectra_n5k_entries.sh
 set -uo pipefail
-run() { echo "=== $*"; python scripts/bench_spectra_n5k_entries.py "$@" || echo "failed: $*"; }
+run() { echo "=== $*"; python validation/bench_spectra_n5k_entries.py "$@" || echo "failed: $*"; }
 # fiducial configurations (N5K's run_timer.sh)
 run --entry FKEM --config confs/config_fkem.yml --label fiducial
 run --entry Levin --config confs/config_levin.yml --label fiducial

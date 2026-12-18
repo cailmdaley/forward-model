@@ -19,7 +19,7 @@ directory named by the environment variable `NBODY_WORK`):
   lognormal  lognormal shells from the reference spectra                         [CPU]
   compare    shell spectra, one-point moments, Born convergence spectra, moments,
              peak and minimum counts for each model against the reference;
-             writes `results/nbody_validation.json` and the figures             [CPU]
+             writes `validation/results/nbody_validation.json` and the figures             [CPU]
 """
 
 from __future__ import annotations
@@ -489,7 +489,7 @@ def stage_window(args) -> None:
     np.savez(WORK / "diag" / "window.npz", **spectra)
     ratio = spectra["bilinear2048"] / spectra["ngp4096"]
     summary = {f"ell_{ell}": float(np.mean(ratio[ell - 50 : ell + 50])) for ell in (250, 500, 1000, 1500, 2000)}
-    (ROOT / "results" / "nbody_painting_window.json").write_text(json.dumps(summary, indent=1))
+    (ROOT / "validation" / "results" / "nbody_painting_window.json").write_text(json.dumps(summary, indent=1))
     print(summary)
 
 
@@ -541,7 +541,7 @@ def stage_lowell(args) -> None:
     """Shell power at 30 <= ell <= 300 of the reference and of `--models`, each against theory.
 
     Theory: CAMB with Takahashi et al. (2012) halofit, without the Limber approximation, for the
-    same volume-weighted top-hat shells (`nbody.shell_windows`). Writes `results/nbody_lowell.json`.
+    same volume-weighted top-hat shells (`nbody.shell_windows`). Writes `validation/results/nbody_lowell.json`.
     """
     import camb
     import healpy as hp
@@ -600,8 +600,8 @@ def stage_lowell(args) -> None:
             ratio_std=ratio.std(axis=0, ddof=1).tolist() if len(ratio) > 1 else None,
         )
     result["nested_boxes"] = _nested_box_test(lmax, edges)
-    (ROOT / "results" / "nbody_lowell.json").write_text(json.dumps(result, indent=1))
-    print("wrote results/nbody_lowell.json")
+    (ROOT / "validation" / "results" / "nbody_lowell.json").write_text(json.dumps(result, indent=1))
+    print("wrote validation/results/nbody_lowell.json")
 
 
 def main() -> None:

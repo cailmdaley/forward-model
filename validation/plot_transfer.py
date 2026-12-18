@@ -1,4 +1,4 @@
-"""Figures for `docs/tools/transfer.md` from results/transfer_validation.json and results/transfer_sp_trends.json."""
+"""Figures for `docs/tools/transfer.md` from validation/results/transfer_validation.json and validation/results/transfer_sp_trends.json."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 plt.style.use("docs/assets/narcissus.mplstyle")
-RES = Path("results")
+RES = Path("validation/results")
 FIG = Path("docs/figures")
 LABELS = {
     "dmag_g": r"$\Delta m_g$", "dmag_r": r"$\Delta m_r$", "dmag_i": r"$\Delta m_i$", "dmag_z": r"$\Delta m_z$",

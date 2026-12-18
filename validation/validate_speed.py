@@ -25,7 +25,7 @@ from narcissus.galaxies import catalog
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 RESULTS.mkdir(exist_ok=True)
 
 

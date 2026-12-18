@@ -1,10 +1,10 @@
 """Which ingredient makes the uniform-population emulator trends differ from Balrog's own?
 
-Run (results/transfer_sp_extinction_diagnostic.json) with a model whose inputs still included the per-band
+Run (validation/results/transfer_sp_extinction_diagnostic.json) with a model whose inputs still included the per-band
 extinction ext_g..ext_z, which the validation script's inputs exclude.
 """
 import sys, json, numpy as np
-sys.path.insert(0, "scripts")
+sys.path.insert(0, "validation")
 from validate_transfer import *
 from validate_transfer import _uniform_randoms, _reddening_coefficients, _blend, _gold_index, _mm, _trend, _chunked, _jax
 import healpy as hp

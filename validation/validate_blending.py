@@ -1,6 +1,6 @@
 """Validation suite for `narcissus.measure.blending` and redshift-sliced `narcissus.images.sampling`.
 
-Runs four checks and writes `results/blending_validation.json` and
+Runs four checks and writes `validation/results/blending_validation.json` and
 `docs/figures/blending_validation.png`:
   1. Direct numerical parity against `CosmoStat/sp_validation` (`feat/blending-joint-m-nz`,
      `sp_validation.zslice_blending`) on identical multi-tile catalogues (both the
@@ -55,7 +55,7 @@ from narcissus.survey.surveys.unions_tiles import (
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 
 # Published 25-tile UNIONS pilot (`skills_2-zslice25`, Route 2a SOM blended, Nibi)
 # Recorded in pando/unions/shapes/blending-joint-m-nz/tapestry.html.

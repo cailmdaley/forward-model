@@ -9,7 +9,7 @@ response closure (`SE <= 0.02`), and checks curved-sky HEALPix `C_ell` closure
 via `fields.sht`.
 
 Run with:
-    OMP_NUM_THREADS=2 python scripts/validate_observe_closure.py
+    OMP_NUM_THREADS=2 python validation/validate_observe_closure.py
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ SCALE_ARCSEC = 0.187
 ZP = 30.0
 SHEAR_STEP = 0.03
 E_PSF = np.array([0.015, -0.010], dtype=np.float64)
-RESULTS_PATH = Path("results/observe_closure_synthetic.json")
+RESULTS_PATH = Path("validation/results/observe_closure_synthetic.json")
 
 
 def _point_source_depth_5sig(noise_var: float, psf_fwhm: float) -> float:

@@ -6,7 +6,7 @@ with their targets for five ways of evaluating exp(g): GL at `lmax = 2 nside` wi
 `gl_oversample` 1.0 and 1.25, HEALPix at `lmax`, and GL and HEALPix with
 `gen_lmax = 3 nside - 1`. Runs at nside 128 (N = 128) and nside 256 (N = 32).
 
-Writes results/gen_lmax_validation.json and docs/figures/gen_lmax_aliasing.png.
+Writes validation/results/gen_lmax_validation.json and docs/figures/gen_lmax_aliasing.png.
 """
 
 from __future__ import annotations
@@ -234,7 +234,7 @@ def main():
                 f"cross_top15={c15['mean']:.4f}+-{c15['se']:.4f} ({c15['z']:+.1f}s)",
                 flush=True,
             )
-    (ROOT / "results" / "gen_lmax_validation.json").write_text(json.dumps(res, indent=2) + "\n")
+    (ROOT / "validation" / "results" / "gen_lmax_validation.json").write_text(json.dumps(res, indent=2) + "\n")
 
 
 if __name__ == "__main__":

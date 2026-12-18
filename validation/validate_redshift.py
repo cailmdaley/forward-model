@@ -49,7 +49,7 @@ from narcissus.redshift import calibration as rz
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 FIGURES_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 
 REF_ROOT = Path(os.environ.get("REDSHIFT_REF_ROOT", "/scratch/cdaley/redshift-scope-repos"))
 SP_NZ_DIR = REF_ROOT / "sp_validation" / "src" / "sp_validation" / "nz"

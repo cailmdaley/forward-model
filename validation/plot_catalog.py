@@ -1,4 +1,4 @@
-"""Plot painting wall time, memory and chunking from results/bench_catalog.jsonl."""
+"""Plot painting wall time, memory and chunking from validation/results/bench_catalog.jsonl."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR = ROOT / "docs" / "figures"
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 

@@ -1,12 +1,12 @@
 """Wall time and peak memory of `narcissus.fields.baryonify` on the validation shell and haloes.
 
-    python scripts/bench_baryonify.py <workdir> baryonify|paint [nside]
+    python validation/bench_baryonify.py <workdir> baryonify|paint [nside]
 
 `<workdir>` is the one `validate_baryonify.py` uses (`shell.fits.fz`, `halos.npy`,
 `setup.npz`). `nside` other than the shell's own regrades the shell (timing only).
 Runs on 2 CPU threads unless `OMP_NUM_THREADS` and `XLA_FLAGS` say otherwise. Each
 run is a fresh process, so its peak memory is that of one operation: pair finding,
-table and one map. Appends a line to `results/bench_baryonify.jsonl`.
+table and one map. Appends a line to `validation/results/bench_baryonify.jsonl`.
 """
 
 from __future__ import annotations
@@ -64,6 +64,6 @@ t = time.time()
 jax.block_until_ready(fn())
 out.update(t_map_s=time.time() - t, rss_peak_gb=peak())
 print(json.dumps(out))
-os.makedirs("results", exist_ok=True)
-with open("results/bench_baryonify.jsonl", "a") as f:
+os.makedirs("validation/results", exist_ok=True)
+with open("validation/results/bench_baryonify.jsonl", "a") as f:
     f.write(json.dumps(out) + "\n")

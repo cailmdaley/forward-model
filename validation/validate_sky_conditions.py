@@ -10,7 +10,7 @@ Checks:
 4. Query wall time of `HealpixSkyConditions` (`ducc0.healpix`) against `healpy.ang2pix`.
 
 Outputs:
-- `results/sky_conditions_validation.json`
+- `validation/results/sky_conditions_validation.json`
 - `docs/figures/sky_conditions_validation.png`
 """
 
@@ -35,7 +35,7 @@ from narcissus.survey.surveys import load_unions_maps_npz, load_unions_sky_parqu
 from narcissus.survey.surveys.unions_conditions import SkyConditions
 from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 
-RESULTS_PATH = Path("results/sky_conditions_validation.json")
+RESULTS_PATH = Path("validation/results/sky_conditions_validation.json")
 FIGURE_PATH = Path("docs/figures/sky_conditions_validation.png")
 
 

@@ -4,9 +4,9 @@ Data: the nside-1024 particle-count shell (z = 0.213-0.240) and its 18,512 haloe
 1e14 Msun of BaryonForge's example notebooks 04 and 05, in `<workdir>`; halo
 concentrations are Duffy et al. (2008) with 0.15 dex lognormal scatter.
 
-    python scripts/validate_baryonify.py --setup <workdir>      # grids, concentrations, xi for the reference
-    bfvenv/bin/python scripts/baryonify_reference.py <workdir>  # BaryonForge (its own environment)
-    python scripts/validate_baryonify.py <workdir>              # comparison, gradients, timing, figure
+    python validation/validate_baryonify.py --setup <workdir>      # grids, concentrations, xi for the reference
+    bfvenv/bin/python validation/baryonify_reference.py <workdir>  # BaryonForge (its own environment)
+    python validation/validate_baryonify.py <workdir>              # comparison, gradients, timing, figure
 
 Checks:
 1. `halo_pairs` against `healpy.query_disc` for every halo.
@@ -20,7 +20,7 @@ Checks:
    central finite differences, on the 2,000 most massive haloes.
 6. Wall time on 2 threads.
 
-Writes `results/baryonify_validation.json` and `docs/figures/baryonify_validation.png`.
+Writes `validation/results/baryonify_validation.json` and `docs/figures/baryonify_validation.png`.
 """
 
 from __future__ import annotations
@@ -215,8 +215,8 @@ print("end to end", res["end_to_end"], flush=True)
 
 np.savez(f"{work}/narcissus_maps.npz", m_nar=m_nar, y_nar=y_nar, m_bft=m_bft, cl0=cl0, **{f"cl_{k}": v for k, v in cls.items()},
          **{f"{k}_{s}": v[s] for k, v in stats.items() for s in ("pdf", "peaks")}, nu=nu)
-os.makedirs("results", exist_ok=True)
-json.dump(res, open("results/baryonify_validation.json", "w"), indent=1)
+os.makedirs("validation/results", exist_ok=True)
+json.dump(res, open("validation/results/baryonify_validation.json", "w"), indent=1)
 
 # ----------------------------------------------------------------------------- 5. gradients
 # On the 2,000 most massive haloes, so the reverse pass fits on a shared 29 GB machine.
@@ -263,5 +263,5 @@ res["timing"] = dict(
                      baryonify=float(ref["t_map_converged"]), paint_y=float(ref["t_y_map"])),
     threads=2, peak_rss_gb_this_process=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
 )
-json.dump(res, open("results/baryonify_validation.json", "w"), indent=1)
+json.dump(res, open("validation/results/baryonify_validation.json", "w"), indent=1)
 print(json.dumps(res["timing"], indent=1))

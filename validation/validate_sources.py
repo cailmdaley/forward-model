@@ -12,7 +12,7 @@ of `selection.expected_cls`. A last case weights NLA intrinsic alignments by sou
 clustering and compares the change in the II spectrum with the density-weighting
 term of TATT from CCL/FAST-PT.
 
-Writes `results/sources_validation.json` and `docs/figures/sources_validation.png`.
+Writes `validation/results/sources_validation.json` and `docs/figures/sources_validation.png`.
 """
 
 from __future__ import annotations
@@ -242,7 +242,7 @@ results["independent_shear_bias"] = dict(
     B_expected=ind["expected"][:, 1].tolist(), B_measured=mean[:, 1].tolist(), B_err=err[:, 1].tolist())
 print("independent shear bias", json.dumps(results["independent_shear_bias"]), flush=True)
 
-with open("results/sources_validation.json", "w") as f:
+with open("validation/results/sources_validation.json", "w") as f:
     json.dump(results, f, indent=1)
 
 plt.style.use("docs/assets/narcissus.mplstyle")

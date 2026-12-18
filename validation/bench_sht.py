@@ -19,9 +19,9 @@ On the HEALPix grid "analysis" is one pass of quadrature with uniform weights (`
 compared against the same operator in `ducc0`; on the Gauss-Legendre grid it is the exact
 transform, compared against the input coefficients.
 
-Usage, from the repository root inside `slurm/run.sh`:
+Usage, from the repository root inside `validation/slurm/run.sh`:
 
-    python scripts/bench_sht.py --backend ducc0 --grid healpix --lmax 4096 --spin 2 --nthreads 32
+    python validation/bench_sht.py --backend ducc0 --grid healpix --lmax 4096 --spin 2 --nthreads 32
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """Figure for the UNIONS exposure maps in docs/tools/skymaps.md.
 
-Reads the maps written by scripts/validate_unions_exposures.py under
+Reads the maps written by validation/validate_unions_exposures.py under
 /scratch/cdaley/narcissus-campaign/survey-maps/unions and writes
 docs/figures/skymaps_unions.png: exposure count over the sky in u and r
 (Mollweide, RA increasing to the left, as in Gwyn et al. 2025, Fig. 1), the
@@ -8,7 +8,7 @@ dither pattern in a 4 x 2 deg window, the site-seeing map and its distribution
 against the published r image quality, the DR6 stellar size against site
 seeing, and DR6 catalogue depth against total exposure time.
 
-Run: sbatch --account=<account> --mem=8G --time=00:15:00 slurm/run.sh python scripts/plot_unions_exposures.py
+Run: sbatch --account=<account> --mem=8G --time=00:15:00 validation/slurm/run.sh python validation/plot_unions_exposures.py
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import numpy as np
 
 plt.style.use("docs/assets/narcissus.mplstyle")
 OUT = Path("/scratch/cdaley/narcissus-campaign/survey-maps/unions")
-RES = json.loads(Path("results/unions_exposures_validation.json").read_text())
+RES = json.loads(Path("validation/results/unions_exposures_validation.json").read_text())
 
 
 def lookup(maps, nside, ra, dec, key):

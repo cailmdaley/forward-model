@@ -1,11 +1,11 @@
 #!/bin/bash
 # Wall time and peak memory of catalog.paint_sources, one fresh process per case.
-# Usage (from the repository root, inside slurm/run.sh with 16 CPUs): bash scripts/bench_catalog.sh
-# Writes results/bench_catalog.jsonl; plot with scripts/plot_catalog.py.
+# Usage (from the repository root, inside validation/slurm/run.sh with 16 CPUs): bash validation/bench_catalog.sh
+# Writes validation/results/bench_catalog.jsonl; plot with validation/plot_catalog.py.
 set -euo pipefail
-out=results/bench_catalog.jsonl
+out=validation/results/bench_catalog.jsonl
 : > "$out"
-run() { python -u scripts/bench_catalog.py --nthreads 16 "$@" | tail -n 1 | tee -a "$out"; }
+run() { python -u validation/bench_catalog.py --nthreads 16 "$@" | tail -n 1 | tee -a "$out"; }
 
 for n in 1000000 10000000 100000000; do run --lmax 2048 --npts "$n" --dtype float64 --reduced-shear; done
 run --lmax 2048 --npts 100000000 --dtype float64 --reduced-shear --block-size 16000000

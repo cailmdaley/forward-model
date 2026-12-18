@@ -37,7 +37,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parents[1]
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 SP_PAINTED_ENV = "SP_VALIDATION_PAINTED"
 
 
@@ -626,7 +626,7 @@ def main():
 
     summary = {"v1_pixel_centers": v1, "v2_sp_validation": v2, "v3_adjoint_grad": v3, "v4_pseudo_cl": v4}
     (RESULTS_DIR / "catalog_validation.json").write_text(json.dumps(summary, indent=2))
-    print("Saved results/catalog_validation.json and docs/figures/*.png", flush=True)
+    print("Saved validation/results/catalog_validation.json and docs/figures/*.png", flush=True)
 
 
 if __name__ == "__main__":

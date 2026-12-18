@@ -14,10 +14,10 @@ Cases (each run in a fresh process so peak memory is clean):
 - `throughput`: `selection.selection_function` population x pixel x draw rate.
 
 Usage:
-    python scripts/bench_selection.py all                     # every CPU case, each in a fresh process
-    python scripts/bench_selection.py case throughput gpu     # in the GPU environment
-    python scripts/bench_selection.py derived                 # capability rows and validation-derived rows
-Every case merges its rows into results/landscape/selection.json.
+    python validation/bench_selection.py all                     # every CPU case, each in a fresh process
+    python validation/bench_selection.py case throughput gpu     # in the GPU environment
+    python validation/bench_selection.py derived                 # capability rows and validation-derived rows
+Every case merges its rows into validation/results/landscape/selection.json.
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ def case_cls(nside: int, code: str, nshell: int) -> list[dict]:
     cls = np.tile(cl, (nshell, nshell, 1)) * np.exp(-0.5 * np.subtract.outer(np.arange(nshell), np.arange(nshell)) ** 2)[..., None]
     w, c = selection.overdensity_weights(jnp.asarray(vis), jnp.asarray(mask))
     problem = f"nside {nside}, lmax_out {lmax}, window lmax {lw}, {nshell} shell(s), DR9 south footprint"
-    cmd = f"python scripts/bench_selection.py case cls {nside} {code} {nshell}"
+    cmd = f"python validation/bench_selection.py case cls {nside} {code} {nshell}"
     rows = []
     if code == "narcissus":
         f = lambda: np.asarray(selection.expected_cls(jnp.asarray(cls), w, lmax=lmax, offset_a=c, window_lmax=lw, nthreads=NCPU))
@@ -142,7 +142,7 @@ def case_contaminate(code: str) -> list[dict]:
     np.random.seed(1)
     delta = hp.synfast(_galaxy_cl(3 * nside - 1), nside, pixwin=False)
     problem = f"nside {nside}, 8 DR9 templates, linear multiplicative contamination, ~{ngal} arcmin^-2 over 9600 deg^2"
-    cmd = f"python scripts/bench_selection.py case contaminate {code}"
+    cmd = f"python validation/bench_selection.py case contaminate {code}"
     if code == "narcissus":
         def f():
             sel = np.asarray(selection.template_selection(jnp.asarray(t), jnp.asarray(a))) * mask
@@ -186,7 +186,7 @@ def case_photometry() -> list[dict]:
     geo = dr9_south(256)
     pix = np.flatnonzero(geo["mask"] > 0)
     rows = []
-    cmd = "python scripts/bench_selection.py case photometry"
+    cmd = "python validation/bench_selection.py case photometry"
     # DR9 GALDEPTH is the depth for a round exponential galaxy of half-light radius 0.45 arcsec.
     data = 10 ** (0.4 * (geo["depth"][:, pix] - geo["galdepth"][:, pix]))
     psf = geo["psf"][:, pix]
@@ -241,7 +241,7 @@ def case_throughput(device: str) -> list[dict]:
         batch_size=64 if device == "gpu" else 8))
     dt, _ = _steady(f, repeat=2)
     rate = pix.size * n * draws / dt
-    cmd = f"python scripts/bench_selection.py case throughput {device}"
+    cmd = f"python validation/bench_selection.py case throughput {device}"
     return [_row("physical selection", "narcissus.observe.selection.selection_function", "branch selection",
                  f"{n} galaxies x {pix.size} pixels x {draws} noise draws, 3 bands, smooth cut",
                  "throughput", rate, "galaxy-pixel-draws per s", cmd, f"{dt:.2f} s per call, device {jax.devices()[0]}")]
@@ -293,7 +293,7 @@ def derived_rows() -> list[dict]:
             for code, how, text in CAPABILITIES]
     mit = RESULTS / "selection_mitigation.json"
     if mit.exists():
-        cmd = "python scripts/validate_selection_mitigation.py collect"
+        cmd = "python validation/validate_selection_mitigation.py collect"
         for sc, d in json.loads(mit.read_text()).items():
             for m, v in d["methods"].items():
                 prob = f"{sc} contamination injected into narcissus mocks, DR9 south templates, nside 256"
@@ -304,7 +304,7 @@ def derived_rows() -> list[dict]:
     if car.exists():
         d = json.loads(car.read_text())
         prob = f"anisotropic Gaussian n(z), mean-z shift rms {d['shift_rms']}, nside {d['nside']}, l in [50, 256]"
-        cmd = "python scripts/validate_selection.py cardiac"
+        cmd = "python validation/validate_selection.py cardiac"
         diff = np.abs(np.asarray(d["narcissus_delta_over_c"]) - np.asarray(d["cardiac_delta_over_c"]))
         rows += [_row("variable n(z) spectrum", "CARDiAC", "1.1.6", prob, "wall time", d["time_cardiac_s"], "s", cmd),
                  _row("variable n(z) spectrum", "narcissus.observe.selection.expected_cls", "branch selection", prob, "wall time",

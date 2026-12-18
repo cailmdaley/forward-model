@@ -14,10 +14,10 @@ tomographic bin with the weight `tomographic_weights` gives it. Three checks:
 
 The theory projects the shell spectra the mocks are drawn from with the weight of each shell
 in each bin; the continuous `spectra.angular_cls` is recorded beside it. Numbers go to
-`results/tomographic_weights.json`, the figure to `docs/figures/tomographic_weights.png`.
+`validation/results/tomographic_weights.json`, the figure to `docs/figures/tomographic_weights.png`.
 
     sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=1:00:00 \\
-        slurm/run.sh python scripts/validate_tomographic_weights.py
+        validation/slurm/run.sh python validation/validate_tomographic_weights.py
 """
 
 from __future__ import annotations
@@ -194,7 +194,7 @@ def main() -> None:
                         "noise_over_signal_top_band": {f"{a + 1}x{b + 1}": float(noise[a, b] / signal.mean(axis=0)[i, -1]) for i, (a, b) in enumerate(pairs)},
                         "continuous_over_shell_theory": {f"{a + 1}x{b + 1}": [float(x) for x in (band(continuous)[a, b] / band(theories[0])[a, b])[[0, -1]]] for a, b in pairs}}
     print(json.dumps(out, indent=1))
-    (ROOT / "results" / "tomographic_weights.json").write_text(json.dumps(out, indent=2) + "\n")
+    (ROOT / "validation" / "results" / "tomographic_weights.json").write_text(json.dumps(out, indent=2) + "\n")
 
     plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
     fig, axes = plt.subplots(1, 3, figsize=(13, 3.9), constrained_layout=True)

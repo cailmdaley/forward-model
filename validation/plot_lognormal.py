@@ -1,7 +1,7 @@
-"""Collect the lightcone-engine landscape into `results/landscape/engine.json` and plot it.
+"""Collect the lightcone-engine landscape into `validation/results/landscape/engine.json` and plot it.
 
 Reads the rows written by `bench_speed.sh field_*`, `bench_speed.py --code colore|jax_fli`,
-`bench_cmb.py`, `bench_sht.sh` and `validate_lognormal.py` under `results/`, writes one
+`bench_cmb.py`, `bench_sht.sh` and `validate_lognormal.py` under `validation/results/`, writes one
 row per measurement in the landscape schema (`stage, code, version, problem, metric, value,
 units, hardware, command, note`), and draws `docs/figures/landscape_engine.png`.
 """
@@ -18,13 +18,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-RES = ROOT / "results"
+RES = ROOT / "validation" / "results"
 LAND = RES / "landscape"
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 
 CPU = "AMD EPYC 7532 (Narval CPU node)"
 GPU = "NVIDIA A100-SXM4-40GB (Narval GPU node, 12 cores of an AMD EPYC 7413)"
-SBATCH = "sbatch --account=<account> --cpus-per-task={c} --mem={m} slurm/run.sh "
+SBATCH = "sbatch --account=<account> --cpus-per-task={c} --mem={m} validation/slurm/run.sh "
 ENGINE_PROBLEM = (
     "five correlated lognormal shells to z = 1.5 (ncorr = 3), lmax = 2 nside, Born convergence at the last "
     "shell plane, from a random seed to a HEALPix shear map at nside {nside}"
@@ -70,7 +70,7 @@ def engine_rows() -> tuple[list[dict], dict]:
             ns, nt = int(r["nside"]), int(r["nthreads"])
             table.setdefault((stem, ns, nt), r)
             problem = ENGINE_PROBLEM.format(nside=ns)
-            cmd = SBATCH.format(c=64 if "threads" in name else 32, m="180G") + f"bash scripts/bench_speed.sh {name[7:-6]}"
+            cmd = SBATCH.format(c=64 if "threads" in name else 32, m="180G") + f"bash validation/bench_speed.sh {name[7:-6]}"
             hw = f"{CPU}, {nt} threads" + (", pinned with taskset in a 64-core allocation" if "threads" in name else "")
             base = dict(stage="lightcone", code=code, version=version, problem=problem, hardware=hw, command=cmd,
                         note=f"{label}: {note}")
@@ -96,7 +96,7 @@ def gpu_node_rows() -> list[dict]:
         problem = ENGINE_PROBLEM.format(nside=r["nside"])
         base = dict(stage="lightcone", code=r["code"], version="glass 2026.5" if r["code"] == "glass" else "narcissus",
                     problem=problem, hardware=GPU if be == "shtns" else "12 cores of an AMD EPYC 7413 (Narval GPU node)",
-                    command="sbatch --gpus=a100:1 --cpus-per-task=12 ... python scripts/bench_speed.py --code "
+                    command="sbatch --gpus=a100:1 --cpus-per-task=12 ... python validation/bench_speed.py --code "
                     + (f"narcissus --mode {mode} --sht-backend {be}" if r["code"] == "narcissus" else "glass") + f" --nside {r['nside']}",
                     note=f"{mode}, shell transforms on {'SHTns (A100)' if be == 'shtns' else 'ducc0'}" if r["code"] == "narcissus" else "GLASS on the GPU node's cores")
         rows.append(base | dict(metric="wall time per realisation from a seed", value=r["t_realization_with_rng_mean_s"], units="s"))
@@ -115,8 +115,8 @@ def resolution_rows() -> tuple[list[dict], list[dict]]:
             + ("lognormal, Born convergence at z = 1.5" if is_colore else "2LPT painted on 10 shells, Born convergence and shear for sources at z = 1.4")
             + f", HEALPix nside {r['nside']}"
         )
-        cmd = (SBATCH.format(c=64, m="240G") + f"python scripts/bench_speed.py --code colore --nside 1024 --n-grid {grid}"
-               if is_colore else SBATCH.format(c=32, m="120G") + f"python scripts/bench_speed.py --code jax_fli --nside {r['nside']} --mesh {grid}")
+        cmd = (SBATCH.format(c=64, m="240G") + f"python validation/bench_speed.py --code colore --nside 1024 --n-grid {grid}"
+               if is_colore else SBATCH.format(c=32, m="120G") + f"python validation/bench_speed.py --code jax_fli --nside {r['nside']} --mesh {grid}")
         base = dict(stage="lightcone (3D box)", code=r["code"].replace("_", "-"),
                     version="CoLoRe 7dc1ac8" if is_colore else "jax-fli main (13 Dec 2026), jaxpm main, jax 0.12.1",
                     problem=problem, hardware=f"{CPU}, {r['nthreads']} threads", command=cmd,
@@ -136,7 +136,7 @@ def gaussian_plane_rows() -> list[dict]:
                     problem=f"Gaussian full-sky map of the CMB-lensing convergence spectrum, lmax = {r['lmax']}, "
                             f"{r['npix']} pixels (HEALPix nside {r['nside']}; CAR for pixell)",
                     hardware=f"{CPU}, {r['nthreads']} threads",
-                    command=SBATCH.format(c=32, m="96G") + f"python scripts/bench_cmb.py --code {r['code']} --nside {r['nside']}",
+                    command=SBATCH.format(c=32, m="96G") + f"python validation/bench_cmb.py --code {r['code']} --nside {r['nside']}",
                     note="")
         rows.append(base | dict(metric="wall time per map from a seed", value=r["t_map_s"], units="s"))
         rows.append(base | dict(metric="peak resident memory", value=r["peak_rss_gib"], units="GiB"))
@@ -166,7 +166,7 @@ def sht_rows() -> tuple[list[dict], list[dict]]:
         hw = GPU if r["device"] == "gpu" else f"{CPU}, {r['nthreads']} threads"
         base = dict(stage="spherical harmonic transform", code=r["backend"].replace("_", "-"), version=SHT_VERSIONS[r["backend"]],
                     problem=f"spin-{r['spin']} transform, lmax = {r['lmax']}, {grid}, float64",
-                    hardware=hw, command=f"python scripts/bench_sht.py --backend {r['backend']} --grid {r['grid']} "
+                    hardware=hw, command=f"python validation/bench_sht.py --backend {r['backend']} --grid {r['grid']} "
                     f"--lmax {r['lmax']} --spin {r['spin']}" + (" --gpu" if r["device"] == "gpu" and r["backend"] in ("shtns", "torch_harmonics") else ""),
                     note="analysis is one pass of uniform-weight quadrature on HEALPix, exact on Gauss-Legendre")
         rows.append(base | dict(metric="synthesis wall time", value=r["t_synthesis_s"], units="s"))
@@ -188,7 +188,7 @@ def accuracy_rows() -> list[dict]:
     for code, res in acc["codes"].items():
         base = dict(stage="lightcone accuracy", code=names[code], version="", hardware=f"{CPU}, 8 threads",
                     problem=f"{res['n_realisations']} realisations of five lognormal shells, nside {acc['nside']}, lmax {acc['lmax']}",
-                    command=SBATCH.format(c=8, m="24G") + "python scripts/validate_lognormal.py", note="")
+                    command=SBATCH.format(c=8, m="24G") + "python validation/validate_lognormal.py", note="")
         auto = np.array(res["auto_ratio_mean"])
         rows.append(base | dict(metric="largest |mean auto-spectrum / target - 1| for ell >= 100, any shell",
                                 value=float(np.max(np.abs(auto[:, np.array(acc["band_edges"][:-1]) >= 100] - 1))), units=""))

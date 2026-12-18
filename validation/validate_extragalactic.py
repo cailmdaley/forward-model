@@ -3,13 +3,13 @@
 Sections (run one at a time, each under a 4 GB cap):
 
 - `prep`: a 1-in-`STRIDE` subsample of the Websky halo catalog, written for `xgpaint_reference.jl`.
-- `xgpaint`: fluxes and maps against XGPaint run on that subsample (`scripts/xgpaint_reference.jl`),
+- `xgpaint`: fluxes and maps against XGPaint run on that subsample (`validation/xgpaint_reference.jl`),
   first with XGPaint's own draws (exact comparison), then with independent draws (statistics).
 - `websky`: the full Websky catalog (8.6e8 halos) painted at 143 GHz, against the Websky v0.4 CIB and
   radio maps; Compton-y from `baryonify.paint_shell` against the Websky tSZ map.
 - `grad`: gradients of the painted maps against finite differences.
 
-    python scripts/validate_extragalactic.py <section>
+    python validation/validate_extragalactic.py <section>
 
 Data: `$DATA` (default /mnt/cail/tmp/narcissus-builds/mm-foregrounds) holds `websky/halos.pksc` and
 the Websky maps from https://mocks.cita.utoronto.ca/data/websky/v0.0/.
@@ -38,7 +38,7 @@ from narcissus.fields import extragalactic as eg
 
 DATA = Path(os.environ.get("DATA", "/mnt/cail/tmp/narcissus-builds/mm-foregrounds"))
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 NTHREADS = 2
 STRIDE = 400
 NSIDE_REF = 1024

@@ -32,20 +32,20 @@ calculation from the matter model:
            and the chi^2 shift of the full tomographic data vector under Gaussian errors.
 
 Usage (one stage per Slurm job; see docs/validation/raytrace.md):
-    python scripts/validate_raytrace.py born    --realisation 0
-    python scripts/validate_raytrace.py trace   --realisation 0
-    python scripts/validate_raytrace.py compare --realisation 0
-    python scripts/validate_raytrace.py cmb     --realisation 0
-    python scripts/validate_raytrace.py pm --seed 100            (GPU)
-    python scripts/validate_raytrace.py lognormal --seed 100
-    python scripts/validate_raytrace.py trueframe --shells pm_seed100
-    python scripts/validate_raytrace.py scatter --realisations 0 1
-    python scripts/validate_raytrace.py theory
-    python scripts/validate_raytrace.py tracebins --realisation 0
-    python scripts/validate_raytrace.py bins    --realisation 0
+    python validation/validate_raytrace.py born    --realisation 0
+    python validation/validate_raytrace.py trace   --realisation 0
+    python validation/validate_raytrace.py compare --realisation 0
+    python validation/validate_raytrace.py cmb     --realisation 0
+    python validation/validate_raytrace.py pm --seed 100            (GPU)
+    python validation/validate_raytrace.py lognormal --seed 100
+    python validation/validate_raytrace.py trueframe --shells pm_seed100
+    python validation/validate_raytrace.py scatter --realisations 0 1
+    python validation/validate_raytrace.py theory
+    python validation/validate_raytrace.py tracebins --realisation 0
+    python validation/validate_raytrace.py bins    --realisation 0
 
 Intermediate maps go to $RAYTRACE_WORK (default /scratch/$USER/narcissus-campaign/raytrace/work);
-numbers to results/raytrace_takahashi.json.
+numbers to validation/results/raytrace_takahashi.json.
 """
 
 from __future__ import annotations
@@ -437,8 +437,8 @@ def stage_compare(realisation: int) -> None:
         entry["one_point"] = one
         report["sources"].append(entry)
         print(f"zs{zs} (z = {z:.3f}) done in {time.perf_counter() - t0:.0f} s", flush=True)
-        (ROOT / "results").mkdir(exist_ok=True)
-        (ROOT / "results" / "raytrace_takahashi.json").write_text(json.dumps(report, indent=1))
+        (ROOT / "validation" / "results").mkdir(exist_ok=True)
+        (ROOT / "validation" / "results" / "raytrace_takahashi.json").write_text(json.dumps(report, indent=1))
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +589,7 @@ def stage_trueframe(name: str, nthreads: int) -> None:
                 }
         report["sources"][f"zs{zs}"] = entry
         print(f"{name} zs{zs}: {json.dumps({k: v for k, v in entry.items() if not isinstance(v, list)})}", flush=True)
-    path = ROOT / "results" / "raytrace_trueframe.json"
+    path = ROOT / "validation" / "results" / "raytrace_trueframe.json"
     allrep = json.loads(path.read_text()) if path.exists() else {}
     allrep[name] = report
     path.write_text(json.dumps(allrep, indent=1))
@@ -629,7 +629,7 @@ def stage_scatter(realisations: list[int]) -> None:
             entry[f"zs{zs}"] = res
             print(f"r{r:03d} zs{zs}: {json.dumps(res)}", flush=True)
         out["realisations"][str(r)] = entry
-        (ROOT / "results" / "raytrace_scatter.json").write_text(json.dumps(out, indent=1))
+        (ROOT / "validation" / "results" / "raytrace_scatter.json").write_text(json.dumps(out, indent=1))
 
 
 # ---------------------------------------------------------------------------
@@ -693,7 +693,7 @@ def stage_theory() -> None:
         cl_kappa = np.interp(ell_out, ells, np.sum(c_int, axis=1) * dchi)
         out["sources"][name] = {"chi_s_mpc_h": chi_s, "cl_kappa": cl_kappa.tolist(), "cl_omega": c_omega}
         print(f"{name}: C_omega(100) = {np.interp(100, ell_out, c_omega):.3e}", flush=True)
-    (ROOT / "results" / "raytrace_theory.json").write_text(json.dumps(out, indent=1))
+    (ROOT / "validation" / "results" / "raytrace_theory.json").write_text(json.dumps(out, indent=1))
 
 
 # ---------------------------------------------------------------------------
@@ -750,7 +750,7 @@ def stage_cmb(realisation: int, nthreads: int) -> None:
     out["takahashi_omega_cl"] = _bands(ell_edges, ell, hp.alm2cl(a_tw))
     out["omega_cross_coeff_lenslens_takahashi"] = _bands(ell_edges, ell, hp.alm2cl(a_lw, a_tw) / np.sqrt(hp.alm2cl(a_lw) * hp.alm2cl(a_tw)))
     out["kappa_born_cl"] = _bands(ell_edges, ell, cl_born)
-    (ROOT / "results" / "raytrace_cmb.json").write_text(json.dumps(out, indent=1))
+    (ROOT / "validation" / "results" / "raytrace_cmb.json").write_text(json.dumps(out, indent=1))
 
 
 # ---------------------------------------------------------------------------
@@ -894,7 +894,7 @@ def stage_bins(realisation: int) -> None:
                 out["dchi2"][f"{label}_lmax{lmax_cut}"] = chi2
         report["surveys"][name] = out
         print(f"{name}: {time.perf_counter() - t0:.0f} s, dchi2 {out['dchi2']}", flush=True)
-        (ROOT / "results" / "raytrace_tomography.json").write_text(json.dumps(report, indent=1))
+        (ROOT / "validation" / "results" / "raytrace_tomography.json").write_text(json.dumps(report, indent=1))
 
 
 def main() -> None:

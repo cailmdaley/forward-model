@@ -1,9 +1,9 @@
-"""BaryonForge reference for `scripts/validate_baryonify.py`: tables, a baryonified shell and a painted y map.
+"""BaryonForge reference for `validation/validate_baryonify.py`: tables, a baryonified shell and a painted y map.
 
 Runs in its own environment (BaryonForge pins numpy 1, CCL, numba, healpy):
 
     uv venv bfvenv && uv pip install -p bfvenv -e BaryonForge astropy camb
-    bfvenv/bin/python scripts/baryonify_reference.py <workdir>
+    bfvenv/bin/python validation/baryonify_reference.py <workdir>
 
 `<workdir>` holds `shell.fits.fz` and `halos.npy` (the shell and halo lightcone of
 BaryonForge's example notebooks 04 and 05) and `setup.npz`, written by

@@ -1,6 +1,6 @@
 """Validate `narcissus.fields.extend` against `glass.ext.extend` and CMB-lensing theory.
 
-Produces `results/extend_validation.json` and `docs/figures/extend_validation.png`:
+Produces `validation/results/extend_validation.json` and `docs/figures/extend_validation.png`:
   1. Single-step map-for-map parity against `glass.ext.extend.sampler.generate_next_shell_conditional`
      using identical Gaussian spectra, base alms, and standard-normal draws (`lmin=2`, `ridge=1e-2`),
      plus comparison of `ridge=0.0` (exact) vs `ridge=1e-2`.
@@ -14,7 +14,7 @@ Produces `results/extend_validation.json` and `docs/figures/extend_validation.pn
 
 Run with:
     OMP_NUM_THREADS=2 XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \\
-        .venv/bin/python scripts/validate_extend.py
+        .venv/bin/python validation/validate_extend.py
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 

@@ -19,7 +19,7 @@ Maunakea seeing all come through `narcissus.survey.surveys.site_metadata`
 6. Exposure time against the empirical depth of the DR6 catalogue.
 
 Run: sbatch --account=<account> --cpus-per-task=4 --mem=48G --time=01:30:00 \
-       slurm/run.sh python scripts/validate_unions_exposures.py
+       validation/slurm/run.sh python validation/validate_unions_exposures.py
 """
 
 from __future__ import annotations
@@ -277,8 +277,8 @@ def main():
     res["stellar_size_vs_site_seeing_r"] = stellar_size_check(maps)
     res["footprint_dr6_tiles"] = footprint_check(maps)
     res["depth_vs_exptime_dr6_patch"] = depth_check(maps)
-    Path("results").mkdir(exist_ok=True)
-    Path("results/unions_exposures_validation.json").write_text(json.dumps(res, indent=1))
+    Path("validation/results").mkdir(exist_ok=True)
+    Path("validation/results/unions_exposures_validation.json").write_text(json.dumps(res, indent=1))
     print(json.dumps(res, indent=1))
 
 

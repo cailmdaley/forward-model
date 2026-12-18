@@ -1,8 +1,8 @@
 """Assemble the intrinsic-alignment and baryon landscape table and its figure.
 
-Reads `results/alignments_validation.json`, `results/bench_alignments.json`,
-`results/baryons_validation.json` and `results/sources_validation.json`; writes
-`results/landscape/ia-baryons.json` (rows: stage, code, version, problem, metric,
+Reads `validation/results/alignments_validation.json`, `validation/results/bench_alignments.json`,
+`validation/results/baryons_validation.json` and `validation/results/sources_validation.json`; writes
+`validation/results/landscape/ia-baryons.json` (rows: stage, code, version, problem, metric,
 value, units, hardware, command, note) and `docs/figures/landscape_ia_baryons.png`.
 No numerical work; runs anywhere.
 """
@@ -15,12 +15,12 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-R = Path("results")
+R = Path("validation/results")
 HW = "Narval CPU node, 8 cores (AMD EPYC 7532)"
-VAL_IA = "sbatch --cpus-per-task=8 --mem=48G slurm/run.sh python scripts/validate_alignments.py"
-BENCH_IA = "sbatch --cpus-per-task=8 --mem=48G slurm/run.sh python scripts/bench_alignments.py"
-VAL_B = "sbatch --cpus-per-task=8 --mem=32G slurm/run.sh python scripts/validate_baryons.py"
-VAL_S = "sbatch --cpus-per-task=8 --mem=64G slurm/run.sh python scripts/validate_sources.py"
+VAL_IA = "sbatch --cpus-per-task=8 --mem=48G validation/slurm/run.sh python validation/validate_alignments.py"
+BENCH_IA = "sbatch --cpus-per-task=8 --mem=48G validation/slurm/run.sh python validation/bench_alignments.py"
+VAL_B = "sbatch --cpus-per-task=8 --mem=32G validation/slurm/run.sh python validation/validate_baryons.py"
+VAL_S = "sbatch --cpus-per-task=8 --mem=64G validation/slurm/run.sh python validation/validate_sources.py"
 VERSIONS = {"narcissus": "ia-baryons branch", "CCL": "pyccl 3.3.6 + FAST-PT 4.1.1", "GLASS": "2026.5",
             "BornRaytrace": "git main (2024)", "UFalcon": "2.0.0", "BCemu": "2.0.6 (BCemu2025)",
             "CAMB": "2.0.5 (HMcode-2020)", "cloelib": "0.11.2.dev21 (cmbx)", "BaryonForge": "1.0.0"}

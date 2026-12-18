@@ -13,7 +13,7 @@ Collects, on a common footing, the inputs ``narcissus.galaxies.population.sed_ta
 Writes ``src/narcissus/galaxies/data/population_seds.npz``. Wavelengths are in Angstrom and spectra
 are ``f_lambda`` in arbitrary units per template.
 
-Run with ``python scripts/build_population_seds.py <kcorrect dir> <pickles dir> <selsing file> <speclite filter dir>``.
+Run with ``python validation/build_population_seds.py <kcorrect dir> <pickles dir> <selsing file> <speclite filter dir>``.
 """
 
 from __future__ import annotations

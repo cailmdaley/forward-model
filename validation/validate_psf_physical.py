@@ -10,7 +10,7 @@ Renders `PhysicalPsfField` stamps and measures them with GalSim HSM:
 Run on Slurm from the repository root:
 
     sbatch --account=<account> --cpus-per-task=4 --mem=16G --time=00:40:00 \
-        slurm/run.sh python scripts/validate_psf_physical.py
+        validation/slurm/run.sh python validation/validate_psf_physical.py
 """
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ def main() -> None:
         "exposure_ellipticity_slope": slope,
         "dcr_ellipticity": dcr,
     }
-    Path("results/psf_physical_validation.json").write_text(json.dumps(summary, indent=2) + "\n")
+    Path("validation/results/psf_physical_validation.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 
     plt.style.use("docs/assets/narcissus.mplstyle")

@@ -19,7 +19,7 @@ Run on Slurm:
 
     sbatch --account=def-waerbeke_cpu --cpus-per-task=4 --mem=16G --time=00:15:00 \
         --export=ALL,VENV=/project/def-waerbeke/cdaley/forward-model/.venv \
-        slurm/run.sh python scripts/validate_coadd_psf.py
+        validation/slurm/run.sh python validation/validate_coadd_psf.py
 """
 
 from __future__ import annotations
@@ -237,7 +237,7 @@ def main() -> None:
         "resampling_broadening_5exp": resampling_sweep,
         "lanczos3_phase_curves": phase_curves,
     }
-    out_json = Path("results/coadd_psf_validation.json")
+    out_json = Path("validation/results/coadd_psf_validation.json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 

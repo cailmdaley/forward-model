@@ -24,7 +24,7 @@ magnification
     Magnification bias from deflected positions and magnified fluxes with a
     flux cut, against the counts-level response `2 (alpha - 1) kappa`.
 
-Writes `results/galaxies_<section>.json` and `docs/figures/galaxies_<section>.png`.
+Writes `validation/results/galaxies_<section>.json` and `docs/figures/galaxies_<section>.png`.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 FIGURES = ROOT / "docs" / "figures"
 NTHREADS = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
 COSMO = theory.Cosmology(sigma_8=0.811, A_s=None)

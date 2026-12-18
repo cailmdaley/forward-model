@@ -8,10 +8,10 @@ The foreground bias is `kappa_hat[T + fg] x g - kappa_hat[T] x g` on the same CM
 split into its two parts, `2 Q(T, fg)` and `Q(fg, fg)`, and repeated with the point-source-hardened
 estimator.
 
-    python scripts/study_mm_foreground_bias.py run <first seed> <number of seeds>
-    python scripts/study_mm_foreground_bias.py plot
+    python validation/study_mm_foreground_bias.py run <first seed> <number of seeds>
+    python validation/study_mm_foreground_bias.py plot
 
-Writes one `.npz` per seed under `$DATA/bias/`, then `results/extragalactic_bias.json` and
+Writes one `.npz` per seed under `$DATA/bias/`, then `validation/results/extragalactic_bias.json` and
 `docs/figures/extragalactic_bias.png`. A realization runs as separate processes (`fields`, `foregrounds` once
 per shell, `qe`), each under 4 GB on 2 threads.
 """
@@ -353,7 +353,7 @@ def plot():
     ax[1].set_title("All foregrounds, plain TT QE, by term")
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "extragalactic_bias.png", dpi=150)
-    (ROOT / "results" / "extragalactic_bias.json").write_text(json.dumps(out, indent=2) + "\n")
+    (ROOT / "validation" / "results" / "extragalactic_bias.json").write_text(json.dumps(out, indent=2) + "\n")
     print(json.dumps({k: v for k, v in out.items() if isinstance(v, dict)}, indent=1))
 
 

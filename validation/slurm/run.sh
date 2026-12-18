@@ -9,7 +9,7 @@
 
 # Runs any command in the narcissus environment on one node.
 # Submit from the repository root, setting the resources the command needs:
-#   sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=00:45:00 slurm/run.sh python scripts/validate_theory.py
+#   sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=00:45:00 validation/slurm/run.sh python validation/validate_theory.py
 # For a GPU, add e.g. --gpus=a100_1g.5gb:1 and --export=ALL,MODULES="python/3.12.4 cuda/12.6",VENV=<gpu venv>.
 # VENV names the virtual environment (default: .venv in the repository root).
 # MODULES lists the modules to load (default: python/3.12.4 arrow).
@@ -29,7 +29,7 @@ export XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 export HEALPY_DATAPATH="${HEALPY_DATAPATH:-$PWD/.healpy_data}"
 export MPLCONFIGDIR=$SLURM_TMPDIR/matplotlib
-mkdir -p "$MPLCONFIGDIR" results docs/figures
+mkdir -p "$MPLCONFIGDIR" validation/results docs/figures
 
 echo "node: $(hostname)  cpus: $SLURM_CPUS_PER_TASK  command: $*"
 "$@"

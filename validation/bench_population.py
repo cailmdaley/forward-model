@@ -1,6 +1,6 @@
 """Wall time and memory of narcissus.galaxies.population on the common intrinsic-catalogue problem.
 
-The problem matches ``scripts/bench_population_competitors.py``: every galaxy with true
+The problem matches ``validation/bench_population_competitors.py``: every galaxy with true
 CFHT MegaCam r < 24.5 over an area ``A`` (1 and 10 deg^2), with fluxes in the five UNIONS
 bands. One run measures one area in a fresh process: building the band-flux tables and the
 first (compiling) call are timed apart from the steady state (median of three calls). It
@@ -12,7 +12,7 @@ Writes ``<out>/narcissus_<area>deg2.json`` (rows with keys ``stage``, ``code``, 
 ``problem``, ``metric``, ``value``, ``units``, ``hardware``, ``command``, ``note``) and the
 1 deg^2 catalogue as ``<out>/narcissus_1deg2.npz``.
 
-Run with ``python scripts/bench_population.py --area 1 --out <dir>`` through ``slurm/run.sh``.
+Run with ``python validation/bench_population.py --area 1 --out <dir>`` through ``validation/slurm/run.sh``.
 """
 
 from __future__ import annotations

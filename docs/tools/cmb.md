@@ -69,7 +69,7 @@ For lensed maps and the quadratic estimator, we used `nside = 512` with CMB mult
 - Over 24 lensed simulations, the cross-spectrum of the reconstruction with the input convergence is 1.0022 ± 0.0052 (`tt`) and 1.0006 ± 0.0013 (`gmv`) of the input auto-spectrum for $L$ 20 to 400.
 - The `gmv` reconstruction takes 0.92 s on two threads, against 5.0 s for `plancklens`, and uses about twice the memory (0.84 against 0.38 GiB).
 
-Numbers from `scripts/validate_cmb.py` and `scripts/validate_cmb_lensing_qe.py`.
+Numbers from `validation/validate_cmb.py` and `validation/validate_cmb_lensing_qe.py`.
 
 ![Quadratic-estimator noise against plancklens, cross-spectrum closure, and the bias from a correlated foreground](../figures/cmb_qe_validation.png)
 

@@ -8,7 +8,7 @@
    galaxy's stamp, with and without the neighbour mask of `measure.neighbours.uberseg_labels` on a
    SEP segmentation map; objects are selected on signal to noise and resolution.
 
-Writes `results/response_validation.json` and `docs/figures/response_validation.png`.
+Writes `validation/results/response_validation.json` and `docs/figures/response_validation.png`.
 Needs `galsim` and `sep`.
 """
 
@@ -248,7 +248,7 @@ if __name__ == "__main__":
     results["shapes_of_selected_galaxies_only"] = {
         t: [float(v), float(x)] for t, v, x in zip(TERMS, partial[:4], np.sqrt(np.diag(partial.cov)))}
     print("shapes of selected galaxies only", results["shapes_of_selected_galaxies_only"], flush=True)
-    with open("results/response_validation.json", "w") as fh:
+    with open("validation/results/response_validation.json", "w") as fh:
         json.dump(results, fh, indent=1)
 
     plt.style.use("docs/assets/narcissus.mplstyle")

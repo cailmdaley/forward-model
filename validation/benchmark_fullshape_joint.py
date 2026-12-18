@@ -6,12 +6,12 @@ and 3x2pt alone, and their combination, in three regimes:
   - Spec-z DESI-like (z=0.51, sigma_NMAD=0)
   - High-z precise photo-z (z=0.70, sigma_NMAD=0.01, f_out=0.02)
   - Low-z LSx SPHEREx x Legacy Surveys (z=0.30, sigma_NMAD=0.008, f_out=0.02)
-All inputs are synthetic forecasts. The fit to real DESI DR1 LRGs is `scripts/fit_desi_dr1_lrg.py`.
+All inputs are synthetic forecasts. The fit to real DESI DR1 LRGs is `validation/fit_desi_dr1_lrg.py`.
 
     sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=01:00:00 \
-        slurm/run.sh python scripts/benchmark_fullshape_joint.py
+        validation/slurm/run.sh python validation/benchmark_fullshape_joint.py
 
-Writes `results/fullshape_joint.json` and `docs/figures/fullshape_joint_contours.png`.
+Writes `validation/results/fullshape_joint.json` and `docs/figures/fullshape_joint_contours.png`.
 """
 
 from __future__ import annotations
@@ -297,7 +297,7 @@ def main():
     summary = {
         "joint_regimes": regimes,
     }
-    Path("results/fullshape_joint.json").write_text(json.dumps(summary, indent=1) + "\n")
+    Path("validation/results/fullshape_joint.json").write_text(json.dumps(summary, indent=1) + "\n")
 
     # --- Figure: Joint degeneracy-breaking contours (Spec-z vs sigma_NMAD=0.01) ---
     fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.8))

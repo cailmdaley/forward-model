@@ -15,7 +15,7 @@ Runs three checks on Narval CPU compute nodes:
         - m_nu = 0.06 eV with Omega_cb weights
         - m_nu = 0.00 eV with Omega_m weights
 
-Saves metrics to results/neutrino_validation.json and plots to docs/figures/.
+Saves metrics to validation/results/neutrino_validation.json and plots to docs/figures/.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -1245,7 +1245,7 @@ def main():
     parser.add_argument(
         "--replot-ensemble",
         action="store_true",
-        help="Re-plot Part 2(c) ensemble figure from results/neutrino_ensemble_spectra.json.",
+        help="Re-plot Part 2(c) ensemble figure from validation/results/neutrino_ensemble_spectra.json.",
     )
     args = parser.parse_args()
 

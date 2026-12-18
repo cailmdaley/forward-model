@@ -7,12 +7,12 @@ Subcommands (run in order, each through Slurm from the repository root):
   fit       fit detection, measured-quantity, shape and shear-response layers
             (plus one selection layer per MagLim++ tomographic bin)
   check     held-out calibration of P_det, joint measured-given-true distributions,
-            shapes and responses; writes results/transfer_validation.json and figures
+            shapes and responses; writes validation/results/transfer_validation.json and figures
   sp        apply the emulator to a uniform deep-field population over the DES Y6
             footprint and compare predicted MagLim++ density trends against survey
             properties with the trends of the real MagLim++ catalogue
 
-Inputs are staged by `scratch/desy6/stage_transfer.py` under
+Inputs are staged by `validation/staging/desy6/stage_transfer.py` under
 ``$SCRATCH/narcissus-campaign/transfer/staged``.
 """
 
@@ -29,7 +29,7 @@ import numpy as np
 ROOT = Path(os.environ.get("SCRATCH", "/scratch/cdaley")) / "narcissus-campaign" / "transfer"
 STAGED = ROOT / "staged"
 WORK = ROOT / "work"
-RESULTS = Path("results")
+RESULTS = Path("validation/results")
 FIGURES = Path("docs/figures")
 BANDS = "griz"
 NSIDE_SP = 1024
@@ -389,7 +389,7 @@ def fit(steps: int, blend: bool) -> None:
     outputs = {k: d[f"out_{k}"] for k in OUTPUTS}
     t = time.time()
     # A larger mixture than the default: 16 components and 256-wide layers, trained 4x longer, halve the
-    # faint-end (i > 23.5) median offsets of the default model (results/transfer_mdn_capacity.json).
+    # faint-end (i > 23.5) median offsets of the default model (validation/results/transfer_mdn_capacity.json).
     measurement = transfer.fit_measurement(inp_det, outputs, key=keys[1], n_components=16, hidden=(256, 256, 256),
                                            steps=4 * steps)
     jax.block_until_ready(measurement.params)

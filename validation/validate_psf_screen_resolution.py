@@ -5,10 +5,10 @@ so the screen pixel has to resolve the turbulence up to that split. This scans `
 `kcrit` with and without 0.6" of dome seeing. Screens are 256 m (periodic) so fine pixels are cheap,
 and optics, DCR and charge diffusion are off so only the atmosphere is compared.
 
-    sbatch --account=<account> --cpus-per-task=16 --mem=16G --time=0:30:00 slurm/run.sh \
-        python scripts/validate_psf_screen_resolution.py
+    sbatch --account=<account> --cpus-per-task=16 --mem=16G --time=0:30:00 validation/slurm/run.sh \
+        python validation/validate_psf_screen_resolution.py
 
-Writes `results/psf_screen_resolution.json` and `docs/figures/psf_screen_resolution.png`.
+Writes `validation/results/psf_screen_resolution.json` and `docs/figures/psf_screen_resolution.png`.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def main() -> None:
                          T_ratio=float(t.mean()), T_ratio_err=float(t.std(ddof=1) / np.sqrt(len(t))),
                          g_rms=g_rms, g_rms_err=g_rms / np.sqrt(2 * (2 * len(t) - 1))))
         print(json.dumps(rows[-1]), flush=True)
-    Path("results/psf_screen_resolution.json").write_text(json.dumps(rows, indent=1) + "\n")
+    Path("validation/results/psf_screen_resolution.json").write_text(json.dumps(rows, indent=1) + "\n")
 
     plt.style.use("docs/assets/narcissus.mplstyle")
     fig, (ax, ax2) = plt.subplots(1, 2, figsize=(10, 3.6))

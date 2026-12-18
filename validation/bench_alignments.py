@@ -6,7 +6,7 @@ Kaiser-Squires). Also the marginal cost of adding the intrinsic convergence rows
 narcissus's streaming Born pass, and the cost of a TATT draw. Each benchmark runs
 in its own process (steady state after one warm-up call; peak RSS of that process).
 
-Writes `results/bench_alignments.json`.
+Writes `validation/results/bench_alignments.json`.
 """
 
 from __future__ import annotations
@@ -232,5 +232,5 @@ if __name__ == "__main__":
         proc.join()
         results[name] = {"wall_s": t, "peak_rss_gb": rss}
         print(name, results[name], flush=True)
-    with open("results/bench_alignments.json", "w") as f:
+    with open("validation/results/bench_alignments.json", "w") as f:
         json.dump(results, f, indent=1)

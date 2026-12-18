@@ -1,6 +1,6 @@
-"""Landscape table and figure for clustered galaxy sampling, from `results/bench_galaxies.jsonl`.
+"""Landscape table and figure for clustered galaxy sampling, from `validation/results/bench_galaxies.jsonl`.
 
-Writes `results/landscape/galaxies.json` (one row per code, problem and metric) and
+Writes `validation/results/landscape/galaxies.json` (one row per code, problem and metric) and
 `docs/figures/galaxies_landscape.png` (wall time, peak memory and CPU thread scaling).
 """
 
@@ -40,7 +40,7 @@ def _validation_rows() -> list[dict]:
     hw = "Narval CPU node, AMD EPYC 7532"
     rows: list[dict] = []
 
-    p = ROOT / "results" / "galaxies_clustering.json"
+    p = ROOT / "validation" / "results" / "galaxies_clustering.json"
     if p.exists():
         d = json.loads(p.read_text())
         for code, key, note in (
@@ -53,10 +53,10 @@ def _validation_rows() -> list[dict]:
                 stage="galaxies", code=code, version=VERSIONS[code],
                 problem="6 correlated lognormal shells, nside 256, lmax 512, 10 skies",
                 metric="cross-spectrum transfer ell=400-512", value=float(np.mean(vals)), units="ratio",
-                hardware=hw, command="python scripts/validate_galaxies.py --section clustering", note=note,
+                hardware=hw, command="python validation/validate_galaxies.py --section clustering", note=note,
             ))
 
-    p = ROOT / "results" / "galaxies_wtheta.json"
+    p = ROOT / "validation" / "results" / "galaxies_wtheta.json"
     if p.exists():
         d = json.loads(p.read_text())
         for code, key in (("narcissus-exact", "exact"), ("narcissus", "uniform")):
@@ -64,11 +64,11 @@ def _validation_rows() -> list[dict]:
                 stage="galaxies", code=code, version=VERSIONS[code],
                 problem="TreeCorr Landy-Szalay w(theta), nside 256 (13.74 arcmin pixel), 4 skies",
                 metric="w(theta) / theory below pixel scale", value=float(d[f"{key}_over_theory_below_pixel"]),
-                units="ratio", hardware=hw, command="python scripts/validate_galaxies.py --section wtheta",
+                units="ratio", hardware=hw, command="python validation/validate_galaxies.py --section wtheta",
                 note="mean ratio over separations below 13.74 arcmin",
             ))
 
-    p = ROOT / "results" / "galaxies_bias.json"
+    p = ROOT / "validation" / "results" / "galaxies_bias.json"
     if p.exists():
         d = json.loads(p.read_text())
         rows.append(dict(
@@ -76,7 +76,7 @@ def _validation_rows() -> list[dict]:
             problem="Gaussian shell nside 512, quadratic+tidal bias (b1=1.4, b2=1, bs2=-1.5)",
             metric="galaxy auto-spectrum / exact theory ell=100-300",
             value=float(d["galaxies_b2+bs2"]["ell_100_300"]["measured_over_theory"]), units="ratio",
-            hardware=hw, command="python scripts/validate_galaxies.py --section bias",
+            hardware=hw, command="python validation/validate_galaxies.py --section bias",
             note=f"se = {d['galaxies_b2+bs2']['ell_100_300']['se']:.4f}",
         ))
         rows.append(dict(
@@ -84,11 +84,11 @@ def _validation_rows() -> list[dict]:
             problem="Lognormal shell nside 512, log-linear bias b=1.8",
             metric="galaxy auto-spectrum / exact theory ell=100-300",
             value=float(d["galaxies_loglinear"]["ell_100_300"]["measured_over_theory"]), units="ratio",
-            hardware=hw, command="python scripts/validate_galaxies.py --section bias",
+            hardware=hw, command="python validation/validate_galaxies.py --section bias",
             note=f"se = {d['galaxies_loglinear']['ell_100_300']['se']:.4f}",
         ))
 
-    p = ROOT / "results" / "galaxies_rsd.json"
+    p = ROOT / "validation" / "results" / "galaxies_rsd.json"
     if p.exists():
         d = json.loads(p.read_text())
         b0 = d["shells"]["dchi_20_mpc"]["bins"][0]
@@ -96,11 +96,11 @@ def _validation_rows() -> list[dict]:
             stage="galaxies", code="narcissus", version=VERSIONS["narcissus"],
             problem="RSD, 144 shells (20 Mpc), nside 128, bin 0.50 < z < 0.60, 4 skies",
             metric="C_l(z_obs)/C_l(z_true) ell=20-100", value=float(b0["rsd_ratio_mock_ell_20_100"]),
-            units="ratio", hardware=hw, command="python scripts/validate_galaxies.py --section rsd",
+            units="ratio", hardware=hw, command="python validation/validate_galaxies.py --section rsd",
             note=f"se = {b0['rsd_ratio_mock_ell_20_100_se']:.4f}; discrete-shell linear prediction {b0['rsd_ratio_shell_prediction_ell_20_100']:.4f}; CAMB continuum {b0['rsd_ratio_camb_ell_20_100']:.4f}",
         ))
 
-    p = ROOT / "results" / "galaxies_magnification.json"
+    p = ROOT / "validation" / "results" / "galaxies_magnification.json"
     if p.exists():
         d = json.loads(p.read_text())
         for name, label in (
@@ -114,11 +114,11 @@ def _validation_rows() -> list[dict]:
                 stage="galaxies", code="narcissus", version=VERSIONS["narcissus"],
                 problem="Per-galaxy lensing, nside 256, alpha=2.5, z_s=0.921, 3 skies, ell=20-300",
                 metric=label, value=float(m["measured"]), units="C_l^{gk}/C_l^{kk}",
-                hardware=hw, command="python scripts/validate_galaxies.py --section magnification",
+                hardware=hw, command="python validation/validate_galaxies.py --section magnification",
                 note=f"se = {m['se']:.4f}, expected = {m['expected']:.1f}",
             ))
 
-    p = ROOT / "results" / "galaxies_hod.json"
+    p = ROOT / "validation" / "results" / "galaxies_hod.json"
     if p.exists():
         d = json.loads(p.read_text())
         rows.append(dict(
@@ -126,23 +126,23 @@ def _validation_rows() -> list[dict]:
             problem="Zheng+07 HOD (Tinker08/10), 0.3 < z < 0.5, 4 skies",
             metric="one-halo spectrum / halo model ell=300-1000",
             value=float(d["one_halo_measured_over_predicted_ell_300_1000"]), units="ratio",
-            hardware=hw, command="python scripts/validate_galaxies.py --section hod",
+            hardware=hw, command="python validation/validate_galaxies.py --section hod",
             note=f"satellite fraction {d['satellite_fraction']:.3f}",
         ))
     return rows
 
 
 def main():
-    runs = [json.loads(l) for l in (ROOT / "results" / "bench_galaxies.jsonl").read_text().splitlines() if l.strip()]
+    runs = [json.loads(l) for l in (ROOT / "validation" / "results" / "bench_galaxies.jsonl").read_text().splitlines() if l.strip()]
     rows = []
     for r in runs:
         if r["code"] == "colore":
             problem = f"full sky to z = 1.5, {r['colore_ngrid']}^3 grid, {r['ngal_total']:.0e} galaxies"
-            cmd = (f"python scripts/bench_galaxies.py --code colore --nside 0 --colore-ngrid {r['colore_ngrid']} "
+            cmd = (f"python validation/bench_galaxies.py --code colore --nside 0 --colore-ngrid {r['colore_ngrid']} "
                    f"--ngal-total {r['ngal_total']:.0e} --shells {r['shells']} --nthreads {r['nthreads']}")
         else:
             problem = f"full sky, {r['shells']} shells, nside {r['nside']}, {r['ngal_total']:.0e} galaxies (positions + true z)"
-            cmd = (f"python scripts/bench_galaxies.py --code {r['code']} --nside {r['nside']} --ngal-total {r['ngal_total']:.0e} "
+            cmd = (f"python validation/bench_galaxies.py --code {r['code']} --nside {r['nside']} --ngal-total {r['ngal_total']:.0e} "
                    f"--shells {r['shells']} --nthreads {r['nthreads']}")
         common = dict(stage="galaxies", code=r["code"], version=VERSIONS[r["code"]], problem=problem,
                       hardware=r.get("hardware", ""), command=cmd)
@@ -166,7 +166,7 @@ def main():
                              note="FLASK Poisson sampling and catalogue assembly, excluding field generation"))
 
     rows.extend(_validation_rows())
-    out = ROOT / "results" / "landscape"
+    out = ROOT / "validation" / "results" / "landscape"
     out.mkdir(parents=True, exist_ok=True)
     (out / "galaxies.json").write_text(json.dumps(rows, indent=2) + "\n")
 

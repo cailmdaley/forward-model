@@ -1,7 +1,7 @@
 """UNIONS-scale wall-time and peak-memory benchmark for `stream_born_lensing_from_key`.
 
 Runs in a fresh Python process for uncontaminated Linux VmHWM / ru_maxrss peak RSS,
-and writes a JSON summary to `results/stream_key_bench.json`.
+and writes a JSON summary to `validation/results/stream_key_bench.json`.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def main() -> None:
     p.add_argument("--nbins", type=int, default=4)
     p.add_argument("--mode", choices=["jit", "eager"], default="jit")
     p.add_argument("--nthreads", type=int, default=int(os.environ.get("OMP_NUM_THREADS", "32")))
-    p.add_argument("--out", type=str, default="results/stream_key_bench.json")
+    p.add_argument("--out", type=str, default="validation/results/stream_key_bench.json")
     args = p.parse_args()
 
     rdtype = jnp.float32 if args.dtype == "float32" else jnp.float64

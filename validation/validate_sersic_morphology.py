@@ -14,7 +14,7 @@ Checks (none pass by construction):
    quantifies its systematic excess over `r_maj * sqrt(q)` as a function of `(q, n)`.
 
 Outputs:
-- `results/sersic_morphology_validation.json`
+- `validation/results/sersic_morphology_validation.json`
 - `docs/figures/sersic_morphology_validation.png`
 """
 
@@ -33,7 +33,7 @@ import numpy as np
 from narcissus.contracts.truth import Spin2Convention
 from narcissus.galaxies import population as pop
 
-RESULTS_PATH = Path("results/sersic_morphology_validation.json")
+RESULTS_PATH = Path("validation/results/sersic_morphology_validation.json")
 FIGURE_PATH = Path("docs/figures/sersic_morphology_validation.png")
 
 

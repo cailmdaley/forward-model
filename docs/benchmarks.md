@@ -40,8 +40,8 @@ If you stop there, in single precision, and stream the shells one at a time, `na
 - **Timing:** seconds per realization after one compilation, including the time to draw the random numbers.
 - **Memory:** the peak resident set size of a fresh process.
 
-To reproduce the numbers, run `scripts/bench_speed.sh` and `scripts/validate_glass.py`.
-To redraw the figures, run `scripts/plot_benchmarks.py`.
+To reproduce the numbers, run `validation/bench_speed.sh` and `validation/validate_glass.py`.
+To redraw the figures, run `validation/plot_benchmarks.py`.
 
 ### Sources of the speedup, and its costs
 

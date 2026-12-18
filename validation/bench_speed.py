@@ -19,7 +19,7 @@ import time
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 
 
 def _peak_rss_mb() -> float:

@@ -18,8 +18,8 @@ echo "=== Running pytest tests/test_fullshape_mocks.py ==="
 $PY -m pytest tests/test_fullshape_mocks.py -v
 
 echo ""
-echo "=== Running scripts/validate_fullshape_mocks.py ==="
-$PY scripts/validate_fullshape_mocks.py
+echo "=== Running validation/validate_fullshape_mocks.py ==="
+$PY validation/validate_fullshape_mocks.py
 
 echo ""
 echo "=== DONE ==="

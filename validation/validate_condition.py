@@ -1,6 +1,6 @@
 """Validation and comparison of Hoffman-Ribak vs gradient-based lognormal conditioning.
 
-Runs two experiments and saves metrics (`results/condition_metrics.json`) and
+Runs two experiments and saves metrics (`validation/results/condition_metrics.json`) and
 figures (`docs/condition_*.png`):
 
 1. Hoffman-Ribak exactness & legacy comparison:
@@ -56,7 +56,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 DOCS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 DOCS_DIR.mkdir(exist_ok=True)
 RESULTS_DIR.mkdir(exist_ok=True)
 

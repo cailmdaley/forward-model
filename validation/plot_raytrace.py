@@ -1,7 +1,7 @@
-"""Figures for the ray-tracing validation and landscape pages, from the JSON in results/.
+"""Figures for the ray-tracing validation and landscape pages, from the JSON in validation/results/.
 
-Reads results/raytrace_takahashi.json, raytrace_trueframe.json, raytrace_tomography.json,
-raytrace_cmb.json, raytrace_theory.json and results/landscape/raytrace.json; writes
+Reads validation/results/raytrace_takahashi.json, raytrace_trueframe.json, raytrace_tomography.json,
+raytrace_cmb.json, raytrace_theory.json and validation/results/landscape/raytrace.json; writes
 docs/figures/raytrace_*.png.
 """
 
@@ -35,13 +35,13 @@ def _stage4_sigma(cl, ell_edges, fsky, n_eff, sigma_e):
 
 
 def _theory():
-    path = ROOT / "results" / "raytrace_theory.json"
+    path = ROOT / "validation" / "results" / "raytrace_theory.json"
     return json.loads(path.read_text()) if path.exists() else None
 
 
 def plot_takahashi() -> None:
     """Published maps against the Born sum and against undeflected propagation through the image-frame shells."""
-    rep = json.loads((ROOT / "results" / "raytrace_takahashi.json").read_text())
+    rep = json.loads((ROOT / "validation" / "results" / "raytrace_takahashi.json").read_text())
     theory = _theory()
     ell = _centres(rep["ell_edges"])
     show = [s for s in rep["sources"] if s["zs_file"] in (4, 9, 16, 25)]
@@ -70,7 +70,7 @@ def plot_takahashi() -> None:
 
 def plot_trueframe() -> None:
     """Born against full ray tracing through true-frame particle-mesh (and lognormal) shells."""
-    rep = json.loads((ROOT / "results" / "raytrace_trueframe.json").read_text())
+    rep = json.loads((ROOT / "validation" / "results" / "raytrace_trueframe.json").read_text())
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.2))
     styles = {"pm_seed100": "-", "pm_seed101": "--", "lognormal_seed100": ":"}
     names = {"pm_seed100": "PM, seed 100", "pm_seed101": "PM, seed 101", "lognormal_seed100": "lognormal"}
@@ -112,7 +112,7 @@ def plot_trueframe() -> None:
 
 
 def plot_cmb() -> None:
-    rep = json.loads((ROOT / "results" / "raytrace_cmb.json").read_text())
+    rep = json.loads((ROOT / "validation" / "results" / "raytrace_cmb.json").read_text())
     ell = _centres(rep["ell_edges"])
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     for k, lab in (("full", "ray traced"), ("lenslens", "lens-lens only")):
@@ -152,7 +152,7 @@ MARKERS = "osD^v<>ph*"
 
 
 def plot_landscape() -> None:
-    rows = json.loads((ROOT / "results" / "landscape" / "raytrace.json").read_text())
+    rows = json.loads((ROOT / "validation" / "results" / "landscape" / "raytrace.json").read_text())
     rows = [r for r in rows if r["problem"].endswith("nside 2048") and r["code"] in LANDSCAPE]
     codes = list(dict.fromkeys(r["code"] for r in rows))
     value = lambda c, m: next((r["value"] for r in rows if r["code"] == c and r["metric"] == m), np.nan)
@@ -190,7 +190,7 @@ def plot_landscape() -> None:
 
 
 def plot_tomography() -> None:
-    rep = json.loads((ROOT / "results" / "raytrace_tomography.json").read_text())
+    rep = json.loads((ROOT / "validation" / "results" / "raytrace_tomography.json").read_text())
     sv = rep["surveys"]["euclid_like"]
     n_bins = sv["n_bins"]
     pairs = [(a, b) for a in range(n_bins) for b in range(a, n_bins)]

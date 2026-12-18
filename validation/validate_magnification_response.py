@@ -13,7 +13,7 @@ Checks:
    magnification, and contrasts with the naive single-band number-count slope `s`.
 
 Outputs:
-- `results/magnification_response_validation.json`
+- `validation/results/magnification_response_validation.json`
 - `docs/figures/magnification_response_validation.png`
 """
 
@@ -39,7 +39,7 @@ from narcissus.observe import selection
 
 jax.config.update("jax_enable_x64", True)
 
-RESULTS_PATH = Path("results/magnification_response_validation.json")
+RESULTS_PATH = Path("validation/results/magnification_response_validation.json")
 FIGURE_PATH = Path("docs/figures/magnification_response_validation.png")
 
 BANDS = ("cfht_megacam-u", "hsc2017-g", "cfht_megacam-r", "panstarrs-i", "hsc2017-z")

@@ -22,7 +22,7 @@ Stages (`NBODY_WORK` names the working directory, shared with `validate_nbody.py
   fit        fit the PGD parameters to the reference shell spectra and skewness
   compare    statistics of one model against `--realisation` (validate_nbody.stage_compare)
   emubox     emulator box power spectrum at z = 0, 0.5, 1 against PM and HMcode-2020
-  plot       figure and results/subgrid_validation.json
+  plot       figure and validation/results/subgrid_validation.json
 """
 
 from __future__ import annotations
@@ -376,7 +376,7 @@ def stage_emubox(args) -> None:
         x, _ = jax.jit(lambda d: nbody.pm_particles(cosmo, d, box_size=box, a_final=a, n_steps=0))(delta)
         rec["lpt"] = _box_power(np.asarray(x), box, 2 * n, k_edges).tolist()
         result[f"z{z:g}"] = rec
-        (ROOT / "results" / "subgrid_emulator_box.json").write_text(json.dumps(result, indent=1))
+        (ROOT / "validation" / "results" / "subgrid_emulator_box.json").write_text(json.dumps(result, indent=1))
 
 
 # ---------------------------------------------------------------------------

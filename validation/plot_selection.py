@@ -1,4 +1,4 @@
-"""Landscape figure for `narcissus.observe.selection` from `results/landscape/selection.json` and the validation results."""
+"""Landscape figure for `narcissus.observe.selection` from `validation/results/landscape/selection.json` and the validation results."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ plt.style.use(ROOT / "docs" / "assets" / "narcissus.mplstyle")
 
 
 def main() -> None:
-    rows = json.loads((ROOT / "results" / "landscape" / "selection.json").read_text())
+    rows = json.loads((ROOT / "validation" / "results" / "landscape" / "selection.json").read_text())
     fig, axes = plt.subplots(1, 4, figsize=(19, 4.3))
 
     # (a, b) expected pseudo-spectrum: wall time and memory against nside.
@@ -40,7 +40,7 @@ def main() -> None:
         ax.legend(fontsize=7)
 
     # (c) mitigation closure: mean fractional bias of the cleaned spectrum at l < 100, with its error.
-    mit = json.loads((ROOT / "results" / "selection_mitigation.json").read_text())
+    mit = json.loads((ROOT / "validation" / "results" / "selection_mitigation.json").read_text())
     scenarios = list(mit)
     methods = ["namaster", "isd", "enet", "rf", "nn", "sysnet", "truth"]
     labels = ["NaMaster", "ISD", "ENet", "RF", "MLP", "SYSNet", "truth"]
@@ -58,7 +58,7 @@ def main() -> None:
     axes[2].legend(fontsize=7, title="contamination", title_fontsize=7, loc="upper right")
 
     # (d) variable n(z) against CARDiAC.
-    car = json.loads((ROOT / "results" / "selection_vs_cardiac.json").read_text())
+    car = json.loads((ROOT / "validation" / "results" / "selection_vs_cardiac.json").read_text())
     axes[3].plot(car["ells"], 100 * np.asarray(car["cardiac_delta_over_c"]), "o-", label="CARDiAC (Limber)")
     axes[3].plot(car["ells"], 100 * np.asarray(car["narcissus_delta_over_c"]), "s--", label="narcissus expected_cls")
     axes[3].set_xscale("log")

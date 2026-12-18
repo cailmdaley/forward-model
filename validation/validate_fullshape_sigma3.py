@@ -7,7 +7,7 @@ Also compares FAST-PT's `sig3nl` (needs `fastpt` importable) and the k -> 0 limi
 sigma_3^2 -> k^2 int dq P_L / (2 pi^2).
 
     sbatch --account=<account> --cpus-per-task=4 --mem=16G --time=00:30:00 \
-        --export=ALL,PYTHONPATH=<dir with fastpt> slurm/run.sh python scripts/validate_fullshape_sigma3.py
+        --export=ALL,PYTHONPATH=<dir with fastpt> validation/slurm/run.sh python validation/validate_fullshape_sigma3.py
 """
 
 import json
@@ -100,6 +100,6 @@ pgg = np.asarray(joint.galaxy_auto_power_3d(params, kk, 0.0))
 term = 2 * b1 * float(params.bias.b3nl) * np.interp(kk, k, sig3 * pk_k)
 res["b3nl_term_over_Pgg_b1_2_coev_z0_k0.1_0.3"] = (term / pgg).tolist()
 
-with open("results/fullshape_sigma3.json", "w") as f:
+with open("validation/results/fullshape_sigma3.json", "w") as f:
     json.dump(res, f, indent=1)
 print(json.dumps({key: v for key, v in res.items() if key not in ("k_per_mpc", "sigma3sq_quadrature")}, indent=1))

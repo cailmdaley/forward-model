@@ -6,9 +6,9 @@ Times drawing five shells' latents, `5 (lmax + 1)^2` standard normals, at `lmax`
 (what narcissus used before), and NumPy's default generator, which GLASS and healpy draw
 from on one thread. Steady state, best of three, `float64` and `float32`.
 
-Writes `results/landscape/latents.json`. Usage, from the repository root:
+Writes `validation/results/landscape/latents.json`. Usage, from the repository root:
 
-    sbatch --account=<account> --cpus-per-task=32 --mem=48G --time=0:30:00 slurm/run.sh python scripts/bench_lognormal.py
+    sbatch --account=<account> --cpus-per-task=32 --mem=48G --time=0:30:00 validation/slurm/run.sh python validation/bench_lognormal.py
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def main() -> None:
             rng = np.random.default_rng(0)
             t = _best(lambda: rng.standard_normal(n, dtype=dtype))
             rows.append(dict(lmax=lmax, dtype=name, method="numpy default_rng, one thread", seconds=t, ns_per_number=1e9 * t / n))
-    out = ROOT / "results" / "landscape" / "latents.json"
+    out = ROOT / "validation" / "results" / "landscape" / "latents.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"n_shells": N_SHELLS, "nthreads": nthreads, "rows": rows}, indent=1))
     for r in rows:

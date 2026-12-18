@@ -1,10 +1,10 @@
 """Figures for the `spectra` tool page and its landscape benchmark.
 
-Reads `results/spectra_<part>.npz`, `results/spectra_validation.json` and
-`results/landscape/spectra.json` (from `validate_spectra.py` and `bench_spectra.py`) and
+Reads `validation/results/spectra_<part>.npz`, `validation/results/spectra_validation.json` and
+`validation/results/landscape/spectra.json` (from `validate_spectra.py` and `bench_spectra.py`) and
 writes `docs/figures/spectra_*.png`.
 
-    python scripts/plot_spectra.py
+    python validation/plot_spectra.py
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 FIGURES = ROOT / "docs" / "figures"
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 

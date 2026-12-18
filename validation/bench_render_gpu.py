@@ -214,7 +214,7 @@ def main():
         ("exp", "moffat", "float32", 128, 1_000_448, 512),
         ("exp", "moffat", "float64", 128, 1_000_448, 256),
     ]
-    out_dir = Path("results")
+    out_dir = Path("validation/results")
     out_dir.mkdir(parents=True, exist_ok=True)
     for profile, psf_kind, dtype_str, fft_n, n_gal, bs in configs:
         results.append(bench_gpu(psf_arr, profile, dtype_str, fft_n, n_gal, bs, psf_kind=psf_kind))
@@ -243,7 +243,7 @@ def main():
         "gpu_autodiff_response": ad_bench,
     }
     (out_dir / "render_audit_gpu.json").write_text(json.dumps(payload, indent=2))
-    print("\nSaved results/render_audit_gpu.json", flush=True)
+    print("\nSaved validation/results/render_audit_gpu.json", flush=True)
 
 
 if __name__ == "__main__":

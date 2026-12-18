@@ -1,8 +1,8 @@
-"""BaryonForge Schneider25 reference for `scripts/validate_baryonify_s25_ksz.py`.
+"""BaryonForge Schneider25 reference for `validation/validate_baryonify_s25_ksz.py`.
 
 Runs in BaryonForge's own environment (numpy 1, CCL, numba, healpy):
 
-    bfvenv/bin/python scripts/baryonify_s25_reference.py <workdir> [datadir]
+    bfvenv/bin/python validation/baryonify_s25_reference.py <workdir> [datadir]
 
 `<workdir>/setup.npz` is written by `validate_baryonify_s25_ksz.py --setup`.
 `[datadir]` defaults to `<workdir>` and holds `shell.fits.fz` and `halos.npy`.

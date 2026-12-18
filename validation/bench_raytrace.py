@@ -18,10 +18,10 @@ Codes:
   jaxfli_born_midpoint, jaxfli_born_gl
                      jax-fli Born core (`_born_core_impl`) with plane-centre and 16-node weights
 
-Usage: python scripts/bench_raytrace.py --code narcissus_rt [--nside 2048] [--zs 16]
+Usage: python validation/bench_raytrace.py --code narcissus_rt [--nside 2048] [--zs 16]
 Writes wall time and peak memory to $RAYTRACE_WORK/bench/<code>_nside<nside>_zs<zs>.json and the
 convergence map beside it; `--summarise` scores every map against the published ray-traced map and
-against narcissus ray tracing and writes results/landscape/raytrace.json.
+against narcissus ray tracing and writes validation/results/landscape/raytrace.json.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import time
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "validation"))
 from validate_raytrace import D_H, DCHI, OMEGA_M, WORK, geometry, read_raytraced, shell_redshifts, shells_memmap  # noqa: E402
 
 H = 0.7  # Takahashi et al. (2017) WMAP9 cosmology
@@ -267,8 +267,8 @@ def summarise(nside: int, zs: int) -> None:
                                  value=float(np.mean(hp.alm2cl(a)[sel] / hp.alm2cl(r)[sel]))))
                 rows.append(dict(base, metric=f"residual_power_vs_{ref_name}_{lo}_{hi}",
                                  value=float(np.mean(hp.alm2cl(a - r)[sel] / hp.alm2cl(r)[sel]))))
-    (ROOT / "results" / "landscape").mkdir(parents=True, exist_ok=True)
-    (ROOT / "results" / "landscape" / "raytrace.json").write_text(json.dumps(rows, indent=1))
+    (ROOT / "validation" / "results" / "landscape").mkdir(parents=True, exist_ok=True)
+    (ROOT / "validation" / "results" / "landscape" / "raytrace.json").write_text(json.dumps(rows, indent=1))
 
 
 def main() -> None:
@@ -287,7 +287,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     np.save(out / f"{args.code}_nside{args.nside}_zs{args.zs}.npy", np.asarray(kappa, np.float32))
     hardware = f"Narval {platform.node()}, {nthreads} CPU threads (AMD EPYC 7532)"
-    command = f"sbatch --cpus-per-task={nthreads} slurm/run.sh python scripts/bench_raytrace.py --code {args.code} --nside {args.nside} --zs {args.zs}"
+    command = f"sbatch --cpus-per-task={nthreads} validation/slurm/run.sh python validation/bench_raytrace.py --code {args.code} --nside {args.nside} --zs {args.zs}"
     problem = f"Takahashi r000, {args.zs} planes of 150 Mpc/h to zs{args.zs}, nside {args.nside}"
     base = dict(stage="lensing", code=args.code, version="", problem=problem, hardware=hardware, command=command, note=note)
     rows = [dict(base, metric="wall_time", value=wall, units="s"), dict(base, metric="peak_rss", value=_rss_gb(), units="GB")]

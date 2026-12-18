@@ -7,15 +7,15 @@ downgraded from nside=4096 RING to nside=1024 RING via `healpy.ud_grade`).
 Compares shifted lognormal (skewness-matched and quantile-matched), 4-parameter DoubleLog
 (`G4_inv`), and 5-parameter GPTG (`G5_inv`) fitted to `r000`, against `r000` and `r001`
 (realisation-to-realisation scatter) at 5 arcmin FWHM Gaussian smoothing (`nside = 1024`,
-`lmax = 2048`, matching `scripts/validate_nbody.py`).
+`lmax = 2048`, matching `validation/validate_nbody.py`).
 
-Writes `results/gptg_takahashi.json` and `docs/figures/gptg_validation.png`.
+Writes `validation/results/gptg_takahashi.json` and `docs/figures/gptg_validation.png`.
 
 Run with:
     systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 env \\
         OMP_NUM_THREADS=2 \\
         XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \\
-        .venv/bin/python -u scripts/validate_gptg_takahashi.py
+        .venv/bin/python -u validation/validate_gptg_takahashi.py
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -484,7 +484,7 @@ def main():
     ap.add_argument("--n-real", type=int, default=8)
     ap.add_argument("--n-real-unsmoothed", type=int, default=4)
     ap.add_argument("--also-unsmoothed", action="store_true")
-    ap.add_argument("--replot", action="store_true", help="Regenerate figure from existing results/gptg_takahashi.json")
+    ap.add_argument("--replot", action="store_true", help="Regenerate figure from existing validation/results/gptg_takahashi.json")
     args = ap.parse_args()
 
     res_path = RESULTS_DIR / "gptg_takahashi.json"

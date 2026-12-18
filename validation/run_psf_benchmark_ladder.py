@@ -12,11 +12,11 @@ Across all six progressive difficulty levels (`BENCHMARK_LEVELS`, sharing common
 across levels on each key) plus the disjoint-seed `heldout` pathology level, over `N` independent
 keys at real UNIONS 200 s exposure time.
 
-Writes `results/psf_benchmark_ladder.json`.
+Writes `validation/results/psf_benchmark_ladder.json`.
 
 Run from the repository root:
 
-    OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py --n-keys 10 --workers 2
+    OMP_NUM_THREADS=2 python validation/run_psf_benchmark_ladder.py --n-keys 10 --workers 2
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=2, help="Parallel worker processes.")
     ap.add_argument("--seed", type=int, default=20260, help="Base JAX key integer.")
     ap.add_argument("--n-photons", type=int, default=40_000, help="Photons per atmospheric stamp.")
-    ap.add_argument("--out", type=str, default="results/psf_benchmark_ladder.json", help="Output JSON path.")
+    ap.add_argument("--out", type=str, default="validation/results/psf_benchmark_ladder.json", help="Output JSON path.")
     args = ap.parse_args()
 
     t0 = time.perf_counter()

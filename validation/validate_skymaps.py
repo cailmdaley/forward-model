@@ -1,6 +1,6 @@
 """Validate `narcissus.survey.skymaps` against the Legacy Surveys, dustmaps, the extinction package and SF11.
 
-Checks, each written to `results/skymaps_validation.json`:
+Checks, each written to `validation/results/skymaps_validation.json`:
 
 1. Per-CCD point-source depth: the Gaussian and Moffat noise-equivalent-area
    models of `flux_ivar` against the Legacy Surveys DR9 `gausspsfdepth` and
@@ -22,7 +22,7 @@ Data (paths below; downloads in docs/tools/skymaps.md):
 Needs `dustmaps`, `extinction`, `dust_extinction`, `speclite` on PYTHONPATH.
 
 Run: sbatch --account=<account> --cpus-per-task=4 --mem=24G --time=01:00:00 \
-       slurm/run.sh python scripts/validate_skymaps.py
+       validation/slurm/run.sh python validation/validate_skymaps.py
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def pixweight_maps():
         }
         figdata[band] = (d_mean, d_med, to_mag(pw_sub[f"PSFDEPTH_{B}"][good]), to_mag(med[midx][good]))
         if band == "r":
-            np.savez_compressed("results/skymaps_bass_r_nside256.npz", pixels=cov.pixels,
+            np.savez_compressed("validation/results/skymaps_bass_r_nside256.npz", pixels=cov.pixels,
                                 psfdepth=mean_ivar.astype(np.float32), pixweight_pixels=pw_sub["HPXPIXEL"],
                                 pixweight_psfdepth=pw_sub[f"PSFDEPTH_{B}"].astype(np.float32))
     # FRACAREA: pixweight counts randoms with coverage in all three bands.
@@ -335,7 +335,7 @@ def synthetic():
     maps = skymaps.property_maps(cov, survey.exposures, psf_beta=4.5)
     t = time.perf_counter() - t0
     maps = {k: np.asarray(v) for k, v in maps.items()}
-    np.savez_compressed("results/skymaps_synthetic_maps.npz", pixels=cov.pixels,
+    np.savez_compressed("validation/results/skymaps_synthetic_maps.npz", pixels=cov.pixels,
                         psfdepth_mag=maps["psfdepth_mag"].astype(np.float32))
     ra_c, dec_c = hpg.pixel_to_angle(4096, cov.pixels, nest=True)
     inner = (ra_c > 151.5) & (ra_c < 158.5) & (dec_c > 21.5) & (dec_c < 24.5)
@@ -357,10 +357,10 @@ def main():
     OUT["synthetic"] = synthetic()
     OUT["stars"] = stars()
     OUT["total_seconds"] = time.perf_counter() - t0
-    Path("results").mkdir(exist_ok=True)
-    Path("results/skymaps_validation.json").write_text(json.dumps(OUT, indent=1))
+    Path("validation/results").mkdir(exist_ok=True)
+    Path("validation/results/skymaps_validation.json").write_text(json.dumps(OUT, indent=1))
     ccd_bins, pw_bins = np.linspace(-0.4, 0.6, 81), np.linspace(-0.15, 0.15, 121)
-    np.savez_compressed("results/skymaps_validation_hist.npz", ccd_bins=ccd_bins, pw_bins=pw_bins,
+    np.savez_compressed("validation/results/skymaps_validation_hist.npz", ccd_bins=ccd_bins, pw_bins=pw_bins,
                         **{f"ccd_{b}_{k}": np.histogram(v, ccd_bins)[0] for b in TABLES
                            for k, v in zip(("gauss", "moffat"), hist[b])},
                         **{f"pw_{b}_{k}": np.histogram(v, pw_bins)[0] for b in TABLES

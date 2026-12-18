@@ -1,6 +1,6 @@
 """Validate `narcissus.fields.gptg` (Zhong et al. 2025, arXiv:2411.04759) against lognormal and PM.
 
-Produces `results/gptg_validation.json` and `docs/figures/gptg_validation.png`:
+Produces `validation/results/gptg_validation.json` and `docs/figures/gptg_validation.png`:
   1. Exact lognormal limit: `gptg` with `lognormal_params(shift, std)` vs `lognormal` on a
      2-shell spectrum (`lmax = 64`).
   2. Multi-shell cross-spectrum recovery: 2 shells with distinct 5-parameter GPTG transforms
@@ -9,18 +9,18 @@ Produces `results/gptg_validation.json` and `docs/figures/gptg_validation.png`:
      strongly non-Gaussian PM convergence map (`nbody.pm_shells`, Takahashi et al. 2017 WMAP9
      cosmology, 64^3 particles, 2x mesh, L = 600 Mpc/h, 10 shells to z = 1.03, `nside = 256`,
      smoothed at 20 arcmin), comparing:
-       - shifted lognormal (shift fitted to skewness, as in `scripts/validate_nbody.py`),
+       - shifted lognormal (shift fitted to skewness, as in `validation/validate_nbody.py`),
        - 4-parameter DoubleLog (`G4_inv`),
        - 5-parameter GPTG (`G5_inv`).
      Also records the Takahashi et al. (2017) `r000` shifted-lognormal void-floor and
-     skewness reference metrics from `results/nbody_validation.json`.
+     skewness reference metrics from `validation/results/nbody_validation.json`.
   4. Reverse-mode gradients vs central finite differences (`nside = 8`, `lmax = 12`).
   5. Solve and generation speed vs `lognormal` at `nside = 256` (`lmax = 512`) and
      `nside = 512` (`lmax = 1024`), 2 CPU threads.
 
 Run with:
     OMP_NUM_THREADS=2 XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \\
-        .venv/bin/python -u scripts/validate_gptg.py
+        .venv/bin/python -u validation/validate_gptg.py
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -254,7 +254,7 @@ def check_pm_lightcone_hos():
     print(f"[fit] G5={np.round(p_g5, 4).tolist()}")
 
     # Also test a strongly skewed Takahashi-like two-tailed convergence field (matching
-    # Takahashi r000 5 arcmin skewness s3=1.255 from results/nbody_validation.json, where
+    # Takahashi r000 5 arcmin skewness s3=1.255 from validation/results/nbody_validation.json, where
     # shifted lognormal cuts off voids at nu ~ -2.6 with 40% of truth).
     tak = json.loads((RESULTS_DIR / "nbody_validation.json").read_text())
     tak_ls = tak["models"]["lognormal-shift"]["kappa"]["Euclid-like"]["maps"]["5arcmin"]

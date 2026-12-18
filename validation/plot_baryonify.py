@@ -1,6 +1,6 @@
 """Figure for `docs/tools/baryonify.md` from the outputs of `validate_baryonify.py` and `baryonify_reference.py`.
 
-    python scripts/plot_baryonify.py <workdir>
+    python validation/plot_baryonify.py <workdir>
 
 Writes `docs/figures/baryonify_validation.png`.
 """

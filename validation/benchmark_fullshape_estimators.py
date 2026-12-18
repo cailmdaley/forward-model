@@ -1,7 +1,7 @@
 """Parity & timing benchmark: narcissus.fullshape.{estimators,covariance} vs pypower, pycorr, Corrfunc.
 
 Run on Slurm (with `module load python/3.12.4 gsl/2.7 mpi4py` and `bench_pkgs` on PYTHONPATH):
-    python scripts/benchmark_fullshape_estimators.py --out results/fullshape_estimators_bench.json \
+    python validation/benchmark_fullshape_estimators.py --out validation/results/fullshape_estimators_bench.json \
         --fig docs/figures/fullshape_estimators_parity.png
 """
 
@@ -440,7 +440,7 @@ def make_figure(results: dict, fig_path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", type=Path, default=Path("results/fullshape_estimators_bench.json"))
+    parser.add_argument("--out", type=Path, default=Path("validation/results/fullshape_estimators_bench.json"))
     parser.add_argument("--fig", type=Path, default=Path("docs/figures/fullshape_estimators_parity.png"))
     parser.add_argument("--nmesh", type=int, default=64)
     parser.add_argument("--nthreads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))

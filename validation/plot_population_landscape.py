@@ -1,8 +1,8 @@
-"""Assemble results/landscape/population.json and plot docs/figures/population_landscape.png.
+"""Assemble validation/results/landscape/population.json and plot docs/figures/population_landscape.png.
 
-Reads the benchmark JSONs produced by ``scripts/bench_population.py`` and
-``scripts/bench_population_competitors.py`` together with the UNIONS DR6 fidelity
-comparison from ``scripts/validate_population.py --part compare``.
+Reads the benchmark JSONs produced by ``validation/bench_population.py`` and
+``validation/bench_population_competitors.py`` together with the UNIONS DR6 fidelity
+comparison from ``validation/validate_population.py --part compare``.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = Path(os.environ.get("SCRATCH", "/scratch/cdaley"))
 COMP = SCRATCH / "narcissus-campaign" / "population" / "competitors"
 WORK = SCRATCH / "narcissus-campaign" / "population" / "work"
-OUT_JSON = ROOT / "results" / "landscape" / "population.json"
+OUT_JSON = ROOT / "validation" / "results" / "landscape" / "population.json"
 OUT_FIG = ROOT / "docs" / "figures" / "population_landscape.png"
 
 BENCH_FILES = [
@@ -80,7 +80,7 @@ def main() -> None:
                     "value": float(v),
                     "units": units,
                     "hardware": "Narval CPU (4 cores)",
-                    "command": "python scripts/validate_population.py --part compare",
+                    "command": "python validation/validate_population.py --part compare",
                     "note": f"fidelity against 190.1 deg^2 UNIONS DR6 ({label})",
                 })
 

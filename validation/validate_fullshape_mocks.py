@@ -315,7 +315,7 @@ def run_autodiff_timing() -> dict:
 
 
 def main():
-    out_dir = Path("results")
+    out_dir = Path("validation/results")
     out_dir.mkdir(exist_ok=True)
 
     results = {"closures": []}

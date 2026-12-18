@@ -22,13 +22,13 @@ Parts (``--part``, default all):
   magnification, convergence of two source bins, CMB lensing) against the theory vector.
 
 N5K inputs are read from ``$N5K_DIR`` (a clone of github.com/LSSTDESC/N5K); CCL is needed
-for ``ccl``, ``real`` and ``tatt`` (with FAST-PT for ``tatt``). Numbers go to ``results/spectra_validation.json``, arrays for the
-figures to ``results/spectra_<part>.npz``.
+for ``ccl``, ``real`` and ``tatt`` (with FAST-PT for ``tatt``). Numbers go to ``validation/results/spectra_validation.json``, arrays for the
+figures to ``validation/results/spectra_<part>.npz``.
 
     sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=1:00:00 \\
-        slurm/run.sh python scripts/validate_spectra.py --part n5k ccl camb real grad
+        validation/slurm/run.sh python validation/validate_spectra.py --part n5k ccl camb real grad
     sbatch --account=<account> --cpus-per-task=16 --mem=64G --time=2:00:00 \\
-        slurm/run.sh python scripts/validate_spectra.py --part mocks
+        validation/slurm/run.sh python validation/validate_spectra.py --part mocks
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ from narcissus.cosmology import spectra, theory
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results" / "spectra_validation.json"
+RESULTS = ROOT / "validation" / "results" / "spectra_validation.json"
 
 N5K_COSMO = dict(omega_m=0.3156, omega_b=0.0492, h=0.6727, n_s=0.9645, A_s=2.12107e-9, sigma_8=None, w0=-1.0, m_nu=0.0)
 N5K_BIAS = np.array([1.376695, 1.451179, 1.528404, 1.607983, 1.689579, 1.772899, 1.857700, 1.943754, 2.030887, 2.118943])
@@ -850,7 +850,7 @@ def main() -> None:
         store = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
         store.update(part)
         RESULTS.write_text(json.dumps(store, indent=2) + "\n")
-        np.savez_compressed(ROOT / "results" / f"spectra_{name}.npz", **arrays)
+        np.savez_compressed(ROOT / "validation" / "results" / f"spectra_{name}.npz", **arrays)
 
 
 if __name__ == "__main__":

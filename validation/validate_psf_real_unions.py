@@ -1,6 +1,6 @@
 """Validate `narcissus.images.psf` against real UNIONS stars and real MegaCam exposures on Nibi.
 
-Runs four real-data checks and writes a JSON summary to `results/psf_real_unions_validation.json`:
+Runs four real-data checks and writes a JSON summary to `validation/results/psf_real_unions_validation.json`:
 1. `FocalPlaneLayout` + `fp6` hierarchical moment correction on 200 real UNIONS exposures
    from `stars_flat.npz` (held-out exposure prior + 50/50 held-out star split).
 2. `gp8` S/N-weighted atmospheric GP interpolation on 20 real UNIONS exposures
@@ -56,7 +56,7 @@ META_DIR = Path("/project/6001537/cmurray/shared_narcissus_data/megacam_fp_psf/m
 EXP_2086786_TAR = Path("/scratch/cmurray/starsel/pkg/2086786.tar")
 EXP_2086786_SCI = Path("/project/6001537/unions-wl/exposures/2086786p.fits.fz")
 EXP_2086786_FLAG = Path("/project/6001537/unions-wl/exposures/2086786p.flag.fits.fz")
-OUT_JSON = Path("/project/6001537/cmurray/narcissus/results/psf_real_unions_validation.json")
+OUT_JSON = Path(__file__).resolve().parent / "results" / "psf_real_unions_validation.json"
 
 
 def _hsm_moments(img: np.ndarray, pixel_scale: float) -> tuple[float, float, float] | None:

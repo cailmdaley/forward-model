@@ -47,7 +47,7 @@ That is the source-power modulation the hardened estimator projects out, which i
 The $2Q(T, f)$ term is zero within errors above $L = 60$.
 In the real sky it comes mostly from the one-halo correlation between a halo's foreground emission and its own lensing, which these halos don't have (see below), so this study underestimates it.
 
-`scripts/study_mm_foreground_bias.py run 0 8` produces the realizations, in about 40 minutes each on 2 CPU threads under 4 GB, and `plot` writes the figure and `results/extragalactic_bias.json`.
+`validation/study_mm_foreground_bias.py run 0 8` produces the realizations, in about 40 minutes each on 2 CPU threads under 4 GB, and `plot` writes the figure and `validation/results/extragalactic_bias.json`.
 
 ## Limitations
 

@@ -6,7 +6,7 @@ depth, through an external pseudo-C_l estimator (NaMaster catalog fields),
 back to recovered cosmological and nuisance parameters through `narcissus.cosmology.spectra`
 with JAX gradients (MAP + Laplace and BlackJAX NUTS).
 
-Subcommands (run from repository root via `slurm/run.sh` with `pymaster` and
+Subcommands (run from repository root via `validation/slurm/run.sh` with `pymaster` and
 the `narcissus[inference]` extra installed):
 
 - `setup`: build the synthetic UNIONS-like footprint (~3,600 deg^2 with bright-
@@ -27,7 +27,7 @@ the `narcissus[inference]` extra installed):
   ensemble to verify scale-cut stability.
 - `summarize`: compile ensemble recovery biases, 68%/95% coverage, PIT ranks,
   covariance comparison, null tests, controls, timings and memory into
-  `results/closure/*.json`.
+  `validation/results/closure/*.json`.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ DATA_DIR = SCRATCH / "data"
 WS_DIR = DATA_DIR / "workspaces"
 MOCK_DIR = DATA_DIR / "mocks"
 FIT_DIR = DATA_DIR / "fits"
-RESULTS_DIR = ROOT / "results" / "closure"
+RESULTS_DIR = ROOT / "validation" / "results" / "closure"
 NTHREADS = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
 
 # ---------------------------------------------------------------------------

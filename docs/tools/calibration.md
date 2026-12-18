@@ -40,7 +40,7 @@ The [API reference](../api/redshift.md) lists the rest.
 | 4-bin mock recovery, weighted and bin-conditioned two-SOM | mock truth | $\Delta\langle z\rangle = (+1.8, -3.5, +4.0, -1.0)\times 10^{-3}$ |
 | Patch sample variance on a 16-shell lognormal lightcone | `sample_variance_lambda` | median empirical / theory ratio 0.9903 |
 
-We computed the numbers with `scripts/validate_redshift.py`.
+We computed the numbers with `validation/validate_redshift.py`.
 
 ![Validation of two-SOM recovery, 3sDir variance separation, WL-mode compression and zero-point derivatives](../figures/redshift_validation.png)
 

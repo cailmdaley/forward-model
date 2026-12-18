@@ -20,7 +20,7 @@ Subcommands (scratch files go to `$LAGOPS_WORK`, default `/mnt/cail/tmp/narcissu
   call on the lightcone. Appends to `bench.jsonl`.
 - `gradbench`: the same for one forward or reverse-mode call at 64^3, optionally at a
   given `chunk_particles`.
-- `plot`: `docs/figures/lagrangian_operators.png` and `results/lagrangian_operators.json`.
+- `plot`: `docs/figures/lagrangian_operators.png` and `validation/results/lagrangian_operators.json`.
 - `electrons`: the `electrons_auto_error` entry of the JSON, the Limber error of one
   electron filter per shell.
 - `limber`: `docs/figures/lagrangian_operators_limber.png` and the `limber` entry of the
@@ -633,7 +633,7 @@ def cmd_plot():
     for name in ("bench", "gradbench"):
         if (WORK / f"{name}.jsonl").exists():
             summary[name] = [json.loads(line) for line in (WORK / f"{name}.jsonl").read_text().splitlines()]
-    out = ROOT / "results" / "lagrangian_operators.json"
+    out = ROOT / "validation" / "results" / "lagrangian_operators.json"
     full = json.loads(out.read_text()) if out.exists() else {}
     out.write_text(json.dumps(full | summary, indent=1))
     print(json.dumps(summary, indent=1))
@@ -788,7 +788,7 @@ def cmd_limber():
     ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(ROOT / "docs" / "figures" / "lagrangian_operators_limber.png", dpi=130)
-    out = ROOT / "results" / "lagrangian_operators.json"
+    out = ROOT / "validation" / "results" / "lagrangian_operators.json"
     full = json.loads(out.read_text()) if out.exists() else {}
     full["limber"] = summary
     out.write_text(json.dumps(full, indent=1))
@@ -818,7 +818,7 @@ def cmd_electrons():
                 f_mid = 1.0 / (1.0 + cf**2 * ((ell + 0.5) / (lo + 50.0)) ** 2)
                 rows.append(dict(cf_mpc_h=cf, chi_lo_mpc_h=lo, ell=ell, volume_average=f_vol**2 / exact - 1, midpoint=f_mid**2 / exact - 1))
                 print(json.dumps(rows[-1]))
-    out = ROOT / "results" / "lagrangian_operators.json"
+    out = ROOT / "validation" / "results" / "lagrangian_operators.json"
     full = json.loads(out.read_text())
     full["electrons_auto_error"] = rows
     out.write_text(json.dumps(full, indent=1))

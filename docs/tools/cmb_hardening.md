@@ -38,7 +38,7 @@ Set `profile_ell` to a beam-deconvolved harmonic profile $u_\ell$; overall scali
 
 ## Validation
 
-We ran `scripts/validate_cmb_qe_hardening.py` at `nside = 512`, $\ell_{\rm CMB} \in [20, 1024]$, $L_{\max} = 512$, $2$-arcmin beam, $10\,\mu\mathrm{K}$-arcmin noise ($20\,\mu\mathrm{K}$-arcmin independent noise on the clean gradient leg), and two CPU threads, on the same 24-simulation setup and $15\,\mu\mathrm{K}$ RMS correlated toy tSZ foreground as `cmb`:
+We ran `validation/validate_cmb_qe_hardening.py` at `nside = 512`, $\ell_{\rm CMB} \in [20, 1024]$, $L_{\max} = 512$, $2$-arcmin beam, $10\,\mu\mathrm{K}$-arcmin noise ($20\,\mu\mathrm{K}$-arcmin independent noise on the clean gradient leg), and two CPU threads, on the same 24-simulation setup and $15\,\mu\mathrm{K}$ RMS correlated toy tSZ foreground as `cmb`:
 
 - Against `plancklens`, point-source-hardened (matched and unmatched), 5-arcmin Gaussian profile-hardened, and two-map gradient-cleaned responses and $N_L^{(0)}$ agree to $3.0 \times 10^{-8}$ relative error or better; point-source-hardened `alm` outputs agree to $7.0 \times 10^{-11}$ relative RMS on the same HEALPix quadrature.
 - On the default Gauss-Legendre grid, hardening suppresses a single exact point source or 5-arcmin Gaussian profile to $5.6 \times 10^{-10}$ and $5.8 \times 10^{-10}$ of the plain `tt` output.

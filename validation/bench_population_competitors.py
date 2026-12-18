@@ -34,7 +34,7 @@ Output
 
 Environment
 -----------
-Run through ``slurm/run.sh`` with ``PYTHONPATH`` extended by the package
+Run through ``validation/slurm/run.sh`` with ``PYTHONPATH`` extended by the package
 directories of the chosen code.  Compute nodes have no internet: data files are
 staged beforehand (see the per-code functions for what they read).
 """

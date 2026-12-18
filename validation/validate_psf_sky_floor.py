@@ -16,7 +16,7 @@ Wiener predictors on the exact same 36-CCD cases.
 Run from the repository root:
 
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
-        python scripts/validate_psf_sky_floor.py --n-keys 8 --workers 8 --level drift
+        python validation/validate_psf_sky_floor.py --n-keys 8 --workers 8 --level drift
 """
 
 from __future__ import annotations
@@ -163,7 +163,7 @@ def main() -> None:
     ap.add_argument("--nx-ccd", type=int, default=9)
     ap.add_argument("--ny-ccd", type=int, default=4)
     ap.add_argument("--with-models", action="store_true")
-    ap.add_argument("--out", type=str, default="results/psf_sky_floor_validation.json")
+    ap.add_argument("--out", type=str, default="validation/results/psf_sky_floor_validation.json")
     args = ap.parse_args()
 
     jobs = [(args.level, k, args.seed_base, args.nx_ccd, args.ny_ccd, args.with_models) for k in range(args.n_keys)]

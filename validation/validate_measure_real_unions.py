@@ -5,7 +5,7 @@ Subcommands (invoked in each adapter's Nibi environment by a single Slurm job):
   metadetect  Run `run_metadetect_cell` (standard + `recon_cap=1.4`) and check parity with SExtractor.
   genshear    Run `psf_matched_detect` and `run_genshear` on real cutouts and check parity with SExtractor & metadetect.
   tractor     Run `run_tractor_stamp` on a 128x128 real MegaCam sub-cutout and check parity with SExtractor & metadetect.
-  summarize   Merge per-adapter JSON reports into `results/measure_real_unions_validation.json`.
+  summarize   Merge per-adapter JSON reports into `validation/results/measure_real_unions_validation.json`.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from scipy.spatial import cKDTree
 TILE_SCI = Path("/project/6001537/unions-wl/tiles/CFIS.181.308.r.fits")
 TILE_WGT = Path("/project/6001537/unions-wl/tiles/CFIS.181.308.r.weight.fits.fz")
 TILE_CAT = Path("/project/6001537/unions-wl/catalogues/CFIS.181.308.r.cat")
-OUT_JSON = Path("/project/6001537/cmurray/narcissus/results/measure_real_unions_validation.json")
+OUT_JSON = Path(__file__).resolve().parent / "results" / "measure_real_unions_validation.json"
 
 
 def _load_sextractor_cat(path: Path) -> dict[str, np.ndarray]:

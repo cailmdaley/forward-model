@@ -1,4 +1,4 @@
-"""Plot the rendering figures of docs/tools/images.md from results/render_audit_*.json (and the stamp arrays when present)."""
+"""Plot the rendering figures of docs/tools/images.md from validation/results/render_audit_*.json (and the stamp arrays when present)."""
 
 from __future__ import annotations
 
@@ -271,7 +271,7 @@ def plot_throughput(cpu_data: dict, gpu_data: dict | None, out_path: Path):
 
 def main():
     setup_style()
-    res_dir = ROOT / "results"
+    res_dir = ROOT / "validation" / "results"
     plot_dir = ROOT / "docs" / "figures"
     plot_dir.mkdir(parents=True, exist_ok=True)
 

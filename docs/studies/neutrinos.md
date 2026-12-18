@@ -78,5 +78,5 @@ Finite-thickness shells lose power to smoothing, so with raw counts shells and $
 The same shells at 100 Mpc are +0.922% high.
 As the shells get thinner, the fixed shells converge to zero from below.
 
-`scripts/validate_neutrinos.py` produces these numbers.
+`validation/validate_neutrinos.py` produces these numbers.
 `tests/test_lensing.py` checks exact parity with `glass.ext.camb.matter_cls` at `target="delta_cdm"` and agreement with Limber `delta_tot` to better than 0.05% at `target="delta_tot"`.

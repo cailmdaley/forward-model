@@ -10,7 +10,7 @@
    spectrum route (`suppressed_pk`) and the field route (`suppress_shells`).
 4. Wall time of each code.
 
-Writes `results/baryons_validation.json` and `docs/figures/baryons_validation.png`.
+Writes `validation/results/baryons_validation.json` and `docs/figures/baryons_validation.png`.
 Needs `pyccl`, `BCemu` (2.0, with the BCemu2025 weights and hydro tables downloaded) and `msgpack`.
 """
 
@@ -292,7 +292,7 @@ timing["cloelib_hmcode2020_feedback_jax_50z_200k"] = (time.perf_counter() - t0) 
 results["timing_s"] = timing
 print("timing:", timing, flush=True)
 
-with open("results/baryons_validation.json", "w") as f:
+with open("validation/results/baryons_validation.json", "w") as f:
     json.dump(results, f, indent=1)
 
 # ----------------------------------------------------------------------------- figure

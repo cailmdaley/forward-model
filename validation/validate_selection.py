@@ -1,6 +1,6 @@
 """Validate `narcissus.observe.selection` against closed forms, mock ensembles and DESI imaging data.
 
-Subcommands (run from the repository root through `slurm/run.sh`):
+Subcommands (run from the repository root through `validation/slurm/run.sh`):
 
 - `stage`: extract the COSMOS2020 population (HSC griz, HST size, photo-z) and
   the DESI Legacy Imaging DR9 survey-property maps into compact `.npz` files.
@@ -15,7 +15,7 @@ Subcommands (run from the repository root through `slurm/run.sh`):
 - `randoms`: uniform, truth and organised randoms on a contaminated mock,
   through TreeCorr's Landy-Szalay estimator.
 
-Numbers go to `results/selection_*.json` and `.npz`; figures to `docs/figures/`.
+Numbers go to `validation/results/selection_*.json` and `.npz`; figures to `docs/figures/`.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = Path(os.environ.get("SELECTION_SCRATCH", "/scratch/cdaley/narcissus-campaign/selection"))
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 FIGURES = ROOT / "docs" / "figures"
 NTHREADS = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
 

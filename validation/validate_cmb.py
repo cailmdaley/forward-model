@@ -1,6 +1,6 @@
 """Comprehensive validation of CMB lensing convergence plane, tail, and observation model.
 
-Produces JSON metrics (`results/cmb_validation.json`) and plots under `docs/figures/`:
+Produces JSON metrics (`validation/results/cmb_validation.json`) and plots under `docs/figures/`:
   1. `tail_fraction_vs_zmax.png`:
        - Fraction of kappa_CMB power in the z > z_max tail across z_max in [1, 20]
        - Audit of 56-shell (dx=150 Mpc, z_max=6) closure: raw CAMB counts vs delta_tot,
@@ -47,7 +47,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 

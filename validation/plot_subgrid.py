@@ -1,7 +1,7 @@
-"""Figure and summary numbers for the sub-grid comparison (`scripts/validate_subgrid.py`).
+"""Figure and summary numbers for the sub-grid comparison (`validation/validate_subgrid.py`).
 
-Reads `compare/<name>.json` under `NBODY_WORK` and `results/subgrid_emulator_box.json`;
-writes `results/subgrid_validation.json` and `docs/figures/nbody_subgrid.png`.
+Reads `compare/<name>.json` under `NBODY_WORK` and `validation/results/subgrid_emulator_box.json`;
+writes `validation/results/subgrid_validation.json` and `docs/figures/nbody_subgrid.png`.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def main() -> None:
             }
             entry["against"][r] = e
         summary["models"][m] = entry
-    box = ROOT / "results" / "subgrid_emulator_box.json"
+    box = ROOT / "validation" / "results" / "subgrid_emulator_box.json"
     emubox = json.loads(box.read_text()) if box.exists() else None
     if emubox is not None:
         k = np.asarray(emubox["k_mpc"])
@@ -84,7 +84,7 @@ def main() -> None:
     fit = WORK / "fit" / "pgd.json"
     if fit.exists():
         summary["pgd_fit"] = json.loads(fit.read_text())
-    (ROOT / "results" / "subgrid_validation.json").write_text(json.dumps(summary, indent=1))
+    (ROOT / "validation" / "results" / "subgrid_validation.json").write_text(json.dumps(summary, indent=1))
 
     fig, axes = plt.subplots(1, 5, figsize=(20.0, 3.7))
     colours = {"pm-n128-L250": "C0", "pgd-n128-L250": "C1", "pgd-small-n128-L250": "C3", "emulator-n128-L250": "C2"}

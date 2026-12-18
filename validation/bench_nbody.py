@@ -10,8 +10,8 @@ memory and writes the final cloud-in-cell density on an `n^3` mesh for the accur
 comparison (`compare` stage, CPU). Outputs go under the working directory named by the
 environment variable `NBODY_WORK`, shared with `validate_nbody.py`.
 
-  python scripts/bench_nbody.py run --code narcissus --n 256 --mesh 2 --steps 10
-  python scripts/bench_nbody.py compare --runs <name> ... --reference <name>
+  python validation/bench_nbody.py run --code narcissus --n 256 --mesh 2 --steps 10
+  python validation/bench_nbody.py compare --runs <name> ... --reference <name>
 """
 
 from __future__ import annotations
@@ -309,7 +309,7 @@ def stage_lognormal(args) -> None:
 
 
 def stage_rows(args) -> None:
-    """Collect every measured row into `results/landscape/beyond-lognormal.json`."""
+    """Collect every measured row into `validation/results/landscape/beyond-lognormal.json`."""
     import glob
     import re
 
@@ -328,10 +328,10 @@ def stage_rows(args) -> None:
         if d.get("lightcone"):
             problem = (f"lightcone: {d['n']}^3 particles, {d['box_mpc_h']:g} Mpc/h box tiled, 2LPT at a = 0.1 + 24 PM steps, "
                        f"20 shells of 150 Mpc/h to z = 1.42, HEALPix nside {d['nside']}, mesh {d['mesh']}x")
-            command = f"slurm/run.sh python scripts/bench_nbody.py run --lightcone --box {d['box_mpc_h']:g} --code {d['code']} --n {d['n']} --mesh {d['mesh']} --nside {d['nside']}" + (" --grad" if d["grad"] else "")
+            command = f"validation/slurm/run.sh python validation/bench_nbody.py run --lightcone --box {d['box_mpc_h']:g} --code {d['code']} --n {d['n']} --mesh {d['mesh']} --nside {d['nside']}" + (" --grad" if d["grad"] else "")
         else:
             problem = f"box: {d['n']}^3 particles, {d['box_mpc_h']:g} Mpc/h, 2LPT at a = 0.1 + {d['steps']} PM steps to a = 1, mesh {d['mesh']}x"
-            command = f"slurm/run.sh python scripts/bench_nbody.py run --box {d['box_mpc_h']:g} --code {d['code']} --n {d['n']} --mesh {d['mesh']} --steps {d['steps']}" + (" --grad" if d["grad"] else "")
+            command = f"validation/slurm/run.sh python validation/bench_nbody.py run --box {d['box_mpc_h']:g} --code {d['code']} --n {d['n']} --mesh {d['mesh']} --steps {d['steps']}" + (" --grad" if d["grad"] else "")
         what = "gradient of a scalar of the output with respect to the white noise" if d["grad"] else "forward"
         row("lightcone" if d.get("lightcone") else "box", d["code"], d["version"], problem, f"wall time, {what}, steady state", d["steady_s"], "s", gpu, command)
         row("lightcone" if d.get("lightcone") else "box", d["code"], d["version"], problem, f"peak device memory, {what}", d["peak_bytes"] / 2**30, "GiB", gpu, command)
@@ -345,7 +345,7 @@ def stage_rows(args) -> None:
             for kk in (0.3, 1.0):
                 row("box", code, "", f"box {name}: same white noise and linear field as the reference {d['reference']}",
                     f"P(k) / P_reference at k = {kk} h/Mpc", float(np.interp(kk, k, r["ratio"])), "ratio", gpu,
-                    f"slurm/run.sh python scripts/bench_nbody.py compare --box 500 --reference {d['reference']} --runs {name}",
+                    f"validation/slurm/run.sh python validation/bench_nbody.py compare --box 500 --reference {d['reference']} --runs {name}",
                     "reference: narcissus with 100 steps and a 2x mesh; pmwd with the same settings agrees to the listed ratio")
 
     for f in sorted(glob.glob(str(ROOT / "models" / "*_timing.json"))):
@@ -357,17 +357,17 @@ def stage_rows(args) -> None:
         mesh = "mesh = particle grid" if d["model"] == "jaxfli" else f"mesh {d['mesh_factor']}x"
         problem = (f"lightcone: {d['n']}^3 particles, {d['box_mpc_h']:g} Mpc/h box, {steps}, {mesh}, "
                    f"20 shells of 150 Mpc/h to z = 1.42, painted at nside {d['nside_paint']}")
-        command = f"slurm/run.sh python scripts/validate_nbody.py simulate --name {d['name']} --model {d['model']} --n {d['n']} --box {d['box_mpc_h']:g}"
+        command = f"validation/slurm/run.sh python validation/validate_nbody.py simulate --name {d['name']} --model {d['model']} --n {d['n']} --box {d['box_mpc_h']:g}"
         row("lightcone", code, "jax-fli ce8ad29" if code == "jax-fli" else "beyond-lognormal", problem, "wall time, forward, steady state", d["steady_s"], "s", gpu, command)
         if d["peak_bytes"]:
             row("lightcone", code, "jax-fli ce8ad29" if code == "jax-fli" else "beyond-lognormal", problem, "peak device memory, forward", d["peak_bytes"] / 2**30, "GiB", gpu, command)
 
-    val = json.loads((ROOT / "results" / "nbody_validation.json").read_text())
+    val = json.loads((ROOT / "validation" / "results" / "nbody_validation.json").read_text())
     for name, e in val["models"].items():
         code = "jax-fli" if name.startswith("jaxfli") else "narcissus"
         for survey, k in e["kappa"].items():
             problem = f"lightcone {name} ({e['label']}) against Takahashi et al. (2017), Born convergence at the {survey} source plane"
-            command = f"slurm/run.sh python scripts/validate_nbody.py compare --name {name}; python scripts/plot_nbody.py"
+            command = f"validation/slurm/run.sh python validation/validate_nbody.py compare --name {name}; python validation/plot_nbody.py"
             ell = np.asarray(val["ell"])
             for target in (455, 911):
                 i = int(np.argmin(np.abs(ell - target)))
@@ -381,7 +381,7 @@ def stage_rows(args) -> None:
     if lt.exists():
         for r in json.loads(lt.read_text()):
             row("lightcone", r["code"], "", "lognormal shells from the reference spectra: 20 shells, nside 1024, lmax 2048, ncorr 3",
-                f"wall time, {r['part']}", r["seconds"], "s", "Narval CPU node, 8 threads", "slurm/run.sh python scripts/bench_nbody.py lognormal --threads 8")
+                f"wall time, {r['part']}", r["seconds"], "s", "Narval CPU node, 8 threads", "validation/slurm/run.sh python validation/bench_nbody.py lognormal --threads 8")
 
     for line in (ROOT / "fastpm_runs").glob("run_*.out"):
         for m in re.finditer(r"n=(\d+) rep=2 wall_s=([0-9.]+)", line.read_text()):
@@ -397,7 +397,7 @@ def stage_rows(args) -> None:
                 row("box", "FastPM", "fastpm (C) master", f"box: {n}^3 particles, 500 Mpc/h, 2LPT at a = 0.1 + 10 PM steps to a = 1, mesh 2x",
                     "peak memory, all ranks (ranks x largest rank resident set)", int(rss_k) * int(ntasks) / 2**20, "GiB",
                     "Narval CPU node, 64 MPI ranks (AMD EPYC 7532)", "sbatch fastpm_runs/run.sh (box_n%d.lua)" % n)
-    out = ROOT / "results" / "landscape" / "beyond-lognormal.json"
+    out = ROOT / "validation" / "results" / "landscape" / "beyond-lognormal.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(rows, indent=1))
     print(f"wrote {len(rows)} rows to {out}")

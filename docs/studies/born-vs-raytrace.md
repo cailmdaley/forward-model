@@ -72,5 +72,5 @@ For cosmic microwave background (CMB) lensing, tracing the shells to $z = 7.1$ c
 - **Reference simulations:** before you ray trace or paint through a simulation's shells, find out which frame they're in, and compare thin-plane simulations with `quadrature=False`.
   For Euclid-precision comparisons with thin-plane simulations that use 150 $h^{-1}$Mpc shells, apply the shell-thickness correction: against the default 16-node Born weights, the Euclid-like vector shifts by $\Delta\chi^2 = 10.07$ to $\ell = 5000$.
 
-`scripts/validate_raytrace.py` produces these numbers.
+`validation/validate_raytrace.py` produces these numbers.
 The Takahashi realizations are public at `http://cosmo.phys.hirosaki-u.ac.jp/takahasi/allsky_raytracing/`.

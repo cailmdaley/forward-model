@@ -75,7 +75,7 @@ _JY = 1e-26  # W m^-2 Hz^-1
 # Mpc^2 per solar mass, as `_cib_sed` is per Hz) sets the overall normalisation, a free parameter of the
 # model. XGPaint's is `XGPAINT_L0`: its fluxes are in MJy (its `Lnu_to_LIR` conversion assumes so) after
 # dividing by `shang_I0 = 92`. `CIB_PARAMS` divides that by 1.1765, which matches the mean intensity of the
-# Websky v0.4 CIB maps at 143, 353 and 545 GHz to 2% (`scripts/validate_extragalactic.py websky_cl`).
+# Websky v0.4 CIB maps at 143, 353 and 545 GHz to 2% (`validation/validate_extragalactic.py websky_cl`).
 XGPAINT_L0 = 1e6 / 92.0
 CIB_PARAMS = dict(
     T0=20.7,

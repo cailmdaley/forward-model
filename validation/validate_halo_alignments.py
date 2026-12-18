@@ -3,10 +3,10 @@
 Deterministic pieces (shape projection, occupation, satellite geometry, the IA
 marks) are compared value by value; the random draws are compared
 statistically on one shell of synthetic haloes populated by both codes.
-Writes `results/halo_alignments_validation.json` and
+Writes `validation/results/halo_alignments_validation.json` and
 `docs/figures/halo_alignments_validation.png`.
 
-    LSS_FORWARD_MODEL=/path/to/LSS_forward_model python scripts/validate_halo_alignments.py
+    LSS_FORWARD_MODEL=/path/to/LSS_forward_model python validation/validate_halo_alignments.py
 """
 
 from __future__ import annotations
@@ -198,8 +198,8 @@ OUT["random_draw"] = dict(
     satellite_unit_vs_radial_template_max=radial_check(mine, h),
 )
 
-os.makedirs("results", exist_ok=True)
-with open("results/halo_alignments_validation.json", "w") as f:
+os.makedirs("validation/results", exist_ok=True)
+with open("validation/results/halo_alignments_validation.json", "w") as f:
     json.dump(OUT, f, indent=2)
 print(json.dumps(OUT, indent=2))
 

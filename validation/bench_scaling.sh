@@ -1,10 +1,10 @@
 #!/bin/bash
 # Scaling sweep (isolated transforms, per-stage realisation, forward and reverse mode) up to nside 8192.
-# Usage (from the repository root, inside slurm/run.sh): bash scripts/bench_scaling.sh {base|8192|8192_stages|8192_grad}
-# Appends one JSON line per case to results/scale_<set>.jsonl; plot with scripts/plot_scaling.py.
+# Usage (from the repository root, inside validation/slurm/run.sh): bash validation/bench_scaling.sh {base|8192|8192_stages|8192_grad}
+# Appends one JSON line per case to validation/results/scale_<set>.jsonl; plot with validation/plot_scaling.py.
 set -euo pipefail
 set_name=$1
-out=results/scale_${set_name}.jsonl
+out=validation/results/scale_${set_name}.jsonl
 : > "$out"
 
 run() {
@@ -12,7 +12,7 @@ run() {
     shift
     local line
     if line=$(OMP_NUM_THREADS=$nt XLA_FLAGS="--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=$nt" \
-        python -u scripts/bench_scaling.py "$@" | grep '^JSON_RESULT:'); then
+        python -u validation/bench_scaling.py "$@" | grep '^JSON_RESULT:'); then
         echo "${line#JSON_RESULT:}" >> "$out"
     else
         echo "{\"status\":\"failed\",\"nthreads\":$nt,\"args\":\"$*\"}" >> "$out"

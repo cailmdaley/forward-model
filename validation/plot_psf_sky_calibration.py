@@ -15,8 +15,8 @@ def main() -> None:
     root = Path(__file__).resolve().parents[1]
     plt.style.use(root / "docs/assets/narcissus.mplstyle")
 
-    val36 = json.loads((root / "results/psf_sky_floor_validation.json").read_text())["summary"]
-    ladder = json.loads((root / "results/psf_benchmark_ladder.json").read_text())
+    val36 = json.loads((root / "validation/results/psf_sky_floor_validation.json").read_text())["summary"]
+    ladder = json.loads((root / "validation/results/psf_benchmark_ladder.json").read_text())
 
     fig, axes = plt.subplots(1, 3, figsize=(12.2, 3.8))
 

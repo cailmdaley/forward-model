@@ -9,7 +9,7 @@ Zheng et al. 2007 HOD), and calls `galaxies.clustering.bias_closure` to fit
 Example (Narval CPU):
     sbatch --account=def-waerbeke_cpu --cpus-per-task=16 --mem=64G --time=01:30:00 \\
         --export=ALL,VENV=/project/def-waerbeke/cdaley/forward-model/.venv \\
-        slurm/run.sh python scripts/validate_bias_closure.py --n-real 16 --n-threads 16
+        validation/slurm/run.sh python validation/validate_bias_closure.py --n-real 16 --n-threads 16
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from narcissus.galaxies import clustering
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 FIGURES = ROOT / "docs" / "figures"
 STYLE = ROOT / "docs" / "assets" / "narcissus.mplstyle"
 

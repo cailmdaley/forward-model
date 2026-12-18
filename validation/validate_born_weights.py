@@ -22,7 +22,7 @@ Shell windows: GLASS `linear_windows` (the GLASS default, and what UNIONS mocks 
 `tophat_windows`. Sources: thin planes and Gaussian n(z) bins at z = 0.3, 0.5, 0.8, 1.2.
 Shell thickness: 150 and 120 Mpc (plus 60 Mpc to show convergence).
 
-Writes results/born_weights_validation.json and docs/figures/born_weights_bias.png.
+Writes validation/results/born_weights_validation.json and docs/figures/born_weights_bias.png.
 """
 
 from __future__ import annotations
@@ -159,7 +159,7 @@ def main():
                   + "  ".join(f"{sc}/{kd}: " + " ".join(f"{100 * v:+6.2f}" for v in cfg[f"{sc}_{kd}_band"])
                               for (sc, kd) in w), flush=True)
 
-    (ROOT / "results" / "born_weights_validation.json").write_text(json.dumps(out, indent=2) + "\n")
+    (ROOT / "validation" / "results" / "born_weights_validation.json").write_text(json.dumps(out, indent=2) + "\n")
 
     fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.6), sharey=True)
     series = [

@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR = ROOT / "docs" / "figures"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))

@@ -7,7 +7,7 @@
 #SBATCH --time=00:45:00
 #SBATCH --output=logs/tests_%j.out
 
-# Submit from the repository root: sbatch --account=<account> slurm/run_tests.sh [pytest args]
+# Submit from the repository root: sbatch --account=<account> validation/slurm/run_tests.sh [pytest args]
 # VENV names the virtual environment (default: .venv in the repository root).
 
 set -euo pipefail

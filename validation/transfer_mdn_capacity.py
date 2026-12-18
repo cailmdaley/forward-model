@@ -1,6 +1,6 @@
-"""Faint-end fidelity of the mixture density network against its size and training length (results/transfer_mdn_capacity.json)."""
+"""Faint-end fidelity of the mixture density network against its size and training length (validation/results/transfer_mdn_capacity.json)."""
 import sys, time, json, numpy as np, jax
-sys.path.insert(0, "scripts")
+sys.path.insert(0, "validation")
 from validate_transfer import *
 from validate_transfer import _columns, _chunked, conditional_quantiles
 from narcissus.survey import transfer

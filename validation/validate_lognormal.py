@@ -9,12 +9,12 @@ pipeline, and FLASK, and measures for each code
   values implied by the measured variance, `3c + c^3` and `16c^2 + 15c^4 + 6c^6 + c^8`
   with `c = sigma_delta / lambda`.
 
-Writes `results/lognormal_accuracy.json` and `docs/figures/lognormal_accuracy.png`.
+Writes `validation/results/lognormal_accuracy.json` and `docs/figures/lognormal_accuracy.png`.
 
 Usage, from the repository root:
 
     sbatch --account=<account> --cpus-per-task=8 --mem=16G --time=1:00:00 \\
-        --export=ALL,FLASK_BIN=<path to flask> slurm/run.sh python scripts/validate_lognormal.py
+        --export=ALL,FLASK_BIN=<path to flask> validation/slurm/run.sh python validation/validate_lognormal.py
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from narcissus.fields import lognormal
 jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "validation"))
 from bench_speed import _flask_config, _write_flask_inputs  # noqa: E402
 from validate_glass import setup_cosmology_and_cls  # noqa: E402
 
@@ -222,7 +222,7 @@ def main() -> None:
         "band_edges": EDGES.tolist(),
         "codes": results,
     }
-    (ROOT / "results" / "lognormal_accuracy.json").write_text(json.dumps(out, indent=1))
+    (ROOT / "validation" / "results" / "lognormal_accuracy.json").write_text(json.dumps(out, indent=1))
     plot(results, setup)
     for code, res in results.items():
         print(code, "skew/LN", np.round(np.array(res["skewness_mean"]) / np.array(res["skewness_lognormal"]), 3),

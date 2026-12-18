@@ -1,6 +1,6 @@
 """Head-to-head validation and benchmark of narcissus against GLASS at nside=256 and 1024.
 
-Produces JSON metrics (`results/validation_metrics.json`) and diagnostic plots
+Produces JSON metrics (`validation/results/validation_metrics.json`) and diagnostic plots
 under `plots/`:
   - (a) Deterministic stage-by-stage map residuals (identical Gaussian alms)
   - (b) Ensemble C_ell auto/cross ratios and one-point skewness vs GLASS & theory
@@ -38,7 +38,7 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 PLOTS_DIR = ROOT / "docs" / "figures"
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR.mkdir(exist_ok=True)
 RESULTS_DIR.mkdir(exist_ok=True)
 
@@ -870,7 +870,7 @@ def run_benchmarks(setup_256: dict, setup_1024: dict, nthreads: int) -> list[dic
         for code in ["glass", "narcissus"]:
             cmd = [
                 sys.executable,
-                str(ROOT / "scripts" / "bench_speed.py"),
+                str(ROOT / "validation" / "bench_speed.py"),
                 "--code",
                 code,
                 "--nside",

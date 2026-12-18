@@ -1,4 +1,4 @@
-"""Plot wall time and peak memory per realization against GLASS for docs/benchmarks.md, from results/landscape/engine_field_*.jsonl."""
+"""Plot wall time and peak memory per realization against GLASS for docs/benchmarks.md, from validation/results/landscape/engine_field_*.jsonl."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ SERIES = [
 
 rows = {}
 for n in NSIDES:
-    for line in (ROOT / "results" / "landscape" / f"engine_field_{n}.jsonl").read_text().splitlines():
+    for line in (ROOT / "validation" / "results" / "landscape" / f"engine_field_{n}.jsonl").read_text().splitlines():
         r = json.loads(line)
         rows[r["tag"]] = r
 

@@ -1,7 +1,7 @@
 """Full validation suite for `narcissus.cosmology.theory` against CAMB (`glass.ext.camb.matter_cls`).
 
 Produces:
-  - `results/theory_validation.json` (all quantitative metrics & timings)
+  - `validation/results/theory_validation.json` (all quantitative metrics & timings)
   - `docs/figures/shell_cl_ratios_dx150.png` (ratios per shell pair vs ell + perturbed cosmo)
   - `docs/figures/pk_comparison.png` (3D P_lin and P_nl comparison vs CAMB mead2020/takahashi)
   - `docs/figures/parameter_derivatives.png` (d ln C_ell / d theta vs CAMB central FD)
@@ -33,7 +33,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parent.parent
 plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
-RESULTS_DIR = ROOT / "results"
+RESULTS_DIR = ROOT / "validation" / "results"
 PLOTS_DIR = ROOT / "docs" / "figures"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -256,7 +256,7 @@ def main():
         cl_camb_150_tak = saved["cl_camb_tak"]
         cl_camb_150_pert = saved["cl_camb_pert"]
         t_camb_info = json.loads(str(saved["timings_json"]))
-        print("  Loaded cached CAMB oracle from results/camb_oracle_dx150_acc15.npz", flush=True)
+        print("  Loaded cached CAMB oracle from validation/results/camb_oracle_dx150_acc15.npz", flush=True)
     else:
         cl_camb_150, t_camb_info = camb_oracle_matter_cls(
             cosmo_fid, shells_150, lmax_nl=lmax_nl, lmax_hi=lmax_hi, halofit_version="mead2020", limber_lmin_hi=100, accuracy_boost=1.5
@@ -846,7 +846,7 @@ def main():
     print(f"  Convergence impact: {metrics['convergence_impact']}", flush=True)
 
     (RESULTS_DIR / "theory_validation.json").write_text(json.dumps(metrics, indent=2))
-    print("\nSaved results/theory_validation.json and all 4 plots under docs/figures/!", flush=True)
+    print("\nSaved validation/results/theory_validation.json and all 4 plots under docs/figures/!", flush=True)
 
 
 if __name__ == "__main__":

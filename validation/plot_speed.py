@@ -1,4 +1,4 @@
-"""Plot the speed page figures from results/bench_main_32core.jsonl, results/bench_speed_*.jsonl and results/speed_validation.json."""
+"""Plot the speed page figures from validation/results/bench_main_32core.jsonl, validation/results/bench_speed_*.jsonl and validation/results/speed_validation.json."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from matplotlib.patches import Patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "validation" / "results"
 PLOTS = ROOT / "docs" / "figures"
 PLOTS.mkdir(parents=True, exist_ok=True)
 

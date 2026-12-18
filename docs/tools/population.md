@@ -38,7 +38,7 @@ Magnitudes are AB, and fluxes are in nanomaggies.
 
 ## Validation
 
-`scripts/validate_population.py` produces these numbers.
+`validation/validate_population.py` produces these numbers.
 
 - **Gradients:** JAX gradients of `galaxy_nz`, `sample_galaxy_properties`, `galaxy_log_density`, `star_log_density`, `observe`, and `spectroscopic_selection` match central finite differences to $10^{-4}$–$10^{-5}$ relative.
 - **Tuning to UNIONS DR6:** we ran six rounds of importance-weighted gradient descent (160 s on one A100 MIG slice) against 8.11M extended galaxies, 1.51M point sources, and 129k spectroscopic redshifts over 190.1 deg² ($18 < r < 24.5$).

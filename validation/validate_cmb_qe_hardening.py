@@ -7,7 +7,7 @@ Checks:
    profile, FWHM 5 arcmin), and two-map gradient-cleaned TT estimators, plus
    alm-for-alm HEALPix reconstruction parity for point-source hardening and exact
    single-source cancellation on the Gauss-Legendre grid.
-2. 24-realisation ensemble (matching `scripts/validate_cmb_lensing_qe.py`):
+2. 24-realisation ensemble (matching `validation/validate_cmb_lensing_qe.py`):
    unbiased cross-spectrum closure on clean maps, and toy tSZ-like correlated
    foreground bias mitigation for plain, point-source-hardened, profile-hardened,
    and gradient-cleaned TT estimators.
@@ -16,7 +16,7 @@ Checks:
 4. Steady-state wall-clock speed and peak RSS (`VmHWM`) in isolated 2-thread
    processes against `plancklens` at `nside = 512`.
 
-Outputs `results/cmb_qe_hardening.json` and `docs/figures/cmb_qe_hardening.png`.
+Outputs `validation/results/cmb_qe_hardening.json` and `docs/figures/cmb_qe_hardening.png`.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 STYLE = REPO / "docs" / "assets" / "narcissus.mplstyle"
-OUT_JSON = REPO / "results" / "cmb_qe_hardening.json"
+OUT_JSON = REPO / "validation" / "results" / "cmb_qe_hardening.json"
 FIG_OUT = REPO / "docs" / "figures" / "cmb_qe_hardening.png"
 
 NSIDE = 512

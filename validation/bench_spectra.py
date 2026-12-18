@@ -5,10 +5,10 @@ multipoles from 2 to 2000, a tabulated nonlinear and linear power spectrum. Each
 computes the 120 spectra from the same inputs; accuracy is the challenge's spurious chi^2
 against the brute-force benchmark. Run one code per process (``--code``), so peak memory is
 that code's alone; ``bench_spectra.sh`` runs them all. Rows go to
-``results/landscape/spectra.json``.
+``validation/results/landscape/spectra.json``.
 
     sbatch --account=<account> --cpus-per-task=1 --mem=8G --time=1:00:00 \\
-        slurm/run.sh python scripts/bench_spectra.py --code narcissus
+        validation/slurm/run.sh python validation/bench_spectra.py --code narcissus
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from validate_spectra import N5K_BIAS, n5k_inputs, spurious_chi2  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "results" / "landscape" / "spectra.json"
+OUT = ROOT / "validation" / "results" / "landscape" / "spectra.json"
 PROBLEM = "N5K: 10 lens + 5 source bins, 103 ells in [2, 2000], tabulated P(k, z)"
 N_REPEAT = 5
 
@@ -270,7 +270,7 @@ def bench_limberjack(inp: dict) -> list[dict]:
     Needs `julia` on PATH (or `$JULIA`) and a Julia project with LimberJack, NPZ and
     ForwardDiff (`$JULIA_PROJECT`).
     """
-    out = Path(os.environ.get("SCRATCH_SPECTRA", ROOT / "results")) / "limberjack_n5k.npz"
+    out = Path(os.environ.get("SCRATCH_SPECTRA", ROOT / "validation" / "results")) / "limberjack_n5k.npz"
     julia = os.environ.get("JULIA", "julia")
     script = Path(__file__).resolve().parent / "bench_spectra_limberjack.jl"
     subprocess.run([julia, "--startup-file=no", str(script), os.environ["N5K_DIR"], str(out)], check=True)
@@ -301,7 +301,7 @@ SOURCES = "2 Gaussian count bins (z = 0.3, 0.8) with RSD and magnification, ells
 SOURCES_COSMO = dict(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, sigma_8=None, w0=-1.0, m_nu=0.0)
 SOURCES_BINS = dict(z=[0.3, 0.8], sigma=[0.05, 0.08], bias=[1.4, 1.8], s=[0.4, 0.6])
 SOURCES_LMAX = 300
-SOURCES_REF = Path(os.environ.get("SCRATCH_SPECTRA", ROOT / "results")) / "camb_sources_reference.npz"
+SOURCES_REF = Path(os.environ.get("SCRATCH_SPECTRA", ROOT / "validation" / "results")) / "camb_sources_reference.npz"
 
 
 def _camb_sources(boost: float):

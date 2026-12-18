@@ -20,7 +20,7 @@ Checks:
 Usage (from repository root):
 
     OMP_NUM_THREADS=2 XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2" \
-        .venv/bin/python scripts/validate_cmb_lensing_qe.py \
+        .venv/bin/python validation/validate_cmb_lensing_qe.py \
         --ref-python /mnt/cail/tmp/narcissus-builds/cmb-lensing-qe/venv-ref/bin/python \
         --plancklens-path /mnt/cail/tmp/narcissus-builds/cmb-lensing-qe/plancklens
 """
@@ -40,7 +40,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 STYLE = REPO / "docs" / "assets" / "narcissus.mplstyle"
-OUT_JSON = REPO / "results" / "cmb_lensing_qe_validation.json"
+OUT_JSON = REPO / "validation" / "results" / "cmb_lensing_qe_validation.json"
 FIG_SPEC = REPO / "docs" / "figures" / "cmb_lensing_spectra.png"
 FIG_QE = REPO / "docs" / "figures" / "cmb_qe_validation.png"
 

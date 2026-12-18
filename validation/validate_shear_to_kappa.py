@@ -5,7 +5,7 @@
 2. The same shear set to zero outside a survey cap: the error of the recovered convergence and the
    spurious B-mode convergence against the distance to the survey edge.
 
-Writes `results/shear_to_kappa_validation.json` and `docs/figures/shear_to_kappa_validation.png`.
+Writes `validation/results/shear_to_kappa_validation.json` and `docs/figures/shear_to_kappa_validation.png`.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ for lcut in (0, 30, 100):  # the error is a large-scale field: remove low multip
     cut[str(lcut)] = float(err[deep].std() / sig[deep].std())
 results["cap_error_deeper_than_3deg_above_ell"] = cut
 print(json.dumps(rows, indent=1), cut, flush=True)
-with open("results/shear_to_kappa_validation.json", "w") as fh:
+with open("validation/results/shear_to_kappa_validation.json", "w") as fh:
     json.dump(results, fh, indent=1)
 
 plt.style.use("docs/assets/narcissus.mplstyle")
