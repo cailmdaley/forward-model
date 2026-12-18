@@ -543,3 +543,51 @@ def test_autodiff_shear_and_selection_response_moves_with_cut():
 
     # Selection response moves across cuts without refitting.
     assert r_sels[0] != r_sels[1] and r_sels[1] != r_sels[2]
+
+
+def test_emulated_observe_preserves_input_weight_and_prelensed_e():
+    """`emulated.observe` and `observe_sampled` multiply by `c['weight']` and use `c['e']` without double-(1-kappa)."""
+    model = _synthetic_transfer_model(seed=11)
+    n = 12
+    rng = np.random.default_rng(77)
+    w_in = jnp.asarray([0.0, 0.25, 0.5, 1.0, 2.0, 0.0, 1.5, 0.75, 0.0, 3.0, 0.1, 1.0], dtype=jnp.float64)
+    c_base = {
+        "mag": jnp.asarray(rng.uniform(21.0, 23.5, n), dtype=jnp.float64),
+        "hlr": jnp.asarray(rng.uniform(0.3, 0.8, n), dtype=jnp.float64),
+        "kappa": jnp.full(n, 0.2, dtype=jnp.float64),
+        "gamma": jnp.tile(jnp.array([0.05, -0.03], dtype=jnp.float64), (n, 1)),
+        "e_int": jnp.asarray(rng.normal(0.0, 0.2, (n, 2)), dtype=jnp.float64),
+    }
+    cond = {
+        "transfer": model,
+        "depth": jnp.asarray(24.5, dtype=jnp.float64),
+        "e_psf": jnp.asarray([0.02, -0.01], dtype=jnp.float64),
+        "selection": {"mag": (None, jnp.asarray(23.5, dtype=jnp.float64))},
+    }
+    latents = emulated.draw_latents(jax.random.key(11), cond, n, dtype=jnp.float64)
+
+    for fn in (emulated.observe, emulated.observe_sampled):
+        out_unit = fn(c_base, cond, latents)
+        out_weighted = fn({**c_base, "weight": w_in}, cond, latents)
+        np.testing.assert_allclose(np.asarray(out_weighted["weight"]), np.asarray(w_in * out_unit["weight"]), rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(np.asarray(out_weighted["weight"])[np.asarray(w_in) == 0.0], 0.0)
+
+    # When `c` already carries pre-lensed `c['e']` (e.g. from `paint_catalog(..., reduced_shear=True)` where
+    # `c['gamma']` is reduced shear g = gamma / (1 - kappa)), `_build_inputs` must use `c['e']` directly.
+    det_e = transfer.Detection(
+        params=transfer._init_mlp(jax.random.key(12), (4, 8, 1)),
+        mean=jnp.array([22.5, 0.5, 0.1, 0.0], dtype=jnp.float64),
+        scale=jnp.array([1.5, 0.25, 0.1, 0.05], dtype=jnp.float64),
+        calibration=jnp.array([1.0, 0.0], dtype=jnp.float64),
+        input_names=("mag", "hlr", "e_sq", "e_dot_psf"),
+    )
+    m_e = transfer.TransferModel(detection=det_e)
+    e_prelensed = transfer.lensed_ellipticity(c_base["e_int"], c_base["gamma"], kappa=None)
+    c_painted = {**c_base, "e": e_prelensed}
+    inp = emulated._build_inputs(m_e, c_painted, cond, n)
+    np.testing.assert_allclose(np.asarray(inp["e_sq"]), np.asarray(jnp.sum(e_prelensed**2, axis=-1)), rtol=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(inp["e_dot_psf"]),
+        np.asarray(jnp.sum(e_prelensed * cond["e_psf"][None, :], axis=-1)),
+        rtol=1e-12,
+    )

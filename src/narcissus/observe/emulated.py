@@ -68,9 +68,12 @@ def _build_inputs(
     if ("e_sq" in names and "e_sq" not in c_lensed and "e_sq" not in cond) or (
         "e_dot_psf" in names and "e_dot_psf" not in c_lensed and "e_dot_psf" not in cond
     ):
-        e_int = c_lensed["e_int"]
-        gamma = c_lensed["gamma"] if "gamma" in c_lensed else jnp.zeros_like(e_int)
-        e_l = transfer.lensed_ellipticity(e_int, gamma, c_lensed.get("kappa"))
+        if "e" in c_lensed:
+            e_l = c_lensed["e"]
+        else:
+            e_int = c_lensed["e_int"]
+            gamma = c_lensed["gamma"] if "gamma" in c_lensed else jnp.zeros_like(e_int)
+            e_l = transfer.lensed_ellipticity(e_int, gamma, c_lensed.get("kappa"))
         derived["e_sq"] = jnp.sum(e_l ** 2, axis=-1)
         if "e_dot_psf" in names:
             e_psf = jnp.broadcast_to(jnp.asarray(cond["e_psf"], dtype=e_l.dtype), (n, 2))
@@ -146,7 +149,10 @@ def _run(
     )
     c_hat: dict[str, Array] = {k: c_lensed[k] for k in ("ra", "dec") if k in c_lensed}
     c_hat["p_det"] = raw["p_det"]
-    c_hat["weight"] = _selection_weight(model, inputs, raw, cond, n, sampled=sampled)
+    weight = _selection_weight(model, inputs, raw, cond, n, sampled=sampled)
+    if "weight" in c_lensed:
+        weight = weight * jnp.asarray(c_lensed["weight"], dtype=weight.dtype)
+    c_hat["weight"] = weight
     if model.measurement is not None:
         c_hat.update({name: raw[name] for name in model.measurement.output_names})
     if model.shapes is not None:
