@@ -9,7 +9,7 @@ morphology (`burst9_dr1_empirical_samples.npz`, ZERO Q1, ZERO real UNIONS galaxy
 shear) across tomographic bins S1-S4:
 
   - Arm A (Radial Kurtosis Delta(M_40/T^2) at exact Delta T/T = 0):
-    4,800 90-deg CRN pairs (9,600 galaxies across S1-S4) convolved with true
+    3,600 90-deg CRN pairs (7,200 galaxies across S1-S4) convolved with true
     Moffat(beta=3.5) PSF and measured with 5 matched-T Moffat model PSFs
     beta_model in {2.3, 2.8, 3.5, 4.8, 10.0} (verified |Delta T/T| < 1e-5).
     Measures dm/d(Delta M_40/T^2) and dm/d(delta rho_4 / rho_4) plus R_gamma
