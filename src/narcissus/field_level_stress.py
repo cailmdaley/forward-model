@@ -553,21 +553,56 @@ def compute_ia_shear_maps(
             # Target galaxies in this shell (capped so each shell draws at most ~2.5e5 halo sources for speed)
             shell_target = min(float(np.sum(w_s)) * n_gal_per_bin_fp, 250_000.0)
             p_cen, n_sat, _, _ = ha.occupation(lgm, shell_target, float(f_sat), cap=0.98)
-            # Work around upstream place_satellites(@jax.jit) tracing float kwargs under beartype.
-            with jax.disable_jit():
-                src = ha.draw_halo_sources(
-                    k_draw,
-                    jnp.asarray(hc.ra),
-                    jnp.asarray(hc.dec),
-                    jnp.asarray(hc.z),
-                    chi_h,
-                    u1_c,
-                    u2_c,
-                    p_cen,
-                    n_sat,
-                    jnp.asarray(hc.r200),
-                    jnp.asarray(hc.conc),
+            # Call ha.place_satellites directly with jax.Array inputs and default float kwargs
+            # to avoid upstream draw_halo_sources passing np.ndarray / traced float kwargs under beartype.
+            k_cen, k_sat, k_rad, k_az = jax.random.split(k_draw, 4)
+            ra_h = np.asarray(hc.ra, dtype=np.float64)
+            dec_h = np.asarray(hc.dec, dtype=np.float64)
+            z_h = np.asarray(hc.z, dtype=np.float64)
+            chi_np = np.asarray(chi_h, dtype=np.float64)
+            e1_np = np.asarray(u1_c, dtype=np.float64)
+            e2_np = np.asarray(u2_c, dtype=np.float64)
+            p_cen_np = np.asarray(p_cen, dtype=np.float64)
+            n_sat_np = np.asarray(n_sat, dtype=np.float64)
+            r200_np = np.asarray(hc.r200, dtype=np.float64)
+            conc_np = np.asarray(hc.conc, dtype=np.float64)
+            has_cen = np.asarray(jax.random.uniform(k_cen, (len(ra_h),))) < p_cen_np
+            sat_count = np.random.default_rng(np.asarray(jax.random.key_data(k_sat))).poisson(n_sat_np)
+            cen_idx = np.flatnonzero(has_cen)
+            sat_idx = np.repeat(np.arange(len(ra_h)), sat_count)
+            ns = sat_idx.size
+            eps_c = e1_np[cen_idx] + 1j * e2_np[cen_idx]
+            emax = (1.0 - 0.15) / (1.0 + 0.15)
+            eps_c = np.where(np.abs(eps_c) > emax, eps_c * emax / np.maximum(np.abs(eps_c), emax), eps_c)
+            if ns > 0:
+                padded = max(1024, 1 << (ns - 1).bit_length())
+                sat_p = np.concatenate([sat_idx, np.zeros(padded - ns, sat_idx.dtype)])
+                s_ra, s_dec, s_e1, s_e2 = (
+                    np.asarray(v)[:ns]
+                    for v in ha.place_satellites(
+                        jnp.asarray(ra_h[sat_p]),
+                        jnp.asarray(dec_h[sat_p]),
+                        jnp.asarray(chi_np[sat_p]),
+                        jnp.asarray(r200_np[sat_p]),
+                        jnp.asarray(conc_np[sat_p]),
+                        jnp.asarray(e1_np[sat_p]),
+                        jnp.asarray(e2_np[sat_p]),
+                        jax.random.uniform(k_rad, (padded,), dtype=jnp.float64),
+                        jax.random.uniform(k_az, (padded,), dtype=jnp.float64),
+                    )
                 )
+            else:
+                s_ra = s_dec = s_e1 = s_e2 = np.empty(0, dtype=np.float64)
+            host_idx = np.concatenate([cen_idx, sat_idx])
+            src = ha.HaloSources(
+                ra=np.concatenate([ra_h[cen_idx], s_ra]),
+                dec=np.concatenate([dec_h[cen_idx], s_dec]),
+                z=z_h[host_idx],
+                central=np.concatenate([np.ones(cen_idx.size, bool), np.zeros(ns, bool)]),
+                host=host_idx,
+                unit_e1=np.concatenate([eps_c.real, s_e1]),
+                unit_e2=np.concatenate([eps_c.imag, s_e2]),
+            )
             n_src = int(src.z.shape[0])
             if n_src == 0:
                 continue
