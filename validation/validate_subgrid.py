@@ -288,16 +288,25 @@ def stage_fit(args) -> None:
         pgd = nbody.Pgd(alpha=jnp.exp(theta[0]), mu=theta[1], k_l=jnp.exp(theta[2]), k_s=jnp.exp(theta[3]))
         return shells_fn(latents, pgd)
 
+    @jax.jit
+    def grad_shells(theta, g_shells):
+        def f(th):
+            pgd = nbody.Pgd(alpha=jnp.exp(th[0]), mu=th[1], k_l=jnp.exp(th[2]), k_s=jnp.exp(th[3]))
+            return shells_fn(latents, pgd)
+        _, vjp_f = jax.vjp(f, theta)
+        return vjp_f(g_shells)[0]
+
     print(f"reference targets ready (nside={nside}, lmax_fit={lmax_fit}, dev={run_dev.platform}), peak RSS {_peak_gb():.1f} GB", flush=True)
     history = []
 
     def fun(theta):
         t0 = time.perf_counter()
         th_j = jnp.asarray(theta, dtype=jnp.float64)
-        shells, vjp_shells = jax.vjp(run_shells, th_j)
-        (val, (cl, s3)), g_shells = stat_val_and_grad(jax.device_put(shells, cpu_dev))
-        (g,) = vjp_shells(jax.device_put(g_shells.astype(shells.dtype), run_dev))
-        jax.block_until_ready(g)
+        shells = jax.block_until_ready(run_shells(th_j))
+        shells_cpu = jax.device_put(shells, cpu_dev)
+        del shells
+        (val, (cl, s3)), g_shells = stat_val_and_grad(shells_cpu)
+        g = jax.block_until_ready(grad_shells(th_j, jax.device_put(g_shells.astype(jnp.float32), run_dev)))
         history.append(dict(theta=list(map(float, theta)), loss=float(val), grad=np.asarray(g).tolist(),
                             cl_ratio=(np.asarray(cl) / ref_binned).tolist(), s3_ratio=(np.asarray(s3) / ref["s3"]).tolist(),
                             seconds=time.perf_counter() - t0))

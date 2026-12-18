@@ -1451,19 +1451,20 @@ def _pm_force_and_vjp(
 
     def component(axis, carry):
         force, x_bar, s_bar = carry
-        g0 = _force_kernel(axis, n_mesh, box_size, x.dtype)
-        g = g0 if scale is None else g0 * scale
+        g = _force_kernel(axis, n_mesh, box_size, x.dtype, scale)
         c = cotangent[:, axis]
         mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
         force = jax.lax.dynamic_update_index_in_dim(force, _cic_read(mesh, x, n_mesh, cell), axis, axis=1)
         x_bar = x_bar + c[:, None] * _cic_read(mesh, x, n_mesh, cell, gradient=True)
-        force, x_bar, mesh = jax.lax.optimization_barrier((force, x_bar, mesh))
+        force, x_bar, delta_k_ = jax.lax.optimization_barrier((force, x_bar, delta_k))
         mesh_bar = _cic_paint(x, c, n_mesh, cell)
         mesh_bar_k = jnp.fft.rfftn(mesh_bar.reshape(shape))
-        counts_bar = jnp.fft.irfftn(jnp.conj(g) * mesh_bar_k, s=shape).ravel()
+        g0 = _force_kernel(axis, n_mesh, box_size, x.dtype)
+        g_bwd = g0 if scale is None else g0 * scale
+        counts_bar = jnp.fft.irfftn(jnp.conj(g_bwd) * mesh_bar_k, s=shape).ravel()
         x_bar = x_bar + (n_mesh**3 / x.shape[0]) * _cic_read(counts_bar, x, n_mesh, cell, gradient=True)
         if s_bar is not None:
-            s_bar = s_bar + jnp.real(jnp.conj(mesh_bar_k) * g0 * delta_k)
+            s_bar = s_bar + jnp.real(jnp.conj(mesh_bar_k) * g0 * delta_k_)
         return force, x_bar, s_bar
 
     force, x_bar, s_bar = jax.lax.fori_loop(0, 3, component, (jnp.zeros_like(x), jnp.zeros_like(x), s_bar_init))
@@ -1590,13 +1591,16 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1, di
             x = x - drift[i] * p
             if painters[i] is not None:
                 j -= 1
-                xs, painted_vjp = jax.vjp(painted, x, a_steps[i], a_steps[i + 1], theta)
+                painted_fn = painted if displace is None else jax.checkpoint(painted)
+                xs, painted_vjp = jax.vjp(painted_fn, x, a_steps[i], a_steps[i + 1], theta)
+                xs = jax.lax.optimization_barrier(xs)
                 # `extra_bar` is the painter's initial carry, so its adjoint adds into it in place.
                 fields_bar, (b0, b1, bbg) = painters[i].backward(
                     (blocks(xs), blocks(p)) + extra, (a_steps[i], a_steps[i + 1], bg), counts_bar[j],
                     (jnp.zeros_like(blocks(x)), jnp.zeros_like(blocks(p))) + extra_bar,
                 )
                 bx, bp, extra_bar = fields_bar[0], fields_bar[1], fields_bar[2:]
+                bx, bp, extra_bar = jax.lax.optimization_barrier((bx, bp, extra_bar))
                 bx, c0, c1, ctheta = painted_vjp(bx.reshape(x.shape))
                 b0, b1 = b0 + c0, b1 + c1
                 theta_bar = jax.tree_util.tree_map(jnp.add, theta_bar, ctheta)
@@ -1604,6 +1608,7 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1, di
                 p_bar = p_bar + bp.reshape(x.shape)
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
                 bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
+                x_bar, p_bar, theta_bar = jax.lax.optimization_barrier((x_bar, p_bar, theta_bar))
             kick = kick0[i] + kick1[i - 1] if i > 0 else kick0[i]
             f, x_add, a_add, nu_add = force_and_vjp(x, kick * p_bar, a_steps[i], bg.nu)
             if nu_add is not None:
