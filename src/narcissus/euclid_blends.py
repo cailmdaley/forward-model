@@ -52,7 +52,7 @@ def chord_from_arcsec(arcsec: float) -> float:
     return float(2.0 * np.sin(0.5 * np.radians(arcsec / 3600.0)))
 
 
-def arcsec_from_chord(chord: np.ndarray) -> np.ndarray:
+def arcsec_from_chord(chord: float | np.floating | np.ndarray) -> float | np.floating | np.ndarray:
     """Exact great-circle separation in arcsec from unit-sphere Euclidean chord length."""
     c = np.clip(np.asarray(chord, dtype=np.float64) * 0.5, 0.0, 1.0)
     return 2.0 * np.degrees(np.arcsin(c)) * 3600.0

@@ -755,11 +755,11 @@ def compute_balrog_arm_delta(
 
 
 def apply_coshear_offset(
-    dx_arc: float | np.ndarray,
-    dy_arc: float | np.ndarray,
+    dx_arc: float | np.floating | np.ndarray,
+    dy_arc: float | np.floating | np.ndarray,
     g1: float,
     g2: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[float | np.floating | np.ndarray, float | np.floating | np.ndarray]:
     """Transform a companion separation vector `(dx, dy)` under reduced shear `(g1, g2)`.
 
     Matches GalSim's area-preserving `.shear(g1=g1, g2=g2)` Jacobian so that

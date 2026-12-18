@@ -429,8 +429,8 @@ def stack_real_sky_coadd_residuals(
     def _find(i: int) -> int:
         while parent[i] != i:
             parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+            i = int(parent[i])
+        return int(i)
 
     for i, j in pairs:
         ri, rj = _find(int(i)), _find(int(j))

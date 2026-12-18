@@ -296,7 +296,7 @@ def decompose_megacam_psf_ellipticity(
     exp_phi_wind: np.ndarray,
     exp_dome_az: np.ndarray,
     model: PsfEllipticityModel,
-) -> dict[str, float]:
+) -> dict[str, float | int]:
     """Decompose total PSF ellipticity variance `<e1^2 + e2^2>` into physical components.
 
     All quantities are evaluated on the supplied star sample (typically out-of-fold

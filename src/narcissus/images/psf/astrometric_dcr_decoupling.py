@@ -369,10 +369,10 @@ def meridian_tan_z(dec_deg: np.ndarray, site_lat_deg: float = MAUNAKEA_LAT_DEG) 
 
 
 def maunakea_refraction_arcsec_per_tanz(
-    wavelength_nm: float | np.ndarray,
+    wavelength_nm: float | np.floating | np.ndarray,
     pressure_mbar: float = MAUNAKEA_PRESSURE_MBAR,
     temp_c: float = MAUNAKEA_TEMP_C,
-) -> np.ndarray:
+) -> float | np.floating | np.ndarray:
     """Atmospheric refraction constant ``R0(lambda)`` in arcsec per ``tan(z)``.
 
     Uses Edlen (1966) / Filippenko (1982) dispersion formula scaled to

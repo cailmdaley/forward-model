@@ -69,16 +69,16 @@ UNIONS_DC_BUDGET = 3.0e-4  # 3e-4 additive shear budget
 class DcrMomentShift:
     """Multi-epoch DCR coadd second-moment and ellipticity shift."""
 
-    delta_t_arcsec2: np.ndarray
-    delta_t_over_t: np.ndarray
-    delta_e1: np.ndarray
-    delta_e2: np.ndarray
+    delta_t_arcsec2: float | np.floating | np.ndarray
+    delta_t_over_t: float | np.floating | np.ndarray
+    delta_e1: float | np.floating | np.ndarray
+    delta_e2: float | np.floating | np.ndarray
 
 
 def exposure_zenith_and_parallactic(
-    ra_deg: np.ndarray,
-    dec_deg: np.ndarray,
-    mjd: np.ndarray,
+    ra_deg: np.ndarray | list[float] | tuple[float, ...] | float,
+    dec_deg: np.ndarray | list[float] | tuple[float, ...] | float,
+    mjd: np.ndarray | list[float] | tuple[float, ...] | float,
     lat_deg: float = MAUNAKEA_LAT_DEG,
     lon_deg: float = MAUNAKEA_LON_DEG,
 ) -> dict[str, np.ndarray]:

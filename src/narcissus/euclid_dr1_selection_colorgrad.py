@@ -170,7 +170,7 @@ def fit_color_vs_bulge_fraction(
     *,
     clip_lo: float = -2.0,
     clip_hi: float = 5.0,
-) -> dict[str, float]:
+) -> dict[str, float | int]:
     """Fit weighted linear relation color = c_disk + delta_c_BD * (B/T) using DR1 Sersic index.
 
     Also computes the direct nonparametric contrast between DR1 bulge-dominated (n >= 2.5)
