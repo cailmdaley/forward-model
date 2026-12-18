@@ -136,7 +136,14 @@ class LightconeHaloCatalog:
 
 if _numba is not None:
 
-    @_numba.njit
+    def _njit(**kw):
+        def wrap(fn):
+            while hasattr(fn, "__wrapped__"):
+                fn = fn.__wrapped__
+            return _numba.njit(**kw)(fn)
+        return wrap
+
+    @_njit()
     def _build_cell_list_nb(pos, box_size, nc):
         n = pos.shape[0]
         n_cells = nc * nc * nc
@@ -176,14 +183,14 @@ if _numba is not None:
             cursor[c] += 1
         return offsets, order
 
-    @_numba.njit
+    @_njit()
     def _uf_find_nb(parent, x):
         while parent[x] != x:
             parent[x] = parent[parent[x]]
             x = parent[x]
         return x
 
-    @_numba.njit
+    @_njit()
     def _fof_cell_list_nb(pos, box_size, r_link, nc):
         n = pos.shape[0]
         offsets, order = _build_cell_list_nb(pos, box_size, nc)
@@ -311,7 +318,7 @@ if _numba is not None:
             parent[i] = _uf_find_nb(parent, i)
         return parent
 
-    @_numba.njit(parallel=True)
+    @_njit(parallel=True)
     def _group_centers_nb(pos, vel, has_vel, order, starts, counts, box_size):
         nh = counts.shape[0]
         half_box = 0.5 * box_size
@@ -400,7 +407,7 @@ if _numba is not None:
                 v_bulk[h, 2] = vz / c
         return centers, v_bulk
 
-    @_numba.njit
+    @_njit()
     def _so_from_sorted_r2_nb(r2, m_part, target_rho):
         k = r2.shape[0]
         if k < 2:
@@ -437,7 +444,7 @@ if _numba is not None:
             r_so = math.exp(math.log(r_lo) + t * (math.log(r_hi) - math.log(r_lo)))
         return four_pi_3 * target_rho * r_so**3, r_so, False
 
-    @_numba.njit(parallel=True)
+    @_njit(parallel=True)
     def _spherical_overdensity_nb(
         pos, offsets, order, nc, centers, r_init, box_size, m_part, target_200m, target_200c
     ):
