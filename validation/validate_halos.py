@@ -40,7 +40,7 @@ def tinker08_10(cosmo: theory.Cosmology, log10_m_h: np.ndarray, z: float) -> tup
     """Tinker et al. (2008) `dn / d ln M` in `(h/Mpc)^3` and Tinker et al. (2010) bias for `M_200m` in `Msun/h`."""
     h = float(cosmo.h)
     rho_m_mpc = float(cosmo.omega_m) * halos._RHO_CRIT_H2 * h * h
-    rho_m_h = rho_m_mpc / h**3  # (Msun/h) / (Mpc/h)^3
+    rho_m_h = float(cosmo.omega_m) * halos._RHO_CRIT_H2  # (Msun/h) / (Mpc/h)^3
     k_mpc = np.geomspace(1e-4, 100.0, 4000)
     pk_mpc = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k_mpc), jnp.asarray(z)), dtype=np.float64)
 
