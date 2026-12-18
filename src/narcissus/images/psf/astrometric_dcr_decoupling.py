@@ -396,10 +396,10 @@ def maunakea_refraction_arcsec_per_tanz(
 def predict_band_dcr_shift_arcsec(
     band: str,
     delta_lam_nm: float,
-    tan_z: float | np.ndarray,
+    tan_z: float | np.floating | np.ndarray,
     ref_band: str = "r",
     ref_delta_lam_nm: float = 0.0,
-) -> np.ndarray:
+) -> float | np.floating | np.ndarray:
     """Predict differential DCR shift (arcsec) for a bandpass effective-wavelength shift.
 
     Returns ``(R0(lam_band + delta_lam_nm) - R0(lam_band)) * tan_z`` minus the
