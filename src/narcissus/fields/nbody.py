@@ -1042,7 +1042,8 @@ def emulator_shells(
     n_blocks: int = 8,
     margin: float = 64.0,
     chunk_particles: int = 2**23,
-) -> jax.Array:
+    operators: Sequence[str] | None = None,
+) -> jax.Array | dict[str, jax.Array]:
     """Lightcone matter shells from emulated N-body displacements (`emulator_displacement`).
 
     The particle positions are emulated at nodes on the shell edges, one node per
@@ -1072,17 +1073,18 @@ def emulator_shells(
         Shells between successive emulator evaluations.
     tile
         As in `emulator_displacement`.
-    n_blocks, margin, chunk_particles
+    n_blocks, margin, chunk_particles, operators
         As in `lpt_shells`.
 
     Returns
     -------
     delta_shells
-        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell.
+        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell, or with
+        `operators` the dict of basis shells of `lpt_shells`.
     """
     n = delta.shape[0]
     edges = np.asarray(chi_edges, dtype=np.float64)
-    chunk = _chunk(n, n_blocks, chunk_particles)
+    chunk = _chunk(n, n_blocks, chunk_particles, 0 if operators is None else _n_channels(operators))
     n_shells = len(edges) - 1
     bg = background(cosmo)
     psi1, _ = lpt(delta, box_size)
@@ -1096,7 +1098,7 @@ def emulator_shells(
         return q + _to_blocks(psi, n_blocks)
 
     def crossing(fields, params, block, offset):
-        x0, x1 = fields
+        x0, x1 = fields[:2]
         a0, a1, bg = params
         d0, d1 = bg.at(bg.d1, a0), bg.at(bg.d1, a1)
 
@@ -1109,6 +1111,11 @@ def emulator_shells(
             a = jnp.clip(bg.a_of_chi(jnp.linalg.norm(position(a), axis=-1)), a0, a1)
         return position(a), a
 
+    extra, channels = (), None
+    if operators is not None:
+        extra = (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
+        channels = _operator_channels(operators, lambda params: params[2])
+
     counts = []
     a_hi = a_of_edge(edges[-1])
     x_hi = node(a_hi)
@@ -1116,11 +1123,15 @@ def emulator_shells(
         lo = max(0, hi - shells_per_node)
         a_lo = a_of_edge(edges[lo])
         x_lo = node(a_lo)
-        paint = _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside)
-        counts.append(paint((x_hi, x_lo), (a_hi, a_lo, bg)))
+        paint = _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, channels)
+        c = paint((x_hi, x_lo) + extra, (a_hi, a_lo, bg))
+        x_lo, c = jax.lax.optimization_barrier((x_lo, c))
+        counts.append(c)
         a_hi, x_hi = a_lo, x_lo
     counts = jnp.concatenate(counts[::-1], axis=0)
-    return _counts_to_delta(counts, edges, n**3, box_size)
+    if operators is None:
+        return _counts_to_delta(counts, edges, n**3, box_size)
+    return _basis(counts, operators, edges, n**3, box_size)
 
 
 def healpix_interp_weights(theta: ArrayLike, phi: ArrayLike, nside: int) -> tuple[jax.Array, jax.Array]:
