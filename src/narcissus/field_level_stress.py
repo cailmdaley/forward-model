@@ -483,11 +483,15 @@ def compute_ia_shear_maps(
         if tatt_precomp is None:
             cls_dd = theory.shell_cls(cosmo, windows, int(lmax))
             k_pt = np.geomspace(1e-4, 50.0, 512)
-            pk_pt = theory.linear_matter_power(cosmo, jnp.asarray(k_pt), 0.0)
-            basis_pk = alignments.tatt_basis_pk(k_pt, pk_pt)
+            pk_pt = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k_pt), 0.0), dtype=np.float64)
+            basis_pk = {
+                k_name: np.asarray(v, dtype=np.float64)
+                for k_name, v in alignments.tatt_basis_pk(k_pt, pk_pt).items()
+            }
             basis_cls = alignments.tatt_shell_spectra(cosmo, windows, int(lmax), k_pt, basis_pk)
         else:
             cls_dd, basis_cls = tatt_precomp
+        latents = jax.random.normal(jax.random.key(int(seed)), (2, n_shells, (int(lmax) + 1) ** 2))
         shear_alm = alignments.tatt_intrinsic_shear_alm(
             delta_alm,
             cls_dd,
@@ -495,7 +499,7 @@ def compute_ia_shear_maps(
             c1,
             c1d,
             c2,
-            jax.random.key(int(seed)),
+            latents,
             weights=jnp.asarray(w_nz),
         )
         g1 = np.empty((n_bins, npix), dtype=np.float64)

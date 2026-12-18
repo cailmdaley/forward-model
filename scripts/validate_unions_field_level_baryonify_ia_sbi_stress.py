@@ -773,8 +773,12 @@ def run_stress_shard(args: argparse.Namespace) -> None:
     windows_fid = fls.nbody_shell_windows_from_chi(cosmo_fid, chi_edges)
     cls_dd_fid = theory.shell_cls(cosmo_fid, windows_fid, lmax)
     k_pt = np.geomspace(1e-4, 50.0, 512)
-    pk_pt = theory.linear_matter_power(cosmo_fid, jnp.asarray(k_pt), 0.0)
-    basis_cls_fid = alignments.tatt_shell_spectra(cosmo_fid, windows_fid, lmax, k_pt, alignments.tatt_basis_pk(k_pt, pk_pt))
+    pk_pt = np.asarray(theory.linear_matter_power(cosmo_fid, jnp.asarray(k_pt), 0.0), dtype=np.float64)
+    basis_pk_fid = {
+        k_name: np.asarray(v, dtype=np.float64)
+        for k_name, v in alignments.tatt_basis_pk(k_pt, pk_pt).items()
+    }
+    basis_cls_fid = alignments.tatt_shell_spectra(cosmo_fid, windows_fid, lmax, k_pt, basis_pk_fid)
     tatt_precomp = (cls_dd_fid, basis_cls_fid)
     print(f"[SHARD {args.shard_id}] Built 3 Schneider19 HaloTables + TATT spectra in {time.time() - t_tab:.1f}s")
 
