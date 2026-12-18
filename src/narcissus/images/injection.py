@@ -774,6 +774,19 @@ def inject_arms(
             img_bounds = galsim.BoundsI(1, nx, 1, ny)
             is_psfex = isinstance(psf_field, PsfExField)
             psfex_interp = _make_galsim_interpolant(psf_field.interpolant) if is_psfex else None
+            const_psfex_pix = (
+                galsim.InterpolatedImage(
+                    galsim.Image(
+                        np.ascontiguousarray(psf_field.center_stamp(exp_id, ccd_id), dtype=np.float64),
+                        scale=1.0,
+                    ),
+                    normalization="flux",
+                    x_interpolant=psfex_interp,
+                    gsparams=gs_params,
+                )
+                if (is_psfex and not psf_field.vary)
+                else None
+            )
             draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
 
             for chunk_start in range(0, cand_indices.size, PSF_EVAL_CHUNK):
@@ -827,7 +840,9 @@ def inject_arms(
                 psf_stamp_by_eval: dict[int, np.ndarray] = {}
                 psf_obj_by_eval: dict[int, galsim.GSObject] = {}
                 if valid_eval_indices:
-                    if is_psfex:
+                    if const_psfex_pix is not None:
+                        draw_method = "no_pixel"
+                    elif is_psfex:
                         v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
                         v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
                         stamps = psf_field.eval_at_pixels(v_x, v_y, exp_id=exp_id, ccd_id=ccd_id)
@@ -850,7 +865,9 @@ def inject_arms(
                     cached = obj_psf_cache.get(eidx)
                     if cached is not None:
                         return cached
-                    if is_psfex:
+                    if const_psfex_pix is not None:
+                        obj = eval_locals[eidx].toWorld(const_psfex_pix)
+                    elif is_psfex:
                         pix_obj = galsim.InterpolatedImage(
                             galsim.Image(np.ascontiguousarray(psf_stamp_by_eval[eidx], dtype=np.float64), scale=1.0),
                             normalization="flux",

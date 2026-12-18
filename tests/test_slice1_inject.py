@@ -802,3 +802,82 @@ def test_synthetic_real_masks_and_physics_switches() -> None:
         flg_path = Path(td) / "simu_flag-9000001.fits"
         assert flg_path.exists()
         np.testing.assert_array_equal(fits.getdata(flg_path, 1), real_flg)
+
+
+def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None:
+    """PsfExField(vary=False) matches center_stamp everywhere; build_exposure_table reads MEFs."""
+    import dataclasses
+
+    from narcissus.survey.surveys.unions_conditions import (
+        PsfExField,
+        PsfExModel,
+        build_exposure_table,
+    )
+
+    # Spatially varying PSFEx basis (linear gradient in x)
+    ny, nx = 21, 21
+    yy, xx = np.mgrid[:ny, :nx] - (ny // 2)
+    b0 = np.exp(-0.5 * (xx**2 + yy**2) / 2.0**2)
+    b0 /= b0.sum()
+    b1 = 0.05 * xx * b0
+    b2 = 0.05 * yy * b0
+    model = PsfExModel(
+        basis=np.stack([b0, b1, b2], axis=0),
+        poldeg1=1,
+        polzero1=63.5,
+        polscal1=64.0,
+        polzero2=63.5,
+        polscal2=64.0,
+        psf_samp=1.0,
+        accepted=50,
+        chi2=1.0,
+    )
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128)
+    psf_var = PsfExField(exposures=cond.exposures, models={(9000001, 0): model}, vary=True)
+    psf_const = PsfExField(exposures=cond.exposures, models={(9000001, 0): model}, vary=False)
+
+    centre = psf_const.center_stamp(9000001, 0)
+    st_const = psf_const.eval_at_pixels([10.0, 120.0], [15.0, 110.0], exp_id=9000001, ccd_id=0)
+    st_var = psf_var.eval_at_pixels([10.0, 120.0], [15.0, 110.0], exp_id=9000001, ccd_id=0)
+    np.testing.assert_allclose(st_const[0], centre, atol=1e-12)
+    np.testing.assert_allclose(st_const[1], centre, atol=1e-12)
+    assert not np.allclose(st_var[0], st_var[1])
+
+    # Injection with vary=False matches vary=True when galaxy sits at CCD centre.
+    ra_c, dec_c = wcs.all_pix2world([64.5], [64.5], 1)
+    truth_c = _make_truth(ra_c, dec_c, np.array([2.0]), hlr=np.array([0.4]))
+    cond_var = dataclasses.replace(cond, psf_true=psf_var, psf_model=psf_var)
+    cond_const = dataclasses.replace(cond, psf_true=psf_const, psf_model=psf_const)
+    im_v = inject(truth_c, cond_var, bg="synthetic", add_noise=False)
+    im_c = inject(truth_c, cond_const, bg="synthetic", add_noise=False)
+    np.testing.assert_allclose(
+        im_v.get_ccd(9000001, 0, BAND_R).science,
+        im_c.get_ccd(9000001, 0, BAND_R).science,
+        atol=1e-5,
+    )
+
+    # build_exposure_table reads a single-CCD exposure MEF + weight + flag cleanly.
+    exp_dir = tmp_path / "exposures"
+    exp_dir.mkdir()
+    hdr = wcs.to_header()
+    hdr["PHOTZP"] = 30.0
+    hdr["FSCALE"] = 1.0
+    hdr["GAIN"] = 1.6
+    rng = np.random.default_rng(123)
+    sci = rng.normal(100.0, 5.0, size=(128, 128)).astype(np.float32)
+    wht = np.ones((128, 128), dtype=np.float32)
+    flg = np.zeros((128, 128), dtype=np.int16)
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(sci, header=hdr)]).writeto(
+        exp_dir / "9000001p.fits.fz"
+    )
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(wht, header=hdr)]).writeto(
+        exp_dir / "9000001p.weight.fits.fz"
+    )
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(flg, header=hdr)]).writeto(
+        exp_dir / "9000001p.flag.fits.fz"
+    )
+    etbl = build_exposure_table([9000001], exposures_dir=exp_dir, compute_sky_stats=True)
+    assert len(etbl) == 1
+    assert int(etbl["exp_id"][0]) == 9000001
+    assert int(etbl["ccd_id"][0]) == 0
+    assert np.isclose(np.sqrt(float(etbl["noise_var"][0])), 5.0, rtol=0.15)

@@ -481,15 +481,18 @@ class PsfExField:
         pattern: str = PSFEX_PATTERN,
         trim_offset_x: float = -float(OVERSCAN_X),
         trim_offset_y: float = 0.0,
+        vary: bool = True,
     ) -> None:
         self.exp_psf_dir = Path(exp_psf_dir) if exp_psf_dir is not None else None
         self.pattern = pattern
         self.trim_offset_x = float(trim_offset_x)
         self.trim_offset_y = float(trim_offset_y)
+        self.vary = bool(vary)
         self._models: dict[tuple[int, int], PsfExModel] = dict(models) if models else {}
         self._wcs_cache: dict[tuple[int, int], WCS] = {}
         self._scale_cache: dict[tuple[int, int], float] = {}
         self._trim_cache: dict[tuple[int, int], tuple[float, float]] = {}
+        self._shape_cache: dict[tuple[int, int], tuple[int, int]] = {}
 
         if exposures is not None:
             exp_ids = exposures["exp_id"]
@@ -498,6 +501,8 @@ class PsfExField:
             scales = exposures["pixel_scale"]
             txs = exposures["trim_offset_x"]
             tys = exposures["trim_offset_y"]
+            nxs = exposures["naxis1"]
+            nys = exposures["naxis2"]
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", FITSFixedWarning)
                 for i in range(len(exposures)):
@@ -506,6 +511,7 @@ class PsfExField:
                     self._wcs_cache[key] = WCS(hdr)
                     self._scale_cache[key] = float(scales[i])
                     self._trim_cache[key] = (float(txs[i]), float(tys[i]))
+                    self._shape_cache[key] = (int(nxs[i]), int(nys[i]))
 
     def get_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
         """Load and cache the `PsfExModel` for `(exp_id, ccd_id)`."""
@@ -538,6 +544,17 @@ class PsfExField:
         self._models[key] = model
         return model
 
+    def center_stamp(self, exp_id: int, ccd_id: int) -> np.ndarray:
+        """Evaluate the unit-sum native-pixel PSF stamp at the centre of `(exp_id, ccd_id)`."""
+        key = (int(exp_id), int(ccd_id))
+        nx, ny = self._shape_cache.get(key, (CCD_NX, CCD_NY))
+        model = self.get_model(exp_id, ccd_id)
+        return model.evaluate(
+            np.array([(nx - 1) / 2.0], dtype=np.float64),
+            np.array([(ny - 1) / 2.0], dtype=np.float64),
+            resample_to_native=True,
+        )[0]
+
     def eval_at_pixels(
         self,
         x_1based: np.ndarray | Sequence[float],
@@ -547,9 +564,12 @@ class PsfExField:
         ccd_id: int,
     ) -> np.ndarray:
         """Evaluate unit-sum native-pixel PSF stamps at 1-based trimmed CCD coordinates."""
-        model = self.get_model(exp_id, ccd_id)
         x0 = np.asarray(x_1based, dtype=np.float64) - 1.0
         y0 = np.asarray(y_1based, dtype=np.float64) - 1.0
+        if not self.vary:
+            st = self.center_stamp(exp_id, ccd_id)
+            return np.broadcast_to(st[None, :, :], (x0.size, *st.shape)).copy()
+        model = self.get_model(exp_id, ccd_id)
         return model.evaluate(x0, y0, resample_to_native=True)
 
     def eval(
@@ -568,14 +588,19 @@ class PsfExField:
         """Evaluate a unit-sum `PsfStamp` at ICRS `(ra, dec)` on `(exp_id, ccd_id)`."""
         del band, sed_id, flux, color, render_mode
         key = (int(exp_id), int(ccd_id))
-        if key not in self._wcs_cache:
-            raise KeyError(
-                f"No WCS registered on PsfExField for (exp_id={exp_id}, ccd_id={ccd_id})."
-            )
-        wcs = self._wcs_cache[key]
-        x0, y0 = wcs.all_world2pix(float(ra), float(dec), 0)
-        model = self.get_model(exp_id, ccd_id)
-        stamp = model.evaluate(np.array([float(x0)]), np.array([float(y0)]), resample_to_native=True)[0]
+        if not self.vary:
+            stamp = self.center_stamp(exp_id, ccd_id)
+        else:
+            if key not in self._wcs_cache:
+                raise KeyError(
+                    f"No WCS registered on PsfExField for (exp_id={exp_id}, ccd_id={ccd_id})."
+                )
+            wcs = self._wcs_cache[key]
+            x0, y0 = wcs.all_world2pix(float(ra), float(dec), 0)
+            model = self.get_model(exp_id, ccd_id)
+            stamp = model.evaluate(
+                np.array([float(x0)]), np.array([float(y0)]), resample_to_native=True
+            )[0]
         return PsfStamp(
             image=stamp,
             pixel_scale=self._scale_cache.get(key, 0.187),
@@ -626,6 +651,186 @@ class UnionsTileConditions:
         band: str | None = None,
     ) -> ExposureTable:
         return self.exposures.query(ra, dec, band=band)
+
+
+def build_exposure_table(
+    exposure_ids: Sequence[int],
+    *,
+    exposures_dir: str | Path,
+    seed_manifest: Mapping[str, int] | None = None,
+    compute_sky_stats: bool = True,
+    tile_bbox: tuple[float, float, float, float] | None = None,
+) -> ExposureTable:
+    """Build a UNIONS MegaCam `ExposureTable` for `exposure_ids` under `exposures_dir`.
+
+    Reads each exposure's 40-CCD FITS MEF (and `.weight` / `.flag` files when present),
+    trims the MegaCam overscan, measures 3-sigma clipped sky background and noise variance
+    when `compute_sky_stats=True`, and optionally filters CCDs to those overlapping
+    `tile_bbox = (ra_min, ra_max, dec_min, dec_max)`.
+    """
+    exp_dir = Path(exposures_dir)
+    seeds = dict(DEFAULT_SEED_MANIFEST if seed_manifest is None else seed_manifest)
+    rows: dict[str, list[Any]] = {
+        "exp_id": [],
+        "ccd_id": [],
+        "band": [],
+        "ra_min": [],
+        "ra_max": [],
+        "dec_min": [],
+        "dec_max": [],
+        "wcs_header": [],
+        "naxis1": [],
+        "naxis2": [],
+        "pixel_scale": [],
+        "trim_offset_x": [],
+        "trim_offset_y": [],
+        "zeropoint": [],
+        "exptime": [],
+        "sky_bg": [],
+        "noise_var": [],
+        "gain": [],
+        "blank_sky_var_ratio": [],
+        "saturation_adu": [],
+        "airmass": [],
+        "zenith_pa": [],
+        "mjd": [],
+        "mask_flags": [],
+        "image_path": [],
+        "weight_path": [],
+        "mask_path": [],
+        "noise_corr_path": [],
+        "amp_gains": [],
+        "gain_is_empirical": [],
+        "fscale": [],
+        "rdnoise": [],
+        "ext_hdu": [],
+        "amp_split_x": [],
+        "raw_naxis1": [],
+        "raw_naxis2": [],
+    }
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FITSFixedWarning)
+        for exp_id in exposure_ids:
+            eid = int(exp_id)
+            img_path = exp_dir / f"{eid}p.fits.fz"
+            wht_path = exp_dir / f"{eid}p.weight.fits.fz"
+            flg_path = exp_dir / f"{eid}p.flag.fits.fz"
+            if not img_path.exists():
+                raise FileNotFoundError(f"Exposure FITS not found: {img_path}")
+
+            with fits.open(img_path) as hdul_img:
+                hdul_wht = fits.open(wht_path) if (compute_sky_stats and wht_path.exists()) else None
+                hdul_flg = fits.open(flg_path) if (compute_sky_stats and flg_path.exists()) else None
+                try:
+                    n_ext = len(hdul_img) - 1
+                    for ccd_id in range(min(N_CCD, n_ext)):
+                        raw_hdr = hdul_img[ccd_id + 1].header
+                        raw_nx = int(raw_hdr.get("NAXIS1", CCD_NX + 2 * OVERSCAN_X))
+                        raw_ny = int(raw_hdr.get("NAXIS2", CCD_NY + OVERSCAN_X))
+                        overscan = OVERSCAN_X if raw_nx > CCD_NX else 0
+                        nx = CCD_NX if raw_nx >= CCD_NX else raw_nx
+                        ny = CCD_NY if raw_ny >= CCD_NY else raw_ny
+                        trimmed_hdr = trim_megacam_header(raw_hdr, overscan_x=overscan, nx=nx, ny=ny)
+                        ccd_wcs = WCS(trimmed_hdr)
+                        ccd_bbox = _sky_bbox_from_wcs(ccd_wcs, nx, ny)
+                        if tile_bbox is not None and not _bboxes_overlap(ccd_bbox, tile_bbox):
+                            continue
+
+                        if compute_sky_stats:
+                            sci = trim_megacam_array(hdul_img[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
+                            good = np.ones(sci.shape, dtype=bool)
+                            if hdul_wht is not None:
+                                wht = trim_megacam_array(hdul_wht[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
+                                good &= wht > 0
+                            if hdul_flg is not None:
+                                flg = trim_megacam_array(hdul_flg[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
+                                good &= flg == 0
+                            sky_bg, rms = sky_stats(sci, good)
+                            noise_var = rms * rms
+                        else:
+                            sky_bg = float(raw_hdr.get("SKYLEVEL", 0.0))
+                            rms = float(raw_hdr.get("SKYSIGMA", 10.0))
+                            noise_var = rms * rms
+
+                        gain, amp_gains, amp_split_x, gain_is_emp = parse_amp_gains(
+                            raw_hdr,
+                            sky_bg=sky_bg,
+                            noise_var=noise_var,
+                            overscan_x=overscan,
+                            nx=nx,
+                        )
+                        zp = float(raw_hdr.get("PHOTZP", 30.0))
+                        fscale = float(raw_hdr.get("FSCALE", 10.0 ** (-0.4 * (zp - 30.0))))
+                        exptime = float(raw_hdr.get("EXPTIME", 1.0))
+                        airmass = float(raw_hdr.get("AIRMASS", 1.0))
+                        zenith_pa = float(raw_hdr.get("ROTANGLE", 0.0))
+                        mjd = float(raw_hdr.get("MJD-OBS", raw_hdr.get("MJDATE", 0.0)))
+                        rdnoise = float(raw_hdr.get("RDNOISE", 5.0))
+
+                        rows["exp_id"].append(eid)
+                        rows["ccd_id"].append(ccd_id)
+                        rows["band"].append(BAND_R)
+                        rows["ra_min"].append(ccd_bbox[0])
+                        rows["ra_max"].append(ccd_bbox[1])
+                        rows["dec_min"].append(ccd_bbox[2])
+                        rows["dec_max"].append(ccd_bbox[3])
+                        rows["wcs_header"].append(trimmed_hdr.tostring(sep="\n", endcard=False, padding=False))
+                        rows["naxis1"].append(nx)
+                        rows["naxis2"].append(ny)
+                        rows["pixel_scale"].append(_wcs_pixel_scale_arcsec(trimmed_hdr))
+                        rows["trim_offset_x"].append(-float(overscan))
+                        rows["trim_offset_y"].append(0.0)
+                        rows["zeropoint"].append(zp)
+                        rows["exptime"].append(exptime)
+                        rows["sky_bg"].append(sky_bg)
+                        rows["noise_var"].append(noise_var)
+                        rows["gain"].append(gain)
+                        rows["blank_sky_var_ratio"].append(1.0)
+                        rows["saturation_adu"].append(UNIONS_SATURATION_ADU)
+                        rows["airmass"].append(airmass)
+                        rows["zenith_pa"].append(zenith_pa)
+                        rows["mjd"].append(mjd)
+                        rows["mask_flags"].append(0)
+                        rows["image_path"].append(str(img_path))
+                        rows["weight_path"].append(str(wht_path) if wht_path.exists() else "")
+                        rows["mask_path"].append(str(flg_path) if flg_path.exists() else "")
+                        rows["noise_corr_path"].append("")
+                        rows["amp_gains"].append(amp_gains)
+                        rows["gain_is_empirical"].append(gain_is_emp)
+                        rows["fscale"].append(fscale)
+                        rows["rdnoise"].append(rdnoise)
+                        rows["ext_hdu"].append(ccd_id + 1)
+                        rows["amp_split_x"].append(amp_split_x)
+                        rows["raw_naxis1"].append(raw_nx)
+                        rows["raw_naxis2"].append(raw_ny)
+                finally:
+                    if hdul_wht is not None:
+                        hdul_wht.close()
+                    if hdul_flg is not None:
+                        hdul_flg.close()
+
+    exp_meta = ExposureMetadata(
+        spin2=Spin2Convention.IAU,
+        seed_manifest=seeds,
+        survey="unions_cfis",
+    )
+    return ExposureTable.from_columns(
+        {
+            **rows,
+            "ra_min": np.asarray(rows["ra_min"], dtype=np.float64),
+            "ra_max": np.asarray(rows["ra_max"], dtype=np.float64),
+            "dec_min": np.asarray(rows["dec_min"], dtype=np.float64),
+            "dec_max": np.asarray(rows["dec_max"], dtype=np.float64),
+            "fscale": np.asarray(rows["fscale"], dtype=np.float32),
+            "rdnoise": np.asarray(rows["rdnoise"], dtype=np.float32),
+            "ext_hdu": np.asarray(rows["ext_hdu"], dtype=np.int32),
+            "amp_split_x": np.asarray(rows["amp_split_x"], dtype=np.int32),
+            "raw_naxis1": np.asarray(rows["raw_naxis1"], dtype=np.int32),
+            "raw_naxis2": np.asarray(rows["raw_naxis2"], dtype=np.int32),
+        },
+        metadata=exp_meta,
+    )
 
 
 def load_tile_conditions(
@@ -691,165 +896,12 @@ def load_tile_conditions(
     if not exposure_ids:
         raise ValueError(f"No contributing exposures found in HISTORY of {tile_path}.")
 
-    rows: dict[str, list[Any]] = {
-        "exp_id": [],
-        "ccd_id": [],
-        "band": [],
-        "ra_min": [],
-        "ra_max": [],
-        "dec_min": [],
-        "dec_max": [],
-        "wcs_header": [],
-        "naxis1": [],
-        "naxis2": [],
-        "pixel_scale": [],
-        "trim_offset_x": [],
-        "trim_offset_y": [],
-        "zeropoint": [],
-        "exptime": [],
-        "sky_bg": [],
-        "noise_var": [],
-        "gain": [],
-        "blank_sky_var_ratio": [],
-        "saturation_adu": [],
-        "airmass": [],
-        "zenith_pa": [],
-        "mjd": [],
-        "mask_flags": [],
-        "image_path": [],
-        "weight_path": [],
-        "mask_path": [],
-        "noise_corr_path": [],
-        "amp_gains": [],
-        "gain_is_empirical": [],
-        "fscale": [],
-        "rdnoise": [],
-        "ext_hdu": [],
-        "amp_split_x": [],
-        "raw_naxis1": [],
-        "raw_naxis2": [],
-    }
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FITSFixedWarning)
-        for exp_id in exposure_ids:
-            img_path = field_dir / "exposures" / f"{exp_id}p.fits.fz"
-            wht_path = field_dir / "exposures" / f"{exp_id}p.weight.fits.fz"
-            flg_path = field_dir / "exposures" / f"{exp_id}p.flag.fits.fz"
-            if not img_path.exists():
-                raise FileNotFoundError(f"Exposure FITS not found: {img_path}")
-
-            with fits.open(img_path) as hdul_img:
-                hdul_wht = fits.open(wht_path) if (compute_sky_stats and wht_path.exists()) else None
-                hdul_flg = fits.open(flg_path) if (compute_sky_stats and flg_path.exists()) else None
-                try:
-                    n_ext = len(hdul_img) - 1
-                    for ccd_id in range(min(N_CCD, n_ext)):
-                        raw_hdr = hdul_img[ccd_id + 1].header
-                        raw_nx = int(raw_hdr.get("NAXIS1", CCD_NX + 2 * OVERSCAN_X))
-                        raw_ny = int(raw_hdr.get("NAXIS2", CCD_NY + OVERSCAN_X))
-                        overscan = OVERSCAN_X if raw_nx > CCD_NX else 0
-                        nx = CCD_NX if raw_nx >= CCD_NX else raw_nx
-                        ny = CCD_NY if raw_ny >= CCD_NY else raw_ny
-                        trimmed_hdr = trim_megacam_header(raw_hdr, overscan_x=overscan, nx=nx, ny=ny)
-                        ccd_wcs = WCS(trimmed_hdr)
-                        ccd_bbox = _sky_bbox_from_wcs(ccd_wcs, nx, ny)
-                        if ccd_filter == "overlap" and not _bboxes_overlap(ccd_bbox, tile_bbox):
-                            continue
-
-                        if compute_sky_stats:
-                            sci = trim_megacam_array(hdul_img[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
-                            good = np.ones(sci.shape, dtype=bool)
-                            if hdul_wht is not None:
-                                wht = trim_megacam_array(hdul_wht[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
-                                good &= wht > 0
-                            if hdul_flg is not None:
-                                flg = trim_megacam_array(hdul_flg[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
-                                good &= flg == 0
-                            sky_bg, rms = sky_stats(sci, good)
-                            noise_var = rms * rms
-                        else:
-                            sky_bg = float(raw_hdr.get("SKYLEVEL", 0.0))
-                            rms = float(raw_hdr.get("SKYSIGMA", 10.0))
-                            noise_var = rms * rms
-
-                        gain, amp_gains, amp_split_x, gain_is_emp = parse_amp_gains(
-                            raw_hdr,
-                            sky_bg=sky_bg,
-                            noise_var=noise_var,
-                            overscan_x=overscan,
-                            nx=nx,
-                        )
-                        zp = float(raw_hdr.get("PHOTZP", 30.0))
-                        fscale = float(raw_hdr.get("FSCALE", 10.0 ** (-0.4 * (zp - 30.0))))
-                        exptime = float(raw_hdr.get("EXPTIME", 1.0))
-                        airmass = float(raw_hdr.get("AIRMASS", 1.0))
-                        zenith_pa = float(raw_hdr.get("ROTANGLE", 0.0))
-                        mjd = float(raw_hdr.get("MJD-OBS", raw_hdr.get("MJDATE", 0.0)))
-                        rdnoise = float(raw_hdr.get("RDNOISE", 5.0))
-
-                        rows["exp_id"].append(exp_id)
-                        rows["ccd_id"].append(ccd_id)
-                        rows["band"].append(BAND_R)
-                        rows["ra_min"].append(ccd_bbox[0])
-                        rows["ra_max"].append(ccd_bbox[1])
-                        rows["dec_min"].append(ccd_bbox[2])
-                        rows["dec_max"].append(ccd_bbox[3])
-                        rows["wcs_header"].append(trimmed_hdr.tostring(sep="\n", endcard=False, padding=False))
-                        rows["naxis1"].append(nx)
-                        rows["naxis2"].append(ny)
-                        rows["pixel_scale"].append(_wcs_pixel_scale_arcsec(trimmed_hdr))
-                        rows["trim_offset_x"].append(-float(overscan))
-                        rows["trim_offset_y"].append(0.0)
-                        rows["zeropoint"].append(zp)
-                        rows["exptime"].append(exptime)
-                        rows["sky_bg"].append(sky_bg)
-                        rows["noise_var"].append(noise_var)
-                        rows["gain"].append(gain)
-                        rows["blank_sky_var_ratio"].append(1.0)
-                        rows["saturation_adu"].append(UNIONS_SATURATION_ADU)
-                        rows["airmass"].append(airmass)
-                        rows["zenith_pa"].append(zenith_pa)
-                        rows["mjd"].append(mjd)
-                        rows["mask_flags"].append(0)
-                        rows["image_path"].append(str(img_path))
-                        rows["weight_path"].append(str(wht_path) if wht_path.exists() else "")
-                        rows["mask_path"].append(str(flg_path) if flg_path.exists() else "")
-                        rows["noise_corr_path"].append("")
-                        rows["amp_gains"].append(amp_gains)
-                        rows["gain_is_empirical"].append(gain_is_emp)
-                        rows["fscale"].append(fscale)
-                        rows["rdnoise"].append(rdnoise)
-                        rows["ext_hdu"].append(ccd_id + 1)
-                        rows["amp_split_x"].append(amp_split_x)
-                        rows["raw_naxis1"].append(raw_nx)
-                        rows["raw_naxis2"].append(raw_ny)
-                finally:
-                    if hdul_wht is not None:
-                        hdul_wht.close()
-                    if hdul_flg is not None:
-                        hdul_flg.close()
-
-    exp_meta = ExposureMetadata(
-        spin2=Spin2Convention.IAU,
+    exposures = build_exposure_table(
+        exposure_ids,
+        exposures_dir=field_dir / "exposures",
         seed_manifest=seeds,
-        survey="unions_cfis",
-    )
-    exposures = ExposureTable.from_columns(
-        {
-            **rows,
-            "ra_min": np.asarray(rows["ra_min"], dtype=np.float64),
-            "ra_max": np.asarray(rows["ra_max"], dtype=np.float64),
-            "dec_min": np.asarray(rows["dec_min"], dtype=np.float64),
-            "dec_max": np.asarray(rows["dec_max"], dtype=np.float64),
-            "fscale": np.asarray(rows["fscale"], dtype=np.float32),
-            "rdnoise": np.asarray(rows["rdnoise"], dtype=np.float32),
-            "ext_hdu": np.asarray(rows["ext_hdu"], dtype=np.int32),
-            "amp_split_x": np.asarray(rows["amp_split_x"], dtype=np.int32),
-            "raw_naxis1": np.asarray(rows["raw_naxis1"], dtype=np.int32),
-            "raw_naxis2": np.asarray(rows["raw_naxis2"], dtype=np.int32),
-        },
-        metadata=exp_meta,
+        compute_sky_stats=compute_sky_stats,
+        tile_bbox=tile_bbox if ccd_filter == "overlap" else None,
     )
 
     psf_field = PsfExField(
