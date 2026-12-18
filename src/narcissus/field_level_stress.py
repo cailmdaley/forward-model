@@ -440,7 +440,11 @@ def compute_ia_shear_maps(
         g1 = np.empty((n_bins, npix), dtype=np.float64)
         g2 = np.empty((n_bins, npix), dtype=np.float64)
         for b in range(n_bins):
-            s_b = lensing.kappa_to_shear(ki[b], nside=int(nside), lmax=int(lmax), nthreads=int(nthreads))
+            _w_pix = jnp.asarray(sht.load_pixel_weights(int(nside))) if sht.has_pixel_weights(int(nside)) else None
+            _niter = 1 if _w_pix is not None else 3
+            s_b = lensing.kappa_to_shear(
+                ki[b], nside=int(nside), lmax=int(lmax), niter=_niter, weights=_w_pix, nthreads=int(nthreads)
+            )
             g1[b] = np.asarray(s_b[0], dtype=np.float64)
             g2[b] = np.asarray(s_b[1], dtype=np.float64)
         return g1, g2

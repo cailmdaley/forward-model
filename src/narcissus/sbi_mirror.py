@@ -1620,7 +1620,7 @@ def calibrate_flow_temperature_tarp(
     theta_val: np.ndarray,
     *,
     param_names: Sequence[str] = ("S_8", "Omega_m"),
-    temp_grid: Sequence[float] | None = None,
+    temp_grid: Sequence[float] | np.ndarray | None = None,
     n_samples: int = 1000,
     max_epistemic_width: float = 1.10,
     seed: int = 0,
@@ -2276,7 +2276,7 @@ _S1_S4_TO_3BIN_WEIGHTS = np.array(
 )
 
 
-def map_s1_s4_to_3bins(s1_s4: Sequence[float]) -> tuple[float, float, float]:
+def map_s1_s4_to_3bins(s1_s4: Sequence[float] | np.ndarray) -> tuple[float, float, float]:
     """Map a 4-bin (`S1..S4`) vector onto 3 equal-number source bins by exact quantile overlap."""
     arr = np.asarray(s1_s4, dtype=np.float64)
     if arr.shape != (4,):

@@ -806,7 +806,7 @@ def hard_peak_counts(
     field: np.ndarray | jax.Array,
     interior_pixels: np.ndarray,
     neighbor_indices: np.ndarray,
-    bin_edges: np.ndarray | Sequence[float],
+    bin_edges: jax.Array | np.ndarray | Sequence[float],
     *,
     sigma_ref: float = 1.0,
 ) -> np.ndarray:
@@ -923,7 +923,7 @@ def _smooth_abs(x: jax.Array, eps: jax.Array) -> jax.Array:
 def soft_wavelet_l1_norm(
     field: jax.Array,
     pixels: jax.Array | np.ndarray,
-    bin_edges: jax.Array | Sequence[float],
+    bin_edges: jax.Array | np.ndarray | Sequence[float],
     *,
     sigma_ref: float | jax.Array = 1.0,
     bandwidth: float = 0.15,
