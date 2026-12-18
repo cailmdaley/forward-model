@@ -231,10 +231,10 @@ def main() -> None:
     parser.add_argument("--sigma-meas", type=float, default=0.0005)
     parser.add_argument("--dec-min", type=float, default=-20.0)
     parser.add_argument("--method", choices=("mclmc", "nuts"), default="mclmc")
-    parser.add_argument("--num-warmup", type=int, default=800)
-    parser.add_argument("--num-samples", type=int, default=1200)
+    parser.add_argument("--num-warmup", type=int, default=500)
+    parser.add_argument("--num-samples", type=int, default=600)
     parser.add_argument("--num-chains", type=int, default=4)
-    parser.add_argument("--desired-energy-var", type=float, default=5e-4)
+    parser.add_argument("--desired-energy-var", type=float, default=1e-4)
     parser.add_argument("--diag-precond", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--kappa-draws", type=int, default=64)
     parser.add_argument("--seed", type=int, default=1000)
@@ -314,18 +314,28 @@ def main() -> None:
     _, to_params, to_u = unconstrain(lambda q: _log_post_for_data(q, jnp.zeros((args.n_bins, 2, sht.nside2npix(args.nside)))), bounds, example)
     u0 = to_u(example)
 
+    # Exact linear coordinate rescaling so logit-bounded cosmological parameters have O(1)
+    # posterior width matching the standard-normal matter field latents during MCLMC warmup.
+    scale_tree = jax.tree.map(lambda a: jnp.ones_like(a, dtype=jnp.float64), example)
+    scale_tree["omega_m"] = jnp.asarray(0.35, dtype=jnp.float64)
+    scale_tree["sigma_8"] = jnp.asarray(0.15, dtype=jnp.float64)
+    precond_scale, _ = jax.flatten_util.ravel_pytree(scale_tree)
+    log_det_scale = jnp.sum(jnp.log(precond_scale))
+    v0 = u0 / precond_scale
+
     # Pre-compile unconstrained transform + sampler once across all trials.
     # Reuse the exact unconstrained density wrapper from `unconstrain` inside a jitted function of `(data, key)`.
     def _run_one_trial(data: jax.Array, key: jax.Array):
         log_p_u, _, _ = unconstrain(lambda q: _log_post_for_data(q, data), bounds, example)
+        log_p_v = lambda v: log_p_u(precond_scale * v) + log_det_scale
         extra: dict[str, Any] = (
             {"diagonal_preconditioning": bool(args.diag_precond), "desired_energy_var": float(args.desired_energy_var)}
             if args.method == "mclmc"
             else {}
         )
-        return sample(
-            log_p_u,
-            u0,
+        v_samps, diag = sample(
+            log_p_v,
+            v0,
             key,
             method=args.method,
             num_warmup=args.num_warmup,
@@ -333,6 +343,7 @@ def main() -> None:
             num_chains=args.num_chains,
             **extra,
         )
+        return v_samps * precond_scale, diag
 
     run_trial_jit = jax.jit(_run_one_trial) if args.method == "mclmc" else _run_one_trial
 
