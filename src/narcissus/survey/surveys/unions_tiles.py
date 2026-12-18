@@ -163,7 +163,7 @@ class TanWcs:
 
     def sky_to_pixel(
         self, ra_deg: float | np.ndarray, dec_deg: float | np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray | np.floating, np.ndarray | np.floating]:
         """Convert ICRS `(ra, dec)` [deg] to 0-based pixel coordinates `(x, y)`."""
         ra = np.deg2rad(np.asarray(ra_deg, dtype=np.float64))
         dec = np.deg2rad(np.asarray(dec_deg, dtype=np.float64))
