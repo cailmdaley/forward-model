@@ -591,3 +591,29 @@ def test_emulated_observe_preserves_input_weight_and_prelensed_e():
         np.asarray(jnp.sum(e_prelensed * cond["e_psf"][None, :], axis=-1)),
         rtol=1e-12,
     )
+
+
+def test_closure_calibration_auc_ties_and_empty_arm():
+    """ROC-AUC in `closure` uses average ranks on ties (invariant to row order) and empty arms return NaN."""
+    p_const = np.full(40, 0.5, dtype=np.float64)
+    y_pos_first = np.concatenate([np.ones(20), np.zeros(20)])
+    y_neg_first = np.concatenate([np.zeros(20), np.ones(20)])
+
+    auc1 = closure._calibration(y_pos_first, p_const, 5)["auc"]
+    auc2 = closure._calibration(y_neg_first, p_const, 5)["auc"]
+    assert np.isclose(auc1, 0.5, atol=1e-12)
+    assert np.isclose(auc2, 0.5, atol=1e-12)
+
+    # Binary scores (e.g. from `observe_sampled`) must be invariant under row permutation.
+    p_bin = np.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+    y_bin = np.array([1.0, 1.0, 0.0, 1.0, 0.0, 0.0])
+    perm = np.array([3, 0, 5, 1, 4, 2])
+    auc_a = closure._calibration(y_bin, p_bin, 5)["auc"]
+    auc_b = closure._calibration(y_bin[perm], p_bin[perm], 5)["auc"]
+    assert np.isclose(auc_a, auc_b, atol=1e-12)
+    assert np.isclose(auc_a, 2.0 / 3.0, atol=1e-12)
+
+    # Empty arm weights return NaN cleanly instead of raising ZeroDivisionError.
+    empty = {k: {"e": np.zeros((4, 2)), "weight": np.zeros(4)} for k in ("1p", "1m", "2p", "2m")}
+    res = closure._paired_arm_response(empty, 0.01)
+    assert math.isnan(res["R_gamma"]) and math.isnan(res["R_total"])
