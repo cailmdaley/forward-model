@@ -37,11 +37,15 @@ from narcissus.galaxies import halo_alignments as ha
 __all__ = [
     "BaryonifyRegime",
     "S19_REGIMES",
+    "ALT_BARYONIFY_REGIMES",
+    "S19TableGrid",
     "ShellHaloCatalog",
     "buffered_footprint_pixels",
     "sheth_tormen_hmf",
     "sample_lightcone_halos_from_shells",
     "build_s19_regime_table",
+    "build_s19_table_grid",
+    "build_s25_table",
     "baryonify_lightcone_shells",
     "compute_ia_shear_maps",
     "summarize_observable_residuals",
@@ -102,6 +106,96 @@ S19_REGIMES: dict[str, BaryonifyRegime] = {
         mu_beta=0.21,
     ),
 }
+
+ALT_BARYONIFY_REGIMES: dict[str, BaryonifyRegime] = {
+    "baryonify_alt_profile": BaryonifyRegime(
+        name="baryonify_alt_profile",
+        label="Alt S19 Profile (steep mu_beta=0.65, flat gamma=1.2, delta=3.5, theta_co=0.35)",
+        log10_mc=13.8,
+        theta_ej=4.2,
+        mu_beta=0.65,
+        theta_co=0.35,
+        gamma=1.2,
+        delta=3.5,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class S19TableGrid:
+    """Precomputed 3D ``(Omega_m, log10 M_c, theta_ej)`` grid of Schneider19 ``HaloTable`` displacements."""
+
+    omega_m_nodes: np.ndarray
+    log10_mc_nodes: np.ndarray
+    theta_ej_nodes: np.ndarray
+    z_nodes: np.ndarray
+    m_nodes: np.ndarray
+    c_nodes: np.ndarray
+    r_grid: np.ndarray
+    # Shape: (n_om, n_mc, n_tej, n_z, n_m, n_c, n_r), float32 for compact storage
+    displacement_grid: np.ndarray
+
+    def interpolate(self, omega_m: float, log10_mc: float, theta_ej: float) -> bfy.HaloTable:
+        """Trilinearly interpolate a Schneider19 ``HaloTable`` at ``(omega_m, log10_mc, theta_ej)``."""
+        def _bracket(nodes: np.ndarray, val: float) -> tuple[int, int, float]:
+            if nodes.size == 1:
+                return 0, 0, 0.0
+            v = float(np.clip(val, nodes[0], nodes[-1]))
+            i = int(np.clip(np.searchsorted(nodes, v, side="right") - 1, 0, nodes.size - 2))
+            w = (v - float(nodes[i])) / max(float(nodes[i + 1] - nodes[i]), 1e-12)
+            return i, i + 1, float(np.clip(w, 0.0, 1.0))
+
+        i0, i1, w_om = _bracket(self.omega_m_nodes, omega_m)
+        j0, j1, w_mc = _bracket(self.log10_mc_nodes, log10_mc)
+        k0, k1, w_te = _bracket(self.theta_ej_nodes, theta_ej)
+
+        g = self.displacement_grid
+        disp = (
+            (1.0 - w_om) * (1.0 - w_mc) * (1.0 - w_te) * g[i0, j0, k0]
+            + (1.0 - w_om) * (1.0 - w_mc) * w_te * g[i0, j0, k1]
+            + (1.0 - w_om) * w_mc * (1.0 - w_te) * g[i0, j1, k0]
+            + (1.0 - w_om) * w_mc * w_te * g[i0, j1, k1]
+            + w_om * (1.0 - w_mc) * (1.0 - w_te) * g[i1, j0, k0]
+            + w_om * (1.0 - w_mc) * w_te * g[i1, j0, k1]
+            + w_om * w_mc * (1.0 - w_te) * g[i1, j1, k0]
+            + w_om * w_mc * w_te * g[i1, j1, k1]
+        )
+        disp_j = jnp.asarray(disp, dtype=jnp.float64)
+        zeros_j = jnp.zeros_like(disp_j)
+        return bfy.HaloTable(
+            z=jnp.asarray(self.z_nodes, dtype=jnp.float64),
+            M=jnp.asarray(self.m_nodes, dtype=jnp.float64),
+            c=jnp.asarray(self.c_nodes, dtype=jnp.float64),
+            r=jnp.asarray(self.r_grid, dtype=jnp.float64),
+            displacement=disp_j,
+            y=zeros_j,
+            tau=zeros_j,
+        )
+
+    def to_npz_dict(self, prefix: str = "s19grid_") -> dict[str, np.ndarray]:
+        return {
+            f"{prefix}omega_m_nodes": self.omega_m_nodes,
+            f"{prefix}log10_mc_nodes": self.log10_mc_nodes,
+            f"{prefix}theta_ej_nodes": self.theta_ej_nodes,
+            f"{prefix}z_nodes": self.z_nodes,
+            f"{prefix}m_nodes": self.m_nodes,
+            f"{prefix}c_nodes": self.c_nodes,
+            f"{prefix}r_grid": self.r_grid,
+            f"{prefix}displacement_grid": self.displacement_grid,
+        }
+
+    @classmethod
+    def from_npz(cls, npz_obj: Mapping[str, np.ndarray], prefix: str = "s19grid_") -> S19TableGrid:
+        return cls(
+            omega_m_nodes=np.asarray(npz_obj[f"{prefix}omega_m_nodes"], dtype=np.float64),
+            log10_mc_nodes=np.asarray(npz_obj[f"{prefix}log10_mc_nodes"], dtype=np.float64),
+            theta_ej_nodes=np.asarray(npz_obj[f"{prefix}theta_ej_nodes"], dtype=np.float64),
+            z_nodes=np.asarray(npz_obj[f"{prefix}z_nodes"], dtype=np.float64),
+            m_nodes=np.asarray(npz_obj[f"{prefix}m_nodes"], dtype=np.float64),
+            c_nodes=np.asarray(npz_obj[f"{prefix}c_nodes"], dtype=np.float64),
+            r_grid=np.asarray(npz_obj[f"{prefix}r_grid"], dtype=np.float64),
+            displacement_grid=np.asarray(npz_obj[f"{prefix}displacement_grid"], dtype=np.float32),
+        )
 
 
 @dataclass(frozen=True)
@@ -324,6 +418,112 @@ def build_s19_regime_table(
         c_n,
         proj_cutoff=float(proj_cutoff),
         model="s19",
+        r=r_g,
+        n_grid=int(n_grid),
+    )
+
+
+def build_s19_table_grid(
+    cosmo_ref: theory.Cosmology,
+    *,
+    omega_m_nodes: np.ndarray | None = None,
+    log10_mc_nodes: np.ndarray | None = None,
+    theta_ej_nodes: np.ndarray | None = None,
+    mu_beta: float = 0.21,
+    z_nodes: np.ndarray | None = None,
+    m_nodes: np.ndarray | None = None,
+    c_nodes: np.ndarray | None = None,
+    r_grid: np.ndarray | None = None,
+    proj_cutoff: float = 150.0,
+    n_grid: int = 512,
+) -> S19TableGrid:
+    """Build a reusable 3D ``(Omega_m, log10 M_c, theta_ej)`` Schneider19 displacement table grid."""
+    om_n = np.linspace(0.24, 0.40, 4) if omega_m_nodes is None else np.asarray(omega_m_nodes, dtype=np.float64)
+    mc_n = np.linspace(12.2, 15.2, 7) if log10_mc_nodes is None else np.asarray(log10_mc_nodes, dtype=np.float64)
+    te_n = np.linspace(1.6, 7.6, 7) if theta_ej_nodes is None else np.asarray(theta_ej_nodes, dtype=np.float64)
+    z_n = np.linspace(0.04, 1.90, 8) if z_nodes is None else np.asarray(z_nodes, dtype=np.float64)
+    m_n = np.geomspace(1e13, 2.5e15, 14) if m_nodes is None else np.asarray(m_nodes, dtype=np.float64)
+    c_n = np.linspace(1.5, 14.0, 5) if c_nodes is None else np.asarray(c_nodes, dtype=np.float64)
+    r_g = np.geomspace(1e-2, 40.0, 64) if r_grid is None else np.asarray(r_grid, dtype=np.float64)
+
+    disp_grid = np.empty(
+        (om_n.size, mc_n.size, te_n.size, z_n.size, m_n.size, c_n.size, r_g.size),
+        dtype=np.float32,
+    )
+    s8_ref = float(cosmo_ref.sigma_8) * math.sqrt(float(cosmo_ref.omega_m) / 0.3)
+
+    for i, om in enumerate(om_n):
+        c_om = theory.Cosmology(
+            omega_m=float(om),
+            omega_b=float(cosmo_ref.omega_b),
+            h=float(cosmo_ref.h),
+            n_s=float(cosmo_ref.n_s),
+            sigma_8=s8_ref / math.sqrt(float(om) / 0.3),
+            A_s=None,
+            w0=float(cosmo_ref.w0),
+            m_nu=float(cosmo_ref.m_nu),
+        )
+        for j, lmc in enumerate(mc_n):
+            for k, tej in enumerate(te_n):
+                reg = BaryonifyRegime(
+                    name=f"grid_{i}_{j}_{k}",
+                    label="",
+                    log10_mc=float(lmc),
+                    theta_ej=float(tej),
+                    mu_beta=float(mu_beta),
+                )
+                tab = build_s19_regime_table(
+                    c_om,
+                    reg,
+                    z_nodes=z_n,
+                    m_nodes=m_n,
+                    c_nodes=c_n,
+                    r_grid=r_g,
+                    proj_cutoff=float(proj_cutoff),
+                    n_grid=int(n_grid),
+                )
+                disp_grid[i, j, k] = np.asarray(tab.displacement, dtype=np.float32)
+
+    return S19TableGrid(
+        omega_m_nodes=om_n,
+        log10_mc_nodes=mc_n,
+        theta_ej_nodes=te_n,
+        z_nodes=z_n,
+        m_nodes=m_n,
+        c_nodes=c_n,
+        r_grid=r_g,
+        displacement_grid=disp_grid,
+    )
+
+
+def build_s25_table(
+    cosmo: theory.Cosmology,
+    params_override: Mapping[str, float] | None = None,
+    *,
+    z_nodes: np.ndarray | None = None,
+    m_nodes: np.ndarray | None = None,
+    c_nodes: np.ndarray | None = None,
+    r_grid: np.ndarray | None = None,
+    proj_cutoff: float = 150.0,
+    n_grid: int = 1024,
+) -> bfy.HaloTable:
+    """Build a native Schneider et al. (2025) ``model='s25'`` ``HaloTable`` for out-of-family stress tests."""
+    params = dict(bfy.S25_PARAMS)
+    if params_override is not None:
+        params.update({k: float(v) for k, v in params_override.items()})
+    params_j = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in params.items()}
+    z_n = jnp.asarray(np.linspace(0.04, 1.90, 8) if z_nodes is None else z_nodes, dtype=jnp.float64)
+    m_n = jnp.asarray(np.geomspace(1e13, 2.5e15, 16) if m_nodes is None else m_nodes, dtype=jnp.float64)
+    c_n = jnp.asarray(np.linspace(1.5, 14.0, 6) if c_nodes is None else c_nodes, dtype=jnp.float64)
+    r_g = np.geomspace(1e-2, 40.0, 96) if r_grid is None else np.asarray(r_grid, dtype=np.float64)
+    return bfy.halo_table(
+        params_j,
+        cosmo,
+        z_n,
+        m_n,
+        c_n,
+        proj_cutoff=float(proj_cutoff),
+        model="s25",
         r=r_g,
         n_grid=int(n_grid),
     )

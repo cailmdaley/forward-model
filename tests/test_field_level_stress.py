@@ -157,3 +157,60 @@ def test_summarize_observable_residuals():
     assert res["cl_kk"]["mean_frac_shift"] < -0.05
     assert res["kappa_peaks"]["mean_frac_shift"] > 0.02
     assert res["wavelet_l1"]["single_mock_snr"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_s19_table_grid_interpolation_and_s25_table():
+    z_nodes = np.array([0.1, 0.5, 1.0])
+    m_nodes = np.geomspace(1e13, 2e15, 6)
+    c_nodes = np.linspace(2.0, 10.0, 3)
+    r_grid = np.geomspace(1e-2, 40.0, 32)
+
+    grid = fls.build_s19_table_grid(
+        COSMO,
+        omega_m_nodes=np.array([0.26, 0.36]),
+        log10_mc_nodes=np.array([13.0, 14.0, 15.0]),
+        theta_ej_nodes=np.array([2.5, 5.0]),
+        z_nodes=z_nodes,
+        m_nodes=m_nodes,
+        c_nodes=c_nodes,
+        r_grid=r_grid,
+        proj_cutoff=120.0,
+        n_grid=256,
+    )
+    assert grid.displacement_grid.shape == (2, 3, 2, 3, 6, 3, 32)
+    assert np.all(np.isfinite(grid.displacement_grid))
+
+    # Round-trip serialization
+    grid_rt = fls.S19TableGrid.from_npz(grid.to_npz_dict())
+    np.testing.assert_allclose(grid_rt.displacement_grid, grid.displacement_grid, atol=1e-7)
+
+    # Interpolate at interior point and compare against exact build_s19_regime_table
+    tab_interp = grid_rt.interpolate(0.315, 13.8, 4.2)
+    tab_exact = fls.build_s19_regime_table(
+        COSMO,
+        fls.S19_REGIMES["baryonify_fiducial"],
+        z_nodes=z_nodes,
+        m_nodes=m_nodes,
+        c_nodes=c_nodes,
+        r_grid=r_grid,
+        proj_cutoff=120.0,
+        n_grid=256,
+    )
+    d_i = np.asarray(tab_interp.displacement, dtype=np.float64)
+    d_e = np.asarray(tab_exact.displacement, dtype=np.float64)
+    rel_rms = float(np.sqrt(np.mean((d_i - d_e) ** 2)) / max(float(np.sqrt(np.mean(d_e**2))), 1e-12))
+    assert rel_rms < 0.08
+
+    # Verify native S25 out-of-family table builds cleanly and differs from S19
+    tab_s25 = fls.build_s25_table(
+        COSMO,
+        z_nodes=z_nodes,
+        m_nodes=m_nodes,
+        c_nodes=c_nodes,
+        r_grid=r_grid,
+        proj_cutoff=120.0,
+        n_grid=256,
+    )
+    d_s25 = np.asarray(tab_s25.displacement, dtype=np.float64)
+    assert np.all(np.isfinite(d_s25))
+    assert float(np.sqrt(np.mean((d_s25 - d_e) ** 2))) > 1e-3
