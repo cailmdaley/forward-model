@@ -455,10 +455,12 @@ def compute_ia_shear_maps(
             cosmo, jnp.asarray(z_eff), a1=a1, bias_ta=bias_ta, a2=a2_eff, eta1=eta1, eta2=eta2
         )
         # Compute per-shell tidal shear gamma[delta_s]
+        _w_pix = jnp.asarray(sht.load_pixel_weights(int(nside))) if sht.has_pixel_weights(int(nside)) else None
+        _niter = 1 if _w_pix is not None else 3
         tidal = np.empty((n_shells, 2, npix), dtype=np.float64)
         for s in range(n_shells):
             ts = lensing.kappa_to_shear(
-                jnp.asarray(shells[s]), nside=int(nside), lmax=int(lmax), nthreads=int(nthreads)
+                jnp.asarray(shells[s]), nside=int(nside), lmax=int(lmax), niter=_niter, weights=_w_pix, nthreads=int(nthreads)
             )
             tidal[s, 0] = np.asarray(ts[0], dtype=np.float64)
             tidal[s, 1] = np.asarray(ts[1], dtype=np.float64)
@@ -528,8 +530,10 @@ def compute_ia_shear_maps(
             # Tidal shear at halo positions for correlated central alignment (noise-free
             # expectation of tidal_central_unit: mean(u1 + i u2) = e * rho * t_hat, avoiding
             # double-counting uncorrelated central shape noise on top of survey shape noise).
+            _w_pix_h = jnp.asarray(sht.load_pixel_weights(int(nside))) if sht.has_pixel_weights(int(nside)) else None
+            _niter_h = 1 if _w_pix_h is not None else 3
             ts = lensing.kappa_to_shear(
-                jnp.asarray(shells[s]), nside=int(nside), lmax=int(lmax), nthreads=int(nthreads)
+                jnp.asarray(shells[s]), nside=int(nside), lmax=int(lmax), niter=_niter_h, weights=_w_pix_h, nthreads=int(nthreads)
             )
             g1_h = jnp.asarray(np.asarray(ts[0], dtype=np.float64)[hc.pix])
             g2_h = jnp.asarray(np.asarray(ts[1], dtype=np.float64)[hc.pix])
