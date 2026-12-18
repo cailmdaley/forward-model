@@ -156,6 +156,7 @@ nav:
       - Born against ray tracing: studies/born-vs-raytrace.md
       - Intrinsic alignments beyond two points: studies/ia-higher-order.md
       - Lagrangian operators: studies/lagrangian-operators.md
+      - Hybrid bias closure (HOD): studies/bias-closure.md
       - Massive neutrinos: studies/neutrinos.md
       - PSF oracle & closure benchmark: studies/psf-closure.md
       - Gradients: studies/gradients.md

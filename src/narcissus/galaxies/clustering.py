@@ -20,11 +20,12 @@ independently of the number of threads.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 import math
-from typing import Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence
 import warnings
 
 import ducc0
@@ -47,6 +48,8 @@ __all__ = [
     "loglinear_bias",
     "quadratic_bias",
     "hybrid_bias",
+    "fit_hybrid_bias",
+    "bias_closure",
     "tidal_field",
     "expected_counts",
     "sample_galaxies",
@@ -382,6 +385,184 @@ def hybrid_bias(basis: dict, b1=0.0, b2=0.0, bs=0.0, bnabla=0.0) -> jax.Array:
         c = jnp.asarray(c) * (0.5 if name == "delta2" else 1.0)
         out = out + (c[:, None] if c.ndim else c) * basis[name]
     return out
+
+
+_BIAS_PARAM_NAMES = {"delta": "b1", "delta2": "b2", "s2": "bs", "nabla2delta": "bnabla"}
+
+
+def _as_ensemble(arr: ArrayLike) -> np.ndarray:
+    a = np.asarray(arr, dtype=np.float64)
+    return a[None, :] if a.ndim == 1 else a
+
+
+def _solve_bias_from_alms(
+    op_alms: dict[str, np.ndarray],
+    target_alm: np.ndarray,
+    matter_alm: np.ndarray,
+    operators: Sequence[str],
+    lmin: int,
+    lmax: int,
+    alm2cl_fn,
+) -> dict[str, float]:
+    n_ops = len(operators)
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    w = np.where((ell >= lmin) & (ell <= lmax), 2.0 * ell + 1.0, 0.0)
+    scales = [0.5 if op == "delta2" else 1.0 for op in operators]
+    y_alm = target_alm - matter_alm
+
+    mat = np.zeros((n_ops, n_ops), dtype=np.float64)
+    rhs = np.zeros(n_ops, dtype=np.float64)
+    for i, op_i in enumerate(operators):
+        rhs[i] = scales[i] * float(np.sum(np.asarray(alm2cl_fn(op_alms[op_i], y_alm))[:, : lmax + 1] * w))
+        for j in range(i, n_ops):
+            val = scales[i] * scales[j] * float(
+                np.sum(np.asarray(alm2cl_fn(op_alms[op_i], op_alms[operators[j]]))[:, : lmax + 1] * w)
+            )
+            mat[i, j] = mat[j, i] = val
+    sol = np.linalg.solve(mat, rhs)
+    coef = {"b1": 0.0, "b2": 0.0, "bs": 0.0, "bnabla": 0.0}
+    for op, val in zip(operators, sol):
+        coef[_BIAS_PARAM_NAMES[op]] = float(val)
+    return coef
+
+
+def fit_hybrid_bias(
+    basis: Mapping[str, ArrayLike],
+    delta_g: ArrayLike,
+    *,
+    lmax: int,
+    lmin: int = 2,
+    operators: Sequence[str] = ("delta", "delta2", "s2", "nabla2delta"),
+    niter: int = 0,
+    nthreads: int = 1,
+) -> dict[str, float]:
+    """Fit `hybrid_bias` coefficients `(b1, b2, bs, bnabla)` by field-level harmonic least squares.
+
+    Minimises `sum_{r, l} (2 l + 1) C_l(delta_g - delta_g_model)` over `lmin <= l <= lmax`
+    across one map `(npix,)` or an ensemble `(n_real, npix)` of HEALPix RING maps.
+    Coefficients for operators omitted from `operators` are returned as `0.0`.
+    """
+    from ..fields import sht
+
+    lmax = int(lmax)
+    dg = _as_ensemble(delta_g)
+    dm = _as_ensemble(basis["1"]) - 1.0
+    to_alm = lambda maps: np.stack(  # noqa: E731
+        [np.asarray(sht.map2alm(jnp.asarray(m), lmax, spin=0, niter=niter, nthreads=nthreads)) for m in maps], axis=0
+    )
+    op_alms = {op: to_alm(_as_ensemble(basis[op])) for op in operators}
+    alm2cl_fn = lambda a, b: np.asarray(sht.alm2cl(jnp.asarray(a), jnp.asarray(b), lmax=lmax), dtype=np.float64)  # noqa: E731
+    return _solve_bias_from_alms(op_alms, to_alm(dg), to_alm(dm), operators, int(lmin), lmax, alm2cl_fn)
+
+
+def bias_closure(
+    basis: Mapping[str, ArrayLike],
+    delta_g: ArrayLike,
+    ell_edges: ArrayLike,
+    *,
+    lmax: int,
+    lmin_fit: int = 2,
+    lmax_fit: int | None = None,
+    shot_noise: ArrayLike | None = None,
+    operators: Sequence[str] = ("delta", "delta2", "s2", "nabla2delta"),
+    niter: int = 0,
+    nthreads: int = 1,
+) -> dict[str, Any]:
+    """Fit `hybrid_bias` to an oracle galaxy field (such as an HOD draw) and compare spectra.
+
+    Fits `(b1, b2, bs, bnabla)` on `lmin_fit <= l <= lmax_fit` via field-level harmonic least
+    squares, then computes ensemble-mean binned auto-spectra `C_l^{gg}`, galaxy-matter
+    cross-spectra `C_l^{gm}`, error spectra `C_l^{err} = C_l(delta_g - delta_g_model)`,
+    matter spectra `C_l^{mm}`, cross-correlation coefficients, and standard errors of the
+    mean across realizations. When `shot_noise` is given (scalar or `(n_real,)`), subtracts
+    it from `cl_gg_oracle` and `cl_err`, and returns the fitted mean excess stochasticity
+    `c_shot` over the fit range.
+    """
+    from ..fields import sht
+
+    lmax = int(lmax)
+    lmax_f = lmax if lmax_fit is None else int(lmax_fit)
+    dg = _as_ensemble(delta_g)
+    n_real = dg.shape[0]
+    dm = _as_ensemble(basis["1"]) - 1.0
+    to_alm = lambda maps: np.stack(  # noqa: E731
+        [np.asarray(sht.map2alm(jnp.asarray(m), lmax, spin=0, niter=niter, nthreads=nthreads)) for m in maps], axis=0
+    )
+    dg_alm = to_alm(dg)
+    dm_alm = to_alm(dm)
+    op_alms = {op: to_alm(_as_ensemble(basis[op])) for op in operators}
+    alm2cl_fn = lambda a, b=None: np.asarray(  # noqa: E731
+        sht.alm2cl(jnp.asarray(a), None if b is None else jnp.asarray(b), lmax=lmax), dtype=np.float64
+    )
+
+    coef = _solve_bias_from_alms(op_alms, dg_alm, dm_alm, operators, int(lmin_fit), lmax_f, alm2cl_fn)
+    model_alm = dm_alm.copy()
+    for op in operators:
+        scale = 0.5 if op == "delta2" else 1.0
+        model_alm = model_alm + (scale * coef[_BIAS_PARAM_NAMES[op]]) * op_alms[op]
+
+    shot = np.zeros(n_real, dtype=np.float64) if shot_noise is None else np.broadcast_to(np.asarray(shot_noise, dtype=np.float64), (n_real,))
+    cl_gg_ora = alm2cl_fn(dg_alm) - shot[:, None]
+    cl_gg_mod = alm2cl_fn(model_alm)
+    cl_gm_ora = alm2cl_fn(dg_alm, dm_alm)
+    cl_gm_mod = alm2cl_fn(model_alm, dm_alm)
+    cl_mm = alm2cl_fn(dm_alm)
+    cl_err = alm2cl_fn(dg_alm - model_alm) - shot[:, None]
+    cl_om = alm2cl_fn(dg_alm, model_alm)
+
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    w_fit = np.where((ell >= lmin_fit) & (ell <= lmax_f), 2.0 * ell + 1.0, 0.0)
+    c_shot = float(np.sum(cl_err.mean(axis=0) * w_fit) / np.sum(w_fit))
+
+    win = sht._tophat_bandpower_windows(ell_edges, lmax)
+    ell_eff = win @ ell
+
+    def _stats(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        binned = arr @ win.T
+        mean = binned.mean(axis=0)
+        se = binned.std(axis=0, ddof=1) / math.sqrt(n_real) if n_real > 1 else np.full_like(mean, np.nan)
+        return mean, se
+
+    gg_o, se_gg_o = _stats(cl_gg_ora)
+    gg_m, se_gg_m = _stats(cl_gg_mod)
+    gg_m_stoch, se_gg_ms = _stats(cl_gg_mod + c_shot)
+    gm_o, se_gm_o = _stats(cl_gm_ora)
+    gm_m, se_gm_m = _stats(cl_gm_mod)
+    err_m, se_err = _stats(cl_err)
+    mm_m, _ = _stats(cl_mm)
+    diff_gg, se_diff_gg = _stats(cl_gg_mod + c_shot - cl_gg_ora)
+    diff_gm, se_diff_gm = _stats(cl_gm_mod - cl_gm_ora)
+    om_m, _ = _stats(cl_om)
+    denom = np.sqrt(np.maximum(gg_o * gg_m, 0.0))
+    r_cc = np.where(denom > 0.0, om_m / np.where(denom > 0.0, denom, 1.0), np.nan)
+
+    return {
+        "coefficients": coef,
+        "c_shot": c_shot,
+        "n_real": n_real,
+        "ell_eff": ell_eff,
+        "cl_gg_oracle": gg_o,
+        "se_gg_oracle": se_gg_o,
+        "cl_gg_model": gg_m,
+        "se_gg_model": se_gg_m,
+        "cl_gg_model_with_shot": gg_m_stoch,
+        "se_gg_model_with_shot": se_gg_ms,
+        "cl_gm_oracle": gm_o,
+        "se_gm_oracle": se_gm_o,
+        "cl_gm_model": gm_m,
+        "se_gm_model": se_gm_m,
+        "cl_err": err_m,
+        "se_err": se_err,
+        "cl_mm": mm_m,
+        "diff_gg_with_shot": diff_gg,
+        "se_diff_gg_with_shot": se_diff_gg,
+        "diff_gm": diff_gm,
+        "se_diff_gm": se_diff_gm,
+        "ratio_gg": gg_m / gg_o,
+        "ratio_gg_with_shot": gg_m_stoch / gg_o,
+        "ratio_gm": gm_m / gm_o,
+        "r_cc": r_cc,
+    }
 
 
 def tidal_field(
