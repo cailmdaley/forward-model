@@ -553,19 +553,21 @@ def compute_ia_shear_maps(
             # Target galaxies in this shell (capped so each shell draws at most ~2.5e5 halo sources for speed)
             shell_target = min(float(np.sum(w_s)) * n_gal_per_bin_fp, 250_000.0)
             p_cen, n_sat, _, _ = ha.occupation(lgm, shell_target, float(f_sat), cap=0.98)
-            src = ha.draw_halo_sources(
-                k_draw,
-                jnp.asarray(hc.ra),
-                jnp.asarray(hc.dec),
-                jnp.asarray(hc.z),
-                chi_h,
-                u1_c,
-                u2_c,
-                p_cen,
-                n_sat,
-                jnp.asarray(hc.r200),
-                jnp.asarray(hc.conc),
-            )
+            # Work around upstream place_satellites(@jax.jit) tracing float kwargs under beartype.
+            with jax.disable_jit():
+                src = ha.draw_halo_sources(
+                    k_draw,
+                    jnp.asarray(hc.ra),
+                    jnp.asarray(hc.dec),
+                    jnp.asarray(hc.z),
+                    chi_h,
+                    u1_c,
+                    u2_c,
+                    p_cen,
+                    n_sat,
+                    jnp.asarray(hc.r200),
+                    jnp.asarray(hc.conc),
+                )
             n_src = int(src.z.shape[0])
             if n_src == 0:
                 continue
