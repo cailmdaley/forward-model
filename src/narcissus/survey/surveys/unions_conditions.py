@@ -14,23 +14,95 @@ import re
 import tarfile
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from astropy.io import fits
 from astropy.wcs import FITSFixedWarning, WCS
 import numpy as np
 
+if TYPE_CHECKING:
+    import jax
+
 from narcissus.contracts import (
-    CmbLensingConditions,
     ExposureMetadata,
     ExposureTable,
-    InstrumentConfig,
     PsfStamp,
     RenderMode,
-    SkyConditions,
     Spin2Convention,
     StampOrigin,
 )
+
+
+@dataclass(frozen=True)
+class InstrumentConfig:
+    """Static instrument geometry, bandpass, and detector limits."""
+
+    name: str
+    pixel_scale: float
+    bands: tuple[str, ...]
+    detection_bands: tuple[str, ...] = ()
+    edge_buffer_px: int = 250
+    saturation_adu: float = float("inf")
+    gain_default: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError(f"name must be a non-empty string, got {self.name!r}")
+        if self.pixel_scale <= 0.0:
+            raise ValueError(f"pixel_scale must be > 0, got {self.pixel_scale!r}")
+        for field_name in ("bands", "detection_bands"):
+            vals = getattr(self, field_name)
+            if not isinstance(vals, tuple) or not all(isinstance(b, str) and b for b in vals):
+                raise ValueError(
+                    f"{field_name} must be a tuple of non-empty strings, got {vals!r}"
+                )
+            if len(set(vals)) != len(vals):
+                raise ValueError(f"{field_name} must be unique, got {vals!r}")
+        if self.edge_buffer_px < 0:
+            raise ValueError(f"edge_buffer_px must be >= 0, got {self.edge_buffer_px!r}")
+        if self.gain_default is not None and self.gain_default <= 0.0:
+            raise ValueError(f"gain_default must be > 0, got {self.gain_default!r}")
+
+
+@runtime_checkable
+class SkyConditions(Protocol):
+    """Coarse sky-map conditions (HEALPix or HealSparse) for catalogue-level tools."""
+
+    spin2: Spin2Convention
+    footprint_mask: Any
+
+    def query(
+        self,
+        ra: np.ndarray | jax.Array,
+        dec: np.ndarray | jax.Array,
+        fields: Sequence[str],
+    ) -> dict[str, np.ndarray | jax.Array]: ...
+
+
+@dataclass(frozen=True)
+class CmbLensingConditions:
+    """CMB lensing observation model inputs matching `narcissus.fields.cmb.observe_cmb`."""
+
+    footprint_mask: np.ndarray | jax.Array | None = None
+    noise_mask: np.ndarray | jax.Array | None = None
+    response_ell: np.ndarray | jax.Array | None = None
+    filter_ell: np.ndarray | jax.Array | None = None
+    noise_cl: np.ndarray | jax.Array | None = None
+    kappa_in_alm: np.ndarray | jax.Array | None = None
+    nside: int | None = None
+    lmax: int | None = None
+
+    def observe_kwargs(self) -> dict[str, Any]:
+        """Return keyword arguments accepted directly by `narcissus.fields.cmb.observe_cmb`."""
+        return {
+            "nside": self.nside,
+            "lmax": self.lmax,
+            "response_ell": self.response_ell,
+            "filter_ell": self.filter_ell,
+            "mask": self.footprint_mask,
+            "noise_cl": self.noise_cl,
+            "noise_mask": self.noise_mask,
+        }
 
 BAND_R = "cfis_megacam_r"
 N_CCD = 40

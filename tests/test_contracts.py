@@ -19,38 +19,38 @@ jax.config.update("jax_enable_x64", True)
 from narcissus.contracts import (
     CONVENTIONS_META_KEY,
     BackgroundMode,
-    BaselineMatchFlag,
-    BlendFlag,
     CatalogMetadata,
-    CmbLensingConditions,
     EllipticityType,
     ExposureMetadata,
     ExposureTable,
-    GridType,
-    HealpixSkyConditions,
     InjectionFlag,
-    InjectionMask,
-    InstrumentConfig,
     MatchedTable,
-    MdetStep,
     MeasuredCatalog,
     MorphType,
-    NoiseCancellation,
-    NoiseMetadata,
-    NoiseOrder,
     ObjectType,
-    PixelWindow,
     PsfField,
     PsfStamp,
     Reddening,
     RenderMode,
-    SkyConditions,
-    SkyFields,
     Spin2Convention,
     StampOrigin,
     SurveyConditions,
     TruthCatalog,
 )
+from narcissus.images.injection import (
+    InjectionMask,
+    NoiseCancellation,
+    NoiseMetadata,
+    NoiseOrder,
+)
+from narcissus.measure.match import BaselineMatchFlag, BlendFlag
+from narcissus.measure.metadetect import MdetStep
+from narcissus.survey.surveys.unions_conditions import (
+    CmbLensingConditions,
+    InstrumentConfig,
+    SkyConditions,
+)
+from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "one_tile"
 BAND_R = "cfis_megacam_r"
@@ -129,7 +129,6 @@ def test_one_tile_truth_fixture_roundtrip(tmp_path: Path) -> None:
     assert np.any(cat["inj_weight"] < 1.0)
     assert np.any(cat["pair_id"] >= 0)
     assert np.any(np.isclose(cat["rot_angle"], 0.5 * np.pi))
-    assert cat.flux_matrix().shape == (500, 1)
 
     out_path = tmp_path / "truth_roundtrip.parquet"
     cat.write_parquet(out_path)
@@ -140,7 +139,7 @@ def test_one_tile_truth_fixture_roundtrip(tmp_path: Path) -> None:
         np.testing.assert_array_equal(reloaded[col], cat[col])
 
 
-def test_truth_catalog_column_projection_and_to_jax() -> None:
+def test_truth_catalog_column_projection_and_dict_roundtrip() -> None:
     fixture_path = FIXTURE_DIR / "truth_catalog.parquet"
     subset = TruthCatalog.read_parquet(
         fixture_path, columns=["object_id", "ra", "dec", "gamma1", "gamma2"]
@@ -152,11 +151,19 @@ def test_truth_catalog_column_projection_and_to_jax() -> None:
     leaves, _ = jax.tree_util.tree_flatten(subset)
     assert leaves == [subset]
 
-    jax_cols = subset.to_jax(["gamma1", "gamma2"])
-    assert set(jax_cols.keys()) == {"gamma1", "gamma2"}
-    assert isinstance(jax_cols["gamma1"], jax.Array)
-    assert jax_cols["gamma1"].shape == (500,)
-    np.testing.assert_allclose(np.asarray(jax_cols["gamma1"]), subset["gamma1"])
+    sub_dict = subset.to_dict()
+    assert sub_dict["gamma"].shape == (500, 2)
+    np.testing.assert_array_equal(sub_dict["gamma"][:, 0], subset["gamma1"])
+
+    full = TruthCatalog.read_parquet(fixture_path)
+    as_dict = full.to_dict(band=BAND_R)
+    rebuilt = TruthCatalog.from_dict(as_dict, band=BAND_R, metadata=full.metadata)
+    np.testing.assert_array_equal(rebuilt["ra"], full["ra"])
+    np.testing.assert_array_equal(rebuilt["dec"], full["dec"])
+    np.testing.assert_array_equal(rebuilt["e1_int"], full["e1_int"])
+    np.testing.assert_array_equal(rebuilt["gamma2"], full["gamma2"])
+    pos = full[f"flux_{BAND_R}"] > 0.0
+    np.testing.assert_allclose(rebuilt[f"flux_{BAND_R}"][pos], full[f"flux_{BAND_R}"][pos], rtol=1e-6)
 
 
 def test_truth_catalog_with_added_shear_and_position_shearing(tmp_path: Path) -> None:
@@ -349,7 +356,6 @@ def test_measured_catalog_roundtrip_metadetect_and_missing_metadata(tmp_path: Pa
     meas = _make_measured_catalog(truth, with_metadetect=True)
     assert "sp_tile_id" in meas.extra_columns
     assert "r11" in meas.extra_columns
-    assert meas.flux_err_matrix().shape == (500, 1)
     assert meas.metadata.detection_bands == (BAND_R,)
     assert meas.metadata.adapter_version == "shapepipe-v2.0"
 
@@ -359,8 +365,8 @@ def test_measured_catalog_roundtrip_metadetect_and_missing_metadata(tmp_path: Pa
     assert reloaded.metadata == meas.metadata
     assert reloaded.table.equals(meas.table)
 
-    jax_e = reloaded.to_jax(["e1", "e2", "hlr_obs", "snr", "r11"])
-    assert jax_e["hlr_obs"].shape == (500,)
+    meas_dict = reloaded.to_dict(["e1", "e2", "hlr_obs", "snr", "r11"])
+    assert meas_dict["hlr_obs"].shape == (500,)
 
     # Invalid mdet_step value is refused.
     bad_cols = {name: meas[name] for name in meas.column_names}
@@ -710,64 +716,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
     assert stamp_pos.offset == (0.1, -0.2)
     assert stamp_cen.offset == (0.0, 0.0)
     assert len(cond.query_exposures(np.array([253.25]), np.array([24.85]), band=BAND_R)) == 3
-
-
-def test_sky_fields_pytree_grid_and_pixel_window() -> None:
-    lmax = 8
-    nalm = sht.nalm(lmax)
-    fields = SkyFields(
-        z_eff=jnp.array([0.2, 0.5, 0.8]),
-        lmax=lmax,
-        w_lens=jnp.array([0.25, 0.30, 0.35]),
-        delta_alm=jnp.ones((3, nalm), dtype=jnp.complex64),
-        kappa_alm=jnp.ones((3, nalm), dtype=jnp.complex64) * 0.1,
-        gamma_alm=jnp.zeros((3, 2, nalm), dtype=jnp.complex64),
-        kappa_cmb_alm=jnp.ones((nalm,), dtype=jnp.complex64) * 0.05,
-        spin2=Spin2Convention.HEALPIX,
-        grid=GridType.GL,
-        pixel_window=None,
-    )
-
-    @jax.jit
-    def loss(sf: SkyFields) -> jax.Array:
-        return (
-            jnp.sum(jnp.abs(sf.kappa_alm) ** 2)
-            + jnp.sum(jnp.abs(sf.kappa_cmb_alm) ** 2)
-            + jnp.sum(sf.w_lens**2)
-        )
-
-    grad_sf = jax.grad(loss)(fields)
-    assert isinstance(grad_sf, SkyFields)
-    assert grad_sf.lmax == lmax
-    assert grad_sf.grid is GridType.GL
-    assert grad_sf.spin2 is Spin2Convention.HEALPIX
-    assert grad_sf.pixel_window is None
-    assert grad_sf.kappa_alm.shape == (3, nalm)
-    assert grad_sf.w_lens.shape == (3,)
-
-    # tree_map with non-array leaves (like shapes) must not crash __post_init__.
-    shapes = jax.tree_util.tree_map(lambda x: x.shape, fields)
-    assert shapes.z_eff == (3,)
-
-    # GL grid forbids attaching a HEALPix PixelWindow.
-    with pytest.raises(ValueError, match="Gauss-Legendre"):
-        SkyFields(
-            z_eff=jnp.array([0.5]),
-            lmax=lmax,
-            grid=GridType.GL,
-            pixel_window=PixelWindow(nside=64, spin=0),
-        )
-
-    with pytest.raises(ValueError, match="power of two"):
-        PixelWindow(nside=50, spin=0)
-    with pytest.raises(ValueError, match="spin must be 0 or 2"):
-        PixelWindow(nside=64, spin=1)
-    with pytest.raises(ValueError, match="trailing dimension"):
-        SkyFields(
-            z_eff=jnp.array([0.5]),
-            lmax=lmax,
-            kappa_cmb_alm=jnp.zeros((nalm + 1,), dtype=jnp.complex64),
-        )
 
 
 def test_healpix_sky_conditions_query_ring_and_nest_vs_healpy() -> None:

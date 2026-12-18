@@ -25,7 +25,6 @@ import numpy as np
 import sep
 
 from narcissus.contracts import (
-    BlendFlag,
     CatalogMetadata,
     EllipticityType,
     MeasuredCatalog,
@@ -36,7 +35,7 @@ from narcissus.contracts import (
     TruthCatalog,
 )
 from narcissus.measure import neighbours
-from narcissus.measure.match import match
+from narcissus.measure.match import BlendFlag, match
 
 BAND = "r"
 META = CatalogMetadata(
