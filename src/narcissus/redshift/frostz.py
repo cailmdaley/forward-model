@@ -1,7 +1,7 @@
 """Differentiable JAX ``frostz`` template-fitting photometric redshift forward model.
 
 Implements the six-equation intrinsic-property-marginalized template likelihood of
-``frostz`` (formerly ``zsed``) in pure JAX so that photometry -> ``P(z)`` ->
+``frostz`` in pure JAX so that photometry -> ``P(z)`` ->
 tomographic ``n(z)`` -> 2D/3D clustering is end-to-end differentiable with respect
 to fluxes, per-band zero-points, error parameters, template corrections, and
 redshift priors:
