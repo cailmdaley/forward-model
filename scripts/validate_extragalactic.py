@@ -253,6 +253,39 @@ def section_xgpaint():
     write("xgpaint", out)
 
 
+def section_fixture():
+    """`tests/fixtures/xgpaint_extragalactic.npz`: 32 sources of each kind and XGPaint's fluxes for them,
+    from the XGPaint run on the 20000-halo catalog in `$DATA/tiny`. CIB fluxes are in MJy (XGPaint's
+    normalisation), radio fluxes in Jy."""
+    ref = np.load(DATA / "tiny" / "xgpaint_ref.npz")
+    M = np.load(DATA / "tiny" / "halos_sub.npz")["mass"]
+    rp = eg.RADIO_PARAMS
+    pick = lambda n: np.linspace(0, n - 1, 32).astype(int)
+    out = {}
+    for kind, mass in (("cen", M), ("sat", ref["cib_m_sat"])):
+        i = pick(mass.size)
+        out[f"cib_{kind}_mass"] = mass[i]
+        for k in ("redshift", "dist"):
+            out[f"cib_{kind}_{k}"] = ref[f"cib_{k}_{kind}"][i]
+        for nu in FREQS:
+            out[f"cib_{kind}_flux_{nu}"] = ref[f"cib_flux_{kind}_{nu}"][i]
+    for t in ("I", "II"):
+        n = ref[f"radio_nsources_{t}"]
+        host = np.repeat(np.arange(n.size), n)
+        i = pick(host.size)
+        out[f"radio_{t}_redshift"] = ref["radio_redshift"][host[i]]
+        out[f"radio_{t}_dist"] = ref["radio_dist"][host[i]]
+        out[f"radio_{t}_u"] = _lf_uniform(ref[f"radio_L_{t}_151"][i], rp[t + "_m"], rp[t + "_n"], rp[t + "_L_b"],
+                                          rp[t + "_L_min"])
+        out[f"radio_{t}_a"] = ref[f"radio_a_coeff_{t}"][i]
+        out[f"radio_{t}_cos_view"] = ref[f"radio_costheta_{t}"][i]
+        for nu in FREQS:
+            out[f"radio_{t}_flux_{nu}"] = ref[f"radio_flux_{t}_{nu}"][i]
+    j = np.linspace(0, ref["lf_u"].size - 1, 101).astype(int)
+    out.update(lf_u=ref["lf_u"][j], lf_I=ref["lf_I"][j], lf_II=ref["lf_II"][j])
+    np.savez(ROOT / "tests" / "fixtures" / "xgpaint_extragalactic.npz", **out)
+
+
 def section_xgpaint_seeds():
     """Ensemble against ensemble: XGPaint's draws (its reference run plus `xg_seed*.npz` from
     `xgpaint_reference.jl ... <seed>`) against the 8 narcissus draws of `section_xgpaint`."""

@@ -15,10 +15,14 @@ Three components, each a HEALPix map at a chosen observed frequency:
   as `baryonify.paint_shell` paints, times the nonrelativistic spectral function.
 
 The CIB and radio models follow XGPaint.jl (Zack Li et al.), the code behind
-the Websky maps, line by line. Discrete draws (satellite counts and positions,
-source counts) happen once on the host in `cib_sources` and `radio_sources`;
-fluxes are JAX functions of the model parameters and of the drawn latents, so
-maps are differentiable in every continuous parameter. `paint_points` deposits
+the Websky maps, line by line. Discrete draws (satellite counts, masses and
+positions, source counts) happen once on the host in `cib_sources` and
+`radio_sources`; fluxes are JAX functions of the luminosity and spectral
+parameters and of the drawn latents, so maps are differentiable in those. The
+draws fix the parameters that set them: the subhalo mass function and
+`m_min` (`JIANG14_SHMF`), the satellite radial profile, and the radio occupation
+entries of `RADIO_PARAMS` (`min_mass`, `N0`, `M0`, `alpha`, `delta`, `z_p`,
+`sigma_l`, `sigma_h`) with the core-spectrum coefficient ranges. `paint_points` deposits
 fluxes into the pixel that holds each source, as XGPaint and Websky do, and
 `intensity_to_temperature` and `y_to_temperature` convert to CMB thermodynamic
 temperature.
@@ -64,15 +68,15 @@ _H = 6.62607015e-34  # J s
 _K_B = 1.380649e-23  # J/K
 _C = 2.99792458e8  # m/s
 _MPC_M = 3.085677581491367e22
-_L_SUN_W = 3.828e26
 _JY = 1e-26  # W m^-2 Hz^-1
 
 # CIB of Shang et al. (2012) with Websky's parameters (Stein et al. 2020, sec. 3.2.3), as XGPaint's
-# `CIB_Planck2013`. `sigma2_LM` is the variance of log10 M in the luminosity-mass relation. `L0` sets
-# the overall normalisation: XGPaint's luminosity unit (`L_sun / Hz` over its `shang_I0 = 92`, per Mpc^2,
-# in Jy) divided by 47.3, which matches the mean intensity of the Websky v0.4 CIB maps at 143, 353 and
-# 545 GHz to 2% (`scripts/validate_extragalactic.py websky_cl`).
-XGPAINT_L0 = _L_SUN_W / _MPC_M**2 / _JY / 92.0
+# `CIB_Planck2013`. `sigma2_LM` is the variance of log10 M in the luminosity-mass relation. `L0` (Jy Hz
+# Mpc^2 per solar mass, as `_cib_sed` is per Hz) sets the overall normalisation, a free parameter of the
+# model. XGPaint's is `XGPAINT_L0`: its fluxes are in MJy (its `Lnu_to_LIR` conversion assumes so) after
+# dividing by `shang_I0 = 92`. `CIB_PARAMS` divides that by 1.1765, which matches the mean intensity of the
+# Websky v0.4 CIB maps at 143, 353 and 545 GHz to 2% (`scripts/validate_extragalactic.py websky_cl`).
+XGPAINT_L0 = 1e6 / 92.0
 CIB_PARAMS = dict(
     T0=20.7,
     alpha=0.2,
@@ -81,7 +85,7 @@ CIB_PARAMS = dict(
     z_plateau=2.0,
     log10_M_eff=12.3,
     sigma2_LM=0.3,
-    L0=XGPAINT_L0 / 47.3,
+    L0=XGPAINT_L0 / 1.1765,
 )
 
 # Jiang & van den Bosch (2014) subhalo mass function, `dN/dln m` in `mu = m / M`, and the lightest
@@ -256,7 +260,8 @@ def cib_flux(params: dict, sources: CIBSources, nu_ghz: float) -> jax.Array:
 
     `S = L0 Sigma(M) Phi(z) Theta((1 + z) nu, z) / (4 pi chi^2 (1 + z))`, with the
     luminosity-mass relation, redshift evolution and spectrum of `CIB_PARAMS`.
-    Differentiable with respect to `params` and `nu_ghz`.
+    Differentiable with respect to `params` and `nu_ghz`; the subhalo mass function that set the
+    satellites is fixed by `cib_sources`.
     """
     z, chi = jnp.asarray(sources.z), jnp.asarray(sources.chi)
     nu = (1 + z) * nu_ghz * 1e9
@@ -325,6 +330,7 @@ def radio_sources(
 
     Counts are Poisson with the Sehgal et al. (2010) means; each source draws a
     uniform luminosity latent, its core-spectrum coefficients and its viewing angle.
+    Only the occupation entries of `params` (and `min_mass`) are used here.
     Not differentiable (discrete draws); `radio_flux` is.
     """
     theta, phi, z, M = (np.asarray(a, np.float64) for a in (theta, phi, z, M))
@@ -344,27 +350,34 @@ def radio_sources(
     )
 
 
-def _broken_power_law(u, m, n, L_b, L_min):
-    """Inverse CDF of `dN/dL ~ (L/L_b)^(n-1)` below `L_b` and `(L/L_b)^(m-1)` above (XGPaint's `sehgal_LF`).
+def _exprel(t):
+    """`expm1(t) / t`, smooth through `t = 0`."""
+    small = jnp.abs(t) < 1e-4
+    t_ = jnp.where(small, 1.0, t)
+    return jnp.where(small, 1 + t / 2 + t**2 / 6, jnp.expm1(t_) / t_)
 
-    `n = 0` (logarithmic below the break) is the limit of the general form; both are evaluated and
-    the limit is taken where `|n| < 1e-8`.
+
+def _log1prel(t):
+    """`log1p(t) / t`, smooth through `t = 0`."""
+    small = jnp.abs(t) < 1e-4
+    t_ = jnp.where(small, 1.0, t)
+    return jnp.where(small, 1 - t / 2 + t**2 / 3, jnp.log1p(t_) / t_)
+
+
+def _broken_power_law(u, m, n, L_b, L_min):
+    """Inverse CDF of `dN/dL ~ (L/L_b)^(n-1)` from `L_min` to `L_b` and `(L/L_b)^(m-1)` above (XGPaint's
+    `sehgal_LF` and, at `n = 0`, `sehgal_LFn0`).
+
+    With `E = (1 - (L_min/L_b)^n) / n` (`ln(L_b/L_min)` at `n = 0`) and `d = u (E - 1/m) - E`, the
+    luminosity is `L_b (1 + n d)^(1/n)` below the break (`d < 0`) and `L_b (1 + m d)^(1/m)` above.
+    Written with `expm1(t)/t` and `log1p(t)/t`, it is smooth in `n` through `n = 0`.
     """
-    small = jnp.abs(n) < 1e-8
-    n_ = jnp.where(small, 1.0, n)
-    # n != 0
-    cross = (1 - L_b**-n_ * L_min**n_) / n_
-    x = u * (m - L_b**-n_ * L_min**n_ * m - n_) / (m * n_)
-    below = (L_min**n_ + L_b**n_ * n_ * jnp.minimum(x, cross)) ** (1 / n_)
-    above = L_b * (1 + m * (-1 + (L_min / L_b) ** n_ + n_ * jnp.maximum(x, cross)) / n_) ** (1 / m)
-    general = jnp.where(x < cross, below, above)
-    # n = 0
-    cross0 = jnp.log(L_b / L_min)
-    x0 = u * (-1 / m + cross0)
-    below0 = jnp.exp(jnp.minimum(x0, cross0)) * L_min
-    above0 = L_b * (1 + m * jnp.maximum(x0, cross0) + m * jnp.log(L_min / L_b)) ** (1 / m)
-    limit = jnp.where(x0 < cross0, below0, above0)
-    return jnp.where(small, limit, general)
+    a = jnp.log(L_min / L_b)
+    E = -a * _exprel(n * a)
+    d = u * (E - 1 / m) - E
+    below = L_b * jnp.exp(d * _log1prel(n * d))
+    above = L_b * (1 + m * d) ** (1 / m)
+    return jnp.where(d < 0, below, above)
 
 
 def radio_flux(params: dict, sources: RadioSources, nu_ghz: float) -> jax.Array:
@@ -374,7 +387,9 @@ def radio_flux(params: dict, sources: RadioSources, nu_ghz: float) -> jax.Array:
     spectrum `(nu / 151 MHz)^-0.8` and a Doppler-boosted core with spectrum
     `10^(a1 l + a2 l^2 + a3 l^3)`, `l = log10(nu / 1 GHz)`, normalised to 0.3 of its
     151 MHz value (Sehgal et al. 2010, XGPaint's `get_core_lobe_lum`).
-    Differentiable with respect to the continuous entries of `params` and `nu_ghz`.
+    Differentiable with respect to `nu_ghz` and the `R_int`, `gamma`, `m`, `n`, `L_b` and `L_min`
+    entries of `params`; the occupation entries enter only through `radio_sources`, so their
+    gradient here is zero.
     """
     fr2 = jnp.asarray(sources.fr2)
     pick = lambda k: jnp.where(fr2, params["II_" + k], params["I_" + k])
