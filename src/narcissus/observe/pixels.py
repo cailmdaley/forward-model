@@ -69,8 +69,20 @@ def _measure(
     header = cset.read_header()
     zp = float(header.get("PHOTZP", 30.0))
     if method == "sextractor":
-        cfg = sextractor.SExtractorConfig(band=band, zeropoint=zp, seed_manifest=seed_manifest)
-        return sextractor.run_sextractor(cset.science_path, cset.weight_path, config=cfg)  # type: ignore[return-value]
+        sex_params = dict(cond.get("sex_params") or {})
+        cfg = sextractor.SExtractorConfig(
+            band=band,
+            zeropoint=zp,
+            container=cond.get("container"),
+            sex_params=sex_params,
+            seed_manifest=seed_manifest,
+        )
+        return sextractor.run_sextractor(  # type: ignore[return-value]
+            cset.science_path,
+            cset.weight_path,
+            config=cfg,
+            psf_stamp=_psf_stamp(survey, band),
+        )
     if method == "sep":
         cfg = sep.SepConfig(band=band, zeropoint=zp, seed_manifest=seed_manifest)
         return sep.run_sep(cset.science_path, cset.weight_path, config=cfg, psf_stamp=_psf_stamp(survey, band))
@@ -125,7 +137,18 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
 
     image_set = injection.inject(truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band)
     with tempfile.TemporaryDirectory(prefix="narcissus_pixels_") as tmp:
-        cset = coaddition.coadd(image_set, seeded_survey, backend=str(cond["coadd"]), band=band, workdir=tmp, outdir=tmp)
+        cset = coaddition.coadd(
+            image_set,
+            seeded_survey,
+            backend=str(cond["coadd"]),
+            band=band,
+            workdir=tmp,
+            outdir=tmp,
+            container=cond.get("container"),
+            swarp_bin=cond.get("swarp_bin"),
+            nthreads=int(cond.get("nthreads", 1)),
+            subtract_back=cond.get("subtract_back"),
+        )
         measured = _measure(cset, seeded_survey, cond, band, seed_manifest)
 
     flux_col = f"flux_{band}"
