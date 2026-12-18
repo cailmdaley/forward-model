@@ -8,12 +8,7 @@ import numpy as np
 import pytest
 from scipy.stats import kstest
 
-pytest.importorskip("blackjax")
-pytest.importorskip("nautilus")
-pytest.importorskip("flowjax")
-pytest.importorskip("optax")
-
-from narcissus.inference import coverage, fit_posterior, sample, transforms, unconstrain
+from narcissus.inference import sample, transforms, unconstrain
 
 pytestmark = pytest.mark.decision("end_to_end_studies.inference_sampler")
 
@@ -108,6 +103,9 @@ def test_transforms_roundtrip_and_jacobian():
 
 @pytest.mark.parametrize("method", ["nuts", "mclmc", "nautilus"])
 def test_sample_5d_correlated_gaussian(method):
+    pytest.importorskip("blackjax")
+    if method == "nautilus":
+        pytest.importorskip("nautilus")
     mu, cov, _, log_z_true, log_density = _correlated_gaussian_5d()
     init = jnp.zeros(5)
     key = jax.random.key(42)
@@ -167,6 +165,8 @@ def test_sample_5d_correlated_gaussian(method):
 
 def test_sample_dict_position_recipe_interface():
     """Verify sample() works on recipe-style log_density(theta, latents, data, cond) with dict positions."""
+    pytest.importorskip("blackjax")
+    pytest.importorskip("nautilus")
     data = jnp.array([1.2, -0.4, 0.8])
     cond = {"sigma_obs": 0.5, "sigma_prior": 2.0}
 
@@ -203,6 +203,7 @@ def test_sample_dict_position_recipe_interface():
 
 
 def test_mclmc_10000d_standard_normal():
+    pytest.importorskip("blackjax")
     d = 10_000
     log_density = lambda x: -0.5 * jnp.sum(x * x)
     init = jax.random.normal(jax.random.key(0), (d,))
@@ -225,6 +226,10 @@ def test_mclmc_10000d_standard_normal():
 
 
 def test_npe_linear_gaussian_posterior_and_coverage():
+    pytest.importorskip("flowjax")
+    pytest.importorskip("optax")
+    from narcissus.inference import coverage, fit_posterior
+
     k = jax.random.key(123)
     k_a, k_tr_th, k_tr_n, k_te_th, k_te_n, k_fit, k_cov, k_samp = jax.random.split(k, 8)
     p, m = 3, 5

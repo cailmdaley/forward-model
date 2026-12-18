@@ -34,8 +34,6 @@ def _sample_nuts(
     num_chains: int,
     **kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
-    import blackjax
-
     allowed = {
         "is_mass_matrix_diagonal",
         "initial_inverse_mass_matrix",
@@ -46,6 +44,8 @@ def _sample_nuts(
     if unknown:
         raise TypeError(f"Unexpected keyword argument(s) for method='nuts': {', '.join(unknown)}")
     adapt_kwargs = {k: kwargs[k] for k in allowed if k in kwargs}
+
+    import blackjax
 
     def run_chain(chain_key: PRNGKeyArray):
         k_warm, k_samp = jax.random.split(chain_key)
@@ -127,9 +127,6 @@ def _sample_nautilus(
     num_chains: int,
     **kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
-    import blackjax
-    import nautilus
-
     dtype = jnp.asarray(0.0).dtype
     x0_j, unravel = ravel_pytree(init)
     x0 = np.asarray(x0_j, dtype=np.float64)
@@ -153,6 +150,9 @@ def _sample_nautilus(
         log_q_fn = lambda x: np.sum(
             -np.log(np.pi * prior_scale) - np.log1p(((x - x0) / prior_scale) ** 2), axis=-1
         )
+
+    import blackjax
+    import nautilus
 
     batch_ld = jax.jit(jax.vmap(lambda v: log_density(unravel(v))))
     like_fn = lambda x: np.asarray(batch_ld(jnp.asarray(x, dtype=dtype)), dtype=np.float64) - log_q_fn(x)
