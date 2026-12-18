@@ -45,7 +45,12 @@ Every pathology below is an optional component in `PhysicalPsfField` and `simula
 | Gaia binaries & brighter-fatter | Unresolved companions (~25% of same-chip error); flux-dependent broadening | `binary_moments_from_latents` ($q/(1+q)^2 \mathbf{d}\mathbf{d}^T$) and `brighter_fatter_moments` | Contaminates `measured` only; `total` stays clean |
 
 `PhysicalPsfField.eval_moments_low_variance` shoots photons through GalSim's `PhaseScreenList` + `OpticalScreen` without stochastic `SecondKick` or jitter kicks and convolves in Fourier space with an 8-fold-symmetrised `SecondKick` and exact continuous Gaussian transfer function.
-That eliminates the $0.0037$ per-star Monte Carlo photon-shooting floor that otherwise masks 200 s atmospheric residuals, reducing per-star Monte Carlo noise $13\times$ (to $0.00029$ in $e$) while matching 2M-photon GalSim stamps to $< 3 \times 10^{-4}$ in ellipticity.
+That eliminates the per-star Monte Carlo photon-shooting floor that otherwise masks 200 s atmospheric residuals, reducing per-star Monte Carlo noise $13\times$ (to $0.00029$ in $e$) while matching 2M-photon GalSim stamps to $< 3 \times 10^{-4}$ in ellipticity.
+On the exact same `atmosphere` key (`fold_in(key(20260), 0)`), switching from the first pass's full stochastic `SecondKick` photon shooting (`low_variance_sk=False`, 80,000 photons) to `eval_moments_low_variance` (`low_variance_sk=True`, 40,000 photons) confirms why the first pass reported higher numbers ($W_{1\mathrm{exp}} = 0.00307$ and `fp6+gp8` at $1.29\times$ the floor vs $0.00131$ and $2.08\times$ here):
+
+- Full 80k photon shooting injected $\sqrt{0.00346^2 - 0.00121^2} = 0.00324$ white Monte Carlo ellipticity noise into the truth moments `total` themselves (nearly $5\times$ larger than the 200 s atmosphere).
+- That white truth noise inflated $W_{1\mathrm{exp}}$ from $0.00121$ to $0.00346$ and $W_{\mathrm{pool}}$ from $0.00108$ to $0.00343$, added in quadrature to `fp6+gp8` ($0.00254 \to 0.00425$, squeezing `fp6 / W_1exp` from $2.10\times$ down to $1.23\times$), and drove even the exact oracle Wiener predictor's shrinkage slope to $-0.92$ (attenuation bias from noisy `e_true`).
+
 Component additivity on the 20 s, 8-CCD benchmark (`OMP_NUM_THREADS=2 python scripts/validate_psf_closure.py`, 3,120 stars, $10^5$ photons/stamp) holds to 0.33% RMS in $T$ (mean $-0.13\%$) and $0.00125 / 0.00144$ RMS in $M_{1,2}/T$.
 
 ## CRN benchmark ladder with error bars and pooled Wiener floor (200 s)
@@ -87,6 +92,27 @@ OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py --n-keys 10 --worke
 | `drift` | 0.00338 ± 0.00009 | 0.00273 ± 0.00008 | 0.00160 ± 0.00003 | 0.00136 ± 0.00002 | 2.11×, 2.49× | 1.71×, 2.01× | -0.008 / -0.014 | 0.00278 / 0.00058 |
 | `sparse_binaries` | 0.00785 ± 0.00064 | 0.00390 ± 0.00017 | 0.00206 ± 0.00004 | 0.00160 ± 0.00004 | 3.79×, 4.91× | 1.89×, 2.44× | -0.028 / -0.021 | 0.00671 / 0.00080 |
 | `heldout` | 0.00751 ± 0.00055 | 0.00394 ± 0.00012 | 0.00244 ± 0.00007 | 0.00231 ± 0.00007 | 3.06×, 3.24× | 1.62×, 1.71× | -0.012 / -0.030 | 0.00611 / 0.00080 |
+
+### Verification of the Wiener floors with oracle Wiener predictors
+
+To verify that the single-exposure ($W_{1\mathrm{exp}}$) and cross-exposure pooled ($W_{\mathrm{pool}}$) floors represent realizable accuracy — and therefore genuine headroom for a new PSF model — we added `fit_predict_wiener_oracle` (`OracleWienerFitter(pooled=False)` and `OracleWienerFitter(pooled=True)`), the exact linear-Gaussian posterior mean using the true component covariances and star noise variances from `wiener_bound`, and scored both through `psf.benchmark` on the exact same $N = 10$ CRN keys (`OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py --n-keys 10 --workers 2`):
+
+| Level (200 s, $N=10$) | `poly_ccd` $e$ RMS | `fp6+gp8` $e$ RMS | $W_{1\mathrm{exp}}$ | `wiener_1exp` $e$ RMS (`w1/W1`) | $W_{\mathrm{pool}}$ | `wiener_pool` $e$ RMS (`wp/Wp`) | $\sigma_{\delta\gamma}$ (`poly` / `fp6` / `w1` / `wp`) |
+|---|---|---|---|---|---|---|---|
+| `optics` | 0.00328 ± 0.00010 | 0.00223 ± 0.00005 | 0.00116 ± 0.00008 | 0.00124 ± 0.00010 (`1.069×`) | 0.00083 ± 0.00004 | 0.00081 ± 0.00005 (`0.977×`) | 0.00185 / 0.00126 / 0.00112 / 0.00069 |
+| `atmosphere` | 0.00337 ± 0.00009 | 0.00273 ± 0.00009 | 0.00131 ± 0.00003 | 0.00129 ± 0.00004 (`0.982×`) | 0.00112 ± 0.00002 | 0.00108 ± 0.00003 (`0.965×`) | 0.00188 / 0.00143 / 0.00103 / 0.00079 |
+| `jitter` | 0.00337 ± 0.00009 | 0.00268 ± 0.00008 | 0.00141 ± 0.00003 | 0.00140 ± 0.00004 (`0.988×`) | 0.00111 ± 0.00003 | 0.00108 ± 0.00003 (`0.971×`) | 0.00197 / 0.00158 / 0.00120 / 0.00090 |
+| `chip_edges` | 0.00338 ± 0.00009 | 0.00271 ± 0.00007 | 0.00158 ± 0.00003 | 0.00154 ± 0.00004 (`0.978×`) | 0.00130 ± 0.00003 | 0.00125 ± 0.00004 (`0.960×`) | 0.00196 / 0.00159 / 0.00124 / 0.00099 |
+| `drift` | 0.00338 ± 0.00009 | 0.00273 ± 0.00008 | 0.00160 ± 0.00003 | 0.00156 ± 0.00004 (`0.975×`) | 0.00136 ± 0.00002 | 0.00130 ± 0.00003 (`0.959×`) | 0.00196 / 0.00163 / 0.00126 / 0.00103 |
+| `sparse_binaries` | 0.00785 ± 0.00064 | 0.00390 ± 0.00017 | 0.00206 ± 0.00004 | 0.00223 ± 0.00008 (`1.080×`) | 0.00160 ± 0.00004 | 0.00165 ± 0.00005 (`1.036×`) | 0.00465 / 0.00236 / 0.00186 / 0.00130 |
+| `heldout` | 0.00751 ± 0.00055 | 0.00394 ± 0.00012 | 0.00244 ± 0.00007 | 0.00257 ± 0.00010 (`1.054×`) | 0.00231 ± 0.00007 | 0.00244 ± 0.00009 (`1.056×`) | 0.00466 / 0.00251 / 0.00218 / 0.00210 |
+
+What this verification confirms:
+
+- **Exact match where the linear-Gaussian assumptions hold (`atmosphere`, `jitter`, `chip_edges`, `drift`):** `wiener_1exp` equals $W_{1\mathrm{exp}}$ within $1.0$–$1.5\,\mathrm{SE}$ (`0.975×`–`0.988×`; e.g. `0.00129 ± 0.00004` vs `0.00131 ± 0.00003` on `atmosphere`), and `wiener_pooled` reaches $W_{\mathrm{pool}}$ (`0.959×`–`0.977×`). The small $2$–$4\%$ conservative margin of $W_{\mathrm{pool}}$ comes from diagonal prior shrinkage over 6 CCDs in `_second_moment_prior`.
+- **`optics` (`wiener_1exp` $+6.9\%$ above $W_{1\mathrm{exp}}$, `wiener_pooled` $0.977\times W_{\mathrm{pool}}$):** without atmospheric seeing, $T \approx 0.08\,\mathrm{arcsec}^2$ and the deterministic radial optical astigmatism across outer vs inner CCDs is non-Gaussian, causing extra single-exposure prior shrinkage bias plus second-order $e\,\delta T/T$ linearization error; pooling 5 exposures increases Fisher information $5\times$ and brings `wiener_pooled` straight onto $W_{\mathrm{pool}}$ (`0.00081` vs `0.00083`, $z = -0.78$).
+- **`sparse_binaries` (`1.080×` / `1.036×`) and `heldout` (`1.054×` / `1.056×`):** both linear Gaussian predictors exceed the bound because 6% unresolved Gaia binaries and brighter-fatter add non-Gaussian contamination to `measured` that the bound omits from `noise_sigma`. Re-running both predictors with `use_clean_measured=True` (`total + noise` only) brings them back onto the floor (`0.969×` / `0.942×` on `sparse_binaries`, `0.970×` / `0.971×` on `heldout`) and separates the two opposing size biases on `heldout`: binaries plus brighter-fatter drive $\Delta m = -2.32 \times 10^{-3}$ while the $\lambda^{-0.73}$ bluer-galaxy chromatic shift alone produces $\Delta m = +2.67 \times 10^{-3}$.
+- **Realizable headroom:** `wiener_pooled` directly achieves $0.00108$ in $e$ RMS ($\sigma_{\delta\gamma} = 0.00079$) on `atmosphere` and $0.00165$ ($\sigma_{\delta\gamma} = 0.00130$) on `sparse_binaries`, proving that `fp6+gp8`'s $2.0$–$2.7\times$ gap above $W_{\mathrm{pool}}$ is genuine reducible error.
 
 ### Headroom for a new PSF model at each level
 

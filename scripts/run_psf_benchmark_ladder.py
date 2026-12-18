@@ -1,14 +1,16 @@
-"""Run the two reference PSF models through every level of `psf.benchmark` with CRN and error bars.
+"""Run the reference and oracle Wiener PSF models through every level of `psf.benchmark` with CRN and error bars.
 
-Scores `fit_predict_poly_ccd` (per-CCD degree-2 polynomial, PSFEx-like baseline) and
-`fit_predict_fp6_gp8` (`fp6` focal-plane static map + `gp8` cross-CCD GP) across all six
-progressive difficulty levels (`BENCHMARK_LEVELS`, sharing common random numbers across levels
-on each key) plus the disjoint-seed `heldout` pathology level, over `N` independent keys at
-real UNIONS 200 s exposure time.
+Scores:
+- `fit_predict_poly_ccd` (per-CCD degree-2 polynomial, PSFEx-like baseline)
+- `fit_predict_fp6_gp8` (`fp6` focal-plane static map + `gp8` cross-CCD GP)
+- `OracleWienerFitter(pooled=False)` (single-exposure per-CCD oracle Wiener predictor)
+- `OracleWienerFitter(pooled=True)` (cross-exposure + cross-CCD-jitter pooled oracle Wiener predictor)
+- Clean-measurement variants (`use_clean_measured=True`, without binary or brighter-fatter
+  contamination) to isolate non-Gaussian training-star contamination on `sparse_binaries` and `heldout`.
 
-Reports per-level means, standard errors, paired differences (`fp6+gp8 - poly_ccd`) with
-standard errors, both single-exposure and cross-exposure pooled Wiener bounds, required `N`
-for `< 10%` headline SE of the reference gap, and CPU core-minutes per level.
+Across all six progressive difficulty levels (`BENCHMARK_LEVELS`, sharing common random numbers
+across levels on each key) plus the disjoint-seed `heldout` pathology level, over `N` independent
+keys at real UNIONS 200 s exposure time.
 
 Writes `results/psf_benchmark_ladder.json`.
 
@@ -34,6 +36,7 @@ import numpy as np
 from narcissus.images.psf import (
     BENCHMARK_LEVELS,
     HELDOUT_LEVEL,
+    OracleWienerFitter,
     evaluate_benchmark_case,
     fit_predict_fp6_gp8,
     fit_predict_poly_ccd,
@@ -45,6 +48,18 @@ from narcissus.images.psf import (
 ALL_LEVELS: tuple[str, ...] = (*BENCHMARK_LEVELS, HELDOUT_LEVEL)
 
 
+def _pack_eval(res: dict) -> dict:
+    return {
+        "level": res["level"],
+        "heldout_seed": res["heldout_seed"],
+        "headline": res["headline"],
+        "frames": res["closure"]["frames"],
+        "wiener_bound": res["closure"]["wiener_bound"],
+        "shrinkage_bias": res["closure"]["shrinkage_bias"],
+        "shear_bias": res["closure"]["shear_bias"],
+    }
+
+
 def _run_one_key(args: tuple[int, int, int]) -> dict:
     os.environ["OMP_NUM_THREADS"] = "1"
     key_idx, base_seed, n_photons = args
@@ -54,7 +69,6 @@ def _run_one_key(args: tuple[int, int, int]) -> dict:
     base_key = jax.random.key(int(base_seed))
     key = jax.random.fold_in(base_key, int(key_idx))
 
-    # Generate all 7 levels on this key (6 CRN dev levels sharing screens + disjoint heldout).
     cases = generate_benchmark_ladder_cases(
         key,
         levels=ALL_LEVELS,
@@ -97,6 +111,15 @@ def _run_one_key(args: tuple[int, int, int]) -> dict:
         )
         fp6_cpu_s = float(time.process_time() - c1)
 
+        res_w1 = evaluate_benchmark_case(OracleWienerFitter(pooled=False, degree=2), case)
+        res_wp = evaluate_benchmark_case(OracleWienerFitter(pooled=True, degree=2), case)
+        res_w1c = evaluate_benchmark_case(
+            OracleWienerFitter(pooled=False, degree=2, use_clean_measured=True), case
+        )
+        res_wpc = evaluate_benchmark_case(
+            OracleWienerFitter(pooled=True, degree=2, use_clean_measured=True), case
+        )
+
         per_level[lv] = {
             "level": lv,
             "heldout_seed": case["heldout_seed"],
@@ -105,24 +128,12 @@ def _run_one_key(args: tuple[int, int, int]) -> dict:
             "fp6_cpu_s": fp6_cpu_s,
             "conditions": case["conditions"],
             "additivity_rms": case["additivity_rms"],
-            "poly_ccd": {
-                "level": lv,
-                "heldout_seed": case["heldout_seed"],
-                "headline": res_poly["headline"],
-                "frames": res_poly["closure"]["frames"],
-                "wiener_bound": res_poly["closure"]["wiener_bound"],
-                "shrinkage_bias": res_poly["closure"]["shrinkage_bias"],
-                "shear_bias": res_poly["closure"]["shear_bias"],
-            },
-            "fp6_gp8": {
-                "level": lv,
-                "heldout_seed": case["heldout_seed"],
-                "headline": res_fp6["headline"],
-                "frames": res_fp6["closure"]["frames"],
-                "wiener_bound": res_fp6["closure"]["wiener_bound"],
-                "shrinkage_bias": res_fp6["closure"]["shrinkage_bias"],
-                "shear_bias": res_fp6["closure"]["shear_bias"],
-            },
+            "poly_ccd": _pack_eval(res_poly),
+            "fp6_gp8": _pack_eval(res_fp6),
+            "wiener_1exp": _pack_eval(res_w1),
+            "wiener_pooled": _pack_eval(res_wp),
+            "wiener_1exp_clean": _pack_eval(res_w1c),
+            "wiener_pooled_clean": _pack_eval(res_wpc),
         }
 
     return {
@@ -135,6 +146,28 @@ def _run_one_key(args: tuple[int, int, int]) -> dict:
 
 def _strip_per_key(summary_dict: dict) -> dict:
     return {k: v for k, v in summary_dict.items() if k != "per_key"}
+
+
+def _paired_vs_bound(evals: list[dict], bound_key: str) -> dict:
+    rms = np.array([float(ev["headline"]["rms_e"]) for ev in evals], dtype=np.float64)
+    bnd = np.array([float(ev["headline"][bound_key]) for ev in evals], dtype=np.float64)
+    diff = rms - bnd
+    n = len(diff)
+    mean = float(np.mean(diff))
+    std = float(np.std(diff, ddof=1)) if n >= 2 else float("nan")
+    se = float(std / np.sqrt(n)) if n >= 2 else float("nan")
+    z = float(mean / se) if (np.isfinite(se) and se > 0.0) else float("nan")
+    ratio = rms / np.maximum(bnd, 1e-30)
+    r_mean = float(np.mean(ratio))
+    r_se = float(np.std(ratio, ddof=1) / np.sqrt(n)) if n >= 2 else float("nan")
+    return {
+        "mean_diff": mean,
+        "se_diff": se,
+        "z_diff": z,
+        "mean_ratio": r_mean,
+        "se_ratio": r_se,
+        "values_diff": diff.tolist(),
+    }
 
 
 def main() -> None:
@@ -180,13 +213,21 @@ def main() -> None:
     for lv in ALL_LEVELS:
         evals_poly = [r["levels"][lv]["poly_ccd"] for r in key_runs]
         evals_fp6 = [r["levels"][lv]["fp6_gp8"] for r in key_runs]
+        evals_w1 = [r["levels"][lv]["wiener_1exp"] for r in key_runs]
+        evals_wp = [r["levels"][lv]["wiener_pooled"] for r in key_runs]
+        evals_w1c = [r["levels"][lv]["wiener_1exp_clean"] for r in key_runs]
+        evals_wpc = [r["levels"][lv]["wiener_pooled_clean"] for r in key_runs]
+
         sum_poly = summarize_evaluations(evals_poly)
         sum_fp6 = summarize_evaluations(evals_fp6)
+        sum_w1 = summarize_evaluations(evals_w1)
+        sum_wp = summarize_evaluations(evals_wp)
+        sum_w1c = summarize_evaluations(evals_w1c)
+        sum_wpc = summarize_evaluations(evals_wpc)
         pdiff = paired_difference(evals_fp6, evals_poly)
 
         sim_wall_s = float(sum(r["levels"][lv]["sim_wall_s"] for r in key_runs))
         fit_cpu_s = float(sum(r["levels"][lv]["poly_cpu_s"] + r["levels"][lv]["fp6_cpu_s"] for r in key_runs))
-        # Allocate per-key CPU time proportionally across levels by their simulation + fit wall weight.
         lv_cpu_s = 0.0
         for r in key_runs:
             weights = {
@@ -215,7 +256,6 @@ def main() -> None:
             if gap_gam > 0.0 and np.isfinite(max_unpaired_std)
             else -1
         )
-
         pd_e = pdiff["rms_e"]
         gap_e = abs(float(pd_e["mean"]))
         std_e = float(pd_e["std"])
@@ -240,7 +280,15 @@ def main() -> None:
                 "n_req_10pct_paired_rms_e": n_req_paired_e,
                 "poly_ccd": _strip_per_key(sum_poly),
                 "fp6_gp8": _strip_per_key(sum_fp6),
+                "wiener_1exp": _strip_per_key(sum_w1),
+                "wiener_pooled": _strip_per_key(sum_wp),
+                "wiener_1exp_clean": _strip_per_key(sum_w1c),
+                "wiener_pooled_clean": _strip_per_key(sum_wpc),
                 "paired_diff_fp6_minus_poly": pdiff,
+                "wiener_1exp_vs_bound": _paired_vs_bound(evals_w1, "wiener_rms_e"),
+                "wiener_pooled_vs_bound": _paired_vs_bound(evals_wp, "wiener_pooled_rms_e"),
+                "wiener_1exp_clean_vs_bound": _paired_vs_bound(evals_w1c, "wiener_rms_e"),
+                "wiener_pooled_clean_vs_bound": _paired_vs_bound(evals_wpc, "wiener_pooled_rms_e"),
             }
         )
 
@@ -262,30 +310,30 @@ def main() -> None:
     out_path.write_text(json.dumps(out, indent=2) + "\n")
 
     print(
-        f"\n=== PSF Benchmark Ladder (CRN across levels, N={args.n_keys} keys, 200 s, "
-        f"{total_cpu_s/60.0:.2f} core-min total, {total_wall_s/60.0:.2f} wall-min) ==="
+        f"\n=== Oracle Wiener Floor Verification (N={args.n_keys} keys, 200 s, "
+        f"{total_cpu_s/60.0:.2f} core-min, {total_wall_s/60.0:.2f} wall-min) ==="
     )
     hdr = (
-        f"{'Level':15s} | {'poly sig_g':16s} | {'fp6 sig_g':16s} | {'diff (fp6-poly)':17s} "
-        f"| {'SE/gap':6s} | {'N10%':4s} | {'W_1exp':7s} | {'W_pool':7s} | {'p/W1':5s} | {'f/W1':5s} | {'f/Wp':5s} | {'cmin':5s}"
+        f"{'Level':15s} | {'poly e':15s} | {'fp6 e':15s} | {'W_1exp':15s} | {'wiener_1exp':15s} "
+        f"| {'w1/W1':6s} | {'W_pool':15s} | {'wiener_pool':15s} | {'wp/Wp':6s}"
     )
     print(hdr)
     print("-" * len(hdr))
     for r in level_summaries:
-        hp = r["poly_ccd"]["headline"]
-        sp = r["poly_ccd"]["headline_se"]
-        hf = r["fp6_gp8"]["headline"]
-        sf = r["fp6_gp8"]["headline_se"]
-        pd = r["paired_diff_fp6_minus_poly"]["additive_shear_rms"]
+        hp, sp = r["poly_ccd"]["headline"], r["poly_ccd"]["headline_se"]
+        hf, sf = r["fp6_gp8"]["headline"], r["fp6_gp8"]["headline_se"]
+        hw1, sw1 = r["wiener_1exp"]["headline"], r["wiener_1exp"]["headline_se"]
+        hwp, swp = r["wiener_pooled"]["headline"], r["wiener_pooled"]["headline_se"]
         print(
-            f"{r['level']:15s} | {hp['additive_shear_rms']:.5f}+-{sp['additive_shear_rms']:.5f} "
-            f"| {hf['additive_shear_rms']:.5f}+-{sf['additive_shear_rms']:.5f} "
-            f"| {pd['mean']:+.5f}+-{pd['se']:.5f} "
-            f"| {r['paired_se_frac_of_gap_gamma']*100:5.1f}% "
-            f"| {r['n_req_10pct_paired_gamma']:4d} "
-            f"| {hf['wiener_rms_e']:.5f} | {hf['wiener_pooled_rms_e']:.5f} "
-            f"| {hp['ratio_to_wiener_rms_e']:5.2f} | {hf['ratio_to_wiener_rms_e']:5.2f} "
-            f"| {hf['ratio_to_wiener_pooled_rms_e']:5.2f} | {r['core_minutes_total']:5.2f}"
+            f"{r['level']:15s} "
+            f"| {hp['rms_e']:.5f}+-{sp['rms_e']:.5f} "
+            f"| {hf['rms_e']:.5f}+-{sf['rms_e']:.5f} "
+            f"| {hf['wiener_rms_e']:.5f}+-{sf['wiener_rms_e']:.5f} "
+            f"| {hw1['rms_e']:.5f}+-{sw1['rms_e']:.5f} "
+            f"| {r['wiener_1exp_vs_bound']['mean_ratio']:6.3f} "
+            f"| {hf['wiener_pooled_rms_e']:.5f}+-{sf['wiener_pooled_rms_e']:.5f} "
+            f"| {hwp['rms_e']:.5f}+-{swp['rms_e']:.5f} "
+            f"| {r['wiener_pooled_vs_bound']['mean_ratio']:6.3f}"
         )
     print(f"\nSaved -> {out_path}")
 
