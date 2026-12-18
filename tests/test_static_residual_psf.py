@@ -427,3 +427,67 @@ def test_observe_emulated_and_closure_psf_propagation():
     assert rep["shear_response"]["mode"] == "paired_arms"
     assert abs(rep["shear_response"]["diff"]) < 1e-12
 
+
+def test_gp8_sky_floor_nugget_enforces_lower_bound():
+    """Verify `min_noise_snr` enforces a physical lower bound on `s_noise_snr`."""
+    from narcissus.images.psf import fit_gp8_hyperparams_fast, megacam_layout
+
+    layout, centers_as = megacam_layout(nx_ccd=3, ny_ccd=2)
+    centers = np.array([centers_as[c] for c in range(layout.n_ccd)], dtype=np.float64) / 60.0
+    rng = np.random.default_rng(77)
+    n = 90
+    ccd = rng.integers(0, layout.n_ccd, size=n)
+    uv = centers[ccd] + rng.uniform(-2.0, 2.0, size=(n, 2))
+    snr = rng.uniform(40.0, 200.0, size=n)
+    # Nearly noiseless smooth field that would otherwise collapse s_noise_snr to exp(-20).
+    y_e = np.column_stack([0.005 * np.sin(0.2 * uv[:, 0]), 0.005 * np.cos(0.2 * uv[:, 1])])
+    floor = 0.5 * float(np.median(1.0 / snr**2))
+    params = fit_gp8_hyperparams_fast(
+        uv, ccd, y_e, snr, ccd_centers=centers, field="e", maxiter=15, min_noise_snr=floor
+    )
+    assert params.s_noise_snr >= floor * (1.0 - 1e-9)
+
+
+def test_static_res_gp8_clip_sigma_rejects_binary_outliers():
+    """Verify sky-floor nugget + MAD sigma-clipping protects `static_res_gp8` against binary outliers."""
+    from narcissus.images.psf import (
+        fit_predict_static_res_gp8_eb,
+        fit_predict_static_res_gp8_warm,
+        generate_benchmark_case,
+        moments_to_et,
+    )
+
+    case = generate_benchmark_case(
+        jax.random.key(42), level="atmosphere", n_exp=3, nx_ccd=3, ny_ccd=2, test_per_ccd=10
+    )
+    train = dict(case["train_stars"])
+    meas = np.array(train["measured"], copy=True)
+    # Inject 5% extreme binary outliers into training stars.
+    rng = np.random.default_rng(123)
+    n_tr = len(meas)
+    out_idx = rng.choice(n_tr, size=max(1, n_tr // 20), replace=False)
+    meas[out_idx, 1] += 0.25 * meas[out_idx, 0]
+    meas[out_idx, 2] -= 0.20 * meas[out_idx, 0]
+    train["measured"] = meas
+
+    pred_unclipped = fit_predict_static_res_gp8_warm(
+        train, case["test_positions"], maxiter=15, maxiter_warm=6, seed=0
+    )
+    pred_warm_cal = fit_predict_static_res_gp8_warm(
+        train, case["test_positions"], maxiter=15, maxiter_warm=6, sky_floor_nugget=True, clip_sigma=3.5, seed=0
+    )
+    pred_eb_cal = fit_predict_static_res_gp8_eb(
+        train, case["test_positions"], maxiter=15, sky_floor_nugget=True, clip_sigma=3.5, seed=0
+    )
+
+    true_et = moments_to_et(case["test_truth"]["total"])
+    rms_unclipped = float(np.sqrt(0.5 * np.mean((moments_to_et(pred_unclipped)[:, 1:] - true_et[:, 1:]) ** 2)))
+    rms_warm_cal = float(np.sqrt(0.5 * np.mean((moments_to_et(pred_warm_cal)[:, 1:] - true_et[:, 1:]) ** 2)))
+    rms_eb_cal = float(np.sqrt(0.5 * np.mean((moments_to_et(pred_eb_cal)[:, 1:] - true_et[:, 1:]) ** 2)))
+
+    assert np.all(np.isfinite(pred_warm_cal))
+    assert np.all(np.isfinite(pred_eb_cal))
+    assert rms_warm_cal < rms_unclipped
+    assert rms_eb_cal < rms_unclipped
+
+

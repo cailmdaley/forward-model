@@ -803,6 +803,7 @@ def fit_gp8_hyperparams_fast(
     init: Gp8Hyperparams | None = None,
     maxiter: int = 30,
     min_length: float = 1.5,
+    min_noise_snr: float | None = None,
 ) -> Gp8Hyperparams:
     """Fit `gp8` hyperparameters via exact precomputed-geometry block-diagonal Cholesky.
 
@@ -821,19 +822,24 @@ def fit_gp8_hyperparams_fast(
         y_arr = y_arr.reshape(-1, 1)
 
     q_raw = 1.0 / np.maximum(np.asarray(snr, dtype=np.float64), 1.0) ** 2
-    q_norm = q_raw / max(float(np.median(q_raw)), 1e-30)
+    q_med = max(float(np.median(q_raw)), 1e-30)
+    q_norm = q_raw / q_med
     dist, same_ccd, grad_dot = _gp8_geom_matrices(uv_arr, ccd_arr, uv_arr, ccd_arr, centers_arr)
     blocks = [(dist, same_ccd, grad_dot, q_norm, y_arr)]
 
+    log_min_noise_snr = (
+        float(np.log(max(float(min_noise_snr), 1e-12))) if min_noise_snr is not None else -20.0
+    )
     x0 = _gp8_params_to_log6(Gp8Hyperparams() if init is None else init)
     x0[1] = max(x0[1], float(np.log(min_length)))
+    x0[5] = max(x0[5], log_min_noise_snr)
     bounds = [
         (-20.0, 2.0),
         (float(np.log(min_length)), 6.0),
         (-20.0, 2.0),
         (-20.0, 2.0),
         (-20.0, 2.0),
-        (-20.0, 2.0),
+        (log_min_noise_snr, 2.0),
     ]
     res = minimize(
         _gp8_nll_from_geom,
@@ -892,6 +898,8 @@ def fit_predict_static_res_gp8(
     n_hyper: int = 250,
     hyper_mode: str = "per_exposure",
     n_calib_exps: int = 3,
+    sky_floor_nugget: bool = False,
+    clip_sigma: float | None = None,
     seed: int = 0,
 ) -> Float[np.ndarray, "n_test 3"]:
     """Hybrid 40-CCD static optical template + `gp8` cross-CCD atmospheric GP PSF interpolator.
@@ -985,25 +993,53 @@ def fit_predict_static_res_gp8(
     rng = np.random.default_rng(seed)
 
     # Pre-package per-exposure residuals so empirical_bayes can pool cleanly.
+    comp_noise_scale = np.array([1.0, 1.0, np.sqrt(2.0)], dtype=np.float64)
     exp_data: dict[int, dict[str, Any]] = {}
     for e in range(n_exp):
         em_tr = tr_exp == e
         if not np.any(em_tr):
             continue
+        uv_e = tr_uv[em_tr]
+        ccd_e = tr_ccd[em_tr]
         snr_e = tr_snr[em_tr]
+        notpl_t_e = tr_notpl_t[em_tr]
+        notpl_e1_e = tr_notpl_e1[em_tr]
+        notpl_e2_e = tr_notpl_e2[em_tr]
+
         w_e = np.maximum(np.where(np.isfinite(snr_e), snr_e, 1.0), 1.0) ** 2
-        t_exp = float(np.sum(w_e * tr_notpl_t[em_tr]) / max(float(np.sum(w_e)), 1e-12))
-        t_exp = max(t_exp, 1e-6)
-        res_dt = (tr_notpl_t[em_tr] - t_exp) / t_exp
-        y_res = np.column_stack([tr_notpl_e1[em_tr], tr_notpl_e2[em_tr], res_dt])
+        t_exp = max(float(np.sum(w_e * notpl_t_e) / max(float(np.sum(w_e)), 1e-12)), 1e-6)
+        res_dt = (notpl_t_e - t_exp) / t_exp
+        y_res = np.column_stack([notpl_e1_e, notpl_e2_e, res_dt])
+
+        if clip_sigma is not None and float(clip_sigma) > 0.0 and len(snr_e) >= 12:
+            med_res = np.median(y_res, axis=0)
+            r_init = y_res - med_res[None, :]
+            mad = 1.4826 * np.median(np.abs(r_init), axis=0)
+            sig_star = (1.0 / np.maximum(snr_e, 1.0))[:, None] * comp_noise_scale[None, :]
+            thresh = float(clip_sigma) * np.maximum(mad[None, :], sig_star)
+            cand = np.all(np.abs(r_init) <= thresh, axis=1)
+            if int(cand.sum()) >= max(6, len(snr_e) // 2):
+                uv_e = uv_e[cand]
+                ccd_e = ccd_e[cand]
+                snr_e = snr_e[cand]
+                notpl_t_e = notpl_t_e[cand]
+                notpl_e1_e = notpl_e1_e[cand]
+                notpl_e2_e = notpl_e2_e[cand]
+                w_e = np.maximum(np.where(np.isfinite(snr_e), snr_e, 1.0), 1.0) ** 2
+                t_exp = max(float(np.sum(w_e * notpl_t_e) / max(float(np.sum(w_e)), 1e-12)), 1e-6)
+                res_dt = (notpl_t_e - t_exp) / t_exp
+                y_res = np.column_stack([notpl_e1_e, notpl_e2_e, res_dt])
+
         mean_res = y_res.mean(axis=0)
         y_c = y_res - mean_res
         q_raw = 1.0 / np.maximum(snr_e, 1.0) ** 2
-        q_norm = q_raw / max(float(np.median(q_raw)), 1e-30)
+        q_med = max(float(np.median(q_raw)), 1e-30)
+        q_norm = q_raw / q_med
         exp_data[e] = {
-            "uv": tr_uv[em_tr],
-            "ccd": tr_ccd[em_tr],
+            "uv": uv_e,
+            "ccd": ccd_e,
             "snr": snr_e,
+            "q_med": q_med,
             "q_norm": q_norm,
             "y_c": y_c,
             "mean_res": mean_res,
@@ -1020,6 +1056,7 @@ def fit_predict_static_res_gp8(
         calib_exps = [active_exps[i] for i in np.unique(calib_idx)]
         blocks_e = []
         blocks_t = []
+        q_meds = []
         for ce in calib_exps:
             ed = exp_data[ce]
             n_e = len(ed["y_c"])
@@ -1032,34 +1069,50 @@ def fit_predict_static_res_gp8(
                 ed["uv"][sub], ed["ccd"][sub], ed["uv"][sub], ed["ccd"][sub], centers
             )
             q_sub_raw = 1.0 / np.maximum(ed["snr"][sub], 1.0) ** 2
-            q_sub = q_sub_raw / max(float(np.median(q_sub_raw)), 1e-30)
+            q_sub_med = max(float(np.median(q_sub_raw)), 1e-30)
+            q_sub = q_sub_raw / q_sub_med
+            q_meds.append(q_sub_med)
             blocks_e.append((dist, same_ccd, grad_dot, q_sub, ed["y_c"][sub, :2]))
             blocks_t.append((dist, same_ccd, grad_dot, q_sub, ed["y_c"][sub, 2:3]))
 
-        x0 = _gp8_params_to_log6(Gp8Hyperparams())
-        x0[1] = max(x0[1], float(np.log(min_length_arcmin)))
-        bounds = [
+        log_min_e = float(np.log(max(0.5 * float(np.median(q_meds)), 1e-12))) if sky_floor_nugget else -20.0
+        log_min_t = float(np.log(max(1.0 * float(np.median(q_meds)), 1e-12))) if sky_floor_nugget else -20.0
+        x0_e = _gp8_params_to_log6(Gp8Hyperparams())
+        x0_e[1] = max(x0_e[1], float(np.log(min_length_arcmin)))
+        x0_e[5] = max(x0_e[5], log_min_e)
+        x0_t = _gp8_params_to_log6(Gp8Hyperparams())
+        x0_t[1] = max(x0_t[1], float(np.log(min_length_arcmin)))
+        x0_t[5] = max(x0_t[5], log_min_t)
+        bounds_e = [
             (-20.0, 2.0),
             (float(np.log(min_length_arcmin)), 6.0),
             (-20.0, 2.0),
             (-20.0, 2.0),
             (-20.0, 2.0),
+            (log_min_e, 2.0),
+        ]
+        bounds_t = [
             (-20.0, 2.0),
+            (float(np.log(min_length_arcmin)), 6.0),
+            (-20.0, 2.0),
+            (-20.0, 2.0),
+            (-20.0, 2.0),
+            (log_min_t, 2.0),
         ]
         res_e = minimize(
             _gp8_nll_from_geom,
-            x0,
+            x0_e,
             args=(blocks_e,),
             method="L-BFGS-B",
-            bounds=bounds,
+            bounds=bounds_e,
             options={"maxiter": int(maxiter)},
         )
         res_t = minimize(
             _gp8_nll_from_geom,
-            x0,
+            x0_t,
             args=(blocks_t,),
             method="L-BFGS-B",
-            bounds=bounds,
+            bounds=bounds_t,
             options={"maxiter": int(maxiter)},
         )
         shared_pe = _gp8_params_from_log6(res_e.x)
@@ -1091,6 +1144,8 @@ def fit_predict_static_res_gp8(
             )
             use_warm = hyper_mode == "warm_start" and prev_pe is not None and prev_pt is not None
             it_lim = int(maxiter_warm) if use_warm else int(maxiter)
+            min_n_e = 0.5 * ed["q_med"] if sky_floor_nugget else None
+            min_n_t = 1.0 * ed["q_med"] if sky_floor_nugget else None
             pe = fit_gp8_hyperparams_fast(
                 ed["uv"][sub],
                 ed["ccd"][sub],
@@ -1101,6 +1156,7 @@ def fit_predict_static_res_gp8(
                 init=prev_pe if use_warm else None,
                 maxiter=it_lim,
                 min_length=min_length_arcmin,
+                min_noise_snr=min_n_e,
             )
             pt = fit_gp8_hyperparams_fast(
                 ed["uv"][sub],
@@ -1112,6 +1168,7 @@ def fit_predict_static_res_gp8(
                 init=prev_pt if use_warm else None,
                 maxiter=it_lim,
                 min_length=min_length_arcmin,
+                min_noise_snr=min_n_t,
             )
             prev_pe, prev_pt = pe, pt
 
@@ -1152,6 +1209,8 @@ def fit_predict_static_res_gp8_warm(
     maxiter: int = 30,
     maxiter_warm: int = 8,
     n_hyper: int = 250,
+    sky_floor_nugget: bool = False,
+    clip_sigma: float | None = None,
     seed: int = 0,
 ) -> Float[np.ndarray, "n_test 3"]:
     """Warm-started hybrid ``static_res_gp8_warm`` (full fit on exp 0, warm-started refinement thereafter)."""
@@ -1168,6 +1227,8 @@ def fit_predict_static_res_gp8_warm(
         maxiter_warm=maxiter_warm,
         n_hyper=n_hyper,
         hyper_mode="warm_start",
+        sky_floor_nugget=sky_floor_nugget,
+        clip_sigma=clip_sigma,
         seed=seed,
     )
 
@@ -1185,6 +1246,8 @@ def fit_predict_static_res_gp8_eb(
     maxiter: int = 30,
     n_hyper: int = 250,
     n_calib_exps: int = 3,
+    sky_floor_nugget: bool = False,
+    clip_sigma: float | None = None,
     seed: int = 0,
 ) -> Float[np.ndarray, "n_test 3"]:
     """Empirical-Bayes amortized ``static_res_gp8_eb`` (pooled GP8 hyperparams + fast per-exposure Cholesky)."""
@@ -1201,5 +1264,7 @@ def fit_predict_static_res_gp8_eb(
         n_hyper=n_hyper,
         hyper_mode="empirical_bayes",
         n_calib_exps=n_calib_exps,
+        sky_floor_nugget=sky_floor_nugget,
+        clip_sigma=clip_sigma,
         seed=seed,
     )
