@@ -916,13 +916,13 @@ class Pgd(NamedTuple):
     of the particles' own density, band-passed between `k_l` and `k_s` (Mpc^-1).
     """
 
-    alpha: jax.Array
-    mu: jax.Array
-    k_l: jax.Array
-    k_s: jax.Array
+    alpha: ArrayLike
+    mu: ArrayLike
+    k_l: ArrayLike
+    k_s: ArrayLike
 
 
-def pgd_displacement(x: jax.Array, a: jax.Array, pgd: Pgd, *, box_size: float, n_mesh: int) -> jax.Array:
+def pgd_displacement(x: jax.Array, a: ArrayLike, pgd: Pgd, *, box_size: float, n_mesh: int) -> jax.Array:
     """Potential-gradient-descent shift of particles towards the centres of their halos.
 
     The correction of Dai, Feng & Seljak (2018) for the force resolution of a
@@ -963,7 +963,7 @@ def pgd_displacement(x: jax.Array, a: jax.Array, pgd: Pgd, *, box_size: float, n
     return alpha * _pm_force(x, n_mesh, box_size, band)
 
 
-def emulator_displacement(psi1: jax.Array, omega_m: jax.Array, d1: jax.Array, *, box_size: float, h: float, tile: int = 64) -> jax.Array:
+def emulator_displacement(psi1: jax.Array, omega_m: ArrayLike, d1: ArrayLike, *, box_size: float, h: float, tile: int = 64) -> jax.Array:
     """Nonlinear N-body displacement emulated from the linear one (Jamieson et al. 2025).
 
     Evaluates the field-level emulator of Jamieson et al. (2025, arXiv:2408.07699),

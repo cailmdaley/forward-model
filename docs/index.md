@@ -34,6 +34,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`gptg`](tools/gptg.md): generalized point-transformed Gaussian shells with two independent tails.
 - [`extend`](tools/extend.md): conditional high-redshift extension of matter shells to last scattering.
 - [`nbody`](tools/nbody.md): matter shells and Lagrangian operator bases from 2LPT and particle-mesh lightcones.
+- [`nbody` beyond the mesh](tools/nbody-subgrid.md): a fitted PGD correction and the Jamieson et al. N-body emulator.
 - [`condition`](tools/condition.md): realizations constrained by data.
 - [`lensing`](tools/lensing.md): Born convergence and shear, tomographic convergence, and Born CMB lensing with a high-redshift tail.
 - [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.

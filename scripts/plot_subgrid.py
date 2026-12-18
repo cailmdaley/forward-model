@@ -93,16 +93,15 @@ def main() -> None:
     ax = axes[0]
     if emubox is not None:
         k = np.asarray(emubox["k_mpc"]) / 0.6711
-        for c, col, lab in (("emulator", "C2", "emulator"), ("pm2", "C0", "PM, mesh 2x"), ("takahashi", "0.5", "halofit (T12)")):
+        for c, col, lab in (("emulator", "C2", "emulator"), ("lpt", "0.5", "2LPT")):
             for z, ls in (("z0", "-"), ("z1", ":")):
-                ax.plot(k, np.asarray(emubox[z][c]) / np.asarray(emubox[z]["mead2020"]), color=col, ls=ls,
-                        label=lab if z == "z0" else None)
+                ax.plot(k, np.asarray(emubox[z][c]) / np.asarray(emubox[z]["pm2"]), color=col, ls=ls, label=lab if z == "z0" else None)
         ax.axhline(1.0, color="0.6", lw=0.8)
         ax.set_xscale("log")
         ax.set_xlim(0.03, 1.6)
-        ax.set_ylim(0.75, 1.1)
+        ax.set_ylim(0.0, 1.5)
         ax.set_xlabel(r"$k$ [$h$/Mpc]")
-        ax.set_ylabel(r"$P(k)$ / HMcode-2020")
+        ax.set_ylabel(r"$P(k)$ / PM, same initial conditions")
         ax.set_title("(a) box, $z = 0$ (solid), 1 (dotted)", fontsize=10)
         ax.legend(fontsize=7, loc="lower left")
 

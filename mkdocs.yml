@@ -93,6 +93,7 @@ nav:
           - gptg: tools/gptg.md
           - extend: tools/extend.md
           - nbody: tools/nbody.md
+          - nbody beyond the mesh: tools/nbody-subgrid.md
           - condition: tools/condition.md
           - lensing: tools/lensing.md
           - raytrace: tools/raytrace.md
