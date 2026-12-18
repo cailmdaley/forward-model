@@ -784,7 +784,7 @@ def inject_arms(
                     x_interpolant=psfex_interp,
                     gsparams=gs_params,
                 )
-                if (is_psfex and not psf_field.vary)
+                if (type(psf_field) is PsfExField and not psf_field.vary)
                 else None
             )
             draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
