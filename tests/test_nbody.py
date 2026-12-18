@@ -368,6 +368,44 @@ def test_pgd_moves_particles_to_peaks():
     assert np.all(nbody.pgd_displacement(x, 1.0, pgd._replace(alpha=0.0), box_size=box, n_mesh=n_mesh) == 0.0)
 
 
+def test_emulator_shells_lightcone(monkeypatch):
+    """With the Zel'dovich displacement `D1 psi1` in place of the network, `emulator_shells`
+    is the Zel'dovich lightcone: the node pairs, the clip on the crossing and the
+    interpolation in D1 between nodes reproduce `lpt_shells` without its second order.
+    Its gradients agree with finite differences."""
+    n, box, nside = 16, 400.0, 16
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(19), (n, n, n))
+    edges = np.array([0.0, 150.0, 300.0, 450.0, 600.0, 750.0])
+    lpt = nbody.lpt
+    monkeypatch.setattr(nbody, "lpt", lambda d, b: (lpt(d, b)[0], jnp.zeros_like(lpt(d, b)[1])))
+    monkeypatch.setattr(nbody, "emulator_displacement", lambda psi1, om, d1, **kw: d1 * psi1)
+    kw = dict(box_size=box, chi_edges=edges, nside=nside, n_blocks=2, margin=40.0)
+
+    def shells(lat, om, shells_per_node=None):
+        cosmo = theory.Cosmology(omega_m=om, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
+        delta = nbody.linear_field(lat, box, jnp.asarray(k), jnp.asarray(pk))
+        if shells_per_node is None:
+            return nbody.lpt_shells(cosmo, delta, **kw)
+        return nbody.emulator_shells(cosmo, delta, shells_per_node=shells_per_node, **kw)
+
+    zeldovich = np.asarray(shells(latents, 0.3))
+    assert np.std(zeldovich) > 0.1
+    for shells_per_node in (1, 2):
+        out = np.asarray(shells(latents, 0.3, shells_per_node))
+        np.testing.assert_allclose(out, zeldovich, atol=1e-6 * np.abs(zeldovich).max())
+
+    weights = jax.random.normal(jax.random.key(20), zeldovich.shape)
+    loss = lambda lat, om: jnp.sum(weights * shells(lat, om, 2))  # noqa: E731
+    g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
+    direction = jax.random.normal(jax.random.key(21), latents.shape)
+    eps = 1e-6
+    fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-3)
+    fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
+    np.testing.assert_allclose(g_om, fd_om, rtol=1e-3)
+
+
 def test_emulator_forward_matches_package():
     """The channels-last forward pass reproduces `StyleNBodyEmulatorCore.apply`."""
     pytest.importorskip("jax_nbody_emulator")
@@ -377,32 +415,48 @@ def test_emulator_forward_matches_package():
     om, dz = jnp.float32(0.35), jnp.float32(0.7)
     ref = StyleNBodyEmulatorCore().apply(load_default_parameters(), jnp.moveaxis(x, -1, 0)[None], om[None], dz[None])[0]
     out = nbody._emulator_apply(nbody._emulator(), x, om, dz)
-    np.testing.assert_allclose(out, jnp.moveaxis(ref, 0, -1), atol=1e-4 * float(jnp.abs(ref).max()))
+    # float32 rounding: the two differ by 2e-7 of the maximum, as the package does from float64.
+    np.testing.assert_allclose(out, jnp.moveaxis(ref, 0, -1), atol=2e-6 * float(jnp.abs(ref).max()))
 
 
-def test_emulator_shells_gradients():
-    """Emulated shells: mass conservation and gradients against finite differences."""
+def test_conv_valid_adjoint():
+    """The hand-written adjoint of the emulator's convolution equals autodiff's."""
+    x = jax.random.normal(jax.random.key(22), (9, 9, 9, 5))
+    for k in (1, 2, 3):
+        w = jax.random.normal(jax.random.key(23), (k, k, k, 5, 4))
+        ref = lambda x, w: jax.lax.conv_general_dilated(x[None], w, (1, 1, 1), "VALID", dimension_numbers=("NDHWC", "DHWIO", "NDHWC"))[0]  # noqa: E731
+        y, vjp = jax.vjp(nbody._conv_valid, x, w)
+        y_ref, vjp_ref = jax.vjp(ref, x, w)
+        cot = jax.random.normal(jax.random.key(24), y.shape)
+        np.testing.assert_allclose(y, y_ref, rtol=1e-12)
+        for ours, theirs in zip(vjp(cot), vjp_ref(cot)):
+            np.testing.assert_allclose(ours, theirs, atol=1e-12 * float(jnp.abs(theirs).max()))
+
+
+def test_emulator_gradients():
+    """On the smallest box the network takes (8^3 particles, one block padded to 104^3),
+    the float32 gradient of the emulated displacement with respect to the linear
+    displacement, Omega_m and D1 agrees with float64 finite differences (the leaky ReLU
+    kinks spoil float32 ones at the percent level)."""
     pytest.importorskip("jax_nbody_emulator")
-    n, nside = 16, 8
-    box = n * 1000.0 / 512 / 0.7
+    from jax_nbody_emulator import load_default_parameters
+
+    n, h = 8, 0.7
+    box = n * 1000.0 / 512 / h
     k, pk = _toy_pk()
-    latents = jax.random.normal(jax.random.key(15), (n, n, n), dtype=jnp.float32)
-    edges = np.array([0.0, 15.0, 30.0])
-    weights = jax.random.normal(jax.random.key(16), (2, 12 * nside**2))
+    delta = nbody.linear_field(jax.random.normal(jax.random.key(15), (n, n, n), dtype=jnp.float32), box,
+                               jnp.asarray(k), jnp.asarray(pk))
+    psi1, _ = nbody.lpt(delta, box)
+    weights = jax.random.normal(jax.random.key(16), psi1.shape, dtype=jnp.float32)
+    loss = lambda psi, om, d1: jnp.sum(weights * nbody.emulator_displacement(psi, om, d1, box_size=box, h=h, tile=n))  # noqa: E731
+    g_psi, g_om, g_d1 = jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(psi1, 0.3, 0.8)
+    direction = jax.random.normal(jax.random.key(17), psi1.shape, dtype=jnp.float32)
+    ad = jnp.vdot(g_psi, direction) + 0.1 * g_om + 0.1 * g_d1
 
-    def shells(lat, om):
-        cosmo = theory.Cosmology(omega_m=om, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
-        delta = nbody.linear_field(lat, box, jnp.asarray(k), jnp.asarray(pk))
-        return nbody.emulator_shells(cosmo, delta, box_size=box, chi_edges=edges, nside=nside, tile=16, n_blocks=2, margin=20.0)
-
-    shells = jax.jit(shells)
-    out = shells(latents, 0.3)
-    assert np.all(np.abs(np.asarray(out).mean(axis=1)) < 0.05)
-    loss = jax.jit(lambda lat, om: jnp.sum(weights * shells(lat, om)))  # noqa: E731
-    g_lat, g_om = jax.jit(jax.grad(loss, argnums=(0, 1)))(latents, 0.3)
-    direction = jax.random.normal(jax.random.key(17), latents.shape, dtype=jnp.float32)
-    eps = 1e-2
-    fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
-    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=5e-2)
-    fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
-    np.testing.assert_allclose(g_om, fd_om, rtol=5e-2)
+    # One block: the emulated displacement is the network on the periodically padded box.
+    params = jax.tree_util.tree_map(lambda p: jnp.asarray(p, jnp.float64), load_default_parameters())["params"]
+    psi64, dir64, w64 = (jnp.asarray(a, jnp.float64) for a in (psi1, direction, weights))
+    loss64 = jax.jit(lambda t: jnp.sum(w64 * nbody._emulator_apply(
+        params, jnp.pad((psi64 + t * dir64) * h, ((48, 48),) * 3 + ((0, 0),), mode="wrap"), 0.3 + 0.1 * t, 0.8 + 0.1 * t) / h))
+    eps = 1e-5
+    np.testing.assert_allclose(ad, (loss64(eps) - loss64(-eps)) / (2 * eps), rtol=1e-3)
