@@ -1995,27 +1995,49 @@ def fit_6x2pt_map_and_laplace(
 
     pred_full_jit, jac_full_jit, val_grad_jit = model._fit_jit_cache[cache_key]
 
+    y_m = np.asarray(dv_mock[mask_b], dtype=np.float64)
+    cinv_np = np.asarray(cov_inv, dtype=np.float64)
+    pm_np = np.asarray(prior_means, dtype=np.float64)
+    piv_np = np.asarray(prior_inv_var, dtype=np.float64)
+    lo_np = np.asarray([b[0] for b in bounds], dtype=np.float64)
+    hi_np = np.asarray([b[1] for b in bounds], dtype=np.float64)
+
     # Embed masked y and cov_inv into fixed-shape full arrays so XLA shape never changes across masks
     y_full_np = np.zeros(model.n_total, dtype=np.float64)
-    y_full_np[mask_b] = dv_mock[mask_b]
+    y_full_np[mask_b] = y_m
     mask_f_np = mask_b.astype(np.float64)
     cinv_full_np = np.zeros((model.n_total, model.n_total), dtype=np.float64)
-    cinv_full_np[np.ix_(mask_b, mask_b)] = np.asarray(cov_inv, dtype=np.float64)
+    cinv_full_np[np.ix_(mask_b, mask_b)] = cinv_np
 
     y_full_j = jnp.asarray(y_full_np, dtype=jnp.float64)
     mask_f_j = jnp.asarray(mask_f_np, dtype=jnp.float64)
     cinv_full_j = jnp.asarray(cinv_full_np, dtype=jnp.float64)
 
-    x0 = np.asarray(x0_list, dtype=np.float64)
+    # Fisher-diagonal preconditioning: rescale parameters to ~1-sigma units using one initial Jacobian
+    # so L-BFGS-B is well-conditioned across (Omega_m, S_8, b_1, b_2, b_s, b_k2) and converges in ~15 iters.
+    x0 = np.clip(np.asarray(x0_list, dtype=np.float64), lo_np, hi_np)
+    J0 = np.asarray(jac_full_jit(jnp.asarray(x0, dtype=jnp.float64)), dtype=np.float64)[mask_b, :]
+    h0_diag = np.diag(J0.T @ (cinv_np @ J0)) + piv_np
+    scale = 1.0 / np.sqrt(np.maximum(h0_diag, 1e-6))
+    bounds_u = [((lo - c) / s, (hi - c) / s) for lo, hi, c, s in zip(lo_np, hi_np, x0, scale)]
 
-    def _scipy_fun(x: np.ndarray) -> tuple[float, np.ndarray]:
-        v, g = val_grad_jit(jnp.asarray(x, dtype=jnp.float64), y_full_j, mask_f_j, cinv_full_j, p_mean_j, p_ivar_j)
-        return float(v), np.asarray(g, dtype=np.float64)
+    def _scipy_fun_u(u: np.ndarray) -> tuple[float, np.ndarray]:
+        th = x0 + scale * u
+        v, g = val_grad_jit(jnp.asarray(th, dtype=jnp.float64), y_full_j, mask_f_j, cinv_full_j, p_mean_j, p_ivar_j)
+        return float(v), np.asarray(g, dtype=np.float64) * scale
 
-    res = minimize(_scipy_fun, x0, method="L-BFGS-B", jac=True, bounds=bounds, options={"maxiter": 60, "ftol": 1e-9})
-    theta_hat = jnp.asarray(res.x, dtype=jnp.float64)
+    res = minimize(
+        _scipy_fun_u,
+        np.zeros_like(x0),
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds_u,
+        options={"maxiter": 200, "ftol": 1e-11, "gtol": 1e-5},
+    )
+    theta_cur = np.clip(x0 + scale * res.x, lo_np, hi_np)
+    theta_hat = jnp.asarray(theta_cur, dtype=jnp.float64)
     J = np.asarray(jac_full_jit(theta_hat), dtype=np.float64)[mask_b, :]
-    F = J.T @ np.asarray(cov_inv, dtype=np.float64) @ J + np.diag(np.asarray(prior_inv_var, dtype=np.float64))
+    F = J.T @ cinv_np @ J + np.diag(piv_np)
     F = 0.5 * (F + F.T)
     cov_param = np.linalg.inv(F)
     sigma_om = float(math.sqrt(max(cov_param[0, 0], 1e-30)))
@@ -2023,19 +2045,19 @@ def fit_6x2pt_map_and_laplace(
     det2 = float(np.linalg.det(cov_param[:2, :2]))
     fom = 1.0 / math.sqrt(max(det2, 1e-30))
 
-    r_best = np.asarray(pred_full_jit(theta_hat), dtype=np.float64)[mask_b] - dv_mock[mask_b]
-    chi2_best = float(r_best @ np.asarray(cov_inv, dtype=np.float64) @ r_best)
+    r_best = np.asarray(pred_full_jit(theta_hat), dtype=np.float64)[mask_b] - y_m
+    chi2_best = float(r_best @ (cinv_np @ r_best))
 
     return {
         "success": bool(res.success),
         "names": names,
-        "theta_hat": res.x.tolist(),
-        "omega_m_hat": float(res.x[0]),
-        "s8_hat": float(res.x[1]),
+        "theta_hat": theta_cur.tolist(),
+        "omega_m_hat": float(theta_cur[0]),
+        "s8_hat": float(theta_cur[1]),
         "sigma_omega_m": sigma_om,
         "sigma_s8": sigma_s8,
-        "delta_omega_m_sigma": float((res.x[0] - fid_om) / sigma_om),
-        "delta_s8_sigma": float((res.x[1] - fid_s8) / sigma_s8),
+        "delta_omega_m_sigma": float((theta_cur[0] - fid_om) / sigma_om),
+        "delta_s8_sigma": float((theta_cur[1] - fid_s8) / sigma_s8),
         "fom_s8_om": float(fom),
         "chi2": chi2_best,
         "n_data": int(np.sum(mask_b)),
