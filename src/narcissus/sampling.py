@@ -372,26 +372,38 @@ def make_paired_arms(
     dg1: float = 0.025,
     dg2: float = 0.0,
     dkappa: float = 0.01,
+    shear_positions: bool = True,
+    include_g2_arms: bool = False,
 ) -> dict[str, TruthCatalog]:
-    """Build the five CRN paired Balrog arms: `noshear`, `1p`, `1m`, `mag_p`, and `dark`.
+    """Build CRN paired Balrog arms (`noshear`, `1p`, `1m`, optional `2p`/`2m`, `mag_p`, `dark`).
 
-    - `1p` / `1m`: extragalactic shear `(±dg1, ±dg2)` with gnomonic position shearing around
-      `tangent_center` (stars strictly unmoved and unsheared).
+    - `1p` / `1m`: extragalactic shear `(±dg1, ±dg2)` with optional gnomonic position shearing
+      around `tangent_center` (set `shear_positions=False` for exact real-sky CRN cancellation).
+    - `2p` / `2m` (when `include_g2_arms=True`): orthogonal shear `(0, ±dg1)` for isotropic `m_iso`.
     - `mag_p`: extragalactic `dkappa` added while keeping pre-magnification `flux_<band>` and
       `hlr` unmutated so `pixel.render` applies magnification once without double-counting.
     - `dark`: zero flux in all bands with locked positions, IDs, and CRN `seed_manifest`.
     """
-    return {
+    arms: dict[str, TruthCatalog] = {
         "noshear": truth_base,
         "1p": truth_base.with_added_shear(
-            +dg1, +dg2, shear_positions=True, tangent_center=tangent_center
+            +dg1, +dg2, shear_positions=shear_positions, tangent_center=tangent_center
         ),
         "1m": truth_base.with_added_shear(
-            -dg1, -dg2, shear_positions=True, tangent_center=tangent_center
+            -dg1, -dg2, shear_positions=shear_positions, tangent_center=tangent_center
         ),
-        "mag_p": truth_base.with_magnification(dkappa),
-        "dark": with_zero_flux(truth_base),
     }
+    if include_g2_arms:
+        g2_amp = dg1 if dg2 == 0.0 else dg2
+        arms["2p"] = truth_base.with_added_shear(
+            0.0, +g2_amp, shear_positions=shear_positions, tangent_center=tangent_center
+        )
+        arms["2m"] = truth_base.with_added_shear(
+            0.0, -g2_amp, shear_positions=shear_positions, tangent_center=tangent_center
+        )
+    arms["mag_p"] = truth_base.with_magnification(dkappa)
+    arms["dark"] = with_zero_flux(truth_base)
+    return arms
 
 
 def _pixel_bounds(tile: TileGeometry, truth: TruthCatalog) -> dict[str, float]:
