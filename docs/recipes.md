@@ -116,6 +116,7 @@ To draw discrete Poisson counts outside the differentiable path, call `jax.rando
 `threextwopt.log_density` evaluates the joint field-level log posterior using a pixel-space `Normal(lambda, sqrt(lambda))` count likelihood on observed lens pixels (`data["lens"]`) plus the pixel-space Gaussian shear likelihood from `shear` on `data["shear"]`.
 For galaxy–galaxy lensing, `d["gs"]` negates the HEALPix spin-2 E-mode cross-spectrum (`-alm2cl(g_alm, E_alm)`) so that positive $C_\ell^{g\kappa}$ produces positive `d["gs"]`, matching `cosmology.spectra.angular_cls`.
 See [hybrid bias closure against an HOD oracle](studies/bias-closure.md) for the N-body HOD closure check of `hybrid_bias`.
+Choose shells narrower than your lens bins: `threextwopt` projects each lens redshift distribution onto the shells, so 20 shells over $0 \le z \le 2$ broaden a lens bin of width $\sigma_z = 0.09$ enough to change its $C_\ell^{gg}$ amplitude by 7% to 29%.
 
 ## Validation
 
