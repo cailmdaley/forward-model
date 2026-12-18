@@ -8,7 +8,7 @@ We built it for UNIONS 3×2pt (cosmic shear, galaxy clustering, and their cross-
 `narcissus` has three layers:
 
 1. **Core.** Four rules govern the codebase with no base class, no operator type, no registry, and no configuration layer.
-2. **Recipes (`narcissus.recipes`).** Short analysis modules (`cmb_lensing`, `shear`, 50 to 150 lines each) compose stage tools into `draw_latents`, `simulate`, and `log_density`.
+2. **Recipes (`narcissus.recipes`).** Short analysis modules (`cmb_lensing`, `shear`, `threextwopt`, 100 to 200 lines each) compose stage tools into `draw_latents`, `simulate`, and `log_density`.
 3. **Stage libraries.** Plain functions grouped by stage of the forward model (`cosmology`, `fields`, `galaxies`, `survey`, `images`, `measure`, `observe`, `redshift`, `fullshape`), with `contracts` at the file and pixel-path boundaries and `inference` as an optional extra.
 
 Four rules keep those layers composable:
@@ -93,7 +93,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 
 | Subpackage | Role | Modules |
 |---|---|---|
-| `recipes` | End-to-end forward models (`draw_latents`, `simulate`, `log_density`) | `cmb_lensing`, `shear` |
+| `recipes` | End-to-end forward models (`draw_latents`, `simulate`, `log_density`) | `cmb_lensing`, `shear`, `threextwopt` |
 | `contracts` | Convention tags, Parquet boundary validation, and pixel-path Arrow tables | `conditions`, `truth` |
 | `cosmology` | Cosmological parameters to matter and angular power spectra | `theory`, `spectra` |
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb` |

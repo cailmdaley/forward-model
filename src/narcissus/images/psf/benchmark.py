@@ -594,7 +594,10 @@ def evaluate_benchmark_case(
 ) -> dict[str, Any]:
     """Run `fit_predict(train_stars, test_positions)` on a pre-generated case and score it."""
     t0 = time.perf_counter()
-    model_moments = np.asarray(fit_predict(case["train_stars"], case["test_positions"]), dtype=np.float64)
+    if getattr(fit_predict, "_uses_oracle_truth", False):
+        model_moments = np.asarray(fit_predict(case["train_truth"], case["test_truth"]), dtype=np.float64)
+    else:
+        model_moments = np.asarray(fit_predict(case["train_stars"], case["test_positions"]), dtype=np.float64)
     fit_elapsed_s = float(time.perf_counter() - t0)
     report = closure(
         case["test_truth"],

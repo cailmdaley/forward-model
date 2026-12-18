@@ -20,7 +20,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 **Recipes** (`narcissus.recipes`): end-to-end forward models exposing `draw_latents`, `simulate`, and `log_density`.
 
-- [`recipes`](recipes.md): `cmb_lensing` (matter shells to Born CMB-lensing map and bandpowers) and `shear` (matter shells, Born lensing, NLA alignments, off-grid painting, swappable `observe`, weighted shear maps, and tomographic E-mode bandpowers).
+- [`recipes`](recipes.md): `cmb_lensing` (matter shells to Born CMB-lensing map and bandpowers), `shear` (matter shells, Born lensing, NLA alignments, off-grid painting, swappable `observe`, weighted shear maps, and tomographic E-mode bandpowers), and `threextwopt` (adds hybrid-bias lens count maps and `gg`, `gs`, and `ss` bandpowers).
 
 **Cosmology** (`narcissus.cosmology`): cosmological parameters to power spectra.
 
@@ -103,6 +103,7 @@ Each study is a worked analysis that uses several tools together.
 - [Born approximation against ray tracing](studies/born-vs-raytrace.md): the statistics for which the Born approximation is accurate, and those for which it isn't.
 - [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT, and halo alignments on peaks and the convergence PDF.
 - [Lagrangian operators](studies/lagrangian-operators.md): hybrid bias, intrinsic alignments, and diffuse electrons painted from particle lightcones.
+- [Hybrid bias closure against an HOD oracle](studies/bias-closure.md): 16 full-sky particle-mesh lightcones comparing `hybrid_bias` against `sample_halo_galaxies`.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
 - [PSF oracle and closure benchmark](studies/psf-closure.md): MegaCam PSF realism components, 20 s–200 s exposure-time scaling, and the 7-level benchmark ladder.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.

@@ -108,10 +108,12 @@ from .physical import (
     zenith_direction_sky,
 )
 from .scoring import (
+    OracleWienerFitter,
     angular_power_spectrum,
     closure,
     fit_predict_fp6_gp8,
     fit_predict_poly_ccd,
+    fit_predict_wiener_oracle,
     moments_to_et,
     rho_statistics,
     shear_bias_from_rho,
@@ -148,6 +150,7 @@ __all__ = [
     "JitterKernel",
     "MomentPsfField",
     "OpticsConfig",
+    "OracleWienerFitter",
     "PhysicalPsfConfig",
     "PhysicalPsfField",
     "PiffPsfField",
@@ -182,6 +185,7 @@ __all__ = [
     "fit_piff_ccd",
     "fit_predict_fp6_gp8",
     "fit_predict_poly_ccd",
+    "fit_predict_wiener_oracle",
     "focal_plane",
     "fp6_design_matrix",
     "fresh_spatial_from_latents",

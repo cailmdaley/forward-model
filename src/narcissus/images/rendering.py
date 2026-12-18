@@ -49,10 +49,10 @@ class PsfSpec:
     image: Any = None
     scale: float | None = None
     x_interpolant: str = "lanczos3"
-    fwhm: float | None = None
-    beta: float = 3.5
-    g1: float = 0.0
-    g2: float = 0.0
+    fwhm: Any = None
+    beta: Any = 3.5
+    g1: Any = 0.0
+    g2: Any = 0.0
     lam_over_diam: float | None = None
 
 

@@ -77,3 +77,4 @@ The `.sh` files are sweeps that call the matching `.py` once per case, in a fres
 | `validate_psf_screen_resolution.py` | `PhysicalPsfField` size and ellipticity scatter against the analytic von Kármán PSF as a function of screen pixel and `kcrit` | [`psf`](../docs/tools/psf.md) |
 | `validate_psf_physical.py` | Size of `PhysicalPsfField` with a dome layer against the analytic von Kármán PSF, `exposure_ellipticity`, and DCR ellipticity | [`psf`](../docs/tools/psf.md) |
 | `validate_coadd_psf.py` | `coadd_psf_stamps` against analytic Gaussian mixtures, a NumPy Lanczos-3 and unresampled GalSim profiles | [`images`](../docs/tools/images.md) |
+| `validate_bias_closure.py` | 16-realization PM N-body lightcone closure of `hybrid_bias` against `sample_halo_galaxies` (HOD oracle) | [hybrid bias closure](../docs/studies/bias-closure.md) |
