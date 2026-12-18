@@ -40,6 +40,7 @@ from narcissus.images.psf import (
     evaluate_benchmark_case,
     fit_predict_fp6_gp8,
     fit_predict_poly_ccd,
+    fit_predict_psfex_tuned,
     generate_benchmark_ladder_cases,
     paired_difference,
     summarize_evaluations,
@@ -94,6 +95,13 @@ def _run_one_key(args: tuple[int, int, int]) -> dict:
         )
         poly_cpu_s = float(time.process_time() - c0)
 
+        c_t = time.process_time()
+        res_tuned = evaluate_benchmark_case(
+            lambda tr, te: fit_predict_psfex_tuned(tr, te),
+            case,
+        )
+        tuned_cpu_s = float(time.process_time() - c_t)
+
         c1 = time.process_time()
         res_fp6 = evaluate_benchmark_case(
             lambda tr, te, s=key_idx: fit_predict_fp6_gp8(
@@ -125,10 +133,12 @@ def _run_one_key(args: tuple[int, int, int]) -> dict:
             "heldout_seed": case["heldout_seed"],
             "sim_wall_s": float(case.get("sim_elapsed_s", 0.0)),
             "poly_cpu_s": poly_cpu_s,
+            "tuned_cpu_s": tuned_cpu_s,
             "fp6_cpu_s": fp6_cpu_s,
             "conditions": case["conditions"],
             "additivity_rms": case["additivity_rms"],
             "poly_ccd": _pack_eval(res_poly),
+            "psfex_tuned": _pack_eval(res_tuned),
             "fp6_gp8": _pack_eval(res_fp6),
             "wiener_1exp": _pack_eval(res_w1),
             "wiener_pooled": _pack_eval(res_wp),
@@ -160,12 +170,17 @@ def _paired_vs_bound(evals: list[dict], bound_key: str) -> dict:
     ratio = rms / np.maximum(bnd, 1e-30)
     r_mean = float(np.mean(ratio))
     r_se = float(np.std(ratio, ddof=1) / np.sqrt(n)) if n >= 2 else float("nan")
+    vratio = ratio**2
+    vr_mean = float(np.mean(vratio))
+    vr_se = float(np.std(vratio, ddof=1) / np.sqrt(n)) if n >= 2 else float("nan")
     return {
         "mean_diff": mean,
         "se_diff": se,
         "z_diff": z,
         "mean_ratio": r_mean,
         "se_ratio": r_se,
+        "mean_var_ratio": vr_mean,
+        "se_var_ratio": vr_se,
         "values_diff": diff.tolist(),
     }
 
@@ -212,6 +227,7 @@ def main() -> None:
     level_summaries = []
     for lv in ALL_LEVELS:
         evals_poly = [r["levels"][lv]["poly_ccd"] for r in key_runs]
+        evals_tuned = [r["levels"][lv]["psfex_tuned"] for r in key_runs]
         evals_fp6 = [r["levels"][lv]["fp6_gp8"] for r in key_runs]
         evals_w1 = [r["levels"][lv]["wiener_1exp"] for r in key_runs]
         evals_wp = [r["levels"][lv]["wiener_pooled"] for r in key_runs]
@@ -219,12 +235,15 @@ def main() -> None:
         evals_wpc = [r["levels"][lv]["wiener_pooled_clean"] for r in key_runs]
 
         sum_poly = summarize_evaluations(evals_poly)
+        sum_tuned = summarize_evaluations(evals_tuned)
         sum_fp6 = summarize_evaluations(evals_fp6)
         sum_w1 = summarize_evaluations(evals_w1)
         sum_wp = summarize_evaluations(evals_wp)
         sum_w1c = summarize_evaluations(evals_w1c)
         sum_wpc = summarize_evaluations(evals_wpc)
         pdiff = paired_difference(evals_fp6, evals_poly)
+        pdiff_tuned_poly = paired_difference(evals_tuned, evals_poly)
+        pdiff_fp6_tuned = paired_difference(evals_fp6, evals_tuned)
 
         sim_wall_s = float(sum(r["levels"][lv]["sim_wall_s"] for r in key_runs))
         fit_cpu_s = float(sum(r["levels"][lv]["poly_cpu_s"] + r["levels"][lv]["fp6_cpu_s"] for r in key_runs))
@@ -279,12 +298,21 @@ def main() -> None:
                 "n_req_10pct_unpaired_gamma": n_req_unpaired_gam,
                 "n_req_10pct_paired_rms_e": n_req_paired_e,
                 "poly_ccd": _strip_per_key(sum_poly),
+                "psfex_tuned": _strip_per_key(sum_tuned),
                 "fp6_gp8": _strip_per_key(sum_fp6),
                 "wiener_1exp": _strip_per_key(sum_w1),
                 "wiener_pooled": _strip_per_key(sum_wp),
                 "wiener_1exp_clean": _strip_per_key(sum_w1c),
                 "wiener_pooled_clean": _strip_per_key(sum_wpc),
                 "paired_diff_fp6_minus_poly": pdiff,
+                "paired_diff_tuned_minus_poly": pdiff_tuned_poly,
+                "paired_diff_fp6_minus_tuned": pdiff_fp6_tuned,
+                "poly_vs_w1": _paired_vs_bound(evals_poly, "wiener_rms_e"),
+                "poly_vs_wp": _paired_vs_bound(evals_poly, "wiener_pooled_rms_e"),
+                "tuned_vs_w1": _paired_vs_bound(evals_tuned, "wiener_rms_e"),
+                "tuned_vs_wp": _paired_vs_bound(evals_tuned, "wiener_pooled_rms_e"),
+                "fp6_vs_w1": _paired_vs_bound(evals_fp6, "wiener_rms_e"),
+                "fp6_vs_wp": _paired_vs_bound(evals_fp6, "wiener_pooled_rms_e"),
                 "wiener_1exp_vs_bound": _paired_vs_bound(evals_w1, "wiener_rms_e"),
                 "wiener_pooled_vs_bound": _paired_vs_bound(evals_wp, "wiener_pooled_rms_e"),
                 "wiener_1exp_clean_vs_bound": _paired_vs_bound(evals_w1c, "wiener_rms_e"),
@@ -314,25 +342,26 @@ def main() -> None:
         f"{total_cpu_s/60.0:.2f} core-min, {total_wall_s/60.0:.2f} wall-min) ==="
     )
     hdr = (
-        f"{'Level':15s} | {'poly e':15s} | {'fp6 e':15s} | {'W_1exp':15s} | {'wiener_1exp':15s} "
-        f"| {'w1/W1':6s} | {'W_pool':15s} | {'wiener_pool':15s} | {'wp/Wp':6s}"
+        f"{'Level':15s} | {'poly e':15s} | {'tuned e':15s} | {'fp6 e':15s} | {'W_1exp':15s} "
+        f"| {'W_pool':15s} | {'t^2/W1^2':11s} | {'t^2/Wp^2':11s} | {'w1/W1':6s} | {'wp/Wp':6s}"
     )
     print(hdr)
     print("-" * len(hdr))
     for r in level_summaries:
         hp, sp = r["poly_ccd"]["headline"], r["poly_ccd"]["headline_se"]
+        ht, st = r["psfex_tuned"]["headline"], r["psfex_tuned"]["headline_se"]
         hf, sf = r["fp6_gp8"]["headline"], r["fp6_gp8"]["headline_se"]
-        hw1, sw1 = r["wiener_1exp"]["headline"], r["wiener_1exp"]["headline_se"]
-        hwp, swp = r["wiener_pooled"]["headline"], r["wiener_pooled"]["headline_se"]
+        tv1, tvp = r["tuned_vs_w1"], r["tuned_vs_wp"]
         print(
             f"{r['level']:15s} "
             f"| {hp['rms_e']:.5f}+-{sp['rms_e']:.5f} "
+            f"| {ht['rms_e']:.5f}+-{st['rms_e']:.5f} "
             f"| {hf['rms_e']:.5f}+-{sf['rms_e']:.5f} "
             f"| {hf['wiener_rms_e']:.5f}+-{sf['wiener_rms_e']:.5f} "
-            f"| {hw1['rms_e']:.5f}+-{sw1['rms_e']:.5f} "
-            f"| {r['wiener_1exp_vs_bound']['mean_ratio']:6.3f} "
             f"| {hf['wiener_pooled_rms_e']:.5f}+-{sf['wiener_pooled_rms_e']:.5f} "
-            f"| {hwp['rms_e']:.5f}+-{swp['rms_e']:.5f} "
+            f"| {tv1['mean_var_ratio']:.3f}+-{tv1['se_var_ratio']:.3f} "
+            f"| {tvp['mean_var_ratio']:.3f}+-{tvp['se_var_ratio']:.3f} "
+            f"| {r['wiener_1exp_vs_bound']['mean_ratio']:6.3f} "
             f"| {r['wiener_pooled_vs_bound']['mean_ratio']:6.3f}"
         )
     print(f"\nSaved -> {out_path}")

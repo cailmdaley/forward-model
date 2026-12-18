@@ -324,3 +324,85 @@ def test_combinations_need_their_operators():
     alignments.lagrangian_intrinsic_shear_alm(basis, 1.0, lmax=7)
     with pytest.raises(ValueError, match="'t'"):
         alignments.lagrangian_intrinsic_shear_alm(basis, 1.0, c_t=0.5, lmax=7)
+
+
+def test_pgd_shells_gradients():
+    """Gradients of PGD-corrected shells with respect to the white noise and the PGD parameters."""
+    n, box, nside = 16, 400.0, 8
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(12), (n, n, n))
+    edges = np.array([100.0, 300.0, 600.0])
+    weights = jax.random.normal(jax.random.key(13), (2, 12 * nside**2))
+
+    def loss(lat, pgd):
+        delta = nbody.linear_field(lat, box, jnp.asarray(k), jnp.asarray(pk))
+        out = nbody.pm_shells(COSMO, delta, box_size=box, chi_edges=edges, nside=nside, n_steps_init=2,
+                              mesh_factor=1, n_blocks=2, margin=40.0, pgd=pgd)
+        return jnp.sum(weights * out)
+
+    pgd = nbody.Pgd(alpha=jnp.asarray(0.3), mu=jnp.asarray(0.5), k_l=jnp.asarray(0.02), k_s=jnp.asarray(0.08))
+    assert loss(latents, pgd) != loss(latents, pgd._replace(alpha=jnp.asarray(0.0)))
+    g_lat, g_pgd = jax.grad(loss, argnums=(0, 1))(latents, pgd)
+    direction = jax.random.normal(jax.random.key(14), latents.shape)
+    eps = 1e-4
+    fd = (loss(latents + eps * direction, pgd) - loss(latents - eps * direction, pgd)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=2e-2)
+    for name in pgd._fields:
+        v = getattr(pgd, name)
+        up, down = pgd._replace(**{name: v * (1 + 1e-3)}), pgd._replace(**{name: v * (1 - 1e-3)})
+        fd = (loss(latents, up) - loss(latents, down)) / (2e-3 * v)
+        np.testing.assert_allclose(getattr(g_pgd, name), fd, rtol=2e-2, err_msg=name)
+
+
+def test_pgd_moves_particles_to_peaks():
+    """Particles around a single overdensity move towards it; alpha = 0 moves nothing."""
+    box, n_mesh = 100.0, 32
+    rng = np.random.default_rng(0)
+    halo = np.array([50.0, 50.0, 50.0])
+    x = jnp.asarray(np.concatenate([halo + rng.normal(0, 3.0, (2000, 3)), rng.uniform(0, box, (2000, 3))]))
+    pgd = nbody.Pgd(alpha=1.0, mu=0.0, k_l=0.05, k_s=1.0)
+    shift = np.asarray(nbody.pgd_displacement(x, 1.0, pgd, box_size=box, n_mesh=n_mesh))
+    near = np.linalg.norm(np.asarray(x) - halo, axis=1) < 15.0
+    inward = np.sum(shift[near] * (halo - np.asarray(x)[near]), axis=1)
+    assert np.mean(inward > 0) > 0.95
+    assert np.all(nbody.pgd_displacement(x, 1.0, pgd._replace(alpha=0.0), box_size=box, n_mesh=n_mesh) == 0.0)
+
+
+def test_emulator_forward_matches_package():
+    """The channels-last forward pass reproduces `StyleNBodyEmulatorCore.apply`."""
+    pytest.importorskip("jax_nbody_emulator")
+    from jax_nbody_emulator import StyleNBodyEmulatorCore, load_default_parameters
+
+    x = 3.0 * jax.random.normal(jax.random.key(18), (104, 104, 104, 3), dtype=jnp.float32)
+    om, dz = jnp.float32(0.35), jnp.float32(0.7)
+    ref = StyleNBodyEmulatorCore().apply(load_default_parameters(), jnp.moveaxis(x, -1, 0)[None], om[None], dz[None])[0]
+    out = nbody._emulator_apply(nbody._emulator(), x, om, dz)
+    np.testing.assert_allclose(out, jnp.moveaxis(ref, 0, -1), atol=1e-4 * float(jnp.abs(ref).max()))
+
+
+def test_emulator_shells_gradients():
+    """Emulated shells: mass conservation and gradients against finite differences."""
+    pytest.importorskip("jax_nbody_emulator")
+    n, nside = 16, 8
+    box = n * 1000.0 / 512 / 0.7
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(15), (n, n, n), dtype=jnp.float32)
+    edges = np.array([0.0, 15.0, 30.0])
+    weights = jax.random.normal(jax.random.key(16), (2, 12 * nside**2))
+
+    def shells(lat, om):
+        cosmo = theory.Cosmology(omega_m=om, h=0.7, sigma_8=0.8, A_s=None, m_nu=0.0)
+        delta = nbody.linear_field(lat, box, jnp.asarray(k), jnp.asarray(pk))
+        return nbody.emulator_shells(cosmo, delta, box_size=box, chi_edges=edges, nside=nside, tile=16, n_blocks=2, margin=20.0)
+
+    shells = jax.jit(shells)
+    out = shells(latents, 0.3)
+    assert np.all(np.abs(np.asarray(out).mean(axis=1)) < 0.05)
+    loss = jax.jit(lambda lat, om: jnp.sum(weights * shells(lat, om)))  # noqa: E731
+    g_lat, g_om = jax.jit(jax.grad(loss, argnums=(0, 1)))(latents, 0.3)
+    direction = jax.random.normal(jax.random.key(17), latents.shape, dtype=jnp.float32)
+    eps = 1e-2
+    fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=5e-2)
+    fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
+    np.testing.assert_allclose(g_om, fd_om, rtol=5e-2)
