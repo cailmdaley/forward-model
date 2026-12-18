@@ -12,8 +12,8 @@ estimator.
     python scripts/study_mm_foreground_bias.py plot
 
 Writes one `.npz` per seed under `$DATA/bias/`, then `results/extragalactic_bias.json` and
-`docs/figures/extragalactic_bias.png`. A realization runs as three processes (`fields`, `foregrounds`, `qe`),
-each under 4 GB on 2 threads.
+`docs/figures/extragalactic_bias.png`. A realization runs as separate processes (`fields`, `foregrounds` once
+per shell, `qe`), each under 4 GB on 2 threads.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8
 LOG10_M = np.arange(12.05, 15.6, 0.1)  # halo mass bins (M_200m), Websky's lower limit
 Z_MAX = 4.0
 N_SHELLS = 12  # shell edges to Z_MAX: 11 shells (24 at nside 1024 exceed 4 GB)
-CHUNK = 500_000  # halos per block of CIB and radio draws (about 2.5e6 CIB sources)
+CHUNK = 300_000  # halos per block of CIB and radio draws (about 1.5e6 CIB sources)
 
 
 def camb_spectra(lmax):
@@ -120,8 +120,8 @@ def apodized_cap(nside, deg, width_deg=2.0):
     return x - np.sin(2 * math.pi * x) / (2 * math.pi)
 
 
-def foregrounds(shells, deltas, key, vis):
-    """CIB, radio and tSZ temperature (uK) at 150 GHz from halos drawn shell by shell in the cap."""
+def foregrounds(s, sh, delta, key, vis):
+    """CIB, radio and tSZ temperature (uK) at 150 GHz from the halos of shell `s`, drawn in the cap."""
     fg = {k: np.zeros(12 * NSIDE**2) for k in ("cib", "radio", "tsz")}
     z_halo = np.linspace(0.0, Z_MAX, 161)
     dens, bias = tinker_tables(LOG10_M, z_halo)
@@ -130,47 +130,45 @@ def foregrounds(shells, deltas, key, vis):
     z_tab = np.linspace(0.0, Z_MAX + 0.5, 2001)
     chi_tab = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z_tab)))
     hod = dict(log10_m_min=-10.0, sigma_log10_m=1.0, log10_m0=30.0, log10_m1=31.0, alpha_sat=1.0)
-    n_halo = 0
-    rng = np.random.default_rng(int(jax.random.randint(key, (), 0, 2**31 - 1)))
-    for s, sh in enumerate(shells):
-        k_s = jax.random.fold_in(key, s)
-        cat = clustering.sample_halo_galaxies(deltas[s : s + 1], [sh], COSMO, z_halo, LOG10_M, dens, bias, k_s, visibility=vis, nthreads=NT, **hod)
-        theta, phi, z = np.radians(90.0 - cat.dec), np.radians(cat.ra), cat.z
-        M = cat.halo_mass * 10 ** rng.uniform(-0.05, 0.05, cat.ra.size)  # spread masses within their 0.1 dex bin
-        del cat
-        n_halo += M.size
-        n_sat = n_rad = 0
-        print(f"  shell {s}: {M.size} halos drawn, {_rss_mb()} MB", flush=True)
-        for c, lo in enumerate(range(0, M.size, CHUNK)):
-            k_c = jax.random.fold_in(k_s, c)
-            sl = slice(lo, lo + CHUNK)
-            chi = np.interp(z[sl], z_tab, chi_tab)
-            src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
-            fg["cib"] += paint_bucketed(NSIDE, lambda q: eg.cib_flux(eg.CIB_PARAMS, q, NU), src,
-                                        eg.point_pixels(NSIDE, src.theta, src.phi), S_CUT)
-            n_sat += src.theta.size - src.n_cen
-            del src
-            rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
-            if rs.theta.size:
-                fg["radio"] += paint_bucketed(NSIDE, lambda q: eg.radio_flux(eg.RADIO_PARAMS, q, NU), rs,
-                                              eg.point_pixels(NSIDE, rs.theta, rs.phi), S_CUT)
-                n_rad += rs.theta.size
-            del rs
-            print(f"    block {c}: {_rss_mb()} MB", flush=True)
-        big = M > 8e12  # M_200m; M_200c > 1e13 is selected below
-        if big.any():
-            Mc = m200m_to_m200c(M[big], z[big])
-            keep = Mc > 1e13
-            tb, pb, zb, Mc = theta[big][keep], phi[big][keep], z[big][keep], Mc[keep]
-            c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(zb), float(COSMO.h)))
-            for lo in range(0, Mc.size, CHUNK // 10):
-                sl = slice(lo, lo + CHUNK // 10)
-                pairs = bfy.halo_pairs(COSMO, NSIDE, tb[sl], pb[sl], zb[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
-                fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(zb[sl]), jnp.asarray(Mc[sl]),
-                                                        jnp.asarray(c[sl]), field="y"))
-                del pairs
-                jax.clear_caches()  # each block has its own array sizes; cached executables would pile up
-        print(f"  shell {s}: {n_sat} CIB satellites, {n_rad} radio, {_rss_mb()} MB", flush=True)
+    k_s = jax.random.fold_in(key, s)
+    rng = np.random.default_rng(int(jax.random.randint(k_s, (), 0, 2**31 - 1)))
+    cat = clustering.sample_halo_galaxies(delta[None], [sh], COSMO, z_halo, LOG10_M, dens, bias, k_s, visibility=vis, nthreads=NT, **hod)
+    theta, phi, z = np.radians(90.0 - cat.dec), np.radians(cat.ra), cat.z
+    M = cat.halo_mass * 10 ** rng.uniform(-0.05, 0.05, cat.ra.size)  # spread masses within their 0.1 dex bin
+    del cat
+    n_halo = M.size
+    n_sat = n_rad = 0
+    print(f"  shell {s}: {M.size} halos drawn, {_rss_mb()} MB", flush=True)
+    for c, lo in enumerate(range(0, M.size, CHUNK)):
+        k_c = jax.random.fold_in(k_s, c)
+        sl = slice(lo, lo + CHUNK)
+        chi = np.interp(z[sl], z_tab, chi_tab)
+        src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
+        fg["cib"] += paint_bucketed(NSIDE, lambda q: eg.cib_flux(eg.CIB_PARAMS, q, NU), src,
+                                    eg.point_pixels(NSIDE, src.theta, src.phi), S_CUT)
+        n_sat += src.theta.size - src.n_cen
+        del src
+        rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
+        if rs.theta.size:
+            fg["radio"] += paint_bucketed(NSIDE, lambda q: eg.radio_flux(eg.RADIO_PARAMS, q, NU), rs,
+                                          eg.point_pixels(NSIDE, rs.theta, rs.phi), S_CUT)
+            n_rad += rs.theta.size
+        del rs
+        print(f"    block {c}: {_rss_mb()} MB", flush=True)
+    big = M > 8e12  # M_200m; M_200c > 1e13 is selected below
+    if big.any():
+        Mc = m200m_to_m200c(M[big], z[big])
+        keep = Mc > 1e13
+        tb, pb, zb, Mc = theta[big][keep], phi[big][keep], z[big][keep], Mc[keep]
+        c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(zb), float(COSMO.h)))
+        for lo in range(0, Mc.size, CHUNK // 10):
+            sl = slice(lo, lo + CHUNK // 10)
+            pairs = bfy.halo_pairs(COSMO, NSIDE, tb[sl], pb[sl], zb[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
+            fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(zb[sl]), jnp.asarray(Mc[sl]),
+                                                    jnp.asarray(c[sl]), field="y"))
+            del pairs
+            jax.clear_caches()  # each block has its own array sizes; cached executables would pile up
+    print(f"  shell {s}: {n_sat} CIB satellites, {n_rad} radio, {_rss_mb()} MB", flush=True)
     fg["cib"] = np.asarray(eg.intensity_to_temperature(fg["cib"], NU)) * 1e6
     fg["radio"] = np.asarray(eg.intensity_to_temperature(fg["radio"], NU)) * 1e6
     fg["tsz"] = np.asarray(eg.y_to_temperature(fg["tsz"], NU)) * 1e6
@@ -199,14 +197,17 @@ def stage_fields(seed):
     print(f"shells and kappa: {time.perf_counter() - t0:.0f} s, {_rss_mb()} MB", flush=True)
 
 
-def stage_foregrounds(seed):
-    """CIB, radio and tSZ maps at 150 GHz (to `$DATA/bias/fg.npz`)."""
+def stage_foregrounds(seed, s):
+    """CIB, radio and tSZ maps at 150 GHz from the halos of shell `s` (to `$DATA/bias/fg<s>.npz`).
+
+    One process per shell: memory creeps up over a long loop of host-side draws, so each shell starts empty.
+    """
     t0 = time.perf_counter()
     shells, _ = shells_and_spectra()
-    deltas = np.load(DATA / "deltas.npy", mmap_mode="r")
-    fg, n_halo = foregrounds(shells, deltas, jax.random.fold_in(jax.random.key(seed), 1), cap_map(NSIDE, CAP_DEG))
-    np.savez(DATA / "fg.npz", n_halo=n_halo, **{k: v.astype(np.float32) for k, v in fg.items()})
-    print(f"foregrounds: {n_halo} halos, {time.perf_counter() - t0:.0f} s, {_rss_mb()} MB", flush=True)
+    delta = np.array(np.load(DATA / "deltas.npy", mmap_mode="r")[s])
+    fg, n_halo = foregrounds(s, shells[s], delta, jax.random.fold_in(jax.random.key(seed), 1), cap_map(NSIDE, CAP_DEG))
+    np.savez(DATA / f"fg{s:02d}.npz", n_halo=n_halo, **{k: v.astype(np.float32) for k, v in fg.items()})
+    print(f"foregrounds, shell {s}: {n_halo} halos, {time.perf_counter() - t0:.0f} s, {_rss_mb()} MB", flush=True)
 
 
 def stage_qe(seed):
@@ -215,11 +216,12 @@ def stage_qe(seed):
     shells, sp = shells_and_spectra()
     k_cmb, k_noise, k_gal = jax.random.split(jax.random.fold_in(jax.random.key(seed), 2), 3)
     kappa = np.load(DATA / "kappa.npy")
-    f = np.load(DATA / "fg.npz")
+    parts = [np.load(DATA / f"fg{s:02d}.npz") for s in range(len(shells))]
     vis = cap_map(NSIDE, CAP_DEG)
     # the monopole is unobservable; removing the in-cap mean also removes the step at the cap edge
-    fg = {k: (m := f[k].astype(np.float64)) - m[vis > 0].mean() * vis for k in ("cib", "radio", "tsz")}
-    n_halo = int(f["n_halo"])
+    fg = {k: (m := sum(p[k].astype(np.float64) for p in parts)) - m[vis > 0].mean() * vis for k in ("cib", "radio", "tsz")}
+    n_halo = sum(int(p["n_halo"]) for p in parts)
+    del parts
 
     # galaxies: a Euclid-like n(z) with b(z) = 1 + 0.8 z, 1 per arcmin^2, in the cap
     zg = np.linspace(0.0, Z_MAX, 400)
@@ -290,8 +292,11 @@ def run(seed):
     """The three stages, each in its own process so that each starts with empty memory."""
     import subprocess
 
-    for stage in ("fields", "foregrounds", "qe"):
-        subprocess.run([sys.executable, __file__, stage, str(seed)], check=True)
+    py = lambda *a: subprocess.run([sys.executable, __file__, *map(str, a)], check=True)
+    py("fields", seed)
+    for s in range(N_SHELLS - 1):
+        py("foregrounds", seed, s)
+    py("qe", seed)
     print(f"seed {seed} done", flush=True)
 
 
@@ -349,4 +354,4 @@ if __name__ == "__main__":
     elif sys.argv[1] == "plot":
         plot()
     else:
-        globals()[f"stage_{sys.argv[1]}"](int(sys.argv[2]))
+        globals()[f"stage_{sys.argv[1]}"](*map(int, sys.argv[2:]))
