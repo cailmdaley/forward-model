@@ -28,17 +28,25 @@ from ..galaxies import catalog
 __all__ = ["draw_latents", "simulate", "log_density"]
 
 
-def _forward_fields(
-    theta: Mapping[str, Float[ArrayLike, "..."]], latents: Mapping[str, Float[ArrayLike, "..."]], cond: Mapping[str, Any],
+def _log_prior(
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    priors: Mapping[str, Any],
+) -> Float[Array, ""]:
+    return sum(
+        (jnp.sum(priors[name].log_prob(jnp.asarray(val))) for name, val in theta.items() if name in priors),
+        jnp.asarray(0.0),
+    )
+
+
+def _source_fields(
+    cosmo: theory.Cosmology,
+    shells: Any,
+    delta: Float[Array, "n_shells npix"],
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    cond: Mapping[str, Any],
 ) -> tuple[dict[str, Array], Array, Array, Array]:
-    cosmo = theory.cosmology_from_theta(theta, cond["cosmo_fixed"])
-    shells = cond["shells"]
-    nside, lmax = int(cond["nside"]), int(cond["lmax"])
-
-    shell_cls = theory.shell_cls_from_pk(cosmo, shells, lmax, theory.nonlinear_matter_power)
-    delta = lognormal.lognormal_shells(shell_cls, latents["matter"], nside, lmax=lmax)
+    lmax = int(cond["lmax"])
     rdtype = delta.dtype
-
     z_nz = jnp.asarray(cond["z_nz"], dtype=rdtype)
     nz = spectra.shift_stretch_nz(z_nz, jnp.asarray(cond["nz"], dtype=rdtype), shift=theta["dz"])
     kappa = lensing.born_tomographic_convergence(cosmo, shells, delta, z_nz, nz)
@@ -52,6 +60,28 @@ def _forward_fields(
     ia_alm = jnp.stack([lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa_ia], axis=0)
     fields = {"delta": delta, "kappa": kappa, "kappa_ia": kappa_ia, "shear_alm": shear_alm + ia_alm}
     return fields, kappa_alm, shear_alm, ia_alm
+
+
+def _forward_fields(
+    theta: Mapping[str, Float[ArrayLike, "..."]], latents: Mapping[str, Float[ArrayLike, "..."]], cond: Mapping[str, Any],
+) -> tuple[dict[str, Array], Array, Array, Array]:
+    cosmo = theory.cosmology_from_theta(theta, cond["cosmo_fixed"])
+    shells = cond["shells"]
+    nside, lmax = int(cond["nside"]), int(cond["lmax"])
+    shell_cls = theory.shell_cls_from_pk(cosmo, shells, lmax, theory.nonlinear_matter_power)
+    delta = lognormal.lognormal_shells(shell_cls, latents["matter"], nside, lmax=lmax)
+    return _source_fields(cosmo, shells, delta, theta, cond)
+
+
+def _intrinsic_shapes(
+    latents: Mapping[str, Any], cond: Mapping[str, Any], rdtype: Any,
+) -> tuple[Float[Array, "n_gal"], Float[Array, "n_gal"]]:
+    n_gal = int(np.shape(cond["ra"])[0])
+    sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)
+    u_mod = jnp.clip(jnp.asarray(latents["e_mod"], dtype=rdtype), 1e-12, 1.0 - 1e-12)
+    e_mod = sigma_e * jnp.sqrt(-2.0 * jnp.log(u_mod))
+    rotation_angle = (2.0 * math.pi) * jnp.asarray(latents["rotation"], dtype=rdtype)
+    return e_mod, rotation_angle
 
 
 def _paint_and_observe(
@@ -89,6 +119,34 @@ def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _source_log_like(
+    theta: Mapping[str, Float[ArrayLike, "..."]],
+    alms: tuple[Array, Array, Array],
+    rdtype: Any,
+    data: Float[ArrayLike, "n_bins 2 npix"],
+    cond: Mapping[str, Any],
+    latents: Mapping[str, Any],
+) -> Float[Array, ""]:
+    n_gal = int(np.shape(cond["ra"])[0])
+    zeros_gal = jnp.zeros(n_gal, dtype=rdtype)
+    zero_obs = jax.tree.map(jnp.zeros_like, latents["observe"]) if "observe" in latents else {"z_shape": jnp.zeros((n_gal, 2), dtype=rdtype)}
+    _, c_hat_sig, model_f_hat, norms = _paint_and_observe(theta, alms, zeros_gal, zeros_gal, zero_obs, cond)
+
+    sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)
+    sigma_meas = catalog.per_galaxy(cond["sigma_meas"], cond["tomo_bin"], n_gal, rdtype)
+    var_pix = catalog.weighted_shear_variance(
+        cond["ra"], cond["dec"], sigma_e * sigma_e + sigma_meas * sigma_meas,
+        c_hat_sig["weight"], cond["tomo_bin"], int(cond["nside"]), int(np.asarray(cond["nz"]).shape[0]), norms,
+    )
+    observed = var_pix > 0.0
+    sigma_pix = jnp.sqrt(jnp.where(observed, var_pix, 1.0))[:, None, :]
+    return jnp.where(
+        observed[:, None, :],
+        dist.Normal(model_f_hat, sigma_pix).log_prob(jnp.asarray(data, dtype=rdtype)),
+        0.0,
+    ).sum()
+
+
 def simulate(
     theta: Mapping[str, Float[ArrayLike, "..."]],
     latents: Mapping[str, Any],
@@ -96,12 +154,7 @@ def simulate(
 ) -> dict[str, Any]:
     """Run the deterministic tomographic cosmic-shear forward model and return the full trace."""
     fields, *alms = _forward_fields(theta, latents, cond)
-    rdtype, n_gal = fields["delta"].dtype, int(np.shape(cond["ra"])[0])
-    sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)
-    u_mod = jnp.clip(jnp.asarray(latents["e_mod"], dtype=rdtype), 1e-12, 1.0 - 1e-12)
-    e_mod = sigma_e * jnp.sqrt(-2.0 * jnp.log(u_mod))
-    rotation_angle = (2.0 * math.pi) * jnp.asarray(latents["rotation"], dtype=rdtype)
-
+    e_mod, rotation_angle = _intrinsic_shapes(latents, cond, fields["delta"].dtype)
     c, c_hat, f_hat, _ = _paint_and_observe(theta, tuple(alms), e_mod, rotation_angle, latents["observe"], cond)
     d = sht.pseudo_cl_bandpowers(f_hat, cond["ell_edges"], int(cond["lmax"]), spin=2)
     return {"f": fields, "c": c, "c_hat": c_hat, "f_hat": f_hat, "d": d}
@@ -114,31 +167,8 @@ def log_density(
     cond: Mapping[str, Any],
 ) -> Float[Array, ""]:
     """Field-level log posterior of `theta` and `latents['matter']` given weighted shear maps."""
-    priors = cond["priors"]
-    log_prior = sum(
-        (jnp.sum(priors[name].log_prob(jnp.asarray(val))) for name, val in theta.items() if name in priors),
-        jnp.asarray(0.0),
-    )
     z_matter = jnp.asarray(latents["matter"])
     log_latents = -0.5 * jnp.sum(z_matter * z_matter)
-
     fields, *alms = _forward_fields(theta, latents, cond)
-    rdtype, n_gal = fields["delta"].dtype, int(np.shape(cond["ra"])[0])
-    zeros_gal = jnp.zeros(n_gal, dtype=rdtype)
-    zero_obs = jax.tree.map(jnp.zeros_like, latents["observe"]) if "observe" in latents else {"z_shape": jnp.zeros((n_gal, 2), dtype=rdtype)}
-    _, c_hat_sig, model_f_hat, norms = _paint_and_observe(theta, tuple(alms), zeros_gal, zeros_gal, zero_obs, cond)
-
-    sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)
-    sigma_meas = catalog.per_galaxy(cond["sigma_meas"], cond["tomo_bin"], n_gal, rdtype)
-    var_pix = catalog.weighted_shear_variance(
-        cond["ra"], cond["dec"], sigma_e * sigma_e + sigma_meas * sigma_meas,
-        c_hat_sig["weight"], cond["tomo_bin"], int(cond["nside"]), int(np.asarray(cond["nz"]).shape[0]), norms,
-    )
-    observed = var_pix > 0.0
-    sigma_pix = jnp.sqrt(jnp.where(observed, var_pix, 1.0))[:, None, :]
-    log_like = jnp.where(
-        observed[:, None, :],
-        dist.Normal(model_f_hat, sigma_pix).log_prob(jnp.asarray(data, dtype=rdtype)),
-        0.0,
-    ).sum()
-    return log_prior + log_latents + log_like
+    log_like = _source_log_like(theta, tuple(alms), fields["delta"].dtype, data, cond, latents)
+    return _log_prior(theta, cond["priors"]) + log_latents + log_like

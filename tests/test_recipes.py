@@ -15,9 +15,9 @@ from scipy.stats import chi2 as chi2_dist
 
 from narcissus.cosmology import spectra, theory
 from narcissus.fields import alignments, lensing, lognormal, sht
-from narcissus.galaxies import catalog
+from narcissus.galaxies import catalog, clustering
 from narcissus.observe import analytic, emulated, selection, transfer
-from narcissus.recipes import cmb_lensing, shear
+from narcissus.recipes import cmb_lensing, shear, threextwopt
 
 jax.config.update("jax_enable_x64", True)
 
@@ -574,3 +574,265 @@ def test_cmb_lensing_field_level_coverage():
     assert in68 >= 1, f"68% coverage too low: {in68}/{n_trials}, z={z_scores}"
     assert in95 >= 3, f"95% coverage too low: {in95}/{n_trials}, z={z_scores}"
     assert abs(float(np.mean(z_scores))) < 1.5, f"Biased mean z-score: {np.mean(z_scores):.3f}"
+
+
+# ---------------------------------------------------------------------------
+# 6. 3x2pt recipe (`narcissus.recipes.threextwopt`) and bias closure
+# ---------------------------------------------------------------------------
+
+
+def _threextwopt_cond(
+    *,
+    nside: int = 16,
+    lmax: int = 24,
+    n_shells: int = 5,
+    n_lens: int = 2,
+    n_src: int = 2,
+    ngal_lens: float = 2.0,
+    sigma_e: float = 0.25,
+    sigma_meas: float = 0.02,
+    response: float = 0.85,
+    full_sky: bool = False,
+    ell_edges: np.ndarray | None = None,
+) -> dict:
+    base = _shear_cond(
+        nside=nside, lmax=lmax, n_shells=n_shells, n_bins=n_src,
+        sigma_e=sigma_e, sigma_meas=sigma_meas, response=response,
+        full_sky=full_sky, ell_edges=ell_edges,
+    )
+    z_lens = np.linspace(0.05, 1.2, 120)
+    lens_centers = np.linspace(0.32, 0.58, n_lens)
+    nz_lens = np.stack([np.exp(-0.5 * ((z_lens - z0) / 0.09) ** 2) for z0 in lens_centers], axis=0)
+    lens_weight = np.ones(sht.nside2npix(nside), dtype=np.float64) if full_sky else _smooth_mask(nside, -25.0, 15.0)
+    priors = {
+        **base["priors"],
+        "b1": dist.Normal(jnp.full(n_lens, 0.5), 1.0),
+        "b2": dist.Normal(jnp.zeros(n_lens), 1.0),
+        "bs": dist.Normal(jnp.zeros(n_lens), 1.0),
+        "bnabla": dist.Normal(jnp.zeros(n_lens), 5.0),
+        "dz_lens": dist.Normal(jnp.zeros(n_lens), 0.02),
+    }
+    return {
+        **base,
+        "z_lens": z_lens,
+        "nz_lens": nz_lens,
+        "ngal_lens": ngal_lens,
+        "lens_weight": lens_weight,
+        "priors": priors,
+    }
+
+
+def _threextwopt_theta(n_lens: int = 2, n_src: int = 2, *, nonlinear_bias: bool = True) -> dict:
+    return {
+        "omega_m": jnp.asarray(0.315),
+        "sigma_8": jnp.asarray(0.811),
+        "a_ia": jnp.asarray(0.6),
+        "m": jnp.linspace(0.02, -0.01, n_src),
+        "dz": jnp.linspace(0.01, -0.015, n_src),
+        "b1": jnp.linspace(0.5, 0.9, n_lens),
+        "b2": jnp.linspace(0.25, -0.15, n_lens) if nonlinear_bias else jnp.zeros(n_lens),
+        "bs": jnp.linspace(-0.12, 0.18, n_lens) if nonlinear_bias else jnp.zeros(n_lens),
+        "bnabla": jnp.linspace(-0.8, 0.4, n_lens) if nonlinear_bias else jnp.zeros(n_lens),
+        "dz_lens": jnp.linspace(0.01, -0.01, n_lens),
+    }
+
+
+def test_threextwopt_eval_shape_and_shear_parity():
+    cond = _threextwopt_cond(nside=8, lmax=10, n_shells=4, n_lens=2, n_src=2)
+    theta = _threextwopt_theta(2, 2)
+    latents = threextwopt.draw_latents(jax.random.key(20), cond)
+    npix = sht.nside2npix(8)
+    n_gal = cond["ra"].size
+
+    shapes = jax.eval_shape(lambda th, z: threextwopt.simulate(th, z, cond), theta, latents)
+    assert set(shapes) == {"f", "c", "i", "i_hat", "c_hat", "f_hat", "d"}
+    assert set(shapes["f"]) == {"delta", "kappa", "kappa_ia", "shear_alm", "delta_g", "basis"}
+    assert set(shapes["f"]["basis"]) == {"1", "delta", "delta2", "s2", "nabla2delta"}
+    assert shapes["f"]["delta_g"].shape == (2, npix)
+    assert shapes["i"].shape == (2, npix)
+    assert shapes["i_hat"].shape == (2, npix)
+    assert shapes["c"]["e"].shape == (n_gal, 2)
+    assert shapes["f_hat"]["lens"].shape == (2, npix)
+    assert shapes["f_hat"]["shear"].shape == (2, 2, npix)
+    assert shapes["d"]["gg"].shape == (3, 3)
+    assert shapes["d"]["gs"].shape == (4, 3)
+    assert shapes["d"]["ss"].shape == (3, 3)
+
+    data = {"lens": jnp.zeros((2, npix)), "shear": jnp.zeros((2, 2, npix))}
+    lp_shape = jax.eval_shape(lambda th, z, d: threextwopt.log_density(th, z, d, cond), theta, latents, data)
+    assert lp_shape.shape == ()
+
+    # Source bandpowers must match `shear.simulate` identically for the same latents
+    tr_3x2 = jax.jit(lambda th, z: threextwopt.simulate(th, z, cond))(theta, latents)
+    tr_sh = jax.jit(lambda th, z: shear.simulate(th, z, cond))(theta, latents)
+    np.testing.assert_allclose(np.asarray(tr_3x2["d"]["ss"]), np.asarray(tr_sh["d"]), rtol=1e-12, atol=1e-15)
+
+
+def test_threextwopt_check_grads():
+    cond = _threextwopt_cond(nside=8, lmax=10, n_shells=3, n_lens=2, n_src=2, ngal_lens=1.0, sigma_e=0.2, sigma_meas=0.02)
+    theta = _threextwopt_theta(2, 2, nonlinear_bias=True)
+    latents = threextwopt.draw_latents(jax.random.key(21), cond)
+    tr = jax.jit(lambda th, z: threextwopt.simulate(th, z, cond))(theta, latents)
+    data = {"lens": tr["i_hat"], "shear": tr["f_hat"]["shear"]}
+
+    check_grads(
+        jax.jit(lambda th, z: threextwopt.simulate(th, z, cond)["d"]),
+        (theta, latents),
+        order=1,
+        modes=["fwd", "rev"],
+        eps=1e-6,
+        rtol=1e-4,
+        atol=1e-6,
+    )
+    check_grads(
+        jax.jit(lambda th, z: threextwopt.log_density(th, {"matter": z}, data, cond)),
+        (theta, latents["matter"]),
+        order=1,
+        modes=["fwd", "rev"],
+        eps=1e-6,
+        rtol=1e-4,
+        atol=1e-5,
+    )
+    grads = jax.grad(lambda th: threextwopt.log_density(th, {"matter": latents["matter"]}, data, cond))(theta)
+    for key in ("omega_m", "sigma_8", "b1", "b2", "bs", "bnabla", "dz_lens", "a_ia", "m", "dz"):
+        assert bool(jnp.all(jnp.isfinite(grads[key]))), f"Non-finite grad for {key}"
+        assert float(jnp.max(jnp.abs(grads[key]))) > 0.0, f"Zero grad for {key}"
+
+
+def test_threextwopt_ensemble_mean_vs_theory():
+    nside, lmax, n_lens, n_src = 32, 40, 2, 2
+    ell_edges = np.array([4, 12, 20, 28, 36], dtype=np.int64)
+    cond = _threextwopt_cond(
+        nside=nside, lmax=lmax, n_shells=20, n_lens=n_lens, n_src=n_src,
+        ngal_lens=2.0, sigma_e=0.005, sigma_meas=0.001, response=0.85,
+        full_sky=False, ell_edges=ell_edges,
+    )
+    theta = _threextwopt_theta(n_lens, n_src, nonlinear_bias=False)
+
+    sim_jit = jax.jit(lambda z: threextwopt.simulate(theta, z, cond)["d"])
+    n_sims = 128
+    keys = jax.random.split(jax.random.key(22), n_sims)
+    draws = [jax.tree.map(np.asarray, sim_jit(threextwopt.draw_latents(k, cond))) for k in keys]
+    d_gg = np.stack([d["gg"] for d in draws])
+    d_gs = np.stack([d["gs"] for d in draws])
+    d_ss = np.stack([d["ss"] for d in draws])
+
+    cosmo = theory.cosmology_from_theta(theta, cond["cosmo_fixed"])
+    nz_lens = spectra.shift_stretch_nz(jnp.asarray(cond["z_lens"]), jnp.asarray(cond["nz_lens"]), shift=theta["dz_lens"])
+    nz_src = spectra.shift_stretch_nz(jnp.asarray(cond["z_nz"]), jnp.asarray(cond["nz"]), shift=theta["dz"])
+    cl_all = np.asarray(
+        spectra.angular_cls(
+            cosmo,
+            [
+                spectra.NumberCounts(z=jnp.asarray(cond["z_lens"]), nz=nz_lens, bias=1.0 + theta["b1"]),
+                spectra.WeakLensing(z=jnp.asarray(cond["z_nz"]), nz=nz_src, a1=theta["a_ia"]),
+            ],
+            np.arange(lmax + 1),
+            theory.nonlinear_matter_power,
+            pk_lin_fn=theory.linear_matter_power,
+        )
+    )
+
+    npix = sht.nside2npix(nside)
+    bp_win = spectra.bandpower_windows(ell_edges, lmax)
+    w_lens = np.broadcast_to(np.asarray(cond["lens_weight"], dtype=np.float64), (n_lens, npix))
+    ngal = np.broadcast_to(np.asarray(cond["ngal_lens"], dtype=np.float64), (n_lens,))
+    masks_l = [w_lens[a] / w_lens[a].mean() for a in range(n_lens)]
+    noise_l = [(4.0 * math.pi / npix) / (ngal[a] * (clustering.ARCMIN2_SPHERE / npix) * w_lens[a].mean()) for a in range(n_lens)]
+
+    pix = catalog._ang2pix_ring(cond["ra"], cond["dec"], nside)
+    tomo_bin = np.asarray(cond["tomo_bin"])
+    m_np = np.asarray(theta["m"])
+    masks_s, noise_s = [], []
+    for b in range(n_src):
+        w_map = np.bincount(pix[tomo_bin == b], minlength=npix).astype(np.float64)
+        w_mean = w_map.sum() / npix
+        masks_s.append(w_map / w_mean)
+        v_pix = (w_map * (cond["sigma_e"] ** 2 + cond["sigma_meas"] ** 2)) / (cond["response"] * w_mean) ** 2
+        noise_s.append((4.0 * math.pi / npix**2) * float(np.sum(v_pix)))
+
+    th_gg = np.stack([
+        bp_win @ (
+            np.asarray(selection.expected_cls(cl_all[a, b][None, None], masks_l[a][None], masks_l[b][None], lmax=lmax, spins=(0, 0), window_lmax=2 * lmax))
+            + (noise_l[a] if a == b else 0.0)
+        )
+        for a in range(n_lens) for b in range(a, n_lens)
+    ])
+    th_gs = np.stack([
+        bp_win @ np.asarray(
+            selection.expected_cls(
+                ((1.0 + m_np[b]) * cl_all[a, n_lens + b])[None, None],
+                masks_l[a][None], masks_s[b][None], lmax=lmax, spins=(0, 2), window_lmax=2 * lmax,
+            )
+        )
+        for a in range(n_lens) for b in range(n_src)
+    ])
+    th_ss = np.stack([
+        bp_win @ (
+            np.asarray(
+                selection.expected_cls(
+                    ((1.0 + m_np[a]) * (1.0 + m_np[b]) * cl_all[n_lens + a, n_lens + b])[None, None],
+                    masks_s[a][None], masks_s[b][None], lmax=lmax, spins=(2, 2), window_lmax=2 * lmax,
+                )
+            )[0]
+            + (noise_s[a] if a == b else 0.0)
+        )
+        for a in range(n_src) for b in range(a, n_src)
+    ])
+
+    def _chi2_pte(sim_arr: np.ndarray, th_arr: np.ndarray) -> tuple[float, int, float]:
+        flat = sim_arr.reshape(n_sims, -1)
+        th = th_arr.ravel()
+        diff = flat.mean(axis=0) - th
+        cov = np.cov(flat, rowvar=False) / n_sims
+        dof = th.size
+        hartlap = (n_sims - dof - 2) / (n_sims - 1)
+        c2 = float(hartlap * (diff @ np.linalg.solve(cov, diff)))
+        return c2, dof, float(chi2_dist.sf(c2, dof))
+
+    for name, sim_a, th_a in (("gg", d_gg, th_gg), ("gs", d_gs, th_gs), ("ss", d_ss, th_ss)):
+        c2, dof, pte = _chi2_pte(sim_a, th_a)
+        print(f"3x2pt {name}: chi2={c2:.2f}/{dof} (PTE={pte:.3f}), ratio=[{(sim_a.mean(0)/th_a).min():.4f}, {(sim_a.mean(0)/th_a).max():.4f}]")
+        assert pte > 0.01, f"3x2pt {name} chi2={c2:.2f}/{dof} (PTE={pte:.3f}), mean/th={sim_a.mean(0) / th_a}"
+
+    joint_sim = np.concatenate([d_gg.reshape(n_sims, -1), d_gs.reshape(n_sims, -1), d_ss.reshape(n_sims, -1)], axis=1)
+    joint_th = np.concatenate([th_gg.ravel(), th_gs.ravel(), th_ss.ravel()])
+    c2_j, dof_j, pte_j = _chi2_pte(joint_sim, joint_th)
+    print(f"3x2pt joint: chi2={c2_j:.2f}/{dof_j} (PTE={pte_j:.3f})")
+    assert pte_j > 0.01, f"3x2pt joint chi2={c2_j:.2f}/{dof_j} (PTE={pte_j:.3f})"
+
+
+def test_bias_closure_exact_recovery():
+    nside, lmax, n_real = 16, 24, 6
+    npix = sht.nside2npix(nside)
+    rng = np.random.default_rng(30)
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    delta = np.zeros((n_real, npix))
+    s2 = np.zeros((n_real, npix))
+    lap = np.zeros((n_real, npix))
+    for r in range(n_real):
+        alm = sht.real_to_complex_alm(jnp.asarray(rng.normal(0.0, 0.05, (lmax + 1) ** 2)), lmax=lmax)
+        d = np.asarray(sht.alm2map(alm, nside, lmax=lmax, spin=0))
+        delta[r] = d
+        s2[r] = np.asarray(clustering.tidal_field(alm, nside, lmax=lmax))
+        s2[r] -= s2[r].mean()
+        lap[r] = np.asarray(sht.alm2map(sht.almxfl(alm, -ell * (ell + 1.0) / 1e4, lmax=lmax), nside, lmax=lmax, spin=0))
+    basis = {
+        "1": 1.0 + delta,
+        "delta": delta,
+        "delta2": delta**2 - np.mean(delta**2, axis=-1, keepdims=True),
+        "s2": s2,
+        "nabla2delta": lap,
+    }
+    truth = {"b1": 0.7, "b2": -0.35, "bs": 0.22, "bnabla": -1.4}
+    dg = np.asarray(clustering.hybrid_bias(basis, **truth))
+    fit = clustering.fit_hybrid_bias(basis, dg, lmax=lmax, lmin=2)
+    for k, v in truth.items():
+        np.testing.assert_allclose(fit[k], v, rtol=1e-10, atol=1e-10)
+
+    edges = np.array([2, 8, 16, 24], dtype=np.int64)
+    res = clustering.bias_closure(basis, dg, edges, lmax=lmax, lmin_fit=2, lmax_fit=20)
+    np.testing.assert_allclose(res["ratio_gg"], 1.0, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(res["ratio_gm"], 1.0, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(res["r_cc"], 1.0, rtol=1e-10, atol=1e-10)
+    assert abs(res["c_shot"]) < 1e-18
