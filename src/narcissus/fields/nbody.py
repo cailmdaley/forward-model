@@ -963,7 +963,7 @@ def pgd_displacement(x: jax.Array, a: ArrayLike, pgd: Pgd, *, box_size: float, n
     return alpha * _pm_force(x, n_mesh, box_size, band)
 
 
-def emulator_displacement(psi1: jax.Array, omega_m: ArrayLike, d1: ArrayLike, *, box_size: float, h: float, tile: int = 64) -> jax.Array:
+def emulator_displacement(psi1: jax.Array, omega_m: ArrayLike, d1: ArrayLike, *, box_size: float, h: ArrayLike, tile: int = 64) -> jax.Array:
     """Nonlinear N-body displacement emulated from the linear one (Jamieson et al. 2025).
 
     Evaluates the field-level emulator of Jamieson et al. (2025, arXiv:2408.07699),
@@ -973,10 +973,12 @@ def emulator_displacement(psi1: jax.Array, omega_m: ArrayLike, d1: ArrayLike, *,
     maps the Zel'dovich displacement at `z = 0` to the N-body displacement at linear
     growth `D1`, conditioned on `Omega_m` and `D1`. It sees 48 lattice cells around each
     output cell, so the box is padded periodically and evaluated in `tile^3` blocks, each
-    rematerialised in reverse mode so that gradients hold one block's activations.
+    rematerialised in reverse mode so that a gradient holds one block's residual-block
+    inputs.
 
     The emulator only knows lattice units: it is accurate for a particle spacing
-    `box_size / n` of `1000 / 512 Mpc/h` (1.95 Mpc/h), the spacing it was trained at.
+    `box_size / n` of `1000 / 512 Mpc/h` (1.95 Mpc/h), the spacing it was trained at,
+    which this function does not check.
 
     Differentiable with respect to `psi1`, `omega_m` and `d1`.
 
@@ -1027,7 +1029,7 @@ def emulator_shells(
     delta: jax.Array,
     *,
     box_size: float,
-    chi_edges: Sequence[float],
+    chi_edges: ArrayLike | Sequence[float],
     nside: int,
     shells_per_node: int = 1,
     tile: int = 64,
@@ -1187,11 +1189,12 @@ def _emulator_apply(params: dict, x: jax.Array, omega_m: jax.Array, d1: jax.Arra
     """Forward pass of the `jax_nbody_emulator` V-Net on one channels-last crop.
 
     The same network as `jax_nbody_emulator.StyleNBodyEmulatorCore.apply` (agreement to
-    float32 rounding is tested), written channels-last with the upsampling as one tap per
-    output parity: XLA on CPU runs channels-first convolutions inside a loop an order of
-    magnitude slower, and the dilated upsampling convolution six times slower.
-    `x` is `(m, m, m, 3)` Zel'dovich displacement in Mpc/h; returns the `(m - 96)^3`
-    centre of the N-body displacement.
+    float32 rounding is tested), written for XLA on CPU, which inside a loop runs
+    channels-first convolutions, strided and dilated convolutions, and the convolutions
+    that autodiff derives an order of magnitude slower: channels-last, with the down- and
+    upsampling as matrix products per tap and the convolution adjoint written by hand
+    (`_conv_valid`). `x` is `(m, m, m, 3)` Zel'dovich displacement in Mpc/h; returns the
+    `(m - 96)^3` centre of the N-body displacement.
     """
     style = jnp.stack([(omega_m - 0.3) * 5.0, d1 - 1.0])
 
@@ -1200,9 +1203,13 @@ def _emulator_apply(params: dict, x: jax.Array, omega_m: jax.Array, d1: jax.Arra
         w = w / jnp.sqrt(jnp.sum(w**2, axis=(1, 2, 3, 4), keepdims=True) + 1e-8)
         return w.transpose(2, 3, 4, 1, 0)  # (k, k, k, in, out)
 
-    def conv(x, p, stride=1):
-        y = jax.lax.conv_general_dilated(x[None], kernel(p), (stride,) * 3, "VALID", dimension_numbers=("NDHWC", "DHWIO", "NDHWC"))
-        return y[0] + p["bias"]
+    def conv(x, p):
+        return _conv_valid(x, kernel(p)) + p["bias"]
+
+    def down(x, p):
+        # Downsampling by 2 (2^3 kernel, stride 2): output cell i takes input cells 2i + a.
+        m = x.shape[0] // 2
+        return jnp.einsum("xpyqzrc,pqrco->xyzo", x.reshape(m, 2, m, 2, m, 2, -1), kernel(p)) + p["bias"]
 
     def up(x, p):
         # Upsampling by 2 (input dilation, padding 1, 2^3 kernel): output cell 2i + a
@@ -1213,23 +1220,58 @@ def _emulator_apply(params: dict, x: jax.Array, omega_m: jax.Array, d1: jax.Arra
 
     act = partial(jax.nn.leaky_relu, negative_slope=0.01)
 
-    def res(x, p, last_act=True):
+    # Rematerialised in reverse mode, so that a gradient holds the residual blocks'
+    # inputs rather than every activation inside them.
+    @partial(jax.checkpoint, static_argnums=(2,))
+    def res(x, p, last_act):
         y = conv(x, p["skip"])[2:-2, 2:-2, 2:-2]
         x = conv(act(conv(x, p["conv_0"])), p["conv_1"])
         return act(x + y) if last_act else x + y
 
     x = x * (d1 / 6.0)
     x0 = x[48:-48, 48:-48, 48:-48]
-    y0 = res(res(x, params["conv_l00"]), params["conv_l01"])
-    y1 = res(act(conv(y0, params["down_l0"]["conv_0"], 2)), params["conv_l1"])
-    y2 = res(act(conv(y1, params["down_l1"]["conv_0"], 2)), params["conv_l2"])
-    x = res(act(conv(y2, params["down_l2"]["conv_0"], 2)), params["conv_c"])
+    y0 = res(res(x, params["conv_l00"], True), params["conv_l01"], True)
+    y1 = res(act(down(y0, params["down_l0"]["conv_0"])), params["conv_l1"], True)
+    y2 = res(act(down(y1, params["down_l1"]["conv_0"])), params["conv_l2"], True)
+    x = res(act(down(y2, params["down_l2"]["conv_0"])), params["conv_c"], True)
     for skip, crop, level in ((y2, 4, "2"), (y1, 16, "1"), (y0, 40, "0")):
         x = act(up(x, params[f"up_r{level}"]["conv_0"]))
         x = jnp.concatenate([skip[crop:-crop, crop:-crop, crop:-crop], x], axis=-1)
-        x = res(x, params[f"conv_r{level}" if level != "0" else "conv_r00"])
-    x = res(x, params["conv_r01"], last_act=False)
+        x = res(x, params[f"conv_r{level}" if level != "0" else "conv_r00"], True)
+    x = res(x, params["conv_r01"], False)
     return (x + x0) * 6.0
+
+
+@jax.custom_vjp
+def _conv_valid(x: jax.Array, w: jax.Array) -> jax.Array:
+    """Channels-last 3D convolution of `(m, m, m, c)` with `(k, k, k, c, o)`, no padding.
+
+    The adjoint computes the input cotangent as the same convolution of the padded output
+    cotangent with the flipped kernel, and the kernel cotangent as one matrix product per
+    tap, which XLA on CPU runs about 20 times faster inside a loop than the convolutions
+    autodiff derives.
+    """
+    return jax.lax.conv_general_dilated(x[None], w, (1, 1, 1), "VALID", dimension_numbers=("NDHWC", "DHWIO", "NDHWC"))[0]
+
+
+def _conv_valid_fwd(x, w):
+    return _conv_valid(x, w), (x, w)
+
+
+def _conv_valid_bwd(res, g):
+    x, w = res
+    k, m = w.shape[0], g.shape[0]
+    x_bar = _conv_valid(jnp.pad(g, ((k - 1, k - 1),) * 3 + ((0, 0),)), jnp.flip(w, (0, 1, 2)).swapaxes(3, 4))
+
+    def tap(offset):
+        window = jax.lax.dynamic_slice(x, (offset[0], offset[1], offset[2], 0), (m, m, m, x.shape[-1]))
+        return jnp.einsum("xyzc,xyzo->co", window, g)
+
+    w_bar = jax.lax.map(tap, jnp.asarray(np.stack(np.unravel_index(np.arange(k**3), (k, k, k)), axis=-1)))
+    return x_bar, w_bar.reshape(w.shape)
+
+
+_conv_valid.defvjp(_conv_valid_fwd, _conv_valid_bwd)
 
 
 def _uniform_interp(x: ArrayLike, x0: ArrayLike, x1: ArrayLike, table: ArrayLike) -> jax.Array:
