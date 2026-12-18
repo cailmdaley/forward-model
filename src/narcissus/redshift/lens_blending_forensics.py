@@ -524,7 +524,7 @@ def compute_photoz_stratified_forensics(
 def crowding_systematics_correlations(
     crowd_metric: np.ndarray,
     props: Mapping[str, np.ndarray],
-) -> dict[str, dict[str, float]]:
+) -> dict[str, dict[str, float | int]]:
     """Compute Spearman rank correlation and standardized linear slope between a
     crowding metric (e.g. ``w1_beam_nir_contam``) and lens survey/photometry properties
     (e.g. ``w_sys``, ``depth_opt``, ``snr_w1``, ``mref``).

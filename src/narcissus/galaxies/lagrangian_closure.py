@@ -621,7 +621,7 @@ class ThreeByTwoTheoryModel:
         cl_all = spectra.angular_cls(
             cosmo,
             [tr_l, tr_s],
-            self.ell_nodes,
+            np.asarray(self.ell_nodes, dtype=float),
             theory.nonlinear_matter_power,
             pk_lin_fn=theory.linear_matter_power,
             ell_limber=0,

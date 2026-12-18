@@ -331,7 +331,7 @@ def posterior_calibration_metrics(
     z_true: np.ndarray,
     *,
     mask: np.ndarray | None = None,
-) -> dict[str, float]:
+) -> dict[str, float | int]:
     """Compute exact PIT, CRPS, 68% coverage, sigma_NMAD, and outlier fractions."""
     zt = np.asarray(z_true, dtype=np.float64)
     valid = np.isfinite(zt) & (zt > 0.0)
