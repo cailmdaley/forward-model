@@ -264,28 +264,40 @@ def stage_fit(args) -> None:
     bins = jnp.asarray(bin_matrix)
     use = slice(1, n_shells)  # the nearest shell (0 to 150 Mpc/h) has too few modes and particles
 
-    def statistics(shells):
-        alm = jax.lax.map(lambda m: sht.map2alm(m, lmax, niter=0, nthreads=args.threads), shells.astype(jnp.float64))
-        cl = jnp.maximum(sht.alm2cl(alm) - jnp.asarray(shot), 1e-18)
-        low = shells[:, ring2nest_low].reshape(n_shells, -1, (nside // SKEW_NSIDE) ** 2).mean(axis=-1)
-        s3 = jnp.mean(low**3, axis=-1) / jnp.mean(low**2, axis=-1) ** 1.5
-        return cl @ bins.T, s3
+    cpu_dev = jax.devices("cpu")[0]
+    run_dev = jax.devices()[0]
+    shot_cpu = jax.device_put(jnp.asarray(shot), cpu_dev)
+    bins_cpu = jax.device_put(bins, cpu_dev)
+    ref_binned_cpu = jax.device_put(jnp.asarray(ref_binned), cpu_dev)
+    ref_s3_cpu = jax.device_put(jnp.asarray(ref["s3"]), cpu_dev)
+    ring2nest_cpu = jax.device_put(ring2nest_low, cpu_dev)
 
-    def loss_of(theta):
-        pgd = nbody.Pgd(alpha=jnp.exp(theta[0]), mu=theta[1], k_l=jnp.exp(theta[2]), k_s=jnp.exp(theta[3]))
-        cl, s3 = statistics(shells_fn(latents, pgd))
-        l_cl = jnp.mean(jnp.log(cl[use] / ref_binned[use]) ** 2, axis=-1)
-        l_s3 = (s3[use] / ref["s3"][use] - 1.0) ** 2
+    def stat_loss(shells_cpu):
+        alm = jax.lax.map(lambda m: sht.map2alm(m, lmax, niter=0, nthreads=args.threads), shells_cpu.astype(jnp.float64))
+        cl = jnp.maximum(sht.alm2cl(alm) - shot_cpu, 1e-18) @ bins_cpu.T
+        low = shells_cpu[:, ring2nest_cpu].reshape(n_shells, -1, (nside // SKEW_NSIDE) ** 2).mean(axis=-1)
+        s3 = jnp.mean(low**3, axis=-1) / jnp.mean(low**2, axis=-1) ** 1.5
+        l_cl = jnp.mean(jnp.log(cl[use] / ref_binned_cpu[use]) ** 2, axis=-1)
+        l_s3 = (s3[use] / ref_s3_cpu[use] - 1.0) ** 2
         return jnp.sum(l_cl + l_s3), (cl, s3)
 
-    print(f"reference targets ready (nside={nside}, lmax_fit={lmax_fit}), peak RSS {_peak_gb():.1f} GB", flush=True)
-    value_and_grad = jax.jit(jax.value_and_grad(loss_of, has_aux=True)).lower(jnp.zeros(4)).compile()
-    print(f"compiled, peak RSS {_peak_gb():.1f} GB; {value_and_grad.memory_analysis()}", flush=True)
+    stat_val_and_grad = jax.jit(jax.value_and_grad(stat_loss, has_aux=True), backend="cpu")
+
+    @jax.jit
+    def run_shells(theta):
+        pgd = nbody.Pgd(alpha=jnp.exp(theta[0]), mu=theta[1], k_l=jnp.exp(theta[2]), k_s=jnp.exp(theta[3]))
+        return shells_fn(latents, pgd)
+
+    print(f"reference targets ready (nside={nside}, lmax_fit={lmax_fit}, dev={run_dev.platform}), peak RSS {_peak_gb():.1f} GB", flush=True)
     history = []
 
     def fun(theta):
         t0 = time.perf_counter()
-        (val, (cl, s3)), g = value_and_grad(jnp.asarray(theta))
+        th_j = jnp.asarray(theta, dtype=jnp.float64)
+        shells, vjp_shells = jax.vjp(run_shells, th_j)
+        (val, (cl, s3)), g_shells = stat_val_and_grad(jax.device_put(shells, cpu_dev))
+        (g,) = vjp_shells(jax.device_put(g_shells.astype(shells.dtype), run_dev))
+        jax.block_until_ready(g)
         history.append(dict(theta=list(map(float, theta)), loss=float(val), grad=np.asarray(g).tolist(),
                             cl_ratio=(np.asarray(cl) / ref_binned).tolist(), s3_ratio=(np.asarray(s3) / ref["s3"]).tolist(),
                             seconds=time.perf_counter() - t0))
