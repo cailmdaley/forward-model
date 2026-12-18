@@ -1,0 +1,3 @@
+# Inference
+
+::: narcissus.inference

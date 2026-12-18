@@ -11,6 +11,8 @@ pip install -e ".[dev]"            # core plus the reference codes: GLASS, CAMB,
 pip install -e ".[theory]"         # cloelib power spectra
 pip install -e ".[pixel,measure]"  # GalSim, astropy, fitsio for rendering, injection, and measurement
 pip install -e ".[jax-galsim]"     # the optional differentiable renderer
+pip install -e ".[emulators]"      # Equinox, Optax, and FlowJAX for transfer and population emulators
+pip install -e ".[inference]"      # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE
 ```
 
 Use `ducc0` 0.42.0 or later.
@@ -93,6 +95,13 @@ python docs/assets/make_header.py   # header.svg
 python docs/assets/make_design.py   # design.svg, the diagram of objects and operators
 ```
 
-`make_design.py` reads the objects, operators, and conditioning objects from `docs/assets/design.toml`, and Graphviz places them, so you never edit a coordinate.
+`make_design.py` reads the objects, operators, conditioning objects, and closure pairs from `docs/assets/design.toml`, and Graphviz places them, so you never edit a coordinate.
 To change the diagram, edit `design.toml` and run the script again.
 The script needs Graphviz's `dot` on your path (`apt install graphviz` or `brew install graphviz`).
+On a host without root access, install a user-local copy with `micromamba` (including `librsvg` if you want `rsvg-convert` to inspect a PNG rendering):
+
+```bash
+curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xvj -C ~/.local/bin --strip-components=1 bin/micromamba
+micromamba create -y -r ~/.local/share/micromamba -n graphviz -c conda-forge graphviz librsvg
+PATH="$HOME/.local/share/micromamba/envs/graphviz/bin:$PATH" python docs/assets/make_design.py
+```

@@ -28,15 +28,14 @@ from narcissus.contracts import (
     EllipticityType,
     ExposureTable,
     MeasuredCatalog,
-    MorphType,
-    ObjectType,
     Reddening,
     Spin2Convention,
     SurveyConditions,
     TruthCatalog,
 )
 from narcissus.images import coaddition, injection
-from narcissus.measure import genshear, match, metadetect, sep, sextractor
+from narcissus.measure import genshear, metadetect, sep, sextractor
+from narcissus.measure.match import match
 
 __all__ = ["observe"]
 
@@ -46,37 +45,7 @@ def _to_truth_catalog(
 ) -> tuple[TruthCatalog, np.dtype]:
     if isinstance(c, TruthCatalog):
         return c, np.dtype(np.float32)
-    ra, dec = np.asarray(c["ra"], dtype=np.float64), np.asarray(c["dec"], dtype=np.float64)
-    n = ra.shape[0]
-    phot_dtype = np.asarray(c["mag"]).dtype
-    flux = (10.0 ** ((22.5 - np.asarray(c["mag"], dtype=np.float64)) / 2.5)).astype(np.float32)
-    e_int, gamma = np.asarray(c["e_int"], dtype=np.float32), np.asarray(c["gamma"], dtype=np.float32)
-    kappa = np.asarray(c["kappa"], dtype=np.float32) if "kappa" in c else np.zeros(n, dtype=np.float32)
-    cols = {
-        "object_id": np.arange(1, n + 1, dtype=np.int64),
-        "object_type": np.full(n, int(ObjectType.GALAXY), dtype=np.uint8),
-        "ra": ra, "dec": dec,
-        "z_true": np.full(n, 0.5, dtype=np.float32),
-        "e1_int": e_int[:, 0], "e2_int": e_int[:, 1],
-        "gamma1": gamma[:, 0], "gamma2": gamma[:, 1], "kappa": kappa,
-        "weight": np.ones(n, dtype=np.float32), "sed_id": np.zeros(n, dtype=np.int32),
-        "morph_type": np.full(n, int(MorphType.SERSIC), dtype=np.uint8),
-        "hlr": np.asarray(c["hlr"], dtype=np.float32),
-        "sersic_n": np.ones(n, dtype=np.float32),
-        "bulge_frac": np.zeros(n, dtype=np.float32),
-        "bulge_hlr": np.full(n, np.nan, dtype=np.float32),
-        "tomo_bin": np.full(n, -1, dtype=np.int16),
-        "inj_tier": np.zeros(n, dtype=np.uint8),
-        "inj_weight": np.ones(n, dtype=np.float32),
-        "pair_id": np.full(n, -1, dtype=np.int64),
-        "rot_angle": np.zeros(n, dtype=np.float32),
-        f"flux_{band}": flux,
-    }
-    meta = CatalogMetadata(
-        spin2=Spin2Convention.IAU, ellipticity_type=EllipticityType.SHEAR,
-        reddening=Reddening.EXTINCTED, bands=(band,), seed_manifest=seed_manifest,
-    )
-    return TruthCatalog.from_arrays(cols, metadata=meta), phot_dtype
+    return TruthCatalog.from_dict(c, band=band, seed_manifest=seed_manifest), np.asarray(c["mag"]).dtype
 
 
 def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
