@@ -24,7 +24,7 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   `evaluate_benchmark_case`).
 """
 
-from . import atmosphere_gp, benchmark as benchmark_mod, chromatic, focal_plane, physical, scoring, wrappers
+from . import atmosphere_gp, benchmark as benchmark_mod, chromatic, focal_plane, physical, scoring, static_residual, wrappers
 from .atmosphere_gp import (
     Gp8Hyperparams,
     Gp8Model,
@@ -121,6 +121,20 @@ from .scoring import (
     slice_trace,
     wiener_bound,
 )
+from .static_residual import (
+    StaticPsfTemplate,
+    build_static_template_from_stars,
+    eval_static_template,
+    fit_gp8_hyperparams_fast,
+    fit_predict_static_res_deg1,
+    fit_predict_static_res_gp8,
+    fit_predict_static_res_gp8_eb,
+    fit_predict_static_res_gp8_warm,
+    fit_predict_static_res_rbf,
+    fit_predict_static_res_rbf_fp,
+    fit_predict_static_residual,
+    load_static_template,
+)
 from .wrappers import (
     PiffPsfField,
     PsfExField,
@@ -158,6 +172,7 @@ __all__ = [
     "PsfExModel",
     "SiteConfig",
     "StarContaminationConfig",
+    "StaticPsfTemplate",
     "angular_power_spectrum",
     "anisotropic_zenith_stretch",
     "atmosphere_gp",
@@ -166,6 +181,7 @@ __all__ = [
     "brighter_fatter_moments",
     "bufton_wind",
     "build_atmosphere_layers",
+    "build_static_template_from_stars",
     "ccd_pathologies_from_latents",
     "chip_flatness_delta_t",
     "chip_flatness_from_latents",
@@ -177,14 +193,23 @@ __all__ = [
     "coarse_cell_index",
     "draw_psf_latents",
     "enu_sky_basis",
+    "eval_static_template",
     "evaluate_benchmark_case",
     "fine_cell_index",
     "fit_focal_plane_layout",
     "fit_fp6_exposure",
     "fit_gp8_hyperparams",
+    "fit_gp8_hyperparams_fast",
     "fit_piff_ccd",
     "fit_predict_fp6_gp8",
     "fit_predict_poly_ccd",
+    "fit_predict_static_res_deg1",
+    "fit_predict_static_res_gp8",
+    "fit_predict_static_res_gp8_eb",
+    "fit_predict_static_res_gp8_warm",
+    "fit_predict_static_res_rbf",
+    "fit_predict_static_res_rbf_fp",
+    "fit_predict_static_residual",
     "fit_predict_wiener_oracle",
     "focal_plane",
     "fp6_design_matrix",
@@ -196,6 +221,7 @@ __all__ = [
     "jitter_from_latents",
     "learn_fp6_prior",
     "load_bandpass",
+    "load_static_template",
     "matern_5_6",
     "megacam_layout",
     "moments_to_et",
@@ -218,6 +244,7 @@ __all__ = [
     "shrinkage_bias",
     "simulate_star_moments",
     "slice_trace",
+    "static_residual",
     "summarize_evaluations",
     "unweighted_moments",
     "wiener_bound",
