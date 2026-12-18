@@ -385,6 +385,17 @@ def test_pixels_observe_recovers_flux_and_shape_sign():
     assert float(np.corrcoef(c["e_int"][ok_e, 0], c_hat["e"][ok_e, 0])[0, 1]) > 0.85
     assert float(np.corrcoef(c["e_int"][ok_e, 1], c_hat["e"][ok_e, 1])[0, 1]) > 0.85
 
+    # Input catalogue weights propagate cleanly through pixels.observe (with and without selection cuts).
+    in_w = rng.uniform(0.2, 2.5, 36)
+    c_w = {**c, "weight": in_w}
+    c_hat_w = pixels.observe(
+        c_w,
+        {"survey": survey, "band": BAND_R, "coadd": "python", "measure": "sep", "selection": {"mag": (None, 22.0)}},
+        seed=42,
+    )
+    keep_w = (c_hat_w["p_det"] > 0.5) & np.isfinite(c_hat_w["mag"]) & (c_hat_w["mag"] <= 22.0)
+    assert np.allclose(c_hat_w["weight"], np.where(keep_w, in_w, 0.0))
+
 
 def test_closure_metrics_and_clustered_power_spectrum():
     """`closure` recovers completeness, calibration, residuals, shear response, trends, and HEALPix C_ell ratio."""

@@ -53,13 +53,31 @@ def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
     if psf_field is None or survey.exposures is None or len(survey.exposures) == 0:
         return None
     t = survey.exposures.table
-    ra_c = 0.5 * (float(t["ra_min"][0].as_py()) + float(t["ra_max"][0].as_py()))
-    dec_c = 0.5 * (float(t["dec_min"][0].as_py()) + float(t["dec_max"][0].as_py()))
-    arr = np.asarray(
-        psf_field.eval(ra_c, dec_c, exp_id=int(t["exp_id"][0].as_py()), ccd_id=int(t["ccd_id"][0].as_py()), band=band).image,
-        dtype=np.float64,
-    )
-    return arr / arr.sum()
+    names = set(t.column_names)
+    stamps: list[np.ndarray] = []
+    weights: list[float] = []
+    for i in range(len(survey.exposures)):
+        if "band" in names and str(t["band"][i].as_py()) != band:
+            continue
+        ra_c = 0.5 * (float(t["ra_min"][i].as_py()) + float(t["ra_max"][i].as_py()))
+        dec_c = 0.5 * (float(t["dec_min"][i].as_py()) + float(t["dec_max"][i].as_py()))
+        arr = np.asarray(
+            psf_field.eval(
+                ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band
+            ).image,
+            dtype=np.float64,
+        )
+        if stamps and arr.shape != stamps[0].shape:
+            continue
+        nv = float(t["noise_var"][i].as_py()) if "noise_var" in names else 1.0
+        w = 1.0 / nv if np.isfinite(nv) and nv > 0.0 else 1.0
+        stamps.append(arr)
+        weights.append(w)
+    if not stamps:
+        return None
+    if len(stamps) == 1:
+        return stamps[0] / stamps[0].sum()
+    return coaddition.coadd_psf_stamps(stamps, np.asarray(weights, dtype=np.float64))
 
 
 def _measure(
@@ -169,10 +187,16 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     mag_m[pos] = 22.5 - 2.5 * np.log10(flux_m[pos])
     p_det = det.astype(phot_dtype)
 
+    base_w = (
+        np.asarray(c["weight"], dtype=phot_dtype)
+        if (isinstance(c, TruthCatalog) and "weight" in c.column_names)
+        or (isinstance(c, Mapping) and "weight" in c and c["weight"] is not None)
+        else np.ones(len(truth), dtype=phot_dtype)
+    )
     out: dict[str, np.ndarray] = {
         "ra": np.where(det & np.isfinite(ra_m), ra_m, np.asarray(truth["ra"], dtype=np.float64)),
         "dec": np.where(det & np.isfinite(dec_m), dec_m, np.asarray(truth["dec"], dtype=np.float64)),
-        "p_det": p_det, "weight": p_det.copy(),
+        "p_det": p_det, "weight": (base_w * p_det).astype(phot_dtype),
         "mag": mag_m.astype(phot_dtype), "hlr": np.asarray(matched["hlr_obs"], dtype=phot_dtype),
         "snr": np.asarray(matched["snr"], dtype=phot_dtype),
         "e": np.column_stack([matched["e1"], matched["e2"]]).astype(phot_dtype),
@@ -188,5 +212,5 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
                 keep &= val >= float(spec[0])
             if spec[1] is not None:
                 keep &= val <= float(spec[1])
-        out["weight"] = keep.astype(phot_dtype)
+        out["weight"] = (base_w * keep.astype(phot_dtype)).astype(phot_dtype)
     return out
