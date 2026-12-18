@@ -76,6 +76,8 @@ __all__ = [
     "almxfl",
     "cosine_taper",
     "alm2cl",
+    "alm_bandpowers",
+    "pseudo_cl_bandpowers",
     "alm_inner_product",
     "complex_alm_to_real",
     "real_to_complex_alm",
@@ -463,6 +465,72 @@ def alm2cl(
     flat = prod.reshape((-1, prod.shape[-1]))
     sums = jax.vmap(lambda x: jax.ops.segment_sum(x, ell_idx, num_segments=lmax + 1))(flat)
     return sums.reshape(prod.shape[:-1] + (lmax + 1,)) / denom
+
+
+def _tophat_bandpower_windows(ell_edges: ArrayLike, lmax: int) -> np.ndarray:
+    ell = np.arange(int(lmax) + 1)
+    edges = np.asarray(ell_edges)
+    inside = (ell[None, :] >= edges[:-1, None]) & (ell[None, :] < edges[1:, None])
+    return inside / inside.sum(axis=1, keepdims=True)
+
+
+def alm_bandpowers(
+    alms: ArrayLike,
+    ell_edges: ArrayLike,
+    lmax: int | None = None,
+) -> jax.Array:
+    """Compute top-hat pseudo-`C_ell` bandpowers from 1D `(nalm,)` or stacked `(n_bins, nalm)` alms.
+
+    For a single `alm` returns `(n_bands,)`. For `(n_bins, nalm)` returns all
+    upper-triangular auto- and cross-bandpowers `(n_bins * (n_bins + 1) // 2, n_bands)`.
+    """
+    a = jnp.asarray(alms)
+    if lmax is None:
+        lmax = alm_size_to_lmax(a.shape[-1])
+    rdtype = _real_dtype(a.dtype)
+    win = jnp.asarray(_tophat_bandpower_windows(ell_edges, lmax), dtype=rdtype)
+    if a.ndim == 1:
+        return win @ alm2cl(a, lmax=lmax)
+    n_bins = a.shape[0]
+    pairs = [win @ alm2cl(a[i], a[j], lmax=lmax) for i in range(n_bins) for j in range(i, n_bins)]
+    return jnp.stack(pairs, axis=0)
+
+
+def pseudo_cl_bandpowers(
+    maps: ArrayLike,
+    ell_edges: ArrayLike,
+    lmax: int,
+    *,
+    spin: int = 0,
+    niter: int = 0,
+    weights: ArrayLike | None = None,
+    nthreads: int = 1,
+) -> jax.Array:
+    """Compute spin-0 or spin-2 E-mode pseudo-`C_ell` bandpowers from HEALPix map(s).
+
+    - `spin=0`: `(npix,)` -> `(n_bands,)`; `(n_bins, npix)` -> `(n_pairs, n_bands)`.
+    - `spin=2`: `(2, npix)` -> `(n_bands,)`; `(n_bins, 2, npix)` -> `(n_pairs, n_bands)`.
+    """
+    m = jnp.asarray(maps)
+    if spin == 0:
+        if m.ndim == 1:
+            alms = map2alm(m, lmax, spin=0, niter=niter, weights=weights, nthreads=nthreads)
+        else:
+            alms = jnp.stack(
+                [map2alm(m[b], lmax, spin=0, niter=niter, weights=weights, nthreads=nthreads) for b in range(m.shape[0])],
+                axis=0,
+            )
+    elif spin == 2:
+        if m.ndim == 2:
+            alms = map2alm(m, lmax, spin=2, niter=niter, weights=weights, nthreads=nthreads)[0]
+        else:
+            alms = jnp.stack(
+                [map2alm(m[b], lmax, spin=2, niter=niter, weights=weights, nthreads=nthreads)[0] for b in range(m.shape[0])],
+                axis=0,
+            )
+    else:
+        raise ValueError(f"pseudo_cl_bandpowers supports spin 0 or 2, got spin={spin}")
+    return alm_bandpowers(alms, ell_edges, lmax=lmax)
 
 
 def _check_spin(spin: int) -> int:

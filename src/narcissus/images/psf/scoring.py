@@ -33,12 +33,15 @@ from .focal_plane import (
     learn_fp6_prior,
     predict_fp6_moments,
 )
+from .physical import DriftConfig
 
 __all__ = [
+    "OracleWienerFitter",
     "angular_power_spectrum",
     "closure",
     "fit_predict_fp6_gp8",
     "fit_predict_poly_ccd",
+    "fit_predict_wiener_oracle",
     "moments_to_et",
     "rho_statistics",
     "shear_bias_from_rho",
@@ -672,19 +675,45 @@ def shrinkage_bias(
     }
 
 
-def wiener_bound(
+def _drift_correlation_matrix(
+    exposure_times_s: np.ndarray,
+    config: DriftConfig,
+) -> np.ndarray:
+    """Exact temporal correlation matrix ``R[e, e']`` for `DriftConfig` across exposure timestamps."""
+    times = np.asarray(exposure_times_s, dtype=np.float64)
+    n_exp = len(times)
+    if n_exp == 0:
+        return np.zeros((0, 0), dtype=np.float64)
+    dt = np.abs(times[:, None] - times[None, :])
+    r = float(config.w_fast) * np.exp(-dt / float(config.tau_fast_s)) + float(config.w_slow) * np.exp(
+        -dt / float(config.tau_slow_s)
+    )
+    r[np.diag_indices(n_exp)] = 1.0
+    return r
+
+
+def _second_moment_prior(rows: np.ndarray) -> np.ndarray:
+    """Well-conditioned PSD prior second-moment matrix with small-sample diagonal shrinkage."""
+    n_rows, p = rows.shape
+    if n_rows == 0 or not np.any(np.abs(rows) > 0.0):
+        return np.zeros((p, p), dtype=np.float64)
+    raw = (rows.T @ rows) / float(n_rows)
+    diag = np.diag(np.diag(raw))
+    shrink = min(1.0, float(p) / float(max(n_rows, 1)))
+    cov = (1.0 - shrink) * raw + shrink * diag
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    eigvals = np.maximum(eigvals, 0.0)
+    return (eigvecs * eigvals) @ eigvecs.T
+
+
+def _solve_wiener_state(
     train_truth: Mapping[str, Any],
     test_truth: Mapping[str, Any],
     *,
     degree: int = 2,
-) -> dict[str, Any]:
-    """Compute the information-theoretic Wiener bound per CCD-exposure at the realised star counts.
-
-    Uses the oracle's true noise-free `(dT/T, e1, e2)` moments to form the empirical prior
-    covariance of degree-`degree` per-CCD polynomial modes (both raw single-exposure and
-    static-focal-plane-subtracted), then evaluates the exact Bayesian/Wiener posterior MSE at
-    each CCD-exposure's realised training star positions and S/N noise variances.
-    """
+    drift_config: DriftConfig | None = None,
+) -> dict[str, Any] | None:
+    """Build exact single-exposure and pooled Wiener prior/posterior operators from truth covariances."""
     tr_exp = np.asarray(train_truth["exp_idx"], dtype=np.int64)
     tr_ccd = np.asarray(train_truth["ccd"], dtype=np.int64)
     tr_u = np.asarray(train_truth["u_arcmin"], dtype=np.float64)
@@ -702,7 +731,10 @@ def wiener_bound(
     n_ccd = max(int(tr_ccd.max()) if tr_ccd.size else -1, int(te_ccd.max()) if te_ccd.size else -1) + 1
     p = (int(degree) + 1) * (int(degree) + 2) // 2
 
-    # Chip normalization boxes.
+    if n_exp == 0 or n_ccd == 0 or tr_tot.size == 0 or te_tot.size == 0:
+        return None
+
+    # Chip normalisation boxes shared across train and test.
     u_mid = np.zeros(n_ccd, dtype=np.float64)
     v_mid = np.zeros(n_ccd, dtype=np.float64)
     u_half = np.ones(n_ccd, dtype=np.float64)
@@ -718,96 +750,285 @@ def wiener_bound(
             u_half[c] = max(0.5 * (all_u[mc].max() - all_u[mc].min()), 1e-3)
             v_half[c] = max(0.5 * (all_v[mc].max() - all_v[mc].min()), 1e-3)
 
-    tr_et = moments_to_et(tr_tot)
-    te_et = moments_to_et(te_tot)
-    t_ref = float(np.mean(tr_tot[:, 0])) if tr_tot.size else 1.0
-    tr_y = np.column_stack([(tr_et[:, 0] - t_ref) / t_ref, tr_et[:, 1], tr_et[:, 2]])
-    te_y = np.column_stack([(te_et[:, 0] - t_ref) / t_ref, te_et[:, 1], te_et[:, 2]])
-    tr_var = np.column_stack(
-        [(tr_ns[:, 0] / tr_tot[:, 0]) ** 2, (tr_ns[:, 1] / tr_tot[:, 0]) ** 2, (tr_ns[:, 2] / tr_tot[:, 0]) ** 2]
-    )
+    # Center total T by its global mean (additive shift does not affect polynomial variance).
+    t_mean = float(np.mean(np.concatenate([tr_tot[:, 0], te_tot[:, 0]])))
+    tr_m = tr_tot.copy()
+    te_m = te_tot.copy()
+    tr_m[:, 0] -= t_mean
+    te_m[:, 0] -= t_mean
+    tr_var = np.maximum(tr_ns**2, 1e-30)
 
-    # Extract true noise-free polynomial mode coefficients per (e, c) to form prior covariances.
-    coefs = np.full((n_exp, n_ccd, p, 3), np.nan, dtype=np.float64)
+    has_components = "component_sum" in train_truth and "optics" in train_truth
+
+    def _sum_keys(src: Mapping[str, Any], keys: tuple[str, ...], n: int) -> np.ndarray:
+        acc = np.zeros((n, 3), dtype=np.float64)
+        for k in keys:
+            if k in src:
+                acc = acc + np.asarray(src[k], dtype=np.float64)
+        return acc
+
+    if has_components:
+        static_keys = ("optics", "ccd_terms", "chip_flatness", "diffusion")
+        tr_stat = _sum_keys(train_truth, static_keys, len(tr_exp))
+        te_stat = _sum_keys(test_truth, static_keys, len(te_exp))
+        st_t_mean = float(np.mean(np.concatenate([tr_stat[:, 0], te_stat[:, 0]])))
+        tr_stat[:, 0] -= st_t_mean
+        te_stat[:, 0] -= st_t_mean
+
+        tr_dr = _sum_keys(train_truth, ("drift",), len(tr_exp))
+        te_dr = _sum_keys(test_truth, ("drift",), len(te_exp))
+
+    coefs_tot = np.full((n_exp, n_ccd, p, 3), np.nan, dtype=np.float64)
+    coefs_stat = np.zeros((n_ccd, p, 3), dtype=np.float64)
+    coefs_drift = np.zeros((n_exp, n_ccd, p, 3), dtype=np.float64)
     unmod_var = np.zeros((n_exp, n_ccd, 3), dtype=np.float64)
-    ccd_exp_items: list[tuple[int, int, np.ndarray, np.ndarray, np.ndarray]] = []
+    info_ec = np.zeros((n_exp, n_ccd, 3, p, p), dtype=np.float64)
+    a_tr_map: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+    eval_items: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, int, np.ndarray]] = {}
 
     for e in range(n_exp):
         for c in range(n_ccd):
             m_tr = (tr_exp == e) & (tr_ccd == c)
             m_te = (te_exp == e) & (te_ccd == c)
-            if int(m_tr.sum()) < 2 or int(m_te.sum()) < 1:
+            n_tr_ec = int(m_tr.sum())
+            n_te_ec = int(m_te.sum())
+            if n_tr_ec >= 1:
+                a_tr = _poly_basis_2d((tr_u[m_tr] - u_mid[c]) / u_half[c], (tr_v[m_tr] - v_mid[c]) / v_half[c], degree)
+                a_tr_map[(e, c)] = (a_tr, np.flatnonzero(m_tr))
+                for j in range(3):
+                    w = 1.0 / tr_var[m_tr, j]
+                    info_ec[e, c, j] = a_tr.T @ (w[:, None] * a_tr)
+            if n_tr_ec < 2 or n_te_ec < 1:
                 continue
-            a_tr = _poly_basis_2d((tr_u[m_tr] - u_mid[c]) / u_half[c], (tr_v[m_tr] - v_mid[c]) / v_half[c], degree)
             a_te = _poly_basis_2d((te_u[m_te] - u_mid[c]) / u_half[c], (te_v[m_te] - v_mid[c]) / v_half[c], degree)
             a_all = np.vstack([a_tr, a_te])
-            y_all = np.vstack([tr_y[m_tr], te_y[m_te]])
+            y_all = np.vstack([tr_m[m_tr], te_m[m_te]])
             if a_all.shape[0] >= p:
                 coef_ec, _, _, _ = np.linalg.lstsq(a_all, y_all, rcond=None)
-                coefs[e, c] = coef_ec
-                unmod_var[e, c] = np.mean((te_y[m_te] - a_te @ coef_ec) ** 2, axis=0)
-            ccd_exp_items.append((e, c, a_tr, a_te, tr_var[m_tr]))
+                coefs_tot[e, c] = coef_ec
+                res_te = (te_m[m_te] - a_te @ coef_ec) / te_tot[m_te, 0:1]
+                unmod_var[e, c] = np.mean(res_te**2, axis=0)
+                if has_components:
+                    dr_all = np.vstack([tr_dr[m_tr], te_dr[m_te]])
+                    if np.any(np.abs(dr_all) > 0.0):
+                        coefs_drift[e, c], _, _, _ = np.linalg.lstsq(a_all, dr_all, rcond=None)
+            eval_items[(e, c)] = (a_te, te_tot[m_te, 0], n_tr_ec, np.flatnonzero(m_te))
 
-    valid = np.all(np.isfinite(coefs), axis=(2, 3))
-    n_valid = int(valid.sum())
-    if n_valid == 0:
+    valid = np.all(np.isfinite(coefs_tot), axis=(2, 3))
+    if not np.any(valid):
+        return None
+
+    # Decompose coefficients into static camera-fixed, drifting camera-fixed, exposure-wide constant,
+    # and per-(exp, ccd) fresh spatial residuals.
+    if has_components:
+        for c in range(n_ccd):
+            mc_tr = tr_ccd == c
+            mc_te = te_ccd == c
+            u_c = np.concatenate([tr_u[mc_tr], te_u[mc_te]])
+            v_c = np.concatenate([tr_v[mc_tr], te_v[mc_te]])
+            y_c = np.vstack([tr_stat[mc_tr], te_stat[mc_te]])
+            if len(u_c) >= p and np.any(np.abs(y_c) > 0.0):
+                a_c = _poly_basis_2d((u_c - u_mid[c]) / u_half[c], (v_c - v_mid[c]) / v_half[c], degree)
+                coefs_stat[c], _, _, _ = np.linalg.lstsq(a_c, y_c, rcond=None)
+        rem = coefs_tot - coefs_stat[None, :, :, :] - coefs_drift
+        exp_const = np.nanmean(rem[:, :, 0, :], axis=1)  # (n_exp, 3)
+        exp_const = np.where(np.isfinite(exp_const), exp_const, 0.0)
+    else:
+        coefs_stat = np.nanmean(coefs_tot, axis=0)
+        coefs_stat = np.where(np.isfinite(coefs_stat), coefs_stat, 0.0)
+        rem = coefs_tot - coefs_stat[None, :, :, :]
+        exp_const = np.nanmean(rem[:, :, 0, :], axis=1)
+        exp_const = np.where(np.isfinite(exp_const), exp_const, 0.0)
+
+    coefs_fresh = rem.copy()
+    coefs_fresh[:, :, 0, :] -= exp_const[:, None, :]
+
+    sigma_static = np.zeros((3, p, p), dtype=np.float64)
+    sigma_drift = np.zeros((3, p, p), dtype=np.float64)
+    sigma_fresh = np.zeros((3, p, p), dtype=np.float64)
+    var_const = np.zeros(3, dtype=np.float64)
+    sigma_single = np.zeros((3, p, p), dtype=np.float64)
+
+    valid_ccd = np.any(valid, axis=0)
+    for j in range(3):
+        sigma_static[j] = _second_moment_prior(coefs_stat[valid_ccd, :, j])
+        sigma_drift[j] = _second_moment_prior(coefs_drift[valid, :, j])
+        sigma_fresh[j] = _second_moment_prior(coefs_fresh[valid, :, j])
+        var_const[j] = float(np.mean(exp_const[:, j] ** 2))
+        s_single = sigma_static[j] + sigma_drift[j] + sigma_fresh[j]
+        s_single[0, 0] += var_const[j]
+        sigma_single[j] = s_single
+
+    # Temporal correlation matrix R_drift across exposures.
+    d_cfg = DriftConfig() if drift_config is None else drift_config
+    times_s = (
+        np.asarray(train_truth["exposure_times_s"], dtype=np.float64)
+        if "exposure_times_s" in train_truth
+        else np.arange(n_exp, dtype=np.float64) * 240.0
+    )
+    r_drift = _drift_correlation_matrix(times_s[:n_exp], d_cfg)
+    ones_ee = np.ones((n_exp, n_exp), dtype=np.float64)
+    eye_e = np.eye(n_exp, dtype=np.float64)
+    eye_p = np.eye(p, dtype=np.float64)
+    eye_ep = np.eye(n_exp * p, dtype=np.float64)
+
+    # Selector U = I_E \otimes e_0 mapping exposure-wide constant vector (E,) to per-CCD stacked (E*p,).
+    u_sel = np.zeros((n_exp * p, n_exp), dtype=np.float64)
+    for e in range(n_exp):
+        u_sel[e * p, e] = 1.0
+
+    # Exact single-exposure and pooled Schur-complement posterior operators per (e, c, j).
+    post_pooled = np.zeros((n_exp, n_ccd, 3, p, p), dtype=np.float64)
+    post_single = np.zeros((n_exp, n_ccd, 3, p, p), dtype=np.float64)
+    post_static_known = np.zeros((n_exp, n_ccd, 3, p, p), dtype=np.float64)
+    p_cond_all: list[list[np.ndarray]] = [[] for _ in range(3)]
+    g_all: list[list[np.ndarray]] = [[] for _ in range(3)]
+    p_const_all: list[np.ndarray] = []
+
+    for j in range(3):
+        sigma_ccd = (
+            np.kron(ones_ee, sigma_static[j])
+            + np.kron(r_drift, sigma_drift[j])
+            + np.kron(eye_e, sigma_fresh[j])
+        )
+        sigma_dyn = sigma_drift[j] + sigma_fresh[j]
+        sigma_dyn[0, 0] += var_const[j]
+
+        prec_const_sum = np.zeros((n_exp, n_exp), dtype=np.float64)
+
+        for c in range(n_ccd):
+            j_c = np.zeros((n_exp * p, n_exp * p), dtype=np.float64)
+            for e in range(n_exp):
+                s = slice(e * p, (e + 1) * p)
+                j_ec = info_ec[e, c, j]
+                j_c[s, s] = j_ec
+                post_single[e, c, j] = np.linalg.solve(eye_p + sigma_single[j] @ j_ec, sigma_single[j])
+                post_static_known[e, c, j] = np.linalg.solve(eye_p + sigma_dyn @ j_ec, sigma_dyn)
+
+            a_c = eye_ep + sigma_ccd @ j_c
+            p_cond_c = np.linalg.solve(a_c, sigma_ccd)
+            g_c = np.linalg.solve(a_c, u_sel)
+            p_cond_all[j].append(p_cond_c)
+            g_all[j].append(g_c)
+            prec_const_sum += u_sel.T @ (j_c @ g_c)
+
+        vc = var_const[j]
+        if vc > 0.0:
+            p_const = vc * np.linalg.solve(eye_e + vc * prec_const_sum, eye_e)
+        else:
+            p_const = np.zeros((n_exp, n_exp), dtype=np.float64)
+        p_const_all.append(p_const)
+
+        for c in range(n_ccd):
+            p_tot_c = p_cond_all[j][c] + g_all[j][c] @ p_const @ g_all[j][c].T
+            for e in range(n_exp):
+                s = slice(e * p, (e + 1) * p)
+                post_pooled[e, c, j] = p_tot_c[s, s]
+
+    return {
+        "n_exp": n_exp,
+        "n_ccd": n_ccd,
+        "p": p,
+        "degree": int(degree),
+        "t_mean": t_mean,
+        "u_mid": u_mid,
+        "v_mid": v_mid,
+        "u_half": u_half,
+        "v_half": v_half,
+        "tr_var": tr_var,
+        "a_tr_map": a_tr_map,
+        "eval_items": eval_items,
+        "unmod_var": unmod_var,
+        "post_single": post_single,
+        "post_pooled": post_pooled,
+        "post_static_known": post_static_known,
+        "p_cond_all": p_cond_all,
+        "g_all": g_all,
+        "p_const_all": p_const_all,
+        "sigma_static": sigma_static,
+        "sigma_drift": sigma_drift,
+        "sigma_fresh": sigma_fresh,
+        "var_const": var_const,
+        "r_drift": r_drift,
+        "info_ec": info_ec,
+        "n_test": len(te_exp),
+    }
+
+
+def wiener_bound(
+    train_truth: Mapping[str, Any],
+    test_truth: Mapping[str, Any],
+    *,
+    degree: int = 2,
+    drift_config: DriftConfig | None = None,
+) -> dict[str, Any]:
+    """Compute single-exposure and cross-exposure pooled Wiener bounds at the realised star counts.
+
+    Works in linear unweighted moment space ``[T, M1, M2]`` (so camera-fixed optics remain
+    strictly static across exposures even when atmospheric seeing varies) and converts posterior
+    MSE at held-out test stars to fractional ``(dT/T, e1, e2)`` units by dividing by ``T^2``.
+
+    Returns both:
+    - **Single-exposure per-CCD bound** (``mean_rms_e``, ``mean_rms_T``): optimal Bayesian
+      polynomial fit on each ``(exposure, ccd)`` independently with the marginal prior covariance.
+    - **Pooled cross-exposure bound** (``mean_rms_e_pooled``, ``mean_rms_T_pooled``): exact joint
+      Wiener posterior that pools static camera-fixed optics across all exposures, pools drifting
+      camera modes with the exact temporal correlation matrix ``R_drift(|t_e - t_{e'}|)``, and
+      pools exposure-wide constant jitter/seeing across all CCDs in each exposure.
+    """
+    state = _solve_wiener_state(train_truth, test_truth, degree=degree, drift_config=drift_config)
+    if state is None:
         return {
             "n_ccd_exp": 0,
+            "degree": int(degree),
             "mean_train_stars_per_ccd": 0.0,
+            "mean_var_T": float("nan"),
+            "mean_var_e": float("nan"),
             "mean_rms_T": float("nan"),
             "mean_rms_e": float("nan"),
             "median_rms_e": float("nan"),
+            "mean_var_T_pooled": float("nan"),
+            "mean_var_e_pooled": float("nan"),
+            "mean_rms_T_pooled": float("nan"),
+            "mean_rms_e_pooled": float("nan"),
+            "median_rms_e_pooled": float("nan"),
             "mean_rms_T_static_prior": float("nan"),
             "mean_rms_e_static_prior": float("nan"),
             "per_ccd_exp_rms_e": [],
+            "per_ccd_exp_rms_e_pooled": [],
         }
 
-    # Static per-CCD mean across exposures for the static-subtracted Wiener bound.
-    static_mean = np.nanmean(coefs, axis=0, keepdims=True)
-    coefs_dyn = coefs - static_mean
+    eval_items = state["eval_items"]
+    post_single = state["post_single"]
+    post_pooled = state["post_pooled"]
+    post_static_known = state["post_static_known"]
+    unmod_var = state["unmod_var"]
 
-    def _prior_cov(arr: np.ndarray) -> np.ndarray:
-        out_cov = np.zeros((3, p, p), dtype=np.float64)
-        for j in range(3):
-            rows = arr[valid, :, j]  # (K, p)
-            if rows.shape[0] >= 2:
-                cov = np.cov(rows, rowvar=False, ddof=1)
-                if np.ndim(cov) == 0:
-                    cov = np.array([[float(cov)]])
-            else:
-                cov = np.diag(np.maximum(rows[0] ** 2, 1e-12))
-            # Ensure positive definiteness with a tiny floor.
-            eigvals, eigvecs = np.linalg.eigh(cov)
-            eigvals = np.maximum(eigvals, 1e-12)
-            out_cov[j] = (eigvecs * eigvals) @ eigvecs.T
-        return out_cov
-
-    cov_single = _prior_cov(coefs)
-    cov_dyn = _prior_cov(coefs_dyn)
-    inv_single = np.array([np.linalg.inv(cov_single[j]) for j in range(3)])
-    inv_dyn = np.array([np.linalg.inv(cov_dyn[j]) for j in range(3)])
-
-    mse_single_list, mse_dyn_list, n_tr_list = [], [], []
-    for e, c, a_tr, a_te, var_tr in ccd_exp_items:
-        n_tr_list.append(a_tr.shape[0])
+    mse_single_list, mse_pooled_list, mse_dyn_list, n_tr_list = [], [], [], []
+    for (e, c), (a_te, t_te, n_tr_ec, _idx_te) in eval_items.items():
+        n_tr_list.append(n_tr_ec)
+        inv_t2 = 1.0 / np.maximum(t_te**2, 1e-30)
         mse_s = np.zeros(3, dtype=np.float64)
+        mse_p = np.zeros(3, dtype=np.float64)
         mse_d = np.zeros(3, dtype=np.float64)
-        n_te_ec = a_te.shape[0]
         for j in range(3):
-            w = 1.0 / np.maximum(var_tr[:, j], 1e-30)
-            info = a_tr.T @ (w[:, None] * a_tr)
-            post_s = np.linalg.inv(inv_single[j] + info)
-            post_d = np.linalg.inv(inv_dyn[j] + info)
-            mse_s[j] = float(np.einsum("ni,ij,nj->", a_te, post_s, a_te)) / n_te_ec + float(unmod_var[e, c, j])
-            mse_d[j] = float(np.einsum("ni,ij,nj->", a_te, post_d, a_te)) / n_te_ec + float(unmod_var[e, c, j])
+            vs = np.einsum("ni,ij,nj->n", a_te, post_single[e, c, j], a_te)
+            vp = np.einsum("ni,ij,nj->n", a_te, post_pooled[e, c, j], a_te)
+            vd = np.einsum("ni,ij,nj->n", a_te, post_static_known[e, c, j], a_te)
+            mse_s[j] = float(np.mean(vs * inv_t2)) + float(unmod_var[e, c, j])
+            mse_p[j] = float(np.mean(vp * inv_t2)) + float(unmod_var[e, c, j])
+            mse_d[j] = float(np.mean(vd * inv_t2)) + float(unmod_var[e, c, j])
         mse_single_list.append(mse_s)
+        mse_pooled_list.append(mse_p)
         mse_dyn_list.append(mse_d)
 
     ms = np.asarray(mse_single_list, dtype=np.float64)
+    mp = np.asarray(mse_pooled_list, dtype=np.float64)
     md = np.asarray(mse_dyn_list, dtype=np.float64)
     per_e_rms = np.sqrt(0.5 * (ms[:, 1] + ms[:, 2]))
+    per_e_rms_pooled = np.sqrt(0.5 * (mp[:, 1] + mp[:, 2]))
     return {
-        "n_ccd_exp": len(ccd_exp_items),
+        "n_ccd_exp": len(eval_items),
         "degree": int(degree),
         "mean_train_stars_per_ccd": float(np.mean(n_tr_list)),
         "mean_var_T": float(np.mean(ms[:, 0])),
@@ -815,10 +1036,137 @@ def wiener_bound(
         "mean_rms_T": float(np.sqrt(np.mean(ms[:, 0]))),
         "mean_rms_e": float(np.sqrt(0.5 * np.mean(ms[:, 1] + ms[:, 2]))),
         "median_rms_e": float(np.median(per_e_rms)),
+        "mean_var_T_pooled": float(np.mean(mp[:, 0])),
+        "mean_var_e_pooled": float(0.5 * np.mean(mp[:, 1] + mp[:, 2])),
+        "mean_rms_T_pooled": float(np.sqrt(np.mean(mp[:, 0]))),
+        "mean_rms_e_pooled": float(np.sqrt(0.5 * np.mean(mp[:, 1] + mp[:, 2]))),
+        "median_rms_e_pooled": float(np.median(per_e_rms_pooled)),
         "mean_rms_T_static_prior": float(np.sqrt(np.mean(md[:, 0]))),
         "mean_rms_e_static_prior": float(np.sqrt(0.5 * np.mean(md[:, 1] + md[:, 2]))),
         "per_ccd_exp_rms_e": per_e_rms.tolist(),
+        "per_ccd_exp_rms_e_pooled": per_e_rms_pooled.tolist(),
     }
+
+
+def fit_predict_wiener_oracle(
+    train_truth: Mapping[str, Any],
+    test_truth: Mapping[str, Any],
+    *,
+    pooled: bool = False,
+    degree: int = 2,
+    drift_config: DriftConfig | None = None,
+    use_clean_measured: bool = False,
+) -> Float[np.ndarray, "n_test 3"]:
+    """Oracle Wiener predictor: Gaussian posterior mean using the exact prior covariances and star noise.
+
+    Evaluates the exact linear-Gaussian estimator whose theoretical MSE is given by
+    :func:`wiener_bound`, predicting at held-out test stars strictly from the noisy training
+    observations ``train_truth["measured"]`` (or ``total + noise`` when ``use_clean_measured=True``
+    to isolate non-Gaussian contamination such as unresolved binaries and brighter-fatter).
+
+    When ``pooled=False``, fits each ``(exposure, ccd)`` independently with the marginal prior
+    covariance ``Sigma_single``. When ``pooled=True``, computes the exact Schur-complement joint
+    posterior mean pooling static optics across exposures, drifting modes with ``R_drift``, and
+    exposure-wide constant jitter/seeing across all CCDs.
+    """
+    state = _solve_wiener_state(train_truth, test_truth, degree=degree, drift_config=drift_config)
+    te_exp = np.asarray(test_truth["exp_idx"], dtype=np.int64)
+    if state is None:
+        return np.zeros((len(te_exp), 3), dtype=np.float64)
+
+    n_exp = state["n_exp"]
+    n_ccd = state["n_ccd"]
+    p = state["p"]
+    t_mean = state["t_mean"]
+    tr_var = state["tr_var"]
+    a_tr_map = state["a_tr_map"]
+    eval_items = state["eval_items"]
+
+    if use_clean_measured and "noise" in train_truth:
+        y_obs = np.asarray(train_truth["total"], dtype=np.float64) + np.asarray(
+            train_truth["noise"], dtype=np.float64
+        )
+    else:
+        y_obs = np.asarray(train_truth["measured"], dtype=np.float64).copy()
+    y_obs[:, 0] -= t_mean
+
+    # Sufficient statistics b_{e,c,j} = A_{e,c}^T D_{e,c,j}^{-1} y_{e,c,j}.
+    b_ec = np.zeros((n_exp, n_ccd, 3, p), dtype=np.float64)
+    for (e, c), (a_tr, idx_tr) in a_tr_map.items():
+        for j in range(3):
+            w = 1.0 / tr_var[idx_tr, j]
+            b_ec[e, c, j] = a_tr.T @ (w * y_obs[idx_tr, j])
+
+    coef_hat = np.zeros((n_exp, n_ccd, p, 3), dtype=np.float64)
+    if not pooled:
+        post_single = state["post_single"]
+        for e in range(n_exp):
+            for c in range(n_ccd):
+                for j in range(3):
+                    coef_hat[e, c, :, j] = post_single[e, c, j] @ b_ec[e, c, j]
+    else:
+        p_cond_all = state["p_cond_all"]
+        g_all = state["g_all"]
+        p_const_all = state["p_const_all"]
+        for j in range(3):
+            b_stacked: list[np.ndarray] = []
+            rhs_const = np.zeros(n_exp, dtype=np.float64)
+            for c in range(n_ccd):
+                b_c = np.concatenate([b_ec[e, c, j] for e in range(n_exp)])
+                b_stacked.append(b_c)
+                rhs_const += g_all[j][c].T @ b_c
+            j_hat = p_const_all[j] @ rhs_const
+            for c in range(n_ccd):
+                c_hat_c = p_cond_all[j][c] @ b_stacked[c] + g_all[j][c] @ j_hat
+                for e in range(n_exp):
+                    s = slice(e * p, (e + 1) * p)
+                    coef_hat[e, c, :, j] = c_hat_c[s]
+
+    pred = np.zeros((state["n_test"], 3), dtype=np.float64)
+    pred[:, 0] = t_mean
+    for (e, c), (a_te, _t_te, _n_tr_ec, idx_te) in eval_items.items():
+        m_hat = a_te @ coef_hat[e, c]
+        m_hat[:, 0] += t_mean
+        pred[idx_te] = m_hat
+    return pred
+
+
+class OracleWienerFitter:
+    """Callable benchmark adapter for :func:`fit_predict_wiener_oracle`.
+
+    Pass an instance to :func:`narcissus.images.psf.benchmark` to score the exact single-exposure
+    (``pooled=False``) or cross-exposure pooled (``pooled=True``) Wiener predictor on the exact
+    same keys and stars as non-oracle PSF models.
+    """
+
+    _uses_oracle_truth: bool = True
+
+    def __init__(
+        self,
+        *,
+        pooled: bool = False,
+        degree: int = 2,
+        drift_config: DriftConfig | None = None,
+        use_clean_measured: bool = False,
+    ) -> None:
+        self.pooled = bool(pooled)
+        self.degree = int(degree)
+        self.drift_config = drift_config
+        self.use_clean_measured = bool(use_clean_measured)
+
+    def __call__(
+        self,
+        train_truth: Mapping[str, Any],
+        test_truth: Mapping[str, Any],
+    ) -> Float[np.ndarray, "n_test 3"]:
+        return fit_predict_wiener_oracle(
+            train_truth,
+            test_truth,
+            pooled=self.pooled,
+            degree=self.degree,
+            drift_config=self.drift_config,
+            use_clean_measured=self.use_clean_measured,
+        )
 
 
 def shear_bias_from_rho(
@@ -1123,12 +1471,19 @@ def closure(
     if train_truth is not None:
         wiener = wiener_bound(train_truth, truth)
         w_var_e = wiener.get("mean_var_e", float("nan"))
+        wp_var_e = wiener.get("mean_var_e_pooled", float("nan"))
         m_var_e = 0.5 * (frames_et["total"]["variance"][1] + frames_et["total"]["variance"][2])
         wiener["model_to_wiener_var_ratio_e"] = (
             float(m_var_e / w_var_e) if np.isfinite(w_var_e) and w_var_e > 0.0 else float("nan")
         )
         wiener["model_to_wiener_rms_ratio_e"] = (
             float(np.sqrt(m_var_e / w_var_e)) if np.isfinite(w_var_e) and w_var_e > 0.0 else float("nan")
+        )
+        wiener["model_to_wiener_pooled_var_ratio_e"] = (
+            float(m_var_e / wp_var_e) if np.isfinite(wp_var_e) and wp_var_e > 0.0 else float("nan")
+        )
+        wiener["model_to_wiener_pooled_rms_ratio_e"] = (
+            float(np.sqrt(m_var_e / wp_var_e)) if np.isfinite(wp_var_e) and wp_var_e > 0.0 else float("nan")
         )
 
     return {

@@ -7,13 +7,16 @@ pipeline pure JAX and end-to-end differentiable.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import importlib
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import ArrayLike
+from jaxtyping import Array, ArrayLike, Float
 import numpy as np
+
+from ..cosmology import theory
 
 
 class _LazySubmodule:
@@ -532,6 +535,101 @@ def born_lensing(
             tail_latents=tail_latents, tail_key=tail_key, lmax=lmax, nthreads=nthreads,
         )
     return BornLensingResult(kappa_shells=kappa_shells, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
+
+
+def shell_lensing_geometry(
+    cosmo: theory.Cosmology,
+    shells: Sequence[Any],
+    *,
+    dtype: Any = None,
+) -> tuple[Float[Array, "n_shells"], Float[Array, "n_shells"], Float[Array, "n_shells"], Float[Array, "n_shells"]]:
+    """Return `(z_eff, w_lens, chi, h_over_h0)` for Born lensing through `shells`.
+
+    `chi` is dimensionless `D_M(z_eff) / D_H` and `w_lens` is `shell_lensing_weight`.
+    """
+    rdtype = jnp.float64 if (dtype is None and jax.config.jax_enable_x64) else (jnp.float32 if dtype is None else dtype)
+    z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
+    w_lens = jnp.stack([shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells]).astype(rdtype)
+    d_h = jnp.asarray(theory.C_KMS / 100.0, dtype=rdtype) / jnp.asarray(cosmo.h, dtype=rdtype)
+    chi = theory.comoving_distance(cosmo, z_eff) / d_h
+    h_over_h0 = theory.hubble_e(cosmo, z_eff)
+    return z_eff, w_lens, chi, h_over_h0
+
+
+def born_tomographic_convergence(
+    cosmo: theory.Cosmology,
+    shells: Sequence[Any],
+    delta_shells: Float[ArrayLike, "n_shells ..."],
+    z_nz: Float[ArrayLike, "n_z"],
+    nz: Float[ArrayLike, "n_bins n_z"],
+    *,
+    quadrature: bool = True,
+) -> Float[Array, "n_bins ..."]:
+    """Project matter shells onto `n(z)`-weighted tomographic convergence maps.
+
+    Evaluates comoving distances and trapezoid integration weights on `z_nz`
+    and calls `born_lensing` with `return_shells=False`.
+    """
+    delta = jnp.asarray(delta_shells)
+    rdtype = delta.dtype
+    z_eff, w_lens, chi, h_over_h0 = shell_lensing_geometry(cosmo, shells, dtype=rdtype)
+    z_grid = jnp.asarray(z_nz, dtype=rdtype)
+    d_h = jnp.asarray(theory.C_KMS / 100.0, dtype=rdtype) / jnp.asarray(cosmo.h, dtype=rdtype)
+    chi_nz = theory.comoving_distance(cosmo, z_grid) / d_h
+    dz = jnp.diff(z_grid)
+    trap_w = 0.5 * (
+        jnp.concatenate([dz, jnp.zeros(1, dtype=rdtype)])
+        + jnp.concatenate([jnp.zeros(1, dtype=rdtype), dz])
+    )
+    nz_weights = jnp.asarray(nz, dtype=rdtype) * trap_w[None, :]
+    return born_lensing(
+        delta,
+        z_eff,
+        w_lens,
+        chi,
+        h_over_h0,
+        cosmo.omega_m,
+        quadrature=quadrature,
+        nz_weights=nz_weights,
+        chi_sources=chi_nz,
+        return_shells=False,
+    ).kappa_sources
+
+
+def born_cmb_lensing(
+    cosmo: theory.Cosmology,
+    shells: Sequence[Any],
+    delta_shells: Float[ArrayLike, "n_shells ..."],
+    *,
+    z_cmb: float = 1089.9,
+    cl_cmb_full: Float[ArrayLike, "nl"] | None = None,
+    shell_cls: Float[ArrayLike, "n_shells n_shells nl"] | None = None,
+    tail_latents: Float[ArrayLike, "n_real"] | None = None,
+    lmax: int | None = None,
+    quadrature: bool = True,
+    nthreads: int = 1,
+) -> Float[Array, "..."]:
+    """Project matter shells onto CMB-lensing convergence with optional high-z Gaussian tail."""
+    delta = jnp.asarray(delta_shells)
+    rdtype = delta.dtype
+    z_eff, w_lens, chi, h_over_h0 = shell_lensing_geometry(cosmo, shells, dtype=rdtype)
+    d_h = jnp.asarray(theory.C_KMS / 100.0, dtype=rdtype) / jnp.asarray(cosmo.h, dtype=rdtype)
+    chi_cmb = theory.comoving_distance(cosmo, jnp.asarray(z_cmb, dtype=rdtype), n_quad=256) / d_h
+    return born_cmb_convergence(
+        delta,
+        z_eff,
+        w_lens,
+        chi,
+        h_over_h0,
+        chi_cmb,
+        cosmo.omega_m,
+        quadrature=quadrature,
+        cl_cmb_full=cl_cmb_full,
+        shell_cls=shell_cls,
+        tail_latents=tail_latents,
+        lmax=lmax,
+        nthreads=nthreads,
+    )
 
 
 def _band_limit_maps(
