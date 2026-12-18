@@ -1,9 +1,11 @@
 """Validate that `psf.benchmark` reproduces the UNIONS sky floor statistic on 36 CCDs at 200 s.
 
-Measures the per-CCD Legendre degree 0–2 ellipticity field left after removing the static
-camera map and a leave-one-CCD-out degree-6 focal-plane polynomial (script 22 / stat22_fp6),
-comparing against the S/N-weighted per-CCD degree-2 fit noise and the 2–4 minute next-exposure
-correlation on 5.4M UNIONS reserve stars:
+Measures the per-CCD Legendre degree 0–2 reduced-shear ellipticity field left after removing
+the static camera map and a leave-one-CCD-out degree-6 focal-plane polynomial (script 22 /
+stat22_fp6), comparing against the S/N-weighted per-CCD degree-2 fit noise and the 2–4 minute
+next-exposure correlation on 5.4M UNIONS reserve stars. Both sides use reduced shear ``g``
+(``HSM_G1/G2`` on the sky; ``M_k / T = ((Qxx - Qyy) / (2 T), Qxy / T) = g / (1 + |g|^2)`` in
+Narcissus, not distortion ``2g``):
 
 - Leftover field: ~49.7 × 10^-6, split ~27.4 / 16.0 / 6.4 across degrees 0 / 1 / 2
 - Per-CCD fit noise: ~7.35 × 10^-6

@@ -420,7 +420,9 @@ class FreshSpatialConfig:
 
     Models fresh per-exposure focal-plane variation (e.g. dome, mirror, and CCD-scale
     atmospheric turbulence) as a stationary isotropic 2D Matérn-3/2 random Fourier field
-    whose ellipticity and fractional-size amplitude do not scale with atmospheric seeing.
+    whose per-component reduced-shear ellipticity RMS ``e_rms`` (matching ``M_k / T ≈ g_k``,
+    not distortion ``2g``) and fractional-size amplitude ``t_rel_rms`` do not scale with
+    atmospheric seeing.
     """
 
     e_rms: float = 0.0046
@@ -1529,8 +1531,9 @@ def unweighted_moments(
 
     Uses ``T = Qxx + Qyy``, ``M1 = (Qxx - Qyy) / 2``, and ``M2 = Qxy``. Because unweighted
     moments are linear in the second-moment covariance matrix ``Q``, they add identically under
-    convolution, while ``(M1 / T, M2 / T)`` matches reduced-shear ellipticity ``(e1, e2)`` to
-    ``O(|e|^2)``.
+    convolution, while ``(M1 / T, M2 / T) = ((Qxx - Qyy) / (2 T), Qxy / T)`` equals
+    ``g / (1 + |g|^2)``, matching reduced shear ``g`` (not distortion ``2g``) to relative
+    ``O(|g|^2)``.
     """
     arr = np.asarray(image, dtype=np.float64)
     ny, nx = arr.shape

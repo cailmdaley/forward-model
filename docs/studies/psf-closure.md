@@ -55,7 +55,8 @@ Component additivity on the 20 s, 8-CCD benchmark (`OMP_NUM_THREADS=2 python val
 
 ## Calibration to the UNIONS sky floor statistic (36 CCDs, 200 s)
 
-To verify that `psf.benchmark` reproduces the real-sky PSF floor rather than under-predicting unmodeled per-CCD structure, we project each CCD-exposure's noise-free ellipticity field onto orthonormal Legendre polynomials of degrees 0–2, remove the exact static camera map (`optics`, `ccd_terms`, `chip_flatness`, `diffusion`), subtract a leave-one-CCD-out degree-6 focal-plane polynomial fitted to the exposure's other 35 CCDs, and compare what remains with the S/N-weighted per-CCD degree-2 fit noise:
+To verify that `psf.benchmark` reproduces the real-sky PSF floor rather than under-predicting unmodeled per-CCD structure, we project each CCD-exposure's noise-free reduced-shear ellipticity field onto orthonormal Legendre polynomials of degrees 0–2, remove the exact static camera map (`optics`, `ccd_terms`, `chip_flatness`, `diffusion`), subtract a leave-one-CCD-out degree-6 focal-plane polynomial fitted to the exposure's other 35 CCDs, and compare what remains with the S/N-weighted per-CCD degree-2 fit noise.
+Both sides use reduced shear $g$: UNIONS reserve stars measure HSM `HSM_G1/G2`, and Narcissus defines $M_1 = (Q_{xx} - Q_{yy}) / 2$ and $M_2 = Q_{xy}$, so $M_k / T = g_k / (1 + |g|^2)$ matches reduced shear $g$ (not distortion $2g$) to relative $O(|g|^2)$:
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
