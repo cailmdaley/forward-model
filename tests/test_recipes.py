@@ -600,9 +600,9 @@ def _threextwopt_cond(
         sigma_e=sigma_e, sigma_meas=sigma_meas, response=response,
         full_sky=full_sky, ell_edges=ell_edges,
     )
-    z_lens = np.linspace(0.05, 1.2, 120)
-    lens_centers = np.linspace(0.32, 0.58, n_lens)
-    nz_lens = np.stack([np.exp(-0.5 * ((z_lens - z0) / 0.09) ** 2) for z0 in lens_centers], axis=0)
+    z_lens = np.linspace(0.02, 1.6, 200)
+    lens_centers = np.linspace(0.38, 0.68, n_lens)
+    nz_lens = np.stack([np.exp(-0.5 * ((z_lens - z0) / 0.16) ** 2) for z0 in lens_centers], axis=0)
     lens_weight = np.ones(sht.nside2npix(nside), dtype=np.float64) if full_sky else _smooth_mask(nside, -25.0, 15.0)
     priors = {
         **base["priors"],
@@ -703,7 +703,7 @@ def test_threextwopt_ensemble_mean_vs_theory():
     nside, lmax, n_lens, n_src = 32, 40, 2, 2
     ell_edges = np.array([4, 12, 20, 28, 36], dtype=np.int64)
     cond = _threextwopt_cond(
-        nside=nside, lmax=lmax, n_shells=20, n_lens=n_lens, n_src=n_src,
+        nside=nside, lmax=lmax, n_shells=40, n_lens=n_lens, n_src=n_src,
         ngal_lens=2.0, sigma_e=0.005, sigma_meas=0.001, response=0.85,
         full_sky=False, ell_edges=ell_edges,
     )
@@ -790,15 +790,20 @@ def test_threextwopt_ensemble_mean_vs_theory():
         c2 = float(hartlap * (diff @ np.linalg.solve(cov, diff)))
         return c2, dof, float(chi2_dist.sf(c2, dof))
 
+    stats = []
     for name, sim_a, th_a in (("gg", d_gg, th_gg), ("gs", d_gs, th_gs), ("ss", d_ss, th_ss)):
         c2, dof, pte = _chi2_pte(sim_a, th_a)
-        print(f"3x2pt {name}: chi2={c2:.2f}/{dof} (PTE={pte:.3f}), ratio=[{(sim_a.mean(0)/th_a).min():.4f}, {(sim_a.mean(0)/th_a).max():.4f}]")
-        assert pte > 0.01, f"3x2pt {name} chi2={c2:.2f}/{dof} (PTE={pte:.3f}), mean/th={sim_a.mean(0) / th_a}"
+        ratios = sim_a.mean(0) / th_a
+        print(f"3x2pt {name}: chi2={c2:.2f}/{dof} (PTE={pte:.3f}), ratio=[{ratios.min():.4f}, {ratios.max():.4f}]", flush=True)
+        stats.append((name, c2, dof, pte, ratios))
 
     joint_sim = np.concatenate([d_gg.reshape(n_sims, -1), d_gs.reshape(n_sims, -1), d_ss.reshape(n_sims, -1)], axis=1)
     joint_th = np.concatenate([th_gg.ravel(), th_gs.ravel(), th_ss.ravel()])
     c2_j, dof_j, pte_j = _chi2_pte(joint_sim, joint_th)
-    print(f"3x2pt joint: chi2={c2_j:.2f}/{dof_j} (PTE={pte_j:.3f})")
+    print(f"3x2pt joint: chi2={c2_j:.2f}/{dof_j} (PTE={pte_j:.3f})", flush=True)
+
+    for name, c2, dof, pte, ratios in stats:
+        assert pte > 0.01, f"3x2pt {name} chi2={c2:.2f}/{dof} (PTE={pte:.3f}), mean/th={ratios}"
     assert pte_j > 0.01, f"3x2pt joint chi2={c2_j:.2f}/{dof_j} (PTE={pte_j:.3f})"
 
 
