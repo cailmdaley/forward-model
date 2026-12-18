@@ -4,13 +4,12 @@ This is a shared toolbox for forward-modeling a survey: lightcone mocks, survey 
 
 ## How we work
 
-- **Push straight to `main`.** No pull requests, no reviews, no branch protection, no release process. If it runs and you looked at the result, push it.
-- **Nothing here is precious.** Rewrite, rename or delete code that is in your way, including code the other person wrote. Git keeps the past.
-- **Scratch is welcome.** Half-finished explorations can live in the repo; put them under `scratch/<your-name>/` so nobody mistakes them for the toolbox.
+- **Work on `main` and push straight to `main`.** Do not open pull requests, do not cut branches for review, and do not gate merges on an orchestrator or reviewer reading the diff. The loop is: make a change, run it against something real, look at the result, push to `main`, and let the next experiment catch what is wrong. Fast cycles of testing against reality improve this codebase much faster than waiting to merge pristine PRs.
+- **Coordinate concurrent edits with git, not PRs.** Use a separate git worktree only when several agents are writing at once to keep working trees from colliding, then rebase onto `main` and push directly as soon as your piece runs—no review step, no PR.
+- **Nothing here is precious.** Rewrite, rename, or delete code that is in your way, including code the other person wrote. Git keeps the past.
 - **A tool is a plain function** with explicit inputs (including random keys or latents) and outputs. Write the simplest thing that works; skip configuration layers and defensive code.
 - **Check against something real** before you rely on a tool: an existing code, an analytic result, or the data. Say in `docs/` what it was checked against and how well it agreed. That is the only quality bar.
 - **Tests are useful, never required.** A failing or missing test does not block a push.
-- Use a separate git worktree only when several agents are writing at once; merge to `main` when your piece works.
 
 ## Layout
 
