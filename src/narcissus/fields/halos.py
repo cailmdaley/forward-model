@@ -136,8 +136,8 @@ class LightconeHaloCatalog:
 
 if _numba is not None:
 
-    @_numba.njit(cache=True)
-    def _build_cell_list_nb(pos: np.ndarray, box_size: float, nc: int):
+    @_numba.njit
+    def _build_cell_list_nb(pos, box_size, nc):
         n = pos.shape[0]
         n_cells = nc * nc * nc
         inv_cw = nc / box_size
@@ -176,15 +176,15 @@ if _numba is not None:
             cursor[c] += 1
         return offsets, order
 
-    @_numba.njit(cache=True)
-    def _uf_find_nb(parent: np.ndarray, x: int) -> int:
+    @_numba.njit
+    def _uf_find_nb(parent, x):
         while parent[x] != x:
             parent[x] = parent[parent[x]]
             x = parent[x]
         return x
 
-    @_numba.njit(cache=True)
-    def _fof_cell_list_nb(pos: np.ndarray, box_size: float, r_link: float, nc: int) -> np.ndarray:
+    @_numba.njit
+    def _fof_cell_list_nb(pos, box_size, r_link, nc):
         n = pos.shape[0]
         offsets, order = _build_cell_list_nb(pos, box_size, nc)
         parent = np.arange(n, dtype=np.int32)
@@ -311,16 +311,8 @@ if _numba is not None:
             parent[i] = _uf_find_nb(parent, i)
         return parent
 
-    @_numba.njit(parallel=True, cache=True)
-    def _group_centers_nb(
-        pos: np.ndarray,
-        vel: np.ndarray,
-        has_vel: bool,
-        order: np.ndarray,
-        starts: np.ndarray,
-        counts: np.ndarray,
-        box_size: float,
-    ):
+    @_numba.njit(parallel=True)
+    def _group_centers_nb(pos, vel, has_vel, order, starts, counts, box_size):
         nh = counts.shape[0]
         half_box = 0.5 * box_size
         centers = np.empty((nh, 3), dtype=np.float64)
@@ -408,8 +400,8 @@ if _numba is not None:
                 v_bulk[h, 2] = vz / c
         return centers, v_bulk
 
-    @_numba.njit(cache=True)
-    def _so_from_sorted_r2_nb(r2: np.ndarray, m_part: float, target_rho: float):
+    @_numba.njit
+    def _so_from_sorted_r2_nb(r2, m_part, target_rho):
         k = r2.shape[0]
         if k < 2:
             return 0.0, 0.0, False
@@ -445,18 +437,9 @@ if _numba is not None:
             r_so = math.exp(math.log(r_lo) + t * (math.log(r_hi) - math.log(r_lo)))
         return four_pi_3 * target_rho * r_so**3, r_so, False
 
-    @_numba.njit(parallel=True, cache=True)
+    @_numba.njit(parallel=True)
     def _spherical_overdensity_nb(
-        pos: np.ndarray,
-        offsets: np.ndarray,
-        order: np.ndarray,
-        nc: int,
-        centers: np.ndarray,
-        r_init: np.ndarray,
-        box_size: float,
-        m_part: float,
-        target_200m: float,
-        target_200c: float,
+        pos, offsets, order, nc, centers, r_init, box_size, m_part, target_200m, target_200c
     ):
         nh = centers.shape[0]
         half_box = 0.5 * box_size
