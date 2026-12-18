@@ -289,3 +289,31 @@ def test_npe_linear_gaussian_posterior_and_coverage():
     nom = np.asarray(cov_res["nominal"])
     emp = np.asarray(cov_res["empirical"])
     assert float(np.max(np.abs(emp - nom))) < 0.08
+
+
+def test_unconstrain_and_sample_validate_bounds_and_kwargs():
+    """`unconstrain` rejects half-bounded/inverted bounds; `sample` rejects bad NUTS kwargs and non-finite Nautilus bounds."""
+    lp = lambda p: -0.5 * jnp.sum(p["x"] ** 2)
+    ex = {"x": jnp.array(0.5)}
+    with pytest.raises(ValueError, match="Half-bounded"):
+        unconstrain(lp, {"x": (0.0, jnp.inf)}, ex)
+    with pytest.raises(ValueError, match="Half-bounded"):
+        unconstrain(lp, {"x": (-jnp.inf, 1.0)}, ex)
+    with pytest.raises(ValueError, match="low < high"):
+        unconstrain(lp, {"x": (1.0, 0.5)}, ex)
+    with pytest.raises(ValueError, match="low < high"):
+        unconstrain(lp, {"x": (0.5, 0.5)}, ex)
+    with pytest.raises(ValueError, match="example"):
+        unconstrain(lp, {"x": (-jnp.inf, jnp.inf)})
+
+    with pytest.raises(TypeError, match="Unexpected keyword argument"):
+        sample(lambda x: -0.5 * jnp.sum(x**2), jnp.zeros(2), jax.random.key(0), method="nuts", bad_kwarg=1)
+
+    with pytest.raises(ValueError, match="finite"):
+        sample(
+            lambda p: -0.5 * (p["a"] ** 2 + p["b"] ** 2),
+            {"a": jnp.array(0.5), "b": jnp.array(0.5)},
+            jax.random.key(0),
+            method="nautilus",
+            bounds={"a": (0.0, 1.0)},
+        )
