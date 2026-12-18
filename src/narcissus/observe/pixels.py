@@ -70,6 +70,10 @@ def _measure(
     zp = float(header.get("PHOTZP", 30.0))
     if method == "sextractor":
         sex_params = dict(cond.get("sex_params") or {})
+        bg = cond.get("bg", BackgroundMode.SYNTHETIC)
+        if bg is BackgroundMode.SYNTHETIC or str(bg).lower() == "synthetic":
+            sex_params.setdefault("BACK_TYPE", "MANUAL")
+            sex_params.setdefault("BACK_VALUE", "0.0")
         cfg = sextractor.SExtractorConfig(
             band=band,
             zeropoint=zp,

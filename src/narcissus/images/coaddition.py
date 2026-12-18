@@ -258,11 +258,11 @@ def _write_exposure_mefs(
 
             sci_file = exp_dir / f"{prefix}_image-{exp_id}.fits"
             wht_file = exp_dir / f"{prefix}_weight-{exp_id}.fits"
-            fits.HDUList(sci_hdus).writeto(sci_file, overwrite=True)
-            fits.HDUList(wht_hdus).writeto(wht_file, overwrite=True)
+            fits.HDUList(sci_hdus).writeto(sci_file, overwrite=True, output_verify="silentfix")
+            fits.HDUList(wht_hdus).writeto(wht_file, overwrite=True, output_verify="silentfix")
             if write_flags:
                 flg_file = exp_dir / f"{prefix}_flag-{exp_id}.fits"
-                fits.HDUList(flg_hdus).writeto(flg_file, overwrite=True)
+                fits.HDUList(flg_hdus).writeto(flg_file, overwrite=True, output_verify="silentfix")
             sci_paths.append(sci_file)
             wht_paths.append(wht_file)
 
@@ -284,11 +284,11 @@ def _build_tile_swarp_head(tile_header: str | fits.Header) -> str:
 
 
 def _parse_header(hdr: str | fits.Header) -> fits.Header:
-    if isinstance(hdr, fits.Header):
-        return hdr.copy()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return fits.Header.fromstring(str(hdr), sep="\n")
+        parsed = hdr.copy() if isinstance(hdr, fits.Header) else fits.Header.fromstring(str(hdr), sep="\n")
+        parsed.verify("silentfix")
+        return parsed
 
 
 def _same_wcs(h1: fits.Header, h2: fits.Header) -> bool:
@@ -398,8 +398,8 @@ def _coadd_python(
     arm_tag = f"-{image_set.arm_name}" if image_set.arm_name and image_set.arm_name != "default" else ""
     sci_out_path = dest_dir / f"coadd_image-{tile_tag}{arm_tag}.fits"
     wht_out_path = dest_dir / f"coadd_weight-{tile_tag}{arm_tag}.fits"
-    fits.PrimaryHDU(data=sci_out, header=out_hdr).writeto(sci_out_path, overwrite=True)
-    fits.PrimaryHDU(data=den.astype(np.float32), header=out_hdr).writeto(wht_out_path, overwrite=True)
+    fits.PrimaryHDU(data=sci_out, header=out_hdr).writeto(sci_out_path, overwrite=True, output_verify="silentfix")
+    fits.PrimaryHDU(data=den.astype(np.float32), header=out_hdr).writeto(wht_out_path, overwrite=True, output_verify="silentfix")
     return CoaddSet(
         tile_id=str(resolved_tile_id),
         band=band,
