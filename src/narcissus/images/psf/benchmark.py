@@ -125,7 +125,7 @@ def _level_flags(level: str) -> dict[str, bool]:
         "include_binaries": rank >= 5,
         "include_brighter_fatter": False,
         "include_chromatic": False,
-        "include_fresh_spatial": False,
+        "include_fresh_spatial": rank >= 1,
         "sub_unity_seeing": False,
     }
 
@@ -177,8 +177,10 @@ def _draw_common_scenario(
     layout, centers_as = megacam_layout(nx_ccd=nx_ccd, ny_ccd=ny_ccd)
     n_ccd = layout.n_ccd
 
-    train_dense_per_ccd = int(rng_env.integers(32, 54))
-    train_sparse_per_ccd = int(rng_env.integers(14, 25))
+    # UNIONS MegaCam r-band training-star counts (80% of all PSF stars; across 47 v2.1.0 patches,
+    # mean 81/CCD, median 64/CCD, sparse quartile <=48/CCD) and S/N distribution (5th-95th [35, 416]).
+    train_dense_per_ccd = int(round(np.exp(rng_env.uniform(np.log(55.0), np.log(120.0)))))
+    train_sparse_per_ccd = int(round(np.exp(rng_env.uniform(np.log(24.0), np.log(48.0)))))
     times_s = _exposure_cadence_seconds(int(n_exp), rng_env)
 
     # Randomised UNIONS-covering optical baseline.
@@ -250,7 +252,7 @@ def _draw_common_scenario(
     uv = layout.pixel_to_uv(ccd, x_px, y_px)
     star_ids = np.arange(n_stars, dtype=np.int64)
 
-    snr = np.exp(rng_stars.uniform(np.log(45.0), np.log(280.0), size=n_stars))
+    snr = np.exp(rng_stars.uniform(np.log(35.0), np.log(380.0), size=n_stars))
     gi_star = np.clip(rng_stars.normal(1.15, 0.35, size=n_stars), 0.1, 2.4)
     gi_gal = np.clip(rng_stars.normal(0.55, 0.45, size=n_stars), -0.3, 2.2)
 

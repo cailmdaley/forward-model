@@ -325,8 +325,11 @@ def jitter_from_latents(
 class DriftConfig:
     """Two-timescale camera-fixed instrument-state drift across exposures.
 
-    Default weights and timescales match measured MegaCam per-CCD temporal correlations:
+    Default weights and timescales match measured MegaCam temporal correlations:
     0.77 at 3 min (0.71–0.80 under 4 min), 0.40 at 1.5 h, and 0.20 at 24 h (next night).
+    Global focal-plane focus and tilt drift via ``sigma_night_state_waves``, while per-CCD
+    defocus and tilt drift (``sigma_ccd_defocus_waves``, ``sigma_ccd_tilt_waves``) set the
+    persistent fraction of the per-CCD residual left after removing a degree-6 focal plane.
     """
 
     w_fast: float = 0.47
@@ -335,7 +338,8 @@ class DriftConfig:
     tau_slow_s: float = 172_800.0
     w_fresh: float = 0.20
     sigma_night_state_waves: tuple[float, float, float] = (0.06, 0.05, 0.05)
-    sigma_ccd_defocus_waves: float = 0.06
+    sigma_ccd_defocus_waves: float = 0.017
+    sigma_ccd_tilt_waves: float = 0.028
 
 
 def instrument_drift_from_latents(
@@ -414,14 +418,15 @@ def chromatic_size_factor(
 class FreshSpatialConfig:
     """Seeing-independent per-exposure spatially correlated residual field.
 
-    Models fresh per-exposure focal-plane variation (e.g. dome or mirror turbulence) whose
-    ellipticity and fractional-size amplitude do not scale with atmospheric seeing.
+    Models fresh per-exposure focal-plane variation (e.g. dome, mirror, and CCD-scale
+    atmospheric turbulence) as a stationary isotropic 2D Matérn-3/2 random Fourier field
+    whose ellipticity and fractional-size amplitude do not scale with atmospheric seeing.
     """
 
-    e_rms: float = 0.005
+    e_rms: float = 0.0046
     t_rel_rms: float = 0.006
-    corr_arcmin: float = 8.0
-    n_modes: int = 24
+    corr_arcmin: float = 3.2
+    n_modes: int = 48
 
 
 def fresh_spatial_from_latents(
@@ -433,32 +438,34 @@ def fresh_spatial_from_latents(
     config: FreshSpatialConfig = FreshSpatialConfig(),
     k_uv_inv_arcmin: Float[ArrayLike, "n_modes 2"] | None = None,
 ) -> Float[np.ndarray, "n 3"]:
-    """Evaluate a seeing-independent per-exposure smooth field ``[dT/T, dg1, dg2]`` at stars."""
+    """Evaluate a seeing-independent per-exposure isotropic 2D field ``[dT/T, dg1, dg2]`` at stars."""
     z = np.asarray(z_fresh, dtype=np.float64)
     u = np.asarray(u_arcmin, dtype=np.float64)
     v = np.asarray(v_arcmin, dtype=np.float64)
     exp = np.asarray(exp_idx, dtype=np.int64)
     n_exp, _, n_modes = z.shape
+    half = n_modes // 2
     if k_uv_inv_arcmin is None:
-        # Deterministic quasi-isotropic 2D wavevectors scaled to 1 / corr_arcmin.
-        ang = np.linspace(0.0, np.pi, n_modes, endpoint=False)
-        rad = np.sqrt(np.linspace(0.25, 2.25, n_modes)) / max(float(config.corr_arcmin), 1e-3)
+        # Isotropic wavevectors in [0, pi) with 2D Matérn-3/2 radial quantile spacing
+        # (P(k) ~ (1 + (k L)^2)^(-5/2), radial CDF 1 - (1 + (k L)^2)^(-3/2)).
+        ang = (np.arange(half, dtype=np.float64) + 0.5) * np.pi / max(half, 1)
+        perm = np.random.default_rng(12345).permutation(half)
+        u_q = ((np.arange(half, dtype=np.float64) + 0.5) / max(half, 1))[perm]
+        rad = np.sqrt((1.0 - u_q) ** (-2.0 / 3.0) - 1.0) / max(float(config.corr_arcmin), 1e-3)
         k_uv = np.column_stack([rad * np.cos(ang), rad * np.sin(ang)])
     else:
-        k_uv = np.asarray(k_uv_inv_arcmin, dtype=np.float64)
+        k_uv = np.asarray(k_uv_inv_arcmin, dtype=np.float64)[:half]
 
     out = np.zeros((len(exp), 3), dtype=np.float64)
     scales = np.array([config.t_rel_rms, config.e_rms, config.e_rms], dtype=np.float64)
-    norm = np.sqrt(2.0 / max(n_modes, 1))
+    norm = np.sqrt(1.0 / max(half, 1))
     for e in range(n_exp):
         m = exp == e
         if not np.any(m):
             continue
         arg = u[m, None] * k_uv[None, :, 0] + v[m, None] * k_uv[None, :, 1]
-        # Pair cosine and sine modes using adjacent latent entries for zero-mean stationarity.
-        half = n_modes // 2
-        c_basis = np.cos(arg[:, :half])
-        s_basis = np.sin(arg[:, :half])
+        c_basis = np.cos(arg)
+        s_basis = np.sin(arg)
         for comp in range(3):
             field = norm * (c_basis @ z[e, comp, :half] + s_basis @ z[e, comp, half : 2 * half])
             out[m, comp] = scales[comp] * field
@@ -1582,7 +1589,7 @@ def draw_psf_latents(
     n_stars: int,
     *,
     n_ccd: int = 0,
-    n_fresh_modes: int = 24,
+    n_fresh_modes: int = 48,
 ) -> dict[str, np.ndarray]:
     """Draw explicit unit-normal and uniform latents for all physical PSF components.
 
@@ -1611,7 +1618,7 @@ def draw_psf_latents(
         out["ccd"] = np.asarray(jax.random.normal(k_ccd, (int(n_ccd), 3)), dtype=np.float64)
         out["flatness"] = np.asarray(jax.random.uniform(k_flat, (int(n_ccd),)), dtype=np.float64)
         out["drift"] = np.asarray(
-            jax.random.normal(k_drift, (int(n_exp), 3, 3 + int(n_ccd))), dtype=np.float64
+            jax.random.normal(k_drift, (int(n_exp), 3, 3 + 3 * int(n_ccd))), dtype=np.float64
         )
     return out
 
@@ -1825,6 +1832,9 @@ def simulate_star_moments(
         optics_per_exp = []
         p0, tx0, ty0 = optics.night_state
         sp, stx, sty = d_cfg.sigma_night_state_waves
+        has_tilt_drift = (
+            d_cfg.sigma_ccd_tilt_waves > 0.0 and drift_traj.shape[1] >= 3 + 3 * n_ccd
+        )
         for e in range(n_exp):
             ns_e = (
                 p0 + sp * float(drift_traj[e, 0]),
@@ -1832,11 +1842,18 @@ def simulate_star_moments(
                 ty0 + sty * float(drift_traj[e, 2]),
             )
             ccd_def_e = dict(optics.ccd_defocus)
+            ccd_tilt_e = dict(optics.ccd_tilt)
             for c in range(min(n_ccd, drift_traj.shape[1] - 3)):
                 ccd_def_e[c] = float(ccd_def_e.get(c, 0.0)) + float(
                     d_cfg.sigma_ccd_defocus_waves * drift_traj[e, 3 + c]
                 )
-            optics_per_exp.append(replace(optics, night_state=ns_e, ccd_defocus=ccd_def_e))
+                if has_tilt_drift:
+                    tu0, tv0 = ccd_tilt_e.get(c, (0.0, 0.0))
+                    ccd_tilt_e[c] = (
+                        float(tu0) + float(d_cfg.sigma_ccd_tilt_waves * drift_traj[e, 3 + n_ccd + 2 * c]),
+                        float(tv0) + float(d_cfg.sigma_ccd_tilt_waves * drift_traj[e, 3 + n_ccd + 2 * c + 1]),
+                    )
+            optics_per_exp.append(replace(optics, night_state=ns_e, ccd_defocus=ccd_def_e, ccd_tilt=ccd_tilt_e))
 
     # Optional seeing-independent fresh per-exposure spatial field [dT/T, dg1, dg2].
     fs_cfg = FreshSpatialConfig() if fresh_spatial_config is None else fresh_spatial_config
