@@ -286,9 +286,7 @@ def _build_tile_swarp_head(tile_header: str | fits.Header) -> str:
 def _parse_header(hdr: str | fits.Header) -> fits.Header:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        parsed = hdr.copy() if isinstance(hdr, fits.Header) else fits.Header.fromstring(str(hdr), sep="\n")
-        parsed.verify("silentfix")
-        return parsed
+        return hdr.copy() if isinstance(hdr, fits.Header) else fits.Header.fromstring(str(hdr), sep="\n")
 
 
 def _same_wcs(h1: fits.Header, h2: fits.Header) -> bool:
