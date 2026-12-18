@@ -109,7 +109,9 @@ def standardize_templates(templates: ArrayLike, mask: ArrayLike) -> Array:
     wsum = jnp.sum(m)
     mean = jnp.sum(t * m, axis=-1, keepdims=True) / wsum
     var = jnp.sum((t - mean) ** 2 * m, axis=-1, keepdims=True) / wsum
-    return jnp.where(m > 0, (t - mean) / jnp.sqrt(var), 0.0)
+    pos_var = var > 0
+    safe_std = jnp.sqrt(jnp.where(pos_var, var, 1.0))
+    return jnp.where((m > 0) & pos_var, (t - mean) / safe_std, 0.0)
 
 
 def template_selection(
