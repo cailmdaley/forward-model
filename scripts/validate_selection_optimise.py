@@ -1296,23 +1296,32 @@ def plot() -> None:
 
     # Figure 2: Optimisation path (selection-dependent vs fixed-prior failure + per-object weight).
     opt = res["optimise"]
+
+    def _accepted(hist, key="objective"):
+        """Keep step 0 and each accepted improvement (hiding rejected L-BFGS line-search trials)."""
+        out = [hist[0]]
+        best = hist[0][key]
+        for r in hist[1:]:
+            if r[key] <= best + 1e-12:
+                out.append(r)
+                best = r[key]
+        return out
+
     fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.6))
-    # Panel A: sigma(S8) vs L-BFGS-B evaluation
-    h_fid = opt["global_cuts"]["history"]
-    h_con = opt["global_cuts_conservative_start"]["history"]
-    h_fail = opt["fixed_prior_failure"]["history"]
-    h_w = opt["per_object_weight"]["history"]
-    axes[0].plot([r["eval"] for r in h_fid], [r["honest_sigma_s8"] for r in h_fid], label="Cuts (fiducial start)")
-    axes[0].plot([r["eval"] for r in h_con], [r["honest_sigma_s8"] for r in h_con], ls="--", label="Cuts (bright start)")
-    axes[0].plot([r["eval"] for r in h_w], [r["sigma_s8"] for r in h_w], label="Per-object weight")
-    axes[0].plot([r["eval"] for r in h_fail], [r["honest_sigma_s8"] for r in h_fail], label="Fixed-prior failure (honest)")
+    h_fid = _accepted(opt["global_cuts"]["history"])
+    h_con = _accepted(opt["global_cuts_conservative_start"]["history"])
+    h_fail = _accepted(opt["fixed_prior_failure"]["history"])
+    h_w = _accepted(opt["per_object_weight"]["history"], key="sigma_s8")
+    axes[0].plot(range(len(h_fid)), [r["honest_sigma_s8"] for r in h_fid], marker="o", ms=3, label="Cuts (fiducial start)")
+    axes[0].plot(range(len(h_con)), [r["honest_sigma_s8"] for r in h_con], ls="--", marker="s", ms=3, label="Cuts (bright start)")
+    axes[0].plot(range(len(h_w)), [r["sigma_s8"] for r in h_w], label="Per-object weight")
+    axes[0].plot(range(len(h_fail)), [r["honest_sigma_s8"] for r in h_fail], marker="^", ms=3, label="Fixed-prior failure (honest)")
     axes[0].axhline(res["fiducial"]["summary"]["sigma_s8"], color="#5b6470", lw=0.9, ls=":", label="DES Y6 fiducial")
-    axes[0].set_xlabel("L-BFGS-B evaluation")
+    axes[0].set_xlabel("Accepted L-BFGS-B step")
     axes[0].set_ylabel(r"Honest marginalised $\sigma(S_8)$")
     axes[0].set_title("Objective along path")
     axes[0].legend(loc="best", fontsize=7.5)
 
-    # Panel B: trajectory in (mag_i_max, s2n_min)
     for hist, lbl, mk in (
         (h_fid, "Sel-dep (fid start)", "o"),
         (h_con, "Sel-dep (bright start)", "s"),
@@ -1321,14 +1330,13 @@ def plot() -> None:
         pm = [r["phi"][0] for r in hist]
         ps = [r["phi"][1] for r in hist]
         axes[1].plot(pm, ps, label=lbl)
-        axes[1].scatter([pm[-1]], [ps[-1]], marker=mk, s=36, zorder=5)
-    axes[1].scatter([FIDUCIAL_CUT[0]], [FIDUCIAL_CUT[1]], marker="*", s=70, color="#0c121b", zorder=6, label="DES Y6 fiducial")
+        axes[1].scatter([pm[-1]], [ps[-1]], marker=mk, s=40, zorder=5)
+    axes[1].scatter([FIDUCIAL_CUT[0]], [FIDUCIAL_CUT[1]], marker="*", s=75, color="#0c121b", zorder=6, label="DES Y6 fiducial")
     axes[1].set_xlabel(r"$i_{\max}$ [mag]")
     axes[1].set_ylabel(r"$(\mathrm{S/N})_{\min}$")
     axes[1].set_title("Cut path: magnitude vs S/N")
     axes[1].legend(loc="best", fontsize=7.5)
 
-    # Panel C: trajectory in (mag_i_max, T_ratio_min)
     for hist, lbl, mk in (
         (h_fid, "Sel-dep (fid start)", "o"),
         (h_con, "Sel-dep (bright start)", "s"),
@@ -1337,8 +1345,8 @@ def plot() -> None:
         pm = [r["phi"][0] for r in hist]
         pt = [r["phi"][2] for r in hist]
         axes[2].plot(pm, pt, label=lbl)
-        axes[2].scatter([pm[-1]], [pt[-1]], marker=mk, s=36, zorder=5)
-    axes[2].scatter([FIDUCIAL_CUT[0]], [FIDUCIAL_CUT[2]], marker="*", s=70, color="#0c121b", zorder=6)
+        axes[2].scatter([pm[-1]], [pt[-1]], marker=mk, s=40, zorder=5)
+    axes[2].scatter([FIDUCIAL_CUT[0]], [FIDUCIAL_CUT[2]], marker="*", s=75, color="#0c121b", zorder=6)
     axes[2].set_xlabel(r"$i_{\max}$ [mag]")
     axes[2].set_ylabel(r"$(T / T_{\mathrm{PSF}})_{\min}$")
     axes[2].set_title("Cut path: magnitude vs size")
@@ -1348,26 +1356,23 @@ def plot() -> None:
 
     # Figure 3: Held-out Balrog oracle closure at fiducial, optimised cuts, and optimised weights.
     cl = res["closure"]
-    fig, axes = plt.subplots(2, 2, figsize=(9.6, 6.4))
+    fig, axes = plt.subplots(2, 2, figsize=(9.8, 6.4))
     bins_x = np.arange(1, N_BINS + 1)
     dx_off = {"fiducial_uniform": -0.22, "optimised_cuts": 0.0, "optimised_weight": 0.22}
     case_labels = {
-        "fiducial_uniform": "DES Y6 fiducial",
-        "optimised_cuts": "Optimised cuts",
-        "optimised_weight": "Optimised weight",
+        "fiducial_uniform": "DES fiducial",
+        "optimised_cuts": "Opt. cuts",
+        "optimised_weight": "Opt. weight",
     }
     for ci, cname in enumerate(("fiducial_uniform", "optimised_cuts", "optimised_weight")):
         o = cl[cname]["oracle"]
         e = cl[cname]["emulator_heldout"]
         off = dx_off[cname]
         color = f"C{ci}"
-        # n_eff
         axes[0, 0].errorbar(bins_x + off, o["n_eff"], yerr=o["n_eff_err"], fmt="o", color=color, label=f"{case_labels[cname]} (Balrog)")
         axes[0, 0].scatter(bins_x + off, e["n_eff"], marker="x", s=45, color=color, linewidths=1.5, label=f"{case_labels[cname]} (emu)")
-        # <z>
         axes[0, 1].errorbar(bins_x + off, o["z_mean"], yerr=o["z_mean_err"], fmt="o", color=color)
         axes[0, 1].scatter(bins_x + off, e["z_mean"], marker="x", s=45, color=color, linewidths=1.5)
-        # R_total (filled) and R_sel (open)
         axes[1, 0].errorbar(bins_x + off, o["R_total"], yerr=o["R_total_err"], fmt="o", color=color)
         axes[1, 0].scatter(bins_x + off, e["R_total"], marker="x", s=45, color=color, linewidths=1.5)
         axes[1, 0].errorbar(bins_x + off, o["R_sel"], yerr=o["R_sel_err"], fmt="s", mfc="white", color=color)
@@ -1375,7 +1380,8 @@ def plot() -> None:
 
     axes[0, 0].set_ylabel(r"$n_{\mathrm{eff}}$ [arcmin$^{-2}$]")
     axes[0, 0].set_title("Effective source density")
-    axes[0, 0].legend(ncol=2, fontsize=7.0, loc="best")
+    axes[0, 0].set_ylim(1.1, 3.25)
+    axes[0, 0].legend(ncol=2, fontsize=7.2, loc="upper left", columnspacing=0.9, handletextpad=0.4)
     axes[0, 1].set_ylabel(r"Mean redshift $\langle z \rangle$")
     axes[0, 1].set_title("Tomographic mean redshift")
     axes[1, 0].set_ylabel(r"Shear response $R_{\mathrm{tot}}$ (top), $R_{\mathrm{sel}}$ (bottom)")
@@ -1384,7 +1390,6 @@ def plot() -> None:
         ax.set_xticks(bins_x)
         ax.set_xlabel("Tomographic bin")
 
-    # Panel D: Overall sigma(S8) closure across all 5 cases!
     bar_cases = [
         ("fiducial_uniform", "DES fid.\n(uniform)"),
         ("fiducial_des_iv", "DES fid.\n(inv-var)"),
@@ -1411,8 +1416,10 @@ def plot() -> None:
     fig.savefig(FIGURES / "selection_optimise_closure.png")
     plt.close(fig)
 
-    # Figure 4: Optimised per-object weight vs DES Y6 inverse-variance weight + n(z) comparison.
-    fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.8))
+    # Figure 4: Optimised per-object weight + n(z) comparison.
+    from matplotlib.ticker import FixedLocator, NullFormatter, ScalarFormatter
+
+    fig, axes = plt.subplots(1, 2, figsize=(9.8, 3.9))
     phi_w = np.asarray(opt["per_object_weight"]["phi_w"])
     s_grid = np.geomspace(10.5, 200.0, 60)
     t_grid = np.geomspace(0.55, 4.0, 60)
@@ -1422,12 +1429,17 @@ def plot() -> None:
     pcm = axes[0].pcolormesh(s_grid, t_grid, np.log10(W_opt), shading="auto")
     axes[0].set_xscale("log")
     axes[0].set_yscale("log")
+    axes[0].xaxis.set_major_locator(FixedLocator([10, 20, 50, 100, 200]))
+    axes[0].xaxis.set_major_formatter(ScalarFormatter())
+    axes[0].xaxis.set_minor_formatter(NullFormatter())
+    axes[0].yaxis.set_major_locator(FixedLocator([0.6, 1.0, 2.0, 4.0]))
+    axes[0].yaxis.set_major_formatter(ScalarFormatter())
+    axes[0].yaxis.set_minor_formatter(NullFormatter())
     axes[0].set_xlabel(r"Measured $\mathrm{S/N}$")
     axes[0].set_ylabel(r"Measured $T / T_{\mathrm{PSF}}$")
     axes[0].set_title(r"Learned weight $\log_{10}(w / w_{\mathrm{med}})$ at $i = 23$")
     fig.colorbar(pcm, ax=axes[0], label=r"$\log_{10}(w / w_{\mathrm{med}})$")
 
-    # Right panel: n(z) closure at optimised cuts (oracle solid vs emulator dashed)
     z_mid = 0.5 * (Z_EDGES[:-1] + Z_EDGES[1:])
     o_opt = cl["optimised_cuts"]["oracle"]
     e_opt = cl["optimised_cuts"]["emulator_heldout"]
