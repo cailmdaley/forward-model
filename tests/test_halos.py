@@ -105,11 +105,11 @@ def test_jztree_matches_cpu_backend():
     """When CUDA GPU and jztree are present, jztree FoF matches the CPU backend exactly."""
     if not halos._has_jztree_gpu():
         pytest.skip("CUDA GPU or jztree not available")
-    n, box = 32, 120.0
-    k = np.geomspace(1e-3, 10.0, 256)
-    pk = 2e4 * k / (1.0 + (k / 0.02) ** 2) ** 1.4
-    delta = nbody.linear_field(jax.random.normal(jax.random.key(9), (n, n, n), dtype=jnp.float32), box, jnp.asarray(k), jnp.asarray(pk))
-    x, _ = nbody.pm_particles(COSMO, delta, box_size=box, a_final=1.0, n_steps=6, mesh_factor=2)
+    n, box = 32, 200.0
+    k = jnp.geomspace(1e-4, 10.0, 512)
+    pk = theory.linear_matter_power(COSMO, k, jnp.asarray(0.0))
+    delta = nbody.linear_field(jax.random.normal(jax.random.key(9), (n, n, n), dtype=jnp.float32), box, k, pk)
+    x, _ = nbody.pm_particles(COSMO, delta, box_size=box, a_final=1.0, n_steps=6, mesh_factor=2, neutrinos=False)
     cat_cpu = halos.find_halos(x, COSMO, box_size=box, z=0.0, min_particles=15, backend="cpu")
     cat_gpu = halos.find_halos(x, COSMO, box_size=box, z=0.0, min_particles=15, backend="jztree")
     assert cat_gpu.size == cat_cpu.size > 0
