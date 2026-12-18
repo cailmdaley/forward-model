@@ -585,5 +585,23 @@
         "z_R_sel": -0.16
       }
     }
+  },
+  "real_unions_tile_253_246": {
+    "tile_id": "253.246",
+    "n_exposures": 8,
+    "n_ccds": 58,
+    "tile_shape": [
+      10000,
+      10000
+    ],
+    "background_mode": "real",
+    "n_injected": 250,
+    "n_detected": 246,
+    "n_hsm": 243,
+    "mag_median_resid": 0.0479,
+    "mag_mad": 0.0535,
+    "r_e1": 0.8273,
+    "r_e2": 0.8327,
+    "wall_s": 177.86
   }
 }
