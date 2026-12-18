@@ -5,7 +5,8 @@ from __future__ import annotations
 import numpy as np
 from test_slice1_measure import BAND_R, _make_measured, _make_truth
 
-from narcissus.measure import match, neighbours
+from narcissus.measure import neighbours
+from narcissus.measure.match import match
 
 ARCSEC = 1.0 / 3600.0
 

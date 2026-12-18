@@ -27,13 +27,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus.contracts import ExposureMetadata, ExposureTable, InstrumentConfig, Spin2Convention
+from narcissus.contracts import ExposureMetadata, ExposureTable, Spin2Convention
 from narcissus.fields import sht
 from narcissus.images import injection
 from narcissus.observe import closure, emulated, pixels, transfer
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
     OVERSCAN_X,
+    InstrumentConfig,
     PsfExField,
     PsfExModel,
     UnionsTileConditions,

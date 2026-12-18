@@ -16,13 +16,13 @@ import pytest
 from narcissus.contracts import (
     ExposureMetadata,
     ExposureTable,
-    InstrumentConfig,
     Spin2Convention,
 )
 from narcissus.observe import closure, emulated, pixels, transfer
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
     OVERSCAN_X,
+    InstrumentConfig,
     PsfExField,
     PsfExModel,
     UnionsTileConditions,

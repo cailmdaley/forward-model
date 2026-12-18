@@ -1,5 +1,6 @@
-# The core design: the objects that flow through an analysis, the operators that map one
-# object to the next, and the objects that condition an operator.
+# The core design: the objects that flow through an analysis, the recipe steps (operators)
+# that map one object to the next, the survey conditions that condition them, and the
+# closure tests that license emulators against their oracles.
 # `make_design.py` reads this file and draws `design.svg`.
 #
 # An object with `hat_of` is the observed version of a true object. Every other object is
@@ -38,78 +39,107 @@ symbol = "d"
 name = "data vector"
 side = "survey"
 
-# An object that conditions an operator. `is` names the kind of object it is, when another
-# chain of operators produces it.
+# Conditioning objects (`cond`). `is` names the kind of object it is, when another chain
+# of operators produces it.
 
 [conditions.phi]
 name = "lensing potential φ"
 is = "f"
 
-[conditions.psf]
-name = "PSF"
+[conditions.obs_cond]
+name = "PSF, depth, seeing, selection"
 
-[conditions.beam]
-name = "beam"
-
-[conditions.filter]
-name = "time-stream filter"
+[conditions.beam_filter]
+name = "beam, time-stream filter"
 
 [conditions.mask]
 name = "mask"
 
 [[operators]]
+id = "draw"
 name = "draw"
 from = "theta"
 to = "f"
 
 [[operators]]
+id = "paint"
 name = "paint"
 from = "f"
 to = "c"
 
 [[operators]]
+id = "render"
 name = "render"
 from = "c"
 to = "i"
 
 [[operators]]
+id = "lens"
 name = "lens"
 from = "f"
 to = "i"
 conditioned_on = ["phi"]
 
 [[operators]]
+id = "observe_emulated"
 name = "observe"
-from = "i"
-to = "i_hat"
-conditioned_on = ["psf", "beam", "filter", "mask"]
-
-[[operators]]
-name = "emulate"
+subtitle = "(emulator)"
 from = "c"
 to = "c_hat"
+conditioned_on = ["obs_cond"]
 
 [[operators]]
+id = "observe_pixels"
+name = "observe"
+subtitle = "(pixel path)"
+from = "c"
+to = "c_hat"
+conditioned_on = ["obs_cond"]
+
+[[operators]]
+id = "expose"
+name = "expose"
+from = "i"
+to = "i_hat"
+conditioned_on = ["beam_filter", "mask"]
+
+[[operators]]
+id = "measure"
 name = "measure"
 from = "i_hat"
 to = "c_hat"
 
 [[operators]]
+id = "reconstruct"
 name = "reconstruct"
 from = "i_hat"
 to = "f_hat"
 
 [[operators]]
+id = "map"
 name = "map"
 from = "c_hat"
 to = "f_hat"
 
 [[operators]]
+id = "summarize"
 name = "summarize"
 from = ["c_hat", "f_hat"]
 to = "d"
 
 [[operators]]
+id = "predict"
 name = "predict"
+subtitle = "(theory)"
 from = "theta"
 to = "d"
+
+# Closure tests between oracle and emulator paths.
+
+[[closures]]
+label = "closure"
+between = ["observe_emulated", "observe_pixels"]
+
+[[closures]]
+label = "closure"
+between = ["predict", "summarize"]

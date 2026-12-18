@@ -1,5 +1,6 @@
-"""Observe: true catalogue to measured catalogue, through pixels or a learned emulator.
+"""Observe: true catalogue to measured catalogue, through pixels, an emulator, or an analytic model.
 
+- `analytic`: catalogue-level analytic response, multiplicative bias, and Gaussian noise (`observe`, `draw_latents`).
 - `emulated`: catalogue-level observation from a fitted `TransferModel` (`observe`, `observe_sampled`).
 - `pixels`: pixel-level oracle composing injection, coaddition, measurement, and matching (`observe`).
 - `transfer`: neural emulator of detection, measured quantities, shapes, and shear response.
@@ -11,5 +12,5 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["closure", "emulated", "pixels", "selection", "transfer"],
+    ["analytic", "closure", "emulated", "pixels", "selection", "transfer"],
 )

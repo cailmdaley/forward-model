@@ -30,8 +30,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from narcissus.contracts import HealpixSkyConditions, SkyConditions, Spin2Convention
+from narcissus.contracts import Spin2Convention
 from narcissus.survey.surveys import load_unions_maps_npz, load_unions_sky_parquet
+from narcissus.survey.surveys.unions_conditions import SkyConditions
+from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 
 RESULTS_PATH = Path("results/sky_conditions_validation.json")
 FIGURE_PATH = Path("docs/figures/sky_conditions_validation.png")
