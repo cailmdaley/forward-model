@@ -34,6 +34,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`gptg`](tools/gptg.md): generalized point-transformed Gaussian shells with two independent tails.
 - [`extend`](tools/extend.md): conditional high-redshift extension of matter shells to last scattering.
 - [`nbody`](tools/nbody.md): matter shells and Lagrangian operator bases from 2LPT and particle-mesh lightcones.
+- [`nbody` beyond the mesh](tools/nbody-subgrid.md): a fitted PGD correction and the Jamieson et al. N-body emulator.
 - [`condition`](tools/condition.md): realizations constrained by data.
 - [`lensing`](tools/lensing.md): Born convergence and shear, tomographic convergence, and Born CMB lensing with a high-redshift tail.
 - [`raytrace`](tools/raytrace.md): full-sky multi-plane ray tracing and lensed galaxy positions.
@@ -41,6 +42,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`baryons`](tools/baryons.md): differentiable baryonic feedback (`BCemu`, $A_{\rm mod}$, HMcode-2020) and diffuse electron shells.
 - [`baryonify`](tools/baryonify.md): halo-based baryonification (Schneider et al. 2019 and 2025), Compton-$y$, optical-depth, kSZ maps, and linear-theory velocity shells.
 - [`cmb`](tools/cmb.md): observed CMB-lensing map, lensed CMB maps, and the quadratic estimator.
+- [`extragalactic`](tools/extragalactic.md): CIB, radio-source, and tSZ temperature maps at any frequency from a halo catalog, ported from XGPaint.
 - [`cmb_hardening`](tools/cmb_hardening.md): point-source/profile bias-hardened and two-map gradient-cleaned TT lensing estimators.
 
 **Galaxies** (`narcissus.galaxies`): positions, properties, shapes, and maps of objects on the lightcone.
@@ -107,6 +109,7 @@ Each study is a worked analysis that uses several tools together.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
 - [PSF oracle and closure benchmark](studies/psf-closure.md): MegaCam PSF realism components, 20 s–200 s exposure-time scaling, and the 7-level benchmark ladder.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
+- [Millimeter foregrounds in CMB lensing](studies/mm-foreground-bias.md): the bias that CIB, radio sources, and tSZ at 150 GHz put in CMB lensing × galaxies, plain and point-source hardened.
 
 ## Development
 

@@ -427,8 +427,9 @@ def stage_compare(args) -> None:
             records.append(rec)
             print(f"raytrace r{r:03d} done", flush=True)
     else:
-        transfer = _painting_transfer() if args.name == "truth-painted" else None
-        files = [WORK / "truth" / f"takahashi_r000_nside{NSIDE}.npy"] if args.name.startswith("truth") else [
+        transfer = _painting_transfer() if args.name.startswith("truth-painted") else None
+        realisation = getattr(args, "realisation", "r000")
+        files = [WORK / "truth" / f"takahashi_{realisation}_nside{NSIDE}.npy"] if args.name.startswith("truth") else [
             WORK / "models" / f"{args.name}_seed{seed}_nside{NSIDE}.npy" for seed in range(args.seed, args.seed + args.n_seeds)
         ]
         for f in files:

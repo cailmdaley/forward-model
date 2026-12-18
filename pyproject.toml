@@ -74,6 +74,10 @@ inference = [
     "optax>=0.2.8",
     "jaxtyping>=0.3",
 ]
+nbody-emulator = [
+    "jax_nbody_emulator @ git+https://github.com/dsjamieson/jax_nbody_emulator.git@55a95dc",
+    "flax>=0.12",
+]
 clustering = [
     "treecorr",
 ]
