@@ -166,7 +166,10 @@ def main() -> None:
     z_edges = np.array([0.3, 0.5])
     chi_bounds = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z_edges)), dtype=np.float64)
     chi_edges = np.linspace(chi_bounds[0], chi_bounds[1], args.n_shells + 1)
-    shells = nbody.shell_windows(COSMO, chi_edges)
+    # Unit-height top-hat redshift windows so `sample_halo_galaxies` integrates the true
+    # comoving halo density over each shell without double-weighting by `chi^2 / E(z)`.
+    nbody_shells = nbody.shell_windows(COSMO, chi_edges)
+    shells = [theory.RadialWindow(za=sh.za, wa=jnp.ones_like(sh.wa), zeff=sh.zeff) for sh in nbody_shells]
 
     log10_mass = np.arange(11.75, 15.01, 0.1)
     z_halo = np.linspace(0.29, 0.51, 45)
@@ -187,8 +190,9 @@ def main() -> None:
     z_eff = float(p_shell @ z_eff_shell)
     chi_eff = float(p_shell @ chi_eff_shell)
     b_eff_pred = float(sum(p_shell[s] * clustering.effective_bias(z_halo, bg_z, sh, nz=ng_z) for s, sh in enumerate(shells)))
+    n_gal_pred = float(4.0 * math.pi * sum(np.trapezoid(clustering.restrict_nz(z_halo, ng_z, sh)[1], clustering.restrict_nz(z_halo, ng_z, sh)[0]) for sh in shells))
     f_sat = float(np.trapezoid((n_h * p_c * lam_sat).sum(axis=1), z_halo) / np.trapezoid(ng_z, z_halo))
-    print(f"Setup: z_eff={z_eff:.3f}, chi_eff={chi_eff:.1f} Mpc, b_eff_pred={b_eff_pred:.4f}, f_sat={f_sat:.3f}", flush=True)
+    print(f"Setup: z_eff={z_eff:.3f}, chi_eff={chi_eff:.1f} Mpc, b_eff_pred={b_eff_pred:.4f}, f_sat={f_sat:.3f}, n_gal_pred={n_gal_pred:,.0f}", flush=True)
 
     k_grid = jnp.geomspace(1e-4, 10.0, 2048)
     pk_z0 = theory.linear_matter_power(COSMO, k_grid, jnp.asarray(0.0))
