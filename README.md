@@ -27,7 +27,7 @@ See [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmark
 
 `narcissus` has three layers:
 
-1. **Core.** Four rules govern the codebase without a framework: plain functions, explicit random latents, a full simulation trace, and closure-tested shortcuts ([design](https://cailmdaley.github.io/narcissus/design/)).
+1. **Core.** We follow four rules and use no framework: every tool is a plain function, random numbers are explicit latents, a recipe returns the whole trace, and a learned shortcut ships with a closure test against the path it replaces ([design](https://cailmdaley.github.io/narcissus/design/)).
 2. **Recipes.** Short analysis modules in [`recipes`](https://cailmdaley.github.io/narcissus/recipes/) (`cmb_lensing`, `shear`) that compose the stage libraries into `draw_latents`, `simulate`, and `log_density`.
 3. **Stage libraries.** Plain functions grouped by stage of the forward model, with [`contracts`](https://cailmdaley.github.io/narcissus/tools/contracts/) defining convention tags and Parquet file boundaries, and [`inference`](https://cailmdaley.github.io/narcissus/tools/inference/) available as an optional extra.
 
