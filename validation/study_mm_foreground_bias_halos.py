@@ -153,9 +153,11 @@ def run_seed(seed: int, args, sp: dict, tsz_table, k_grid: jax.Array, pk_z0: jax
     t_pm = time.perf_counter() - t0
 
     # Born CMB convergence from the N-body shells + Gaussian high-z tail beyond Z_MAX
+    cpu_dev = jax.devices("cpu")[0]
     kappa_lowz = np.tensordot(w_cmb_born, deltas.astype(np.float64), axes=(0, 0))
-    kappa_tail = np.asarray(cmb.gaussian_map(jnp.asarray(cl_tail), NSIDE, key=k_tail, lmax=LMAX_SH,
-                                             dtype=jnp.float64, nthreads=args.n_threads))
+    with jax.default_device(cpu_dev):
+        kappa_tail = np.asarray(cmb.gaussian_map(jnp.asarray(cl_tail), NSIDE, key=k_tail, lmax=LMAX_SH,
+                                                 dtype=jnp.float64, nthreads=args.n_threads))
     kappa = kappa_lowz + kappa_tail
 
     # 2. Real N-body haloes directly from the evolved particles in the 30 deg polar cap
@@ -202,65 +204,66 @@ def run_seed(seed: int, args, sp: dict, tsz_table, k_grid: jax.Array, pk_z0: jax
     gh_alm = hp.map2alm(win * (cnt_hod / cnt_hod[vis > 0].mean() - 1.0) * (vis > 0), lmax=LMAX_OUT, iter=1)
     k_alm = hp.map2alm(win * kappa, lmax=LMAX_OUT, iter=1)
 
-    # 5. Lensed CMB, observation, plain & point-source-hardened TT QE
+    # 5. Lensed CMB, observation, plain & point-source-hardened TT QE (ducc0 SHT runs on CPU)
     t3 = time.perf_counter()
-    lmax_unl = LMAX_CMB + 300
-    alm_unl = cmb.cmb_alm(jnp.asarray(sp["cl_unl"][: lmax_unl + 1]), key=k_cmb, lmax=lmax_unl)
-    t_len = cmb.lens_cmb(alm_unl, jnp.asarray(kappa), nside=NSIDE, lmax_cmb=lmax_unl, nthreads=args.n_threads)
-    del alm_unl
-    noise = cmb.gaussian_map(jnp.asarray(nl), NSIDE, key=k_noise, lmax=LMAX_CMB, dtype=jnp.float64, nthreads=args.n_threads)
-    beamed = lambda m: np.asarray(cmb.observe_cmb_maps(jnp.asarray(m), beam_ell=jnp.asarray(bl), lmax=LMAX_CMB,
-                                                       nthreads=args.n_threads))
-    obs0 = beamed(t_len) + np.asarray(noise)
-    del t_len, noise
+    with jax.default_device(cpu_dev):
+        lmax_unl = LMAX_CMB + 300
+        alm_unl = cmb.cmb_alm(jnp.asarray(sp["cl_unl"][: lmax_unl + 1]), key=k_cmb, lmax=lmax_unl)
+        t_len = cmb.lens_cmb(alm_unl, jnp.asarray(kappa), nside=NSIDE, lmax_cmb=lmax_unl, nthreads=args.n_threads)
+        del alm_unl
+        noise = cmb.gaussian_map(jnp.asarray(nl), NSIDE, key=k_noise, lmax=LMAX_CMB, dtype=jnp.float64, nthreads=args.n_threads)
+        beamed = lambda m: np.asarray(cmb.observe_cmb_maps(jnp.asarray(m), beam_ell=jnp.asarray(bl), lmax=LMAX_CMB,
+                                                           nthreads=args.n_threads))
+        obs0 = beamed(t_len) + np.asarray(noise)
+        del t_len, noise
 
-    def rec_plain(m):
-        return np.asarray(cmb.reconstruct_cmb_lensing(
-            m, cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
-            estimator="tt", beam_ell=jnp.asarray(bl), response=resp, nside_out=NSIDE, nthreads=args.n_threads
-        ))
+        def rec_plain(m):
+            return np.asarray(cmb.reconstruct_cmb_lensing(
+                m, cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
+                estimator="tt", beam_ell=jnp.asarray(bl), response=resp, nside_out=NSIDE, nthreads=args.n_threads
+            ))
 
-    def rec_bh(m):
-        return np.asarray(cmb.reconstruct_cmb_lensing_hardened(
-            m, cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
-            beam_ell=jnp.asarray(bl), response_matrix=r_mat, nside_out=NSIDE, nthreads=args.n_threads
-        ))
+        def rec_bh(m):
+            return np.asarray(cmb.reconstruct_cmb_lensing_hardened(
+                m, cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
+                beam_ell=jnp.asarray(bl), response_matrix=r_mat, nside_out=NSIDE, nthreads=args.n_threads
+            ))
 
-    def cross_both(kmap):
-        alm = hp.map2alm(win * kmap, lmax=LMAX_OUT, iter=1)
-        return hp.alm2cl(alm, g_alm) / w2, hp.alm2cl(alm, gh_alm) / w2
+        def cross_both(kmap):
+            alm = hp.map2alm(win * kmap, lmax=LMAX_OUT, iter=1)
+            return hp.alm2cl(alm, g_alm) / w2, hp.alm2cl(alm, gh_alm) / w2
 
-    fg_tot = fg["cib"] + fg["radio"] + fg["tsz"]
-    fg_obs = beamed(fg_tot)
+        fg_tot = fg["cib"] + fg["radio"] + fg["tsz"]
+        fg_obs = beamed(fg_tot)
 
-    out = dict(
-        seed=seed, n_halo=lc.size, n_halo_tsz=int(np.sum(lc.m200c > 1e13)),
-        n_gal=n_gal, n_gal_hod=n_gal_hod, w2=w2,
-        cl_kg_true=hp.alm2cl(k_alm, g_alm) / w2,
-        cl_kgh_true=hp.alm2cl(k_alm, gh_alm) / w2,
-        cl_kk_true=hp.alm2cl(k_alm, k_alm) / w2,
-        cl_fg=np.stack([hp.anafast(fg[k] * (vis > 0), lmax=LMAX_CMB) / vis.mean() for k in ("cib", "radio", "tsz")]),
-        cl_fg_kappa=np.stack([hp.alm2cl(hp.map2alm(win * fg[k], lmax=LMAX_OUT, iter=1), k_alm) / w2 for k in ("cib", "radio", "tsz")]),
-    )
+        out = dict(
+            seed=seed, n_halo=lc.size, n_halo_tsz=int(np.sum(lc.m200c > 1e13)),
+            n_gal=n_gal, n_gal_hod=n_gal_hod, w2=w2,
+            cl_kg_true=hp.alm2cl(k_alm, g_alm) / w2,
+            cl_kgh_true=hp.alm2cl(k_alm, gh_alm) / w2,
+            cl_kk_true=hp.alm2cl(k_alm, k_alm) / w2,
+            cl_fg=np.stack([hp.anafast(fg[k] * (vis > 0), lmax=LMAX_CMB) / vis.mean() for k in ("cib", "radio", "tsz")]),
+            cl_fg_kappa=np.stack([hp.alm2cl(hp.map2alm(win * fg[k], lmax=LMAX_OUT, iter=1), k_alm) / w2 for k in ("cib", "radio", "tsz")]),
+        )
 
-    for tag, kmap in (
-        ("none", rec_plain(obs0)),
-        ("tsz", rec_plain(obs0 + beamed(fg["tsz"]))),
-        ("cib", rec_plain(obs0 + beamed(fg["cib"]))),
-        ("radio", rec_plain(obs0 + beamed(fg["radio"]))),
-        ("all", rec_plain(obs0 + fg_obs)),
-        ("fgfg", rec_plain(fg_obs)),
-        ("tsz_fgfg", rec_plain(beamed(fg["tsz"]))),
-        ("cib_fgfg", rec_plain(beamed(fg["cib"]))),
-        ("bh_none", rec_bh(obs0)),
-        ("bh_all", rec_bh(obs0 + fg_obs)),
-        ("bh_fgfg", rec_bh(fg_obs)),
-        ("bh_tsz", rec_bh(obs0 + beamed(fg["tsz"]))),
-        ("bh_cib", rec_bh(obs0 + beamed(fg["cib"]))),
-    ):
-        c_g, c_gh = cross_both(kmap)
-        out[f"cl_kg_{tag}"] = c_g
-        out[f"cl_kgh_{tag}"] = c_gh
+        for tag, kmap in (
+            ("none", rec_plain(obs0)),
+            ("tsz", rec_plain(obs0 + beamed(fg["tsz"]))),
+            ("cib", rec_plain(obs0 + beamed(fg["cib"]))),
+            ("radio", rec_plain(obs0 + beamed(fg["radio"]))),
+            ("all", rec_plain(obs0 + fg_obs)),
+            ("fgfg", rec_plain(fg_obs)),
+            ("tsz_fgfg", rec_plain(beamed(fg["tsz"]))),
+            ("cib_fgfg", rec_plain(beamed(fg["cib"]))),
+            ("bh_none", rec_bh(obs0)),
+            ("bh_all", rec_bh(obs0 + fg_obs)),
+            ("bh_fgfg", rec_bh(fg_obs)),
+            ("bh_tsz", rec_bh(obs0 + beamed(fg["tsz"]))),
+            ("bh_cib", rec_bh(obs0 + beamed(fg["cib"]))),
+        ):
+            c_g, c_gh = cross_both(kmap)
+            out[f"cl_kg_{tag}"] = c_g
+            out[f"cl_kgh_{tag}"] = c_gh
 
     t_qe = time.perf_counter() - t3
     np.savez(DATA / f"seed{seed:03d}.npz", **out)
@@ -451,23 +454,29 @@ def main() -> None:
         chi_edges=jnp.asarray(chi_edges / d_h),
     ))[0]
 
-    # High-z tail spectrum beyond z = 4 (cl_kk_full - cl_kk_lowz)
-    shell_cls_th = np.asarray(theory.shell_cls(COSMO, windows, lmax=LMAX_SH))
+    # High-z tail spectrum beyond z = 4 (cl_kk_full - cl_kk_lowz), cached
+    cls_f = DATA / "shell_cls_th.npy"
+    if cls_f.exists():
+        shell_cls_th = np.load(cls_f)
+    else:
+        shell_cls_th = np.asarray(theory.shell_cls(COSMO, windows, lmax=LMAX_SH))
+        np.save(cls_f, shell_cls_th)
     cl_kk_lowz = np.einsum("i,j,ijl->l", w_cmb_born, w_cmb_born, shell_cls_th)
     cl_tail = np.maximum(sp["cl_kk"][: LMAX_SH + 1] - cl_kk_lowz, 0.0)
     cl_tail[:2] = 0.0
 
-    # Precompute QE responses once
+    # Precompute QE responses once (on CPU for ducc0)
     ell = np.arange(LMAX_CMB + 1)
     sig = math.radians(FWHM_ARCMIN / 60.0) / math.sqrt(8.0 * math.log(2.0))
     bl = np.exp(-0.5 * ell * (ell + 1) * sig**2)
     nl = np.full(LMAX_CMB + 1, math.radians(NOISE_UK_ARCMIN / 60.0) ** 2)
     cls_w = {"tt": sp["cl_len"][: LMAX_CMB + 1]}
     cls_t = {"tt": sp["cl_len"][: LMAX_CMB + 1] + nl / bl**2}
-    resp, n0 = cmb.qe_response_n0(cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
-                                  estimator="tt", nthreads=args.n_threads)
-    r_mat, _, n0_bh = cmb.qe_hardened_response_n0(cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB,
-                                                  lmax_out=LMAX_OUT, nthreads=args.n_threads)
+    with jax.default_device(jax.devices("cpu")[0]):
+        resp, n0 = cmb.qe_response_n0(cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB, lmax_out=LMAX_OUT,
+                                      estimator="tt", nthreads=args.n_threads)
+        r_mat, _, n0_bh = cmb.qe_hardened_response_n0(cls_w, cls_t, lmax_cmb=LMAX_CMB, lmin_cmb=LMIN_CMB,
+                                                      lmax_out=LMAX_OUT, nthreads=args.n_threads)
     vis = smm.cap_map(NSIDE, CAP_DEG)
     win = smm.apodized_cap(NSIDE, CAP_DEG)
 

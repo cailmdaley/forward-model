@@ -213,21 +213,22 @@ def run_suite(args) -> None:
     proj_basis = {op: np.stack([p_shell @ b[op] for b in basis_all], axis=0) for op in ops}
 
     ell_edges = np.unique(np.round(np.geomspace(12, args.lmax + 1, 16)).astype(int))
-    hyb = clustering.bias_closure(
-        proj_basis, delta_g, ell_edges, lmax=args.lmax, lmin_fit=10, lmax_fit=args.lmax_fit,
-        shot_noise=shot, operators=("delta", "delta2", "s2", "nabla2delta"), nthreads=args.n_threads,
-    )
-    lin = clustering.bias_closure(
-        proj_basis, delta_g, ell_edges, lmax=args.lmax, lmin_fit=10, lmax_fit=args.lmax_fit,
-        shot_noise=shot, operators=("delta",), nthreads=args.n_threads,
-    )
+    with jax.default_device(jax.devices("cpu")[0]):
+        hyb = clustering.bias_closure(
+            proj_basis, delta_g, ell_edges, lmax=args.lmax, lmin_fit=10, lmax_fit=args.lmax_fit,
+            shot_noise=shot, operators=("delta", "delta2", "s2", "nabla2delta"), nthreads=args.n_threads,
+        )
+        lin = clustering.bias_closure(
+            proj_basis, delta_g, ell_edges, lmax=args.lmax, lmin_fit=10, lmax_fit=args.lmax_fit,
+            shot_noise=shot, operators=("delta",), nthreads=args.n_threads,
+        )
 
-    split = None
-    if args.n_real >= 4:
-        mid = args.n_real // 2
-        b_tr = {op: v[:mid] for op, v in proj_basis.items()}
-        coef_tr = clustering.fit_hybrid_bias(b_tr, delta_g[:mid], lmax=args.lmax_fit, lmin=10, nthreads=args.n_threads)
-        split = {"train_coefficients": coef_tr, "n_train": mid, "n_test": args.n_real - mid}
+        split = None
+        if args.n_real >= 4:
+            mid = args.n_real // 2
+            b_tr = {op: v[:mid] for op, v in proj_basis.items()}
+            coef_tr = clustering.fit_hybrid_bias(b_tr, delta_g[:mid], lmax=args.lmax_fit, lmin=10, nthreads=args.n_threads)
+            split = {"train_coefficients": coef_tr, "n_train": mid, "n_test": args.n_real - mid}
 
     hyb_chi2_gg = _cumulative_chi2(hyb["diff_gg_with_shot"], hyb["se_diff_gg_with_shot"], hyb["ell_eff"])
     hyb_chi2_gm = _cumulative_chi2(hyb["diff_gm"], hyb["se_diff_gm"], hyb["ell_eff"])
