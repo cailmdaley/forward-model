@@ -1361,7 +1361,12 @@ def _eval_emulator_arms(model, data: dict[str, Any], *, shear_step: float, seed:
         e_l = transfer.lensed_ellipticity(e_int, g_arr)
         inp_a = {**inp_a, "e_abs": jnp.sqrt(jnp.sum(e_l**2, axis=-1) + 1e-12)}
         out_a = transfer.apply(model, inp_a, lat, selection="expected", e_int=e_int, e_psf=e_psf, gamma=g_arr)
-        e_out_a = np.asarray(out_a["e"]).copy()
+        # Evaluate shapes at unsheared `inp` (with `gamma=g_arr`) so `A(inp)` does not double-count `R(x)` via lensed `hlr`.
+        e_out_a = np.asarray(
+            transfer.sample_shapes(
+                model.shapes, inp, e_int, e_psf, lat["z_shape"], response=model.response, gamma=g_arr
+            )
+        ).copy()
         e_out_a[:, 0] += delta_r_obj * gvec[0]
         e_out_a[:, 1] += delta_r_obj * gvec[1]
         arm_dict: dict[str, np.ndarray] = {
@@ -2792,9 +2797,12 @@ def cmd_plot(results_prefix: Path, figures_dir: Path) -> None:
                      fmt="o-", color="#1f4e79", lw=2.0, capsize=3, label="Held-out pixel oracle")
         ax1.plot(cs_x, [r.get("emulated_alpha_pred", r["emulated_alpha"]) for r in cs_rows], "s--", color="#d95f02", lw=1.8, ms=6, label="5-stage emulator $\\langle\\alpha(x)\\rangle/R$")
         ax1.axhline(0.0, color="0.5", ls=":", lw=1.0)
-        cs_learned = op["headline_gains"]["learned_counter_psf_strength_weights"]
+        cs_learned = op["headline_gains"].get(
+            "learned_counter_psf_strength_cuts_overmit",
+            op["headline_gains"]["learned_counter_psf_strength_weights"],
+        )
         ax1.axvline(cs_learned, color="#1b9e77", ls="--", lw=1.6, label=f"jax.grad optimum ({cs_learned:.2f})")
-        ax1.set_xlabel("Option A `counter_psf_strength`")
+        ax1.set_xlabel("Option A counter_psf_strength")
         ax1.set_ylabel(r"Close-pair ($r<2''$, $T/T_{\mathrm{PSF}}>2$) PSF leakage $\alpha$")
         ax1.set_title("Pair 3: Counter-Stretch Zero-Crossing Closure")
         ax1.legend(frameon=False, fontsize=8.5)
@@ -2808,7 +2816,7 @@ def cmd_plot(results_prefix: Path, figures_dir: Path) -> None:
         ax2.plot(sk_x, [r["clean_scatter_emulated"] * 1e3 for r in sk_rows], "v--", color="#e7298a", lw=1.5, label="Clean i-band scatter (emulator)")
         sk_learned = op["headline_gains"]["learned_mit_tractor_sky_weights"]
         ax2.axvline(sk_learned, color="#1b9e77", ls="--", lw=1.6, label=f"jax.grad optimum ({sk_learned:.2f})")
-        ax2.set_xlabel("Tractor `mit_tractor_sky` (thresh = $10(1-k)\\sigma$)")
+        ax2.set_xlabel(r"Tractor mit_tractor_sky (thresh $= 10(1-k)\sigma$)")
         ax2.set_ylabel("i-band residual [mmag]")
         ax2.set_title("Pair 6: SKYSIG-Gated Sky Refit Trade-Off")
         ax2.legend(frameon=False, fontsize=7.8)
