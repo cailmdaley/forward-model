@@ -1967,10 +1967,10 @@ def _make_figures(results: dict, plot_data: dict, fig_dir: Path) -> list[str]:
     ax.axhspan(1.09, 1.15, color="#ff7f0e", alpha=0.18, label="W15 CPU range (1.09–1.15×)")
     ax.set_xticks(x)
     ax.set_xticklabels(cats, fontsize=8.5)
-    ax.set_ylim(0.45, 1.32)
+    ax.set_ylim(0.42, 1.48)
     ax.set_ylabel("Epistemic width ratio median(σ_post) / RMSE")
     ax.set_title(f"(b) Epistemic Width Closure (N_train={results['counts']['n_train']})")
-    ax.legend(loc="upper right", fontsize=7.8)
+    ax.legend(loc="upper right", ncol=2, fontsize=7.2)
     ax.grid(True, axis="y", alpha=0.25)
 
     # Panel (c): 2D & 4D FoM gain (2pt+b2pt vs 2pt_only) + Wave 15 comparison
@@ -1993,7 +1993,7 @@ def _make_figures(results: dict, plot_data: dict, fig_dir: Path) -> list[str]:
         else:
             ax.text(i + w / 2, val - 1.5, f"{val:+.1f}%", ha="center", va="top", fontsize=8, fontweight="bold")
     ax.axhline(0.0, color="k", lw=0.7)
-    ax.set_ylim(min(min(w16_gains) - 8.0, -15.0), max(max(w16_gains), max(w15_gains)) + 10.0)
+    ax.set_ylim(min(min(w16_gains) - 10.0, -18.0), max(max(w16_gains), max(w15_gains)) + 15.0)
     ax.set_xticks(xf)
     ax.set_xticklabels(labels_f, fontsize=8.3)
     ax.set_ylabel("Improvement (%)")
@@ -2063,7 +2063,7 @@ def _make_figures(results: dict, plot_data: dict, fig_dir: Path) -> list[str]:
     ax.set_xlim(0, 108)
     ax.set_xlabel("Percentage (%) / AUROC × 100")
     ax.set_title("(b) 95% HPD Coverage & flow_nll OOD Detection")
-    ax.legend(loc="lower right", fontsize=8.0)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, fontsize=8.0, frameon=True)
     ax.grid(True, axis="x", alpha=0.25)
 
     fig.suptitle(
