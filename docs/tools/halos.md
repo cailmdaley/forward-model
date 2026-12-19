@@ -1,9 +1,9 @@
-# `halos`: dark-matter haloes from particle boxes and lightcones
+# `halos`: dark-matter halos from particle boxes and lightcones
 
-`halos` finds dark-matter haloes directly from the evolved particles of [`nbody`](nbody.md), giving particle-lightcone oracles for galaxy bias closure and correlated CMB lensing foregrounds.
-`find_halos` groups particles in a periodic box with Friends-of-Friends (FoF, linking length $b\,L / N^{1/3}$, default $b = 0.2$), refines each group centre with a three-step shrinking sphere, averages bulk peculiar velocities, measures spherical overdensity masses ($M_{200m}$, $M_{200c}$) and comoving radii ($R_{200m}$, $R_{200c}$) from all surrounding particles, and prunes smaller haloes whose centres sit inside $R_{200m}$ of a more massive host.
+`halos` finds dark-matter halos directly from the evolved particles of [`nbody`](nbody.md), giving particle-lightcone oracles for galaxy bias closure and correlated CMB lensing foregrounds.
+`find_halos` groups particles in a periodic box with Friends-of-Friends (FoF, linking length $b\,L / N^{1/3}$, default $b = 0.2$), refines each group center with a three-step shrinking sphere, averages bulk peculiar velocities, measures spherical overdensity masses ($M_{200m}$, $M_{200c}$) and comoving radii ($R_{200m}$, $R_{200c}$) from all surrounding particles, and prunes smaller halos whose centers sit inside $R_{200m}$ of a more massive host.
 On a CUDA GPU with `jztree` installed, `find_halos` runs the FoF step through `jztree.fof.fof_labels`; on CPU, it runs an exact periodic cell-list union-find (Numba-accelerated when available, or SciPy `cKDTree` with zero extra dependencies).
-`pm_lightcone_halos` and `emulator_lightcone_halos` evolve the box along the same steps and nodes as `nbody.pm_shells` and `nbody.emulator_shells`, find haloes at each shell midpoint, and tile them periodically around the observer (`tile_halos_lightcone`) so every halo sits directly on its collapsed dark-matter peak in the painted shells.
+`pm_lightcone_halos` and `emulator_lightcone_halos` evolve the box along the same steps and nodes as `nbody.pm_shells` and `nbody.emulator_shells`, find halos at each shell midpoint, and tile them periodically around the observer (`tile_halos_lightcone`) so every halo sits directly on its collapsed dark-matter peak in the painted shells.
 
 ## Usage
 
@@ -37,7 +37,7 @@ gal = clustering.populate_halos_hod(
 
 We validated `find_halos` on $512^3$ boxes at the Quijote cosmology ($\Omega_m = 0.3175$, $h = 0.6711$, $\sigma_8 = 0.834$) at two box sizes—$1000\,h^{-1}$Mpc (`emulator` and 20-step PM, $m_p = 6.57 \times 10^{11}\,h^{-1}M_\odot$) and $500\,h^{-1}$Mpc (20-step PM, $m_p = 8.21 \times 10^{10}\,h^{-1}M_\odot$)—against the Tinker et al. (2008) $M_{200m}$ halo mass function and Tinker et al. (2010) large-scale linear halo bias $b(M) = P_{hm}(k)/P_{mm}(k)$ over $k \le 0.08\,h\,\mathrm{Mpc}^{-1}$:
 
-| Run ($512^3$ particles) | Haloes found | Mass range [$\log_{10}(M_{200m} / h^{-1}M_\odot)$] | HMF / Tinker (2008) | $b(M)$ / Tinker (2010) | `find_halos` time (H100 + 16 CPU) |
+| Run ($512^3$ particles) | Halos found | Mass range [$\log_{10}(M_{200m} / h^{-1}M_\odot)$] | HMF / Tinker (2008) | $b(M)$ / Tinker (2010) | `find_halos` time (H100 + 16 CPU) |
 |---|---:|---|---|---|---|
 | Emulator, $1000\,h^{-1}$Mpc, $z = 0$ | 407,395 | $13.7\text{–}14.8$ | `0.90–1.12` | `0.91–1.02` | 37.3 s (first) |
 | Emulator, $1000\,h^{-1}$Mpc, $z = 0.5$ | 320,422 | $13.3\text{–}14.9$ | `0.90–1.18` | `0.95–1.01` | 17.1 s |
@@ -49,12 +49,12 @@ We validated `find_halos` on $512^3$ boxes at the Quijote cosmology ($\Omega_m =
 
 - On the emulated $512^3$ $1000\,h^{-1}$Mpc box, `find_halos` matches Tinker et al. (2008) within roughly 10% across $10^{13.7}\text{–}10^{14.8}\,h^{-1}M_\odot$ at $z = 0$ and down to $2 \times 10^{13}\,h^{-1}M_\odot$ at $z = 0.5$.
 - On $2\times$-mesh PM boxes, softened mesh forces lower central halo densities and therefore suppress $M_{200m}$ abundances by 30%–50% when $R_{200m}$ is comparable to one mesh cell, recovering to 86%–98% of Tinker (2008) for clusters ($R_{200m} > 2$ cells); large-scale linear bias $b(M)$ still matches Tinker et al. (2010) within 1%–6% across $10^{12.4}\text{–}10^{15.1}\,h^{-1}M_\odot$.
-- On synthetic NFW haloes straddling periodic box corners (`tests/test_halos.py`), `find_halos` recovers $M_{200m}$, $R_{200m}$, centres, and bulk velocities within finite-particle noise, and the `jztree` GPU backend matches the CPU backend to floating-point precision.
+- On synthetic NFW halos straddling periodic box corners (`tests/test_halos.py`), `find_halos` recovers $M_{200m}$, $R_{200m}$, centers, and bulk velocities within finite-particle noise, and the `jztree` GPU backend matches the CPU backend to floating-point precision.
 
 Numbers in `validation/results/halos_validation.json`, produced by `validation/validate_halos.py --n 512 --tile 64 --steps 20`.
 
 ## Limitations
 
 - `find_halos` is not differentiable (discrete FoF grouping and spherical-overdensity counts).
-- Particle mass $m_p = \bar{\rho}_m L^3 / N$ sets the minimum resolved halo mass ($\sim 20\,m_p$); at $512^3$ in $1000\,h^{-1}$Mpc, haloes below $1.3 \times 10^{13}\,h^{-1}M_\odot$ are unresolved.
-- `pm_lightcone_halos` and `emulator_lightcone_halos` find haloes at each shell's midpoint rather than at each individual halo's lightcone crossing time, and do not identify bound subhaloes inside $R_{200m}$ (subhaloes are pruned to distinct hosts).
+- Particle mass $m_p = \bar{\rho}_m L^3 / N$ sets the minimum resolved halo mass ($\sim 20\,m_p$); at $512^3$ in $1000\,h^{-1}$Mpc, halos below $1.3 \times 10^{13}\,h^{-1}M_\odot$ are unresolved.
+- `pm_lightcone_halos` and `emulator_lightcone_halos` find halos at each shell's midpoint rather than at each individual halo's lightcone crossing time, and do not identify bound subhalos inside $R_{200m}$ (subhalos are pruned to distinct hosts).

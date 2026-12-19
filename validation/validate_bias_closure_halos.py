@@ -17,29 +17,19 @@ import math
 from pathlib import Path
 import time
 
-import ducc0
-import jax
-import jax.numpy as jnp
 import numpy as np
-from scipy.stats import chi2 as chi2_dist
-
-jax.config.update("jax_enable_x64", True)
-
-from narcissus.cosmology import theory
-from narcissus.fields import halos, nbody
-from narcissus.galaxies import clustering
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "validation" / "results"
 FIGURES = ROOT / "docs" / "figures"
 STYLE = ROOT / "docs" / "assets" / "narcissus.mplstyle"
 
-COSMO = theory.Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, sigma_8=0.811, A_s=None, n_s=0.965, m_nu=0.0)
 HOD_PM = dict(log10_m_min=12.3, sigma_log10_m=0.3, log10_m0=12.3, log10_m1=13.5, alpha_sat=1.0)
 HOD_EMU = dict(log10_m_min=13.3, sigma_log10_m=0.3, log10_m0=13.3, log10_m1=14.3, alpha_sat=1.0)
 
 
 def _counts_map(ra: np.ndarray, dec: np.ndarray, nside: int) -> np.ndarray:
+    import ducc0
     hpx = ducc0.healpix.Healpix_Base(nside, "RING")
     ang = np.column_stack([np.radians(90.0 - dec), np.radians(ra)])
     pix = hpx.ang2pix(ang)
@@ -47,6 +37,7 @@ def _counts_map(ra: np.ndarray, dec: np.ndarray, nside: int) -> np.ndarray:
 
 
 def _cumulative_chi2(diff: np.ndarray, se: np.ndarray, ell_eff: np.ndarray) -> list[dict[str, float]]:
+    from scipy.stats import chi2 as chi2_dist
     rows = []
     for i in range(len(ell_eff)):
         sl = slice(0, i + 1)
@@ -110,15 +101,21 @@ def plot_comparison(real_npz: Path, real_json: Path, fig_path: Path, poisson_jso
     ax = axes[2]
     ax.axhline(1.0, color="0.3", lw=0.8, ls="--")
     ax.axvline(lmax_fit, color="0.5", lw=0.8, ls=":", label=rf"$\ell_{{\max,\mathrm{{fit}}}} = {int(lmax_fit)}$")
-    ax.plot(ell, d["hyb_r_cc"], "o-", color="C0", ms=4, label=r"$r_{cc}$ (hybrid, N-body haloes)")
-    ax.plot(ell, d["lin_r_cc"], "s--", color="C1", ms=3.5, alpha=0.85, label=r"$r_{cc}$ (linear, N-body haloes)")
+    c_shot_h = meta["hybrid"]["c_shot"]
+    cl_gg_o = d["hyb_cl_gg_oracle"]
+    cl_gg_m = d["hyb_cl_gg_model_with_shot"] - c_shot_h
+    cl_cross = 0.5 * (cl_gg_o + cl_gg_m - d["hyb_cl_err"])
+    r_cc_tot = cl_cross / np.sqrt(np.maximum((cl_gg_o - c_shot_h) * cl_gg_m, 1e-30))
+    ax.plot(ell, r_cc_tot, "o-", color="C0", ms=4, label=r"$r_{cc}$ (hybrid, $1/\bar n + c_{\rm shot}$ sub.)")
+    ax.plot(ell, d["hyb_r_cc"], "o--", color="C0", ms=3, alpha=0.45, label=r"$r_{cc}$ (hybrid, naive $1/\bar n$ sub.)")
     if poisson is not None:
         ax.plot(poisson["hybrid"]["ell_eff"], poisson["hybrid"]["r_cc"], ":", color="0.4", lw=1.2,
-                label=r"$r_{cc}$ (Poisson-shell oracle)")
+                label=r"$r_{cc}$ (Poisson-shell oracle, naive $1/\bar n$)")
     ax.set_ylabel(r"Cross-correlation $r_{cc}$")
     ax.set_xlabel(r"Multipole $\ell$")
-    ax.set_ylim(0.55, 1.05)
-    ax.legend(fontsize=7.5, loc="lower left")
+    ymax = max(1.05, float(np.max(d["hyb_r_cc"])) + 0.03)
+    ax.set_ylim(0.80, ymax)
+    ax.legend(fontsize=7.2, loc="lower left")
 
     fig.tight_layout()
     fig_path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +125,15 @@ def plot_comparison(real_npz: Path, real_json: Path, fig_path: Path, poisson_jso
 
 
 def run_suite(args) -> None:
+    import jax
+    import jax.numpy as jnp
+
+    jax.config.update("jax_enable_x64", True)
+    from narcissus.cosmology import theory
+    from narcissus.fields import halos, nbody
+    from narcissus.galaxies import clustering
+
+    COSMO = theory.Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, sigma_8=0.811, A_s=None, n_s=0.965, m_nu=0.0)
     t0 = time.time()
     z_edges = np.array([0.3, 0.5])
     chi_bounds = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z_edges)), dtype=np.float64)
