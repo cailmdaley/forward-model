@@ -43,7 +43,7 @@ We ran these checks on 8 CPU cores, with 80,000 weighted particles in a $500\,h^
 | Window $Q_0, Q_2, Q_4$ of a uniform slab | analytic | within 0.01 over 20–140 Mpc | |
 | Gaussian $C_{\ell\ell'}(k_i, k_j)$ | `scipy.integrate.quad` and 200 mocks | $10^{-12}$; mock closure passes | 3.6 ms |
 
-`scripts/benchmark_fullshape_estimators.py` produces these numbers.
+`validation/benchmark_fullshape_estimators.py` produces these numbers.
 
 ![Parity check against pypower and Corrfunc](../figures/fullshape_estimators_parity.png)
 

@@ -42,17 +42,17 @@ You can't run JAX compilation on the login nodes.
 Submit every job from the repository root with your own account:
 
 ```bash
-sbatch --account=<account> slurm/run_tests.sh                       # the whole suite: 8 CPUs, 32G, 30 min
-sbatch --account=<account> slurm/run_tests.sh tests/test_sht.py     # or a subset
+sbatch --account=<account> validation/slurm/run_tests.sh                       # the whole suite: 8 CPUs, 32G, 30 min
+sbatch --account=<account> validation/slurm/run_tests.sh tests/test_sht.py     # or a subset
 sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=00:45:00 \
-       slurm/run.sh python scripts/validate_theory.py               # any command
+       validation/slurm/run.sh python validation/validate_theory.py               # any command
 ```
 
 Both launchers load `python/3.12.4 arrow`, activate `VENV` (default `.venv`), put `src/` on `PYTHONPATH`, match the thread counts to the allocation, and log to `logs/`.
 To override these defaults, pass `--export=ALL,VENV=<path>,HEALPY_DATAPATH=<path>`.
 For a GPU, add `--gpus=a100_1g.5gb:1` and `MODULES="python/3.12.4 cuda/12.6"`, and use a GPU virtual environment.
 pytest skips the tests that need real UNIONS data or SWarp when those aren't available.
-[`scripts/README.md`](https://github.com/cailmdaley/narcissus/blob/main/scripts/README.md) lists every validation and benchmark script, and the page that reports its numbers.
+[`validation/README.md`](https://github.com/cailmdaley/narcissus/blob/main/validation/README.md) lists every validation and benchmark script, and the page that reports its numbers.
 
 ## Add a tool
 
@@ -61,7 +61,7 @@ Don't add configuration layers or defensive code.
 
 1. Write the tool as a module in the subpackage for its stage of the forward model ([package layout](design.md#package-layout)).
 2. Add the module to that subpackage's `__init__.py`. The subpackage loads the module on first use, so the module's dependencies stay optional.
-3. Check the tool against an established code, an analytic result, or data, and save the script that does the check as `scripts/validate_<tool>.py`.
+3. Check the tool against an established code, an analytic result, or data, and save the script that does the check as `validation/validate_<tool>.py`.
 4. Write the tool's page in `docs/tools/` with the four parts that every tool page has: what the tool does, usage, validation, and limitations. Keep the page to 300 to 600 words and at most one figure.
 5. Add the page to the list in [`docs/index.md`](index.md) and to the navigation in `mkdocs.yml`. mkdocs builds the API reference from the docstrings.
 
@@ -86,7 +86,7 @@ plt.style.use("docs/assets/narcissus.mplstyle")
 ```
 
 Let each series take the style's color order (`C0` to `C5`: teal, orange, indigo, saffron, plum, and green) instead of choosing colors, and don't set fonts or sizes in the script.
-Save figures in `docs/figures/` and the numbers behind them in `results/`, so that you can redraw a figure without rerunning the computation.
+Save figures in `docs/figures/` and the numbers behind them in `validation/results/`, so that you can redraw a figure without rerunning the computation.
 
 Two scripts draw the images in `docs/assets/`:
 

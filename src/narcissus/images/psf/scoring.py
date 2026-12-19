@@ -53,7 +53,14 @@ __all__ = [
 
 
 def moments_to_et(moments: Float[ArrayLike, "n 3"]) -> Float[np.ndarray, "n 3"]:
-    """Convert moment rows ``[T, M1, M2]`` to ``[T, e1, e2]`` with ``e_k = M_k / T``."""
+    """Convert moment rows ``[T, M1, M2]`` to ``[T, e1, e2]`` with ``e_k = M_k / T``.
+
+    With :func:`narcissus.images.psf.physical.unweighted_moments` defining
+    ``T = Qxx + Qyy``, ``M1 = (Qxx - Qyy) / 2``, and ``M2 = Qxy``, the ratios
+    ``e1 = M1 / T = (Qxx - Qyy) / (2 T)`` and ``e2 = M2 / T = Qxy / T`` equal
+    ``g / (1 + |g|^2)``, matching reduced shear ``g`` (not distortion ``2g``) to
+    relative ``O(|g|^2)``.
+    """
     m = np.asarray(moments, dtype=np.float64)
     t = np.where(np.abs(m[:, 0]) > 0.0, m[:, 0], 1.0)
     return np.column_stack([m[:, 0], m[:, 1] / t, m[:, 2] / t])

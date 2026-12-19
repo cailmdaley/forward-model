@@ -40,7 +40,7 @@ We define the third-order bias as Saito et al. (2014) do, so coevolution gives $
 | Gradients through $P_\ell(k)$, all 11 `EFTParams` and $(\alpha_\parallel, \alpha_\perp)$ | central finite differences | $2.1 \times 10^{-8}$ |
 
 On 4 CPU cores under JIT, the multipoles take 1.02 ms against 39.1 ms for `FOLPS-nu`, and the one-loop table takes 26.8 ms against 181.0 ms.
-`scripts/validate_fullshape_eft.py` produces these numbers.
+`validation/validate_fullshape_eft.py` produces these numbers.
 
 ## Limitations
 

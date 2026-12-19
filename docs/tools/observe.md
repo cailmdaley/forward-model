@@ -33,7 +33,7 @@ Recipes call `cond["observe"](c, cond, latents["observe"])` to swap between the 
 
 ## Validation
 
-Run `OMP_NUM_THREADS=2 pytest --jaxtyping-packages=narcissus.observe,beartype.beartype tests/test_observe.py tests/test_transfer.py tests/test_selection.py` and `OMP_NUM_THREADS=2 python scripts/validate_observe_closure.py`.
+Run `OMP_NUM_THREADS=2 pytest --jaxtyping-packages=narcissus.observe,beartype.beartype tests/test_observe.py tests/test_transfer.py tests/test_selection.py` and `OMP_NUM_THREADS=2 python validation/validate_observe_closure.py`.
 
 - **Fixture oracle:** On `tests/fixtures/one_tile` (500 objects, 3 exposures, `coadd="python"`, `measure="sep"`), `pixels.observe` detects 105 objects in 21.3 s with median Kron magnitude residual $+0.069$ mag (MAD $0.058$ mag) and shape correlations $r(e_1) = 0.881$, $r(e_2) = 0.906$.
 - **Shapes and gradients:** `jax.eval_shape` matches across `emulated.observe`, `emulated.observe_sampled`, and `pixels.observe`. `check_grads` passes (`rtol = 1e-4`) for summed `weight` against 1D/2D cuts, `kappa`, and `depth`, and for `<weight * e> / <weight>` against `gamma` across cuts. $\mathrm{d}\mathbb{E}[N]/\mathrm{d}m_{\mathrm{cut}}$ matches 256-draw hard-cut finite differences within 5%.

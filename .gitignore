@@ -6,8 +6,8 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 logs/
-results/*.npz
-results/healpy_data/
+validation/results/*.npz
+validation/results/healpy_data/
 *.out
 *.err
 build/

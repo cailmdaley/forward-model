@@ -41,11 +41,11 @@ Against `r000`, every number is within 0.03 of these.
 - Every ratio includes the same particle shot noise, $\sum_i w_i^2\, 4\pi/N_i$ through the painting kernel ($N_i$ = 2 to 630 million images per shell): 6% of the reference at $\ell = 911$ and 13% at 1447. Subtracted, the emulator is 0.95 and 1.04 of the reference, and PM 0.73 and 0.67.
 - On a periodic box at the Quijote cosmology (panel a), the emulator's power is PM's at $k \le 0.3\,h$/Mpc and 1.16 and 1.38 times PM's at $k = 1$ and $1.5\,h$/Mpc at $z = 0$, flat against HMcode-2020 within the box's 10% sample variance.
 
-Numbers from `scripts/validate_subgrid.py` (stages `fit`, `simulate`, `compare`, `emubox`) and `scripts/plot_subgrid.py`.
+Numbers from `validation/validate_subgrid.py` (stages `fit`, `simulate`, `compare`, `emubox`) and `validation/plot_subgrid.py`.
 
 ## Limitations
 
-- On CPU the emulator costs about 10 s per $32^3$ block, 12 minutes per $128^3$ node on 8 shared cores; a $512^3$ lightcone needs a GPU: `sbatch --gpus=1 slurm/run.sh python scripts/validate_subgrid.py simulate --model emulator --n 512 --box 1000 --tile 64 --n-shells 16`.
+- On CPU the emulator costs about 10 s per $32^3$ block, 12 minutes per $128^3$ node on 8 shared cores; a $512^3$ lightcone needs a GPU: `sbatch --gpus=1 validation/slurm/run.sh python validation/validate_subgrid.py simulate --model emulator --n 512 --box 1000 --tile 64 --n-shells 16`.
 - A gradient recomputes each block and keeps only its residual-block inputs: 4.4 GB at `tile` 32, 3.0 GB at 16, and 45 s per $8^3$ block on 8 shared cores.
 - The emulator only knows $\Lambda$CDM with $0.1 < \Omega_m < 0.5$; `w0` enters only the distances and growth.
 - We fitted PGD at `nside` 512 to fit 4 GB, which hides $\ell \gtrsim 800$ from the fit.

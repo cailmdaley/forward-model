@@ -46,7 +46,7 @@ We compared against CAMB `mead2020` (`AccuracyBoost = 1.5`) for 43 shells 150 Mp
 | Pure Limber projection, for comparison | 32% median, 57% maximum |
 
 After compilation, all 43 shells at `lmax = 1500` take 1.36 s with `cloelib` `mead2020` on 8 cores, against 90 s for CAMB.
-`scripts/validate_theory_cloelib.py` produces these numbers.
+`validation/validate_theory_cloelib.py` produces these numbers.
 
 ![cloelib shell spectra against CAMB, fiducial and perturbed, and parameter derivatives](../figures/cloelib_vs_hybrid.png)
 

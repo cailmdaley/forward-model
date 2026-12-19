@@ -31,7 +31,7 @@ Don't paint at true positions and then move the galaxies: that raises shear powe
 
 ## Validation
 
-We ran these checks with `ducc0 0.42.0`; `results/catalog_validation.json` records the numbers.
+We ran these checks with `ducc0 0.42.0`; `validation/results/catalog_validation.json` records the numbers.
 
 | Check | Reference | Agreement |
 |---|---|---|

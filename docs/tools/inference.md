@@ -56,7 +56,7 @@ Run `OMP_NUM_THREADS=2 pytest tests/test_inference.py` to reproduce these checks
 | 10,000D standard normal, MCLMC (2 chains $\times$ 1000 draws) | unit marginal variance | mean variance $0.979 \pm 0.035$, median $\hat{R} = 1.0006$, median ESS 1185 |
 | 3D linear-Gaussian NPE (6000 train, 500 test pairs) | exact conjugate Gaussian posterior | KL divergence 0.033 nats, rank KS $p \in [0.14, 0.55]$, max HPD coverage error 0.050 |
 
-We also ported `scripts/validate_closure_3x2pt.py` to `sample` and `unconstrain`.
+We also ported `validation/validate_closure_3x2pt.py` to `sample` and `unconstrain`.
 On a noisy synthetic 3×2pt data vector (190 bandpowers, 7 parameters, 2 chains $\times$ 300 draws), NUTS achieves $\max \hat{R} = 1.003$, $\min \text{ESS} = 528$, zero divergences, and posterior widths within 4% of the Laplace approximation.
 
 ## Limitations

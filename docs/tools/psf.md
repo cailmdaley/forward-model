@@ -52,7 +52,7 @@ See the [API reference](../api/images.md) and the [PSF closure study](../studies
 
 ## Validation
 
-We ran the 7-level CRN ladder over $N = 10$ independent keys (`OMP_NUM_THREADS=2 python scripts/run_psf_benchmark_ladder.py --n-keys 10 --workers 2`, 5 exposures, 6 CCDs, 200 s real UNIONS exposure time, 93.5 core-minutes total):
+We ran the 7-level CRN ladder over $N = 10$ independent keys (`OMP_NUM_THREADS=2 python validation/run_psf_benchmark_ladder.py --n-keys 10 --workers 2`, 5 exposures, 6 CCDs, 200 s real UNIONS exposure time, 93.5 core-minutes total):
 
 | Level (200 s, $N=10$) | `poly_ccd` $\sigma_{\delta\gamma}$ | `fp6+gp8` $\sigma_{\delta\gamma}$ | Paired diff (`fp6-poly`) | `poly` / `fp6` $e$ RMS | $W_{1\mathrm{exp}}$ / $W_{\mathrm{pool}}$ | `fp6` / $W_{\mathrm{pool}}$ | $N_{10\%}$ |
 |---|---|---|---|---|---|---|---|
@@ -66,13 +66,13 @@ We ran the 7-level CRN ladder over $N = 10$ independent keys (`OMP_NUM_THREADS=2
 
 `fp6+gp8` beats `poly_ccd` at $4.0\sigma$–$12.8\sigma$ on every level, yet sits $1.7\times$–$2.8\times$ above the cross-exposure pooled Wiener floor $W_{\mathrm{pool}}$, leaving 41%–63% RMS headroom for finer optical pooling, temporal drift modelling, binary rejection, and chromatic modelling.
 Reaching $< 10\%$ paired SE of the reference gap on every level (including `drift`) requires `DEFAULT_N_KEYS = 64` (~598 core-minutes across all 7 levels; ~19 minutes on 32 cluster cores).
-Extending exposure time from 20 s to 200 s (`scripts/validate_psf_exptime.py`, 1024 m screens) reduces atmospheric ellipticity RMS as $t_{\mathrm{exp}}^{-0.57}$ ($0.00273 \to 0.00073$) and moves the noise-crossing scale from $6.1'$ to $> 14'$ ($\sim 21'$–$25'$).
+Extending exposure time from 20 s to 200 s (`validation/validate_psf_exptime.py`, 1024 m screens) reduces atmospheric ellipticity RMS as $t_{\mathrm{exp}}^{-0.57}$ ($0.00273 \to 0.00073$) and moves the noise-crossing scale from $6.1'$ to $> 14'$ ($\sim 21'$–$25'$).
 The [PSF closure study](../studies/psf-closure.md) holds the full component calibrations, CRN step deltas, per-level headroom breakdown, and cluster commands.
 Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, `tests/test_coadd_psf.py`, and `tests/test_psf_closure.py`.
 
 ![Ellipticity and fractional size error power against angular scale for 20 s exposures, overlaid with the 200 s atmosphere spectrum and star-noise floor](../figures/psf_closure_power.png)
 
-*Held-out error power $P(\theta)$ on 20 s exposures (`scripts/validate_psf_closure.py`, crossing $\theta_* = 6.3'$ in ellipticity and $4.8'$ in size) with the 200 s atmosphere spectrum (`scripts/validate_psf_exptime.py`) overlaid to show its $12\times$ reduction.*
+*Held-out error power $P(\theta)$ on 20 s exposures (`validation/validate_psf_closure.py`, crossing $\theta_* = 6.3'$ in ellipticity and $4.8'$ in size) with the 200 s atmosphere spectrum (`validation/validate_psf_exptime.py`) overlaid to show its $12\times$ reduction.*
 
 ### Extended UNIONS MegaCam PSF validation (`images.psf`)
 

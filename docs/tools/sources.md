@@ -36,7 +36,7 @@ Before you analyze at `lmax`, synthesize the inputs on a grid at least 1.5 times
 
 ## Validation
 
-We ran `scripts/validate_sources.py` on 10 paired lognormal mocks (65 shells to $z = 3$, $\ell \le 768$, source bins at $z = 0.4, 0.75, 1.1$), comparing each mock with itself with the effect switched off.
+We ran `validation/validate_sources.py` on 10 paired lognormal mocks (65 shells to $z = 3$, $\ell \le 768$, source bins at $z = 0.4, 0.75, 1.1$), comparing each mock with itself with the effect switched off.
 
 - **Exactness:** each effect alone, and all together, match a direct NumPy evaluation to $10^{-12}$ relative. Gradients match finite differences to $10^{-6}$.
 - **Reduced shear:** $C_\ell^{EE}$ rises by 0.21%–0.23% at $\ell \approx 665$.

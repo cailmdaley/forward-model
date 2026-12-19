@@ -68,4 +68,4 @@ That matches the $+0.21\sigma$ shift expected from the reduced shear $g = \gamma
 - We didn't test what the mocks and theory share: the matter power spectrum, background distances, the $n(z)$, and the magnification slopes.
   The mocks also leave out source clustering, redshift-space distortions, post-Born ray tracing, nonlinear bias, and image-level shear bias; we check each of these on its own tool page.
 
-`scripts/validate_closure_3x2pt.py` produces these numbers.
+`validation/validate_closure_3x2pt.py` produces these numbers.

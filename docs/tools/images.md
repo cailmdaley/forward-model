@@ -38,7 +38,7 @@ On the JAX backend, set `fft_size` to a fixed power of two; for galaxies with a 
 - **Full ShapePipe on tile 253.246** against `MultiBand_ImSim`: 99.43% of weak-lensing galaxies matched within 0.3″, $\Delta F/F = -3.0\times10^{-5}$.
 - **`coadd_psf_stamps`** against analytic moments of five elliptical Gaussians: size and ellipticity within $5\times10^{-10}$.
 
-We computed the numbers with `scripts/validate_render.py` and `scripts/validate_coadd_psf.py`; the unit checks are in `tests/test_slice1_inject.py`.
+We computed the numbers with `validation/validate_render.py` and `validation/validate_coadd_psf.py`; the unit checks are in `tests/test_slice1_inject.py`.
 
 ![Pixel and shape agreement between JAX-GalSim and C++ GalSim across galaxy size, FFT size and precision](../figures/render_agreement.png)
 

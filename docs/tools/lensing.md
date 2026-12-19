@@ -40,7 +40,7 @@ To paint shear at galaxy positions, pass `shear_alm` to [`catalog`](catalog.md).
 - At UNIONS scale (54 shells, `lmax = 8192`, 4 source bins in `float32`, 32 CPUs), `stream_born_lensing_from_key` runs in 86.9 s steady state with 11.2 GiB peak memory, against ~58 GB with all shell latents in memory at once.
 
 For speed and memory against GLASS, see the [benchmarks page](../benchmarks.md).
-Shell-thickness numbers from `scripts/validate_born_weights.py`.
+Shell-thickness numbers from `validation/validate_born_weights.py`.
 
 ![Shear power bias of point and 16-node Born weights across source redshift and shell thickness](../figures/born_weights_bias.png)
 

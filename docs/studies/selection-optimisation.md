@@ -98,12 +98,12 @@ Per-bin diagnostics show what closed and what didn't:
 
 ## Reproduce these numbers
 
-Run `scripts/validate_selection_optimise.py` on Narval from the repository root (the fitted emulator, Balrog tables, and public DES Y6 catalogs live under `$SCRATCH`):
+Run `validation/validate_selection_optimise.py` on Narval from the repository root (the fitted emulator, Balrog tables, and public DES Y6 catalogs live under `$SCRATCH`):
 
 ```bash
 sbatch --account=def-waerbeke_cpu --cpus-per-task=16 --mem=64G --time=01:30:00 \
   --export=ALL,VENV=/project/def-waerbeke/cdaley/forward-model/.venv \
-  slurm/run.sh python scripts/validate_selection_optimise.py all
+  validation/slurm/run.sh python validation/validate_selection_optimise.py all
 ```
 
-Numerical outputs are stored in `results/selection_optimisation.json`, and toy-size shape and gradient tests run via `pytest --jaxtyping-packages=narcissus.observe,beartype.beartype tests/test_selection_optimise.py`.
+Numerical outputs are stored in `validation/results/selection_optimisation.json`, and toy-size shape and gradient tests run via `pytest --jaxtyping-packages=narcissus.observe,beartype.beartype tests/test_selection_optimise.py`.
