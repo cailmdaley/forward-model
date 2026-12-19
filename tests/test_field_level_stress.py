@@ -130,7 +130,7 @@ def test_ia_modes_finite_and_physical_signs():
         assert g1.shape == (2, hp.nside2npix(nside))
         assert g2.shape == (2, hp.nside2npix(nside))
         assert np.all(np.isfinite(g1)) and np.all(np.isfinite(g2))
-        assert float(np.std(g1[:, fp])) > 0.0
+        assert 0.0 < float(np.std(g1[:, fp])) < 1.0
 
     # Verify deterministic central alignment matches tidal_central_unit expectation in BOTH g1 and g2
     from narcissus.galaxies import halo_alignments as ha
@@ -214,3 +214,71 @@ def test_s19_table_grid_interpolation_and_s25_table():
     d_s25 = np.asarray(tab_s25.displacement, dtype=np.float64)
     assert np.all(np.isfinite(d_s25))
     assert float(np.sqrt(np.mean((d_s25 - d_e) ** 2))) > 1e-3
+
+
+def test_pgd_prior_and_jax_baryonify_parity():
+    prior = fls.PgdPrior()
+    pgd_j = prior.make_pgd(1.0, prior.mu_fid, as_jax=True)
+    pgd_f = prior.make_pgd(1.0, prior.mu_fid, as_jax=False)
+    assert float(pgd_j.alpha) == pytest.approx(float(fls.PGD_TAKAHASHI_FIDUCIAL.alpha))
+    assert float(pgd_f.mu) == pytest.approx(float(fls.PGD_TAKAHASHI_FIDUCIAL.mu))
+
+    nside = 64
+    shells, chi_edges, fp = _make_mock_shells(nside=nside, n_shells=2, seed=13)
+    fp_buf = fls.buffered_footprint_pixels(nside, fp, buffer_deg=3.0)
+    halos = fls.sample_lightcone_halos_from_shells(
+        COSMO, shells, chi_edges, nside=nside, fp_buf=fp_buf,
+        log10_m_min=13.8, log10_m_max=15.2, max_halos_per_shell=250, seed=14,
+    )
+    tab = fls.build_s19_regime_table(
+        COSMO, fls.S19_REGIMES["baryonify_fiducial"],
+        z_nodes=np.array([0.1, 0.4, 0.8]), m_nodes=np.geomspace(1e13, 2e15, 6),
+        c_nodes=np.linspace(2.0, 10.0, 3), r_grid=np.geomspace(1e-2, 40.0, 32),
+        proj_cutoff=120.0, n_grid=256,
+    )
+    b_np = fls.baryonify_lightcone_shells(
+        COSMO, shells, halos, {"fid": tab}, nside=nside, epsilon_max=12.0, chunk=1 << 16, return_jax=False,
+    )["fid"]
+    b_jax = fls.baryonify_lightcone_shells(
+        COSMO, jnp.asarray(shells), halos, {"fid": tab}, nside=nside, epsilon_max=12.0, chunk=1 << 16, return_jax=True,
+    )["fid"]
+    assert isinstance(b_jax, jax.Array)
+    np.testing.assert_allclose(np.asarray(b_jax), b_np, atol=1e-12, rtol=1e-12)
+
+
+def test_empirical_dr1_desi_halo_ia_prior_and_unit_linearity():
+    prior = fls.EmpiricalDR1DESIHaloIAPrior()
+    assert prior.a_s_eff_95_abs == pytest.approx(0.0030)
+    assert prior.a_s_eff_bounds == (-0.0030, 0.0030)
+
+    nside = 64
+    lmax = 2 * nside
+    shells, chi_edges, fp = _make_mock_shells(nside=nside, n_shells=3, seed=23)
+    fp_buf = fls.buffered_footprint_pixels(nside, fp, buffer_deg=2.0)
+    halos = fls.sample_lightcone_halos_from_shells(
+        COSMO, shells, chi_edges, nside=nside, fp_buf=fp_buf,
+        log10_m_min=13.8, log10_m_max=15.2, max_halos_per_shell=250, seed=24,
+    )
+    z_grid = np.linspace(0.05, 1.2, 60)
+    nz_src = np.stack([
+        np.exp(-0.5 * ((z_grid - 0.35) / 0.12) ** 2),
+        np.exp(-0.5 * ((z_grid - 0.65) / 0.15) ** 2),
+    ], axis=0)
+
+    g1_u, g2_u = fls.compute_unit_satellite_ia_maps(
+        COSMO, chi_edges, z_grid, nz_src, halos, nside=nside, fp_pixels=fp, f_sat=prior.f_sat, seed=99,
+    )
+    assert np.all(np.isfinite(g1_u)) and float(np.std(g1_u[:, fp])) > 0.0
+
+    g1_nla, g2_nla = fls.compute_ia_shear_maps(
+        COSMO, shells, chi_edges, z_grid, nz_src, halos,
+        nside=nside, lmax=lmax, fp_pixels=fp, mode="nla", a1=0.50,
+    )
+    g1_emp, g2_emp = fls.compute_ia_shear_maps(
+        COSMO, shells, chi_edges, z_grid, nz_src, halos,
+        nside=nside, lmax=lmax, fp_pixels=fp, mode="halo_dr1_desi_empirical",
+        a1=0.50, f_red=0.25, f_sat=prior.f_sat, a_s_red=0.0030, a_s_blue=0.0030, seed=99,
+    )
+    np.testing.assert_allclose(g1_emp, g1_nla + 0.0030 * g1_u, atol=1e-12)
+    np.testing.assert_allclose(g2_emp, g2_nla + 0.0030 * g2_u, atol=1e-12)
+

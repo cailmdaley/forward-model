@@ -38,6 +38,9 @@ __all__ = [
     "BaryonifyRegime",
     "S19_REGIMES",
     "ALT_BARYONIFY_REGIMES",
+    "PGD_TAKAHASHI_FIDUCIAL",
+    "PgdPrior",
+    "EmpiricalDR1DESIHaloIAPrior",
     "S19TableGrid",
     "ShellHaloCatalog",
     "buffered_footprint_pixels",
@@ -47,6 +50,7 @@ __all__ = [
     "build_s19_table_grid",
     "build_s25_table",
     "baryonify_lightcone_shells",
+    "compute_unit_satellite_ia_maps",
     "compute_ia_shear_maps",
     "summarize_observable_residuals",
 ]
@@ -118,7 +122,90 @@ ALT_BARYONIFY_REGIMES: dict[str, BaryonifyRegime] = {
         gamma=1.2,
         delta=3.5,
     ),
+    "baryonify_extreme_ood": BaryonifyRegime(
+        name="baryonify_extreme_ood",
+        label="Extreme OOD S19 (log10 M_c=15.8, theta_ej=10.0, steep mu_beta=0.80)",
+        log10_mc=15.8,
+        theta_ej=10.0,
+        mu_beta=0.80,
+        theta_co=0.40,
+        gamma=1.0,
+        delta=3.0,
+    ),
 }
+
+# Upstream Takahashi-calibrated PGD sub-grid parameters (narcissus 12c1411, results/subgrid_validation.json)
+PGD_TAKAHASHI_FIDUCIAL = nbody.Pgd(
+    alpha=0.1304181023250479,
+    mu=-0.20841788001528147,
+    k_l=0.018563487800695597,
+    k_s=0.17632983489170556,
+)
+
+
+@dataclass(frozen=True)
+class PgdPrior:
+    """Calibrated PGD sub-grid matter prior bracketing Takahashi / emulator uncertainty.
+
+    Scales the upstream ``12c1411`` Takahashi-fitted PGD amplitude ``alpha`` and
+    redshift slope ``mu`` while preserving ``ArrayLike`` compatibility with
+    ``narcissus.fields.nbody.pm_shells(..., pgd=...)``.
+    """
+
+    alpha_fid: float = float(PGD_TAKAHASHI_FIDUCIAL.alpha)
+    mu_fid: float = float(PGD_TAKAHASHI_FIDUCIAL.mu)
+    k_l_fid: float = float(PGD_TAKAHASHI_FIDUCIAL.k_l)
+    k_s_fid: float = float(PGD_TAKAHASHI_FIDUCIAL.k_s)
+    alpha_scale_bounds: tuple[float, float] = (0.65, 1.35)
+    mu_bounds: tuple[float, float] = (-0.40, 0.00)
+
+    def make_pgd(
+        self,
+        alpha_scale: float = 1.0,
+        mu: float | None = None,
+        *,
+        as_jax: bool = True,
+    ) -> nbody.Pgd:
+        """Construct a ``nbody.Pgd`` object at ``(alpha_scale, mu)``."""
+        a_val = float(self.alpha_fid) * float(alpha_scale)
+        m_val = float(self.mu_fid if mu is None else mu)
+        if as_jax:
+            return nbody.Pgd(
+                alpha=jnp.asarray(a_val, dtype=jnp.float64),
+                mu=jnp.asarray(m_val, dtype=jnp.float64),
+                k_l=jnp.asarray(float(self.k_l_fid), dtype=jnp.float64),
+                k_s=jnp.asarray(float(self.k_s_fid), dtype=jnp.float64),
+            )
+        return nbody.Pgd(
+            alpha=a_val,
+            mu=m_val,
+            k_l=float(self.k_l_fid),
+            k_s=float(self.k_s_fid),
+        )
+
+
+@dataclass(frozen=True)
+class EmpiricalDR1DESIHaloIAPrior:
+    """Empirical 1-halo satellite IA prior from Curiosity Delta Burst 23 (Euclid DR1 VIS x DESI DR1).
+
+    Across 85,368 matched Euclid DR1 Wide North VIS x DESI DR1 galaxies (zero real UNIONS
+    shear), red early-type galaxies show a 4.8-sigma 2-halo radial alignment while blue
+    discs are null, and the UNIONS-mix (f_red=0.25, f_sat=0.25) 1-halo satellite alignment
+    amplitude is bounded to ``|a_s,eff| <= 0.0030`` (95% CL, 4.6x below Wave 15's fiducial).
+    """
+
+    a_s_eff_mean: float = -0.000452410512699908
+    a_s_eff_err: float = 0.0012911213940845973
+    a_s_eff_95_abs: float = 0.0030
+    a_s_red_95_upper: float = 0.003501305057613501
+    a_s_blue_95_abs: float = 0.0036722231448087666
+    f_red: float = 0.25
+    f_sat: float = 0.25
+    red_2h_snr: float = -4.754087877266912
+
+    @property
+    def a_s_eff_bounds(self) -> tuple[float, float]:
+        return (-float(self.a_s_eff_95_abs), float(self.a_s_eff_95_abs))
 
 
 @dataclass(frozen=True)
@@ -295,19 +382,53 @@ def sample_lightcone_halos_from_shells(
     nbrs_safe = np.where(nbrs >= 0, nbrs, fp_buf[None, :])
     theta_buf, phi_buf = hp.pix2ang(int(nside), fp_buf)
 
-    bg = nbody.background(cosmo)
+    bg = jax.jit(nbody.background)(cosmo)
     chi_mid = 0.5 * (chi_ed[:-1] + chi_ed[1:])
-    z_mid = np.asarray(1.0 / bg.a_of_chi(jnp.asarray(chi_mid)) - 1.0, dtype=np.float64)
-    z_lo = np.asarray(1.0 / bg.a_of_chi(jnp.asarray(chi_ed[:-1])) - 1.0, dtype=np.float64)
-    z_hi = np.asarray(1.0 / bg.a_of_chi(jnp.asarray(chi_ed[1:])) - 1.0, dtype=np.float64)
+    # Compute all shell redshifts & linear P(k, z_mid) in a SINGLE batched call (avoids per-shell GPU recompiles)
+    chi_all_q = np.concatenate([chi_ed, chi_mid])
+    a_all_q = np.asarray(bg.a_of_chi(jnp.asarray(chi_all_q, dtype=jnp.float64)), dtype=np.float64)
+    z_ed = 1.0 / a_all_q[: n_shells + 1] - 1.0
+    z_lo = z_ed[:-1]
+    z_hi = z_ed[1:]
+    z_mid = 1.0 / a_all_q[n_shells + 1 :] - 1.0
 
+    # Precompute a(chi) lookup on CPU for fast O(N) halo redshift interpolation (exact to < 1e-8)
+    chi_lut = np.linspace(float(chi_ed[0]), float(chi_ed[-1]), 2048, dtype=np.float64)
+    a_lut = np.asarray(bg.a_of_chi(jnp.asarray(chi_lut, dtype=jnp.float64)), dtype=np.float64)
+
+    # Batched Sheth-Tormen HMF across all n_shells at once
     log10_m_grid = np.linspace(float(log10_m_min), float(log10_m_max), 80)
+    mass_grid = 10.0 ** log10_m_grid
+    rho_m0 = float(cosmo.omega_m) * _RHO_CRIT0_H2 * (float(cosmo.h) ** 2)
+    radii_grid = (3.0 * mass_grid / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
+    k_grid = np.geomspace(1e-4, 30.0, 512)
+    lnk = np.log(k_grid)
+    pk_all = np.asarray(
+        theory.linear_matter_power(cosmo, jnp.asarray(k_grid, dtype=jnp.float64), jnp.asarray(z_mid, dtype=jnp.float64)),
+        dtype=np.float64,
+    )
+    if pk_all.ndim == 1:
+        pk_all = pk_all[None, :]
+    kr = k_grid[None, :] * radii_grid[:, None]
+    w_th2 = np.where(kr < 1e-3, 1.0 - 0.1 * kr**2, 3.0 * (np.sin(kr) - kr * np.cos(kr)) / (kr**3)) ** 2
+    k3_w2 = (k_grid[None, :] ** 3) * w_th2 / (2.0 * math.pi**2)
+
     rng = np.random.default_rng(int(seed))
     catalogs: list[ShellHaloCatalog] = []
+    om0 = float(cosmo.omega_m)
+    ol0 = 1.0 - om0
+    h0 = float(cosmo.h)
+    w0 = float(cosmo.w0)
 
     for s in range(n_shells):
         vol_s = (4.0 * math.pi / 3.0) * (chi_ed[s + 1] ** 3 - chi_ed[s] ** 3) * f_sky_buf
-        dn_dlog10m = sheth_tormen_hmf(cosmo, float(z_mid[s]), log10_m_grid)
+        sigma2 = np.trapezoid(k3_w2 * pk_all[s][None, :], lnk, axis=1)
+        sigma = np.sqrt(np.maximum(sigma2, 1e-18))
+        dlnsig_inv_dlnm = -np.gradient(np.log(sigma), np.log(mass_grid))
+        nu = _DELTA_C / sigma
+        nu_p = math.sqrt(_ST_Q) * nu
+        f_st = _ST_A * math.sqrt(2.0 / math.pi) * (1.0 + nu_p ** (-2.0 * _ST_P)) * nu_p * np.exp(-0.5 * nu_p**2)
+        dn_dlog10m = (rho_m0 / mass_grid) * f_st * np.maximum(dlnsig_inv_dlnm, 0.0) * math.log(10.0)
         # Cumulative number N(>M) from high mass down to log10_m_min
         cdf_rev = np.concatenate(
             [[0.0], np.cumsum(0.5 * (dn_dlog10m[:-1] + dn_dlog10m[1:]) * np.diff(log10_m_grid))[::-1]]
@@ -355,19 +476,15 @@ def sample_lightcone_halos_from_shells(
         # Uniform radial placement within shell [z_lo, z_hi] (volume-weighted in chi^3)
         u_chi = rng.uniform(0.0, 1.0, size=n_use)
         chi_h = (chi_ed[s] ** 3 + u_chi * (chi_ed[s + 1] ** 3 - chi_ed[s] ** 3)) ** (1.0 / 3.0)
-        z_h = np.clip(
-            np.asarray(1.0 / bg.a_of_chi(jnp.asarray(chi_h)) - 1.0, dtype=np.float64),
-            max(float(z_lo[s]), 1e-4),
-            float(z_hi[s]),
-        )
+        a_h = np.interp(chi_h, chi_lut, a_lut)
+        z_h = np.clip(1.0 / a_h - 1.0, max(float(z_lo[s]), 1e-4), float(z_hi[s]))
 
-        # Duffy+08 concentration with realistic 0.11 dex log-normal scatter
-        c_mean = np.asarray(
-            bfy.duffy08_concentration(jnp.asarray(mass_h), jnp.asarray(z_h), float(cosmo.h)),
-            dtype=np.float64,
-        )
+        # Duffy+08 concentration & comoving R_200c directly in NumPy (exact match to bfy, zero GPU recompile)
+        c_mean = 5.71 * (mass_h * h0 / 2e12) ** -0.084 * (1.0 + z_h) ** -0.47
         c_h = np.clip(c_mean * 10.0 ** rng.normal(0.0, 0.11, size=n_use), 1.5, 18.0)
-        r200_h = np.asarray(bfy.r200c(cosmo, jnp.asarray(mass_h), jnp.asarray(z_h)), dtype=np.float64)
+        ez2 = om0 * (1.0 + z_h) ** 3 + ol0 * (1.0 + z_h) ** (3.0 * (1.0 + w0))
+        rho_c = _RHO_CRIT0_H2 * (h0**2) * ez2
+        r200_h = (3.0 * mass_h / (800.0 * math.pi * rho_c)) ** (1.0 / 3.0) * (1.0 + z_h)
 
         th_h = theta_buf[sel_buf]
         ph_h = phi_buf[sel_buf]
@@ -531,31 +648,43 @@ def build_s25_table(
 
 def baryonify_lightcone_shells(
     cosmo: theory.Cosmology,
-    shells_delta: np.ndarray,
+    shells_delta: np.ndarray | jax.Array,
     halos_per_shell: Sequence[ShellHaloCatalog],
     tables_by_regime: Mapping[str, bfy.HaloTable],
     *,
     nside: int,
     epsilon_max: float = 16.0,
     chunk: int = 1 << 20,
-) -> dict[str, np.ndarray]:
+    return_jax: bool = False,
+) -> dict[str, np.ndarray | jax.Array]:
     """Apply ``narcissus.fields.baryonify.baryonify_shell`` across all regimes sharing CRN ``HaloPairs``.
 
     Input ``shells_delta`` has shape ``(n_shells, npix)`` with mean ~ 0; mass maps
     ``m = max(1 + delta, 0)`` are baryonified with exact mass conservation and
     converted back to ``delta_bary = m_bary / mean(m_bary) - 1``.
+
+    When ``return_jax=True``, baryonified shells remain on the active JAX device (e.g. H100
+    GPU) as ``jax.Array`` stacks of shape ``(n_shells, npix)``, avoiding redundant
+    GPU-to-CPU-to-GPU round-trips before downstream lensing projection.
     """
-    shells = np.asarray(shells_delta, dtype=np.float64)
-    n_shells, npix = shells.shape
-    out = {name: np.empty_like(shells) for name in tables_by_regime}
+    shells_j = jnp.asarray(shells_delta, dtype=jnp.float64)
+    n_shells, npix = shells_j.shape
+    regime_names = list(tables_by_regime.keys())
+    if return_jax:
+        out_lists: dict[str, list[jax.Array]] = {name: [] for name in regime_names}
+    else:
+        out_np: dict[str, np.ndarray] = {name: np.empty((n_shells, npix), dtype=np.float64) for name in regime_names}
 
     for s in range(n_shells):
         hc = halos_per_shell[s]
-        mass_map = np.maximum(1.0 + shells[s], 0.0)
-        mean_m = float(np.mean(mass_map))
-        if hc.mass.size == 0 or mean_m <= 0.0:
-            for name in tables_by_regime:
-                out[name][s] = shells[s]
+        mass_map_j = jnp.maximum(1.0 + shells_j[s], 0.0)
+        mean_m_j = jnp.mean(mass_map_j)
+        if hc.mass.size == 0 or float(mean_m_j) <= 0.0:
+            for name in regime_names:
+                if return_jax:
+                    out_lists[name].append(shells_j[s])
+                else:
+                    out_np[name][s] = np.asarray(shells_j[s], dtype=np.float64)
             continue
 
         # Compute HaloPairs ONCE per shell and reuse across all S19 feedback regimes!
@@ -570,16 +699,129 @@ def baryonify_lightcone_shells(
             min_pixels=4,
             chunk=int(chunk),
         )
-        m_j = jnp.asarray(mass_map, dtype=jnp.float64)
         z_j = jnp.asarray(hc.z, dtype=jnp.float64)
         M_j = jnp.asarray(hc.mass, dtype=jnp.float64)
         c_j = jnp.asarray(hc.conc, dtype=jnp.float64)
 
-        for name, table in tables_by_regime.items():
-            m_bary = np.asarray(bfy.baryonify_shell(m_j, pairs, table, z_j, M_j, c_j), dtype=np.float64)
-            out[name][s] = m_bary / mean_m - 1.0
+        for name in regime_names:
+            table = tables_by_regime[name]
+            m_bary_j = bfy.baryonify_shell(mass_map_j, pairs, table, z_j, M_j, c_j)
+            d_bary_j = m_bary_j / mean_m_j - 1.0
+            if return_jax:
+                out_lists[name].append(d_bary_j)
+            else:
+                out_np[name][s] = np.asarray(d_bary_j, dtype=np.float64)
 
-    return out
+    if return_jax:
+        return {name: jnp.stack(out_lists[name], axis=0) for name in regime_names}
+    return out_np
+
+
+def compute_unit_satellite_ia_maps(
+    cosmo: theory.Cosmology,
+    chi_edges: np.ndarray,
+    z_grid: np.ndarray,
+    nz_src: np.ndarray,
+    halos_per_shell: Sequence[ShellHaloCatalog],
+    *,
+    nside: int,
+    fp_pixels: np.ndarray,
+    f_sat: float = 0.25,
+    n_gal_per_arcmin2: float = 8.5,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute unit-amplitude (``a_s_eff = 1.0``) 1-halo satellite IA shear maps ``(g1_unit, g2_unit)``.
+
+    Because ``halo_alignments.halo_intrinsic_shear`` is strictly linear in the satellite
+    alignment amplitude ``a_s``, scaling the returned maps by ``a_s_eff`` (e.g. drawn from
+    Burst 23's empirical Euclid DR1 x DESI DR1 bound ``|a_s,eff| <= 0.0030``) reproduces
+    exact 1-halo satellite IA across arbitrary amplitudes without re-drawing NFW satellites.
+    """
+    chi_ed = np.asarray(chi_edges, dtype=np.float64)
+    n_shells = chi_ed.size - 1
+    npix = hp.nside2npix(int(nside))
+    windows = nbody_shell_windows_from_chi(cosmo, chi_ed)
+    w_nz = np.asarray(alignments.shell_nz_weights(windows, z_grid, jnp.asarray(nz_src)), dtype=np.float64)
+    n_bins = w_nz.shape[0]
+
+    fp_arr = np.asarray(fp_pixels, dtype=np.int64)
+    pix_area_arcmin2 = hp.nside2pixarea(int(nside), degrees=True) * 3600.0
+    n_gal_per_bin_fp = float(n_gal_per_arcmin2) * pix_area_arcmin2 * float(fp_arr.size) / float(n_bins)
+
+    sum_g1 = np.zeros((n_bins, npix), dtype=np.float64)
+    sum_g2 = np.zeros((n_bins, npix), dtype=np.float64)
+    cnt_gal = np.zeros((n_bins, npix), dtype=np.float64)
+    key = jax.random.key(int(seed))
+    rng = np.random.default_rng(int(seed) + 101)
+
+    for s in range(n_shells):
+        hc = halos_per_shell[s]
+        if hc.mass.size < 10:
+            continue
+        w_s = w_nz[:, s]
+        if float(np.max(w_s)) < 1e-4:
+            continue
+
+        key, k_rad, k_az = jax.random.split(key, 3)
+        lgm = jnp.asarray(np.log10(hc.mass), dtype=jnp.float64)
+        chi_h = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(hc.z)), dtype=np.float64)
+
+        shell_target = min(float(np.sum(w_s)) * n_gal_per_bin_fp, 250_000.0)
+        p_cen, n_sat, _, _ = ha.occupation(lgm, shell_target, float(f_sat), cap=0.98)
+        n_sat_np = np.asarray(n_sat, dtype=np.float64)
+        k_sat = rng.poisson(np.maximum(n_sat_np, 0.0))
+        sat_idx = np.repeat(np.arange(hc.mass.size, dtype=np.int64), k_sat)
+        ns = int(sat_idx.size)
+        if ns == 0:
+            continue
+
+        padded = max(1024, 1 << (ns - 1).bit_length())
+        sat_p = np.concatenate([sat_idx, np.zeros(padded - ns, dtype=sat_idx.dtype)])
+        zeros_p = jnp.zeros(padded, dtype=jnp.float64)
+        s_ra, s_dec, s_e1, s_e2 = (
+            np.asarray(v, dtype=np.float64)[:ns]
+            for v in ha.place_satellites(
+                jnp.asarray(hc.ra[sat_p], dtype=jnp.float64),
+                jnp.asarray(hc.dec[sat_p], dtype=jnp.float64),
+                jnp.asarray(chi_h[sat_p], dtype=jnp.float64),
+                jnp.asarray(hc.r200[sat_p], dtype=jnp.float64),
+                jnp.asarray(hc.conc[sat_p], dtype=jnp.float64),
+                zeros_p,
+                zeros_p,
+                jax.random.uniform(k_rad, (padded,), dtype=jnp.float64),
+                jax.random.uniform(k_az, (padded,), dtype=jnp.float64),
+            )
+        )
+        g1_sat, g2_sat = ha.halo_intrinsic_shear(
+            jnp.asarray(hc.z[sat_idx], dtype=jnp.float64),
+            jnp.zeros(ns, dtype=bool),
+            jnp.asarray(s_e1, dtype=jnp.float64),
+            jnp.asarray(s_e2, dtype=jnp.float64),
+            a_c=0.0, a_s=1.0, eta_c=0.0, eta_s=0.0,
+        )
+        g1_src = np.asarray(g1_sat, dtype=np.float64)
+        g2_src = np.asarray(g2_sat, dtype=np.float64)
+
+        th_src = np.radians(90.0 - s_dec)
+        ph_src = np.mod(np.radians(s_ra), 2.0 * math.pi)
+        pix_src = hp.ang2pix(int(nside), th_src, ph_src)
+
+        for b in range(n_bins):
+            wb = float(w_s[b])
+            if wb < 1e-4:
+                continue
+            np.add.at(sum_g1[b], pix_src, wb * g1_src)
+            np.add.at(sum_g2[b], pix_src, wb * g2_src)
+            np.add.at(cnt_gal[b], pix_src, wb)
+
+    n_gal_pix_bin = max(float(n_gal_per_arcmin2) * pix_area_arcmin2 / float(n_bins), 1.0)
+    g1_out = np.zeros((n_bins, npix), dtype=np.float64)
+    g2_out = np.zeros((n_bins, npix), dtype=np.float64)
+    for b in range(n_bins):
+        denom = np.maximum(cnt_gal[b], n_gal_pix_bin)
+        g1_out[b] = sum_g1[b] / denom
+        g2_out[b] = sum_g2[b] / denom
+    return g1_out, g2_out
 
 
 def compute_ia_shear_maps(
@@ -626,7 +868,7 @@ def compute_ia_shear_maps(
     n_shells, npix = shells.shape
     chi_ed = np.asarray(chi_edges, dtype=np.float64)
     windows = nbody_shell_windows_from_chi(cosmo, chi_ed)
-    bg = nbody.background(cosmo)
+    bg = jax.jit(nbody.background)(cosmo)
     z_eff = np.asarray(
         1.0 / bg.a_of_chi(jnp.asarray(0.5 * (chi_ed[:-1] + chi_ed[1:]))) - 1.0,
         dtype=np.float64,
@@ -635,35 +877,40 @@ def compute_ia_shear_maps(
     n_bins = w_nz.shape[0]
 
     if mode == "nla":
+        cpu_dev = jax.devices("cpu")[0]
         c1 = alignments.nla_amplitude(cosmo, jnp.asarray(z_eff), a_ia=a1, eta=eta1)
         ki = alignments.intrinsic_convergence(jnp.asarray(shells), c1, weights=jnp.asarray(w_nz))
+        ki_np = np.asarray(ki, dtype=np.float64)
         g1 = np.empty((n_bins, npix), dtype=np.float64)
         g2 = np.empty((n_bins, npix), dtype=np.float64)
-        for b in range(n_bins):
-            _w_pix = jnp.asarray(sht.load_pixel_weights(int(nside))) if sht.has_pixel_weights(int(nside)) else None
-            _niter = 1 if _w_pix is not None else 3
-            s_b = lensing.kappa_to_shear(
-                ki[b], nside=int(nside), lmax=int(lmax), niter=_niter, weights=_w_pix, nthreads=int(nthreads)
-            )
-            g1[b] = np.asarray(s_b[0], dtype=np.float64)
-            g2[b] = np.asarray(s_b[1], dtype=np.float64)
+        with jax.default_device(cpu_dev):
+            w_pix = jnp.full(npix, 4.0 * math.pi / float(npix), dtype=jnp.float64)
+            for b in range(n_bins):
+                s_b = lensing.kappa_to_shear(
+                    jnp.asarray(ki_np[b], dtype=jnp.float64), nside=int(nside), lmax=int(lmax),
+                    weights=w_pix, nthreads=int(nthreads),
+                )
+                g1[b] = np.asarray(s_b[0], dtype=np.float64)
+                g2[b] = np.asarray(s_b[1], dtype=np.float64)
         return g1, g2
 
     if mode in ("delta_nla", "infusion_tatt"):
+        cpu_dev = jax.devices("cpu")[0]
         a2_eff = 0.0 if mode == "delta_nla" else float(a2)
         c1, c1d, c2 = alignments.tatt_amplitudes(
             cosmo, jnp.asarray(z_eff), a1=a1, bias_ta=bias_ta, a2=a2_eff, eta1=eta1, eta2=eta2
         )
-        # Compute per-shell tidal shear gamma[delta_s]
-        _w_pix = jnp.asarray(sht.load_pixel_weights(int(nside))) if sht.has_pixel_weights(int(nside)) else None
-        _niter = 1 if _w_pix is not None else 3
+        # Compute per-shell tidal shear gamma[delta_s] on CPU (ducc0 SHT)
         tidal = np.empty((n_shells, 2, npix), dtype=np.float64)
-        for s in range(n_shells):
-            ts = lensing.kappa_to_shear(
-                jnp.asarray(shells[s]), nside=int(nside), lmax=int(lmax), niter=_niter, weights=_w_pix, nthreads=int(nthreads)
-            )
-            tidal[s, 0] = np.asarray(ts[0], dtype=np.float64)
-            tidal[s, 1] = np.asarray(ts[1], dtype=np.float64)
+        with jax.default_device(cpu_dev):
+            w_pix = jnp.full(npix, 4.0 * math.pi / float(npix), dtype=jnp.float64)
+            for s in range(n_shells):
+                ts = lensing.kappa_to_shear(
+                    jnp.asarray(shells[s], dtype=jnp.float64), nside=int(nside), lmax=int(lmax),
+                    weights=w_pix, nthreads=int(nthreads),
+                )
+                tidal[s, 0] = np.asarray(ts[0], dtype=np.float64)
+                tidal[s, 1] = np.asarray(ts[1], dtype=np.float64)
         # Clip extreme 1-pixel density spikes (> 10) to keep projected product physically stable
         d_clip = jnp.asarray(np.clip(shells, -1.0, 10.0), dtype=jnp.float64)
         g_inf = alignments.infusion_intrinsic_shear(
@@ -673,25 +920,29 @@ def compute_ia_shear_maps(
         return g_np[:, 0, :], g_np[:, 1, :]
 
     if mode == "tatt_1loop":
+        cpu_dev = jax.devices("cpu")[0]
         c1, c1d, c2 = alignments.tatt_amplitudes(
             cosmo, jnp.asarray(z_eff), a1=a1, bias_ta=bias_ta, a2=a2, eta1=eta1, eta2=eta2
         )
-        delta_alm = jnp.stack(
-            [sht.map2alm(jnp.asarray(shells[s]), int(lmax), spin=0, nthreads=int(nthreads)) for s in range(n_shells)],
-            axis=0,
-        )
+        with jax.default_device(cpu_dev):
+            delta_alm = jnp.stack(
+                [sht.map2alm(jnp.asarray(shells[s], dtype=jnp.float64), int(lmax), spin=0, nthreads=int(nthreads)) for s in range(n_shells)],
+                axis=0,
+            )
         if tatt_precomp is None:
             cls_dd = theory.shell_cls(cosmo, windows, int(lmax))
             k_pt = np.geomspace(1e-4, 50.0, 512)
-            pk_pt = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k_pt), 0.0), dtype=np.float64)
-            basis_pk = {
-                k_name: np.asarray(v, dtype=np.float64)
-                for k_name, v in alignments.tatt_basis_pk(k_pt, pk_pt).items()
-            }
-            basis_cls = alignments.tatt_shell_spectra(cosmo, windows, int(lmax), k_pt, basis_pk)
+            pk_pt = theory.linear_matter_power(cosmo, jnp.asarray(k_pt), 0.0)
+            basis_pk = alignments.tatt_basis_pk(k_pt, np.asarray(pk_pt, dtype=np.float64))
+            basis_pk_np = {k: np.asarray(v, dtype=np.float64) for k, v in basis_pk.items()}
+            basis_cls = alignments.tatt_shell_spectra(cosmo, windows, int(lmax), k_pt, basis_pk_np)
         else:
             cls_dd, basis_cls = tatt_precomp
-        latents = jax.random.normal(jax.random.key(int(seed)), (2, n_shells, (int(lmax) + 1) ** 2))
+        tatt_latents = jax.random.normal(
+            jax.random.key(int(seed)),
+            (2, n_shells, (int(lmax) + 1) ** 2),
+            dtype=jnp.float64,
+        )
         shear_alm = alignments.tatt_intrinsic_shear_alm(
             delta_alm,
             cls_dd,
@@ -699,18 +950,21 @@ def compute_ia_shear_maps(
             c1,
             c1d,
             c2,
-            latents,
+            tatt_latents,
             weights=jnp.asarray(w_nz),
         )
+        shear_alm_np = np.asarray(shear_alm)
         g1 = np.empty((n_bins, npix), dtype=np.float64)
         g2 = np.empty((n_bins, npix), dtype=np.float64)
-        for b in range(n_bins):
-            gm = sht.alm2map(shear_alm[b], int(nside), lmax=int(lmax), spin=2, nthreads=int(nthreads))
-            g1[b] = np.asarray(gm[0], dtype=np.float64)
-            g2[b] = np.asarray(gm[1], dtype=np.float64)
+        with jax.default_device(cpu_dev):
+            for b in range(n_bins):
+                gm = sht.alm2map(jnp.asarray(shear_alm_np[b]), int(nside), lmax=int(lmax), spin=2, nthreads=int(nthreads))
+                g1[b] = np.asarray(gm[0], dtype=np.float64)
+                g2[b] = np.asarray(gm[1], dtype=np.float64)
         return g1, g2
 
     if mode == "halo_cen_sat":
+        cpu_dev = jax.devices("cpu")[0]
         # Populate centrals + NFW satellites on the collapsed halos of each shell using
         # narcissus.galaxies.halo_alignments, with realistic UNIONS red/blue fractions.
         fp_arr = np.asarray(fp_pixels, dtype=np.int64)
@@ -731,62 +985,46 @@ def compute_ia_shear_maps(
             if float(np.max(w_s)) < 1e-4:
                 continue
 
-            # Tidal shear at halo positions for correlated central alignment (noise-free
-            # expectation of tidal_central_unit: mean(u1 + i u2) = e * rho * t_hat, avoiding
-            # double-counting uncorrelated central shape noise on top of survey shape noise).
-            _w_pix_h = jnp.asarray(sht.load_pixel_weights(int(nside))) if sht.has_pixel_weights(int(nside)) else None
-            _niter_h = 1 if _w_pix_h is not None else 3
-            ts = lensing.kappa_to_shear(
-                jnp.asarray(shells[s]), nside=int(nside), lmax=int(lmax), niter=_niter_h, weights=_w_pix_h, nthreads=int(nthreads)
-            )
-            g1_h = jnp.asarray(np.asarray(ts[0], dtype=np.float64)[hc.pix])
-            g2_h = jnp.asarray(np.asarray(ts[1], dtype=np.float64)[hc.pix])
-            g_mag = jnp.sqrt(g1_h * g1_h + g2_h * g2_h + 1e-12)
+            with jax.default_device(cpu_dev):
+                ts = lensing.kappa_to_shear(
+                    jnp.asarray(shells[s], dtype=jnp.float64), nside=int(nside), lmax=int(lmax),
+                    weights=jnp.full(npix, 4.0 * math.pi / float(npix), dtype=jnp.float64), nthreads=int(nthreads),
+                )
+            g1_h = np.asarray(ts[0], dtype=np.float64)[hc.pix]
+            g2_h = np.asarray(ts[1], dtype=np.float64)[hc.pix]
+            g_mag = np.sqrt(g1_h * g1_h + g2_h * g2_h + 1e-12)
             # Match tidal_central_unit sign convention: t_hat = -(g1 + i g2) / |g|
             u1_c = 0.30 * 0.45 * (-g1_h / g_mag)
             u2_c = 0.30 * 0.45 * (-g2_h / g_mag)
 
-            key, k_draw = jax.random.split(key, 2)
+            key, k_rad, k_az = jax.random.split(key, 3)
             lgm = jnp.asarray(np.log10(hc.mass), dtype=jnp.float64)
-            chi_h = jnp.asarray(theory.comoving_distance(cosmo, jnp.asarray(hc.z)), dtype=jnp.float64)
+            chi_np = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(hc.z)), dtype=np.float64)
 
-            # Target galaxies in this shell (capped so each shell draws at most ~2.5e5 halo sources for speed)
             shell_target = min(float(np.sum(w_s)) * n_gal_per_bin_fp, 250_000.0)
             p_cen, n_sat, _, _ = ha.occupation(lgm, shell_target, float(f_sat), cap=0.98)
-            # Call ha.place_satellites directly with jax.Array inputs and default float kwargs
-            # to avoid upstream draw_halo_sources passing np.ndarray / traced float kwargs under beartype.
-            k_cen, k_sat, k_rad, k_az = jax.random.split(k_draw, 4)
-            ra_h = np.asarray(hc.ra, dtype=np.float64)
-            dec_h = np.asarray(hc.dec, dtype=np.float64)
-            z_h = np.asarray(hc.z, dtype=np.float64)
-            chi_np = np.asarray(chi_h, dtype=np.float64)
-            e1_np = np.asarray(u1_c, dtype=np.float64)
-            e2_np = np.asarray(u2_c, dtype=np.float64)
             p_cen_np = np.asarray(p_cen, dtype=np.float64)
             n_sat_np = np.asarray(n_sat, dtype=np.float64)
-            r200_np = np.asarray(hc.r200, dtype=np.float64)
-            conc_np = np.asarray(hc.conc, dtype=np.float64)
-            has_cen = np.asarray(jax.random.uniform(k_cen, (len(ra_h),))) < p_cen_np
-            sat_count = np.random.default_rng(np.asarray(jax.random.key_data(k_sat))).poisson(n_sat_np)
-            cen_idx = np.flatnonzero(has_cen)
-            sat_idx = np.repeat(np.arange(len(ra_h)), sat_count)
-            ns = sat_idx.size
-            eps_c = e1_np[cen_idx] + 1j * e2_np[cen_idx]
+            cen_idx = np.flatnonzero(rng.uniform(0.0, 1.0, size=hc.mass.size) < p_cen_np).astype(np.int64)
+            k_sat = rng.poisson(np.maximum(n_sat_np, 0.0))
+            sat_idx = np.repeat(np.arange(hc.mass.size, dtype=np.int64), k_sat)
+            ns = int(sat_idx.size)
+            eps_c = u1_c[cen_idx] + 1j * u2_c[cen_idx]
             emax = (1.0 - 0.15) / (1.0 + 0.15)
             eps_c = np.where(np.abs(eps_c) > emax, eps_c * emax / np.maximum(np.abs(eps_c), emax), eps_c)
             if ns > 0:
                 padded = max(1024, 1 << (ns - 1).bit_length())
-                sat_p = np.concatenate([sat_idx, np.zeros(padded - ns, sat_idx.dtype)])
+                sat_p = np.concatenate([sat_idx, np.zeros(padded - ns, dtype=sat_idx.dtype)])
                 s_ra, s_dec, s_e1, s_e2 = (
-                    np.asarray(v)[:ns]
+                    np.asarray(v, dtype=np.float64)[:ns]
                     for v in ha.place_satellites(
-                        jnp.asarray(ra_h[sat_p]),
-                        jnp.asarray(dec_h[sat_p]),
-                        jnp.asarray(chi_np[sat_p]),
-                        jnp.asarray(r200_np[sat_p]),
-                        jnp.asarray(conc_np[sat_p]),
-                        jnp.asarray(e1_np[sat_p]),
-                        jnp.asarray(e2_np[sat_p]),
+                        jnp.asarray(hc.ra[sat_p], dtype=jnp.float64),
+                        jnp.asarray(hc.dec[sat_p], dtype=jnp.float64),
+                        jnp.asarray(chi_np[sat_p], dtype=jnp.float64),
+                        jnp.asarray(hc.r200[sat_p], dtype=jnp.float64),
+                        jnp.asarray(hc.conc[sat_p], dtype=jnp.float64),
+                        jnp.asarray(u1_c[sat_p], dtype=jnp.float64),
+                        jnp.asarray(u2_c[sat_p], dtype=jnp.float64),
                         jax.random.uniform(k_rad, (padded,), dtype=jnp.float64),
                         jax.random.uniform(k_az, (padded,), dtype=jnp.float64),
                     )
@@ -794,34 +1032,31 @@ def compute_ia_shear_maps(
             else:
                 s_ra = s_dec = s_e1 = s_e2 = np.empty(0, dtype=np.float64)
             host_idx = np.concatenate([cen_idx, sat_idx])
-            src = ha.HaloSources(
-                ra=np.concatenate([ra_h[cen_idx], s_ra]),
-                dec=np.concatenate([dec_h[cen_idx], s_dec]),
-                z=z_h[host_idx],
-                central=np.concatenate([np.ones(cen_idx.size, bool), np.zeros(ns, bool)]),
-                host=host_idx,
-                unit_e1=np.concatenate([eps_c.real, s_e1]),
-                unit_e2=np.concatenate([eps_c.imag, s_e2]),
-            )
-            n_src = int(src.z.shape[0])
+            n_src = int(host_idx.size)
             if n_src == 0:
                 continue
+            src_z = jnp.asarray(hc.z[host_idx], dtype=jnp.float64)
+            src_cen = jnp.asarray(np.concatenate([np.ones(cen_idx.size, bool), np.zeros(ns, bool)]))
+            src_u1 = jnp.asarray(np.concatenate([eps_c.real, s_e1]), dtype=jnp.float64)
+            src_u2 = jnp.asarray(np.concatenate([eps_c.imag, s_e2]), dtype=jnp.float64)
+            src_ra = np.concatenate([hc.ra[cen_idx], s_ra])
+            src_dec = np.concatenate([hc.dec[cen_idx], s_dec])
 
             # Realistic UNIONS red/blue split: red centrals & satellites carry strong IA, blue carry weak satellite IA
             is_red = rng.uniform(0.0, 1.0, size=n_src) < float(f_red)
             g1_red, g2_red = ha.halo_intrinsic_shear(
-                src.z, src.central, src.unit_e1, src.unit_e2,
+                src_z, src_cen, src_u1, src_u2,
                 a_c=float(a_c_red), a_s=float(a_s_red), eta_c=float(eta1), eta_s=0.0,
             )
             g1_blu, g2_blu = ha.halo_intrinsic_shear(
-                src.z, src.central, src.unit_e1, src.unit_e2,
+                src_z, src_cen, src_u1, src_u2,
                 a_c=0.0, a_s=float(a_s_blue), eta_c=0.0, eta_s=0.0,
             )
             g1_src = np.where(is_red, np.asarray(g1_red), np.asarray(g1_blu))
             g2_src = np.where(is_red, np.asarray(g2_red), np.asarray(g2_blu))
 
-            th_src = np.radians(90.0 - np.asarray(src.dec, dtype=np.float64))
-            ph_src = np.mod(np.radians(np.asarray(src.ra, dtype=np.float64)), 2.0 * math.pi)
+            th_src = np.radians(90.0 - src_dec)
+            ph_src = np.mod(np.radians(src_ra), 2.0 * math.pi)
             pix_src = hp.ang2pix(int(nside), th_src, ph_src)
 
             # Distribute shell galaxies across tomographic source bins proportionally to w_nz[b, s]
@@ -843,6 +1078,22 @@ def compute_ia_shear_maps(
             g1_out[b] = sum_g1[b] / denom
             g2_out[b] = sum_g2[b] / denom
         return g1_out, g2_out
+
+    if mode == "halo_dr1_desi_empirical":
+        # Burst 23 empirical Euclid DR1 x DESI DR1 model: 2-halo NLA + empirically bounded
+        # 1-halo UNIONS-mix satellite alignment (|a_s,eff| <= 0.0030, f_red=0.25, f_sat=0.25).
+        g1_nla, g2_nla = compute_ia_shear_maps(
+            cosmo, shells, chi_ed, z_grid, nz_src, halos_per_shell,
+            nside=nside, lmax=lmax, fp_pixels=fp_pixels, mode="nla",
+            a1=a1, eta1=eta1, nthreads=nthreads, seed=seed,
+        )
+        a_s_eff = float(f_red) * float(a_s_red) + (1.0 - float(f_red)) * float(a_s_blue)
+        g1_u, g2_u = compute_unit_satellite_ia_maps(
+            cosmo, chi_ed, z_grid, nz_src, halos_per_shell,
+            nside=nside, fp_pixels=fp_pixels, f_sat=f_sat,
+            n_gal_per_arcmin2=n_gal_per_arcmin2, seed=seed,
+        )
+        return g1_nla + a_s_eff * g1_u, g2_nla + a_s_eff * g2_u
 
     raise ValueError(f"Unknown IA stress mode: {mode!r}")
 
