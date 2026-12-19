@@ -14,7 +14,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "rendering", "injection", "coaddition"],
+    ["psf", "sampling", "rendering", "multiband", "injection", "coaddition"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
