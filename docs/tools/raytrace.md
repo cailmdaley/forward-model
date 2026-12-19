@@ -38,7 +38,7 @@ Paint shear where the galaxy is: Born shear at a drawn true position, or ray-tra
 - On 16 Takahashi shells at `nside` 2048 (32 threads), `raytrace` takes 63.9 s against 280.9 s for Dorian's exact (`nufft`) mode, with convergence power within $10^{-4}$ of it; Dorian's bilinear mode loses 20% of the power by $\ell = 2500$.
 - `raytrace` agrees with Dorian to 0.66% rms of $\sigma_\kappa$ at the equator; away from it, Dorian scales east-west deflections incorrectly and scrambles rays that cross $\phi = 0$.
 
-Numbers from `scripts/validate_raytrace.py` and `scripts/bench_raytrace.py`.
+Numbers from `validation/validate_raytrace.py` and `validation/bench_raytrace.py`.
 For the size of post-Born effects, see [Born against ray tracing](../studies/born-vs-raytrace.md).
 
 ![Wall time of each code and its convergence power relative to narcissus ray tracing](../figures/raytrace_landscape.png)

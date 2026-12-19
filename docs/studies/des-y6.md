@@ -79,4 +79,4 @@ SOM training and assignment take minutes on one GPU.
 The result depends on the weights in the Balrog transfer, not on the SOM details, so put the most care into those weights in a SOMPZ calibration.
 We didn't include clustering redshifts or blending corrections in this run.
 
-`scripts/validate_desy6.py` produces these numbers.
+`validation/validate_desy6.py` produces these numbers.

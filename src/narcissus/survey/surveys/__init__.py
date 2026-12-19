@@ -24,6 +24,7 @@ from .unions_conditions import (
     PsfExField,
     PsfExModel,
     UnionsTileConditions,
+    build_exposure_table,
     load_tile_conditions,
 )
 from .unions_sky import (
@@ -39,6 +40,7 @@ __all__ = [
     "PsfExModel",
     "UnionsTileConditions",
     "attach_site_metadata",
+    "build_exposure_table",
     "cadc_exposure_table",
     "fetch_cadc_exposure_ids",
     "fetch_cadc_headers",

@@ -35,7 +35,7 @@ To solve the spectra once and draw many realizations, use the building blocks `g
 - The extension's own contribution to that cross-spectrum ($\ell \in [20, 150]$) is $1.096 \pm 0.126$ of theory, against $0.056 \pm 0.136$ from the uncorrelated tail.
 - With 8 extension shells on 2 CPU threads, `extend` is 7.8× faster than `glass.ext.extend` at `nside = 256` (0.546 s against 4.279 s) and 7.1× faster at `nside = 512`.
 
-Numbers from `scripts/validate_extend.py`.
+Numbers from `validation/validate_extend.py`.
 
 ![CMB lensing auto- and cross-spectra for conditional extension versus uncorrelated tail](../figures/extend_validation.png)
 

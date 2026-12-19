@@ -34,18 +34,18 @@ def _sample_nuts(
     num_chains: int,
     **kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
-    import blackjax
-
-    adapt_kwargs = {
-        k: kwargs[k]
-        for k in (
-            "is_mass_matrix_diagonal",
-            "initial_inverse_mass_matrix",
-            "initial_step_size",
-            "target_acceptance_rate",
-        )
-        if k in kwargs
+    allowed = {
+        "is_mass_matrix_diagonal",
+        "initial_inverse_mass_matrix",
+        "initial_step_size",
+        "target_acceptance_rate",
     }
+    unknown = sorted(set(kwargs) - allowed)
+    if unknown:
+        raise TypeError(f"Unexpected keyword argument(s) for method='nuts': {', '.join(unknown)}")
+    adapt_kwargs = {k: kwargs[k] for k in allowed if k in kwargs}
+
+    import blackjax
 
     def run_chain(chain_key: PRNGKeyArray):
         k_warm, k_samp = jax.random.split(chain_key)
@@ -127,9 +127,6 @@ def _sample_nautilus(
     num_chains: int,
     **kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
-    import blackjax
-    import nautilus
-
     dtype = jnp.asarray(0.0).dtype
     x0_j, unravel = ravel_pytree(init)
     x0 = np.asarray(x0_j, dtype=np.float64)
@@ -143,6 +140,8 @@ def _sample_nautilus(
     if bounds is not None:
         lo_j, hi_j = _flatten_bounds(bounds, init, dtype)
         lo, hi = np.asarray(lo_j, dtype=np.float64), np.asarray(hi_j, dtype=np.float64)
+        if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(hi > lo)):
+            raise ValueError("Nautilus `bounds` must specify finite `low < high` for every parameter.")
         log_vol = float(np.sum(np.log(hi - lo)))
         prior_fn = lambda u: lo + (hi - lo) * u
         log_q_fn = lambda x: -log_vol
@@ -151,6 +150,9 @@ def _sample_nautilus(
         log_q_fn = lambda x: np.sum(
             -np.log(np.pi * prior_scale) - np.log1p(((x - x0) / prior_scale) ** 2), axis=-1
         )
+
+    import blackjax
+    import nautilus
 
     batch_ld = jax.jit(jax.vmap(lambda v: log_density(unravel(v))))
     like_fn = lambda x: np.asarray(batch_ld(jnp.asarray(x, dtype=dtype)), dtype=np.float64) - log_q_fn(x)
@@ -175,6 +177,7 @@ def _sample_nautilus(
     return samples, diag
 
 
+# @sc [decision:end_to_end_studies.inference_sampler]
 def sample(
     log_density: Callable[[Any], Float[Array, ""]],
     init: Any,

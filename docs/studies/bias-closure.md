@@ -34,12 +34,12 @@ res = clustering.bias_closure(
 print(res["coefficients"], res["c_shot"])
 ```
 
-We reproduced all numbers in `results/bias_closure.json` and the figure below on Narval (16 CPUs, 64 GB RAM, 816 s total wall time) with:
+We reproduced all numbers in `validation/results/bias_closure.json` and the figure below on Narval (16 CPUs, 64 GB RAM, 816 s total wall time) with:
 
 ```bash
 sbatch --account=def-waerbeke_cpu --cpus-per-task=16 --mem=64G --time=02:00:00 \
     --export=ALL,VENV=/project/def-waerbeke/cdaley/forward-model/.venv,HEALPY_DATAPATH=/project/def-waerbeke/cdaley/forward-model/.healpy_data \
-    slurm/run.sh python scripts/validate_bias_closure.py --n-real 16 --n-threads 16
+    validation/slurm/run.sh python validation/validate_bias_closure.py --n-real 16 --n-threads 16
 ```
 
 ## Results
@@ -62,7 +62,7 @@ The field-level cross-correlation coefficient $r_{cc}$ starts at `0.997` at $\el
 
 ![Hybrid Lagrangian bias against the HOD oracle](../figures/bias_closure.png)
 
-*Ensemble-mean closure over 16 full-sky particle-mesh lightcones at $0.3 \le z \le 0.5$ (`results/bias_closure.json`). Top: ratio of model galaxy auto-spectrum (plus $c_{\rm shot}$) to the shot-noise-subtracted HOD auto-spectrum. Middle: ratio of model galaxy–matter cross-spectrum to the HOD cross-spectrum. Bottom: field-level cross-correlation coefficient $r_{cc}$. The shaded band marks $\pm 5\%$ and the vertical dotted line marks the fit cutoff $\ell_{\max,\mathrm{fit}} = 250$ ($k = 0.226\,h\,\mathrm{Mpc}^{-1}$). Error bars show the standard error of the paired realization difference.*
+*Ensemble-mean closure over 16 full-sky particle-mesh lightcones at $0.3 \le z \le 0.5$ (`validation/results/bias_closure.json`). Top: ratio of model galaxy auto-spectrum (plus $c_{\rm shot}$) to the shot-noise-subtracted HOD auto-spectrum. Middle: ratio of model galaxy–matter cross-spectrum to the HOD cross-spectrum. Bottom: field-level cross-correlation coefficient $r_{cc}$. The shaded band marks $\pm 5\%$ and the vertical dotted line marks the fit cutoff $\ell_{\max,\mathrm{fit}} = 250$ ($k = 0.226\,h\,\mathrm{Mpc}^{-1}$). Error bars show the standard error of the paired realization difference.*
 
 ## Limitations
 

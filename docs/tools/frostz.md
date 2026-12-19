@@ -41,7 +41,7 @@ We compared against the standalone PyTorch `frostz` on 50,000 real UNIONS galaxi
 
 On 48 full-sky lognormal mocks of 2 million galaxies with Gaussian photo-z errors, the $n_b(z)$ stacked from weighted posteriors matches the true redshifts ($\chi^2 = 172$ for 181 histogram bins).
 With `shot_noise_matrix`, the clustered spectra match theory ($\chi^2 = 129$ for 120 band powers; $1.9 \times 10^6$ without the off-diagonal noise).
-We computed the numbers with `tests/test_frostz.py`, `bench_frostz_unions.py`, and `scripts/validate_tomographic_weights.py`.
+We computed the numbers with `tests/test_frostz.py`, `bench_frostz_unions.py`, and `validation/validate_tomographic_weights.py`.
 
 ![Tomographic weights](../figures/tomographic_weights.png)
 

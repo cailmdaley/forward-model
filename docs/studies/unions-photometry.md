@@ -62,4 +62,4 @@ Calibrations go wrong through the spectroscopic sample, not the SOM configuratio
 Combine independent spectroscopic surveys, and use clustering redshifts to check the result.
 For clustering redshifts, use reference samples with uniform coverage, keep the number of redshift slices well below the number of jackknife patches, and report results under more than one bias-slope prior.
 
-`scripts/validate_unions_photometry.py` produces these numbers.
+`validation/validate_unions_photometry.py` produces these numbers.

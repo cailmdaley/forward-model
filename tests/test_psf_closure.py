@@ -43,9 +43,11 @@ from narcissus.images.psf import (
     instrument_drift_from_latents,
     jitter_from_latents,
     megacam_layout,
+    moments_to_et,
     noll_zernikes,
     paired_difference,
     powerlaw_lam_eff,
+    render_gaussian_psf_stamp,
     rho_statistics,
     sed_beta_from_gi,
     shear_bias_from_rho,
@@ -55,6 +57,8 @@ from narcissus.images.psf import (
     unweighted_moments,
     wiener_bound,
 )
+
+pytestmark = pytest.mark.decision("images_and_psf.psf_model")
 
 
 def test_jitter_kernel_moments_and_calibration():
@@ -1242,3 +1246,49 @@ def test_psfex_tuned_beats_poly_ccd_and_avoids_jitter_rounding():
     assert abs(sc_tuned["shrinkage_bias"]["slope_e"]) < 0.03
 
 
+def test_moments_to_et_matches_reduced_shear_not_distortion():
+    """Verify M_k / T = g / (1 + |g|^2) matches HSM reduced shear g, not distortion 2g."""
+    galsim = pytest.importorskip("galsim")
+    g1_in, g2_in = 0.04, -0.03
+    g2_norm = g1_in**2 + g2_in**2
+    expected_m_over_t = np.array([g1_in, g2_in]) / (1.0 + g2_norm)
+
+    # 1. GalSim sheared Gaussian compared directly against HSM observed_shape.g1/g2 and e1/e2.
+    scale = 0.187
+    im = galsim.Gaussian(sigma=0.35).shear(g1=g1_in, g2=g2_in).drawImage(
+        nx=41, ny=41, scale=scale, method="no_pixel"
+    )
+    et = moments_to_et(unweighted_moments(im.array, scale)[None, :])[0]
+    hsm = galsim.hsm.FindAdaptiveMom(im)
+    np.testing.assert_allclose(et[1:], expected_m_over_t, atol=1e-5)
+    np.testing.assert_allclose(et[1:], [hsm.observed_shape.g1, hsm.observed_shape.g2], atol=2e-4)
+    np.testing.assert_allclose(2.0 * et[1:], [hsm.observed_shape.e1, hsm.observed_shape.e2], atol=1e-5)
+
+    # 2. render_gaussian_psf_stamp round-trips reduced shear (g1, g2) through unweighted_moments.
+    stamp = render_gaussian_psf_stamp(g1_in, g2_in, 0.30, pixel_scale=scale, stamp_size=41)
+    et_st = moments_to_et(unweighted_moments(stamp.image, scale)[None, :])[0]
+    np.testing.assert_allclose(et_st[1:], expected_m_over_t, atol=1e-5)
+
+    # 3. simulate_star_moments injects reduced-shear noise sigma(M_k / T) = 1 / snr.
+    n_stars = 200
+    latents = draw_psf_latents(jax.random.key(19), 1, n_stars, n_ccd=1)
+    snr = np.full(n_stars, 100.0, dtype=np.float64)
+    trace = simulate_star_moments(
+        np.zeros(n_stars, dtype=np.int64),
+        np.zeros(n_stars, dtype=np.int64),
+        np.zeros(n_stars, dtype=np.float64),
+        np.zeros(n_stars, dtype=np.float64),
+        snr,
+        optics=OpticsConfig(),
+        atmosphere=AtmosphereConfig(),
+        latents=latents,
+        include_atmosphere=False,
+        include_optics=False,
+        include_ccd=False,
+        include_chip_flatness=False,
+        include_jitter=False,
+        include_diffusion=True,
+        stamp_size=33,
+    )
+    sig_g = trace["noise_sigma"][:, 1:] / trace["total"][:, 0:1]
+    np.testing.assert_allclose(sig_g, np.broadcast_to(1.0 / snr[:, None], (n_stars, 2)), atol=1e-12)

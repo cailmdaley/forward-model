@@ -50,7 +50,7 @@ The challenge scores each code by its spurious $\Delta\chi^2$ against a brute-fo
 
 On N5K (one core, after compilation), CCL 3.3.0 with its exact projection below $\ell = 200$ reaches $\Delta\chi^2$ = 11.2 in 7.5 s.
 The only other code under the target, the challenge's Levin entry, reaches 0.66 in 68 s.
-`scripts/bench_spectra.sh` measures speed and accuracy, and `scripts/validate_spectra.py` measures accuracy.
+`validation/bench_spectra.sh` measures speed and accuracy, and `validation/validate_spectra.py` measures accuracy.
 
 ![Wall time against N5K accuracy for narcissus and other codes](../figures/spectra_landscape.png)
 

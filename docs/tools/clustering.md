@@ -37,7 +37,7 @@ For the full options, see the [API reference](../api/galaxies.md).
 
 ## Validation
 
-`scripts/validate_galaxies.py` produces these numbers.
+`validation/validate_galaxies.py` produces these numbers.
 
 - **Angular spectra** (`nside=256`, $\ell = 400$–$512$, 10 skies): with exact positions, $C_\ell^{g\delta}/(b C_\ell^{\delta\delta}) = 1.000 \pm 0.002$ and $(C_\ell^{gg} - 1/\bar n)/(b^2 C_\ell^{\delta\delta}) = 1.001$. Uniform-in-pixel positions match GLASS and the pixel window ($0.859 \pm 0.002$ vs $w_\ell = 0.860$).
 - **Real-space $w(\theta)$** (`nside=256`, pixel $13.74\ \text{arcmin}$): exact positions agree with the input field to within $\sim 1\%$ from $2.5$ to $30\ \text{arcmin}$. Uniform-in-pixel positions are $\sim 10\%$ low at $6$–$10\ \text{arcmin}$.

@@ -37,7 +37,7 @@ Build survey-property maps with [`skymaps`](skymaps.md).
 
 ## Validation
 
-`scripts/validate_selection.py` produces these numbers; for the full account, see the [DESI selection study](../studies/desi-selection.md).
+`validation/validate_selection.py` produces these numbers; for the full account, see the [DESI selection study](../studies/desi-selection.md).
 
 - **Expected spectra:** on the DESI Legacy Imaging DR9 footprint with its real templates, `expected_cls` matches 100 contaminated mocks to $\chi^2/\ell = 1.02$ (linear) and 1.09 (nonlinear with stars), against 2.08 and 2.56 without the cross-terms.
 - **Against NaMaster:** the mode coupling agrees with NaMaster 3.0.1 to $\le 1.6\times10^{-5}$ for density (`nside` 256–2048) and $3.6\times10^{-6}$ for shear EE. `selection` is 1.0 to 5.6 times faster for one tracer and 19 to 110 times faster for a 20-shell variable-depth sample.

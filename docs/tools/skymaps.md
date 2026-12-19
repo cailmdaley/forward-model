@@ -35,7 +35,7 @@ Download external templates (SFD, CSFD, Planck dust, HI4PI, Gaia counts) yoursel
 
 ## Validation
 
-`scripts/validate_skymaps.py` and `scripts/bench_skymaps.py` produce these numbers.
+`validation/validate_skymaps.py` and `validation/bench_skymaps.py` produce these numbers.
 
 - **Depth maps** from the DESI DR9 north CCD tables at nside 256, as a per-position median, match DESI `pixweight` `PSFDEPTH` to −0.0008 / +0.0003 / −0.0022 mag median in g / r / z, with 16th–84th percentile scatter ±0.011 / ±0.013 / ±0.009 mag.
 - **Per-CCD depth** with a Moffat PSF ($\beta$ = 3.9 / 4.1 / 3.7) matches Legacy Surveys PSFEx `psfdepth` to −0.07 to +0.06 mag.
