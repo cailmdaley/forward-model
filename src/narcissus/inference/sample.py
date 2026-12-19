@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import inspect
 from typing import Any, Literal
 
 import jax
@@ -80,7 +81,12 @@ def _sample_mclmc(
 
     diagonal_preconditioning = kwargs.pop("diagonal_preconditioning", True)
     desired_energy_var = kwargs.pop("desired_energy_var", 5e-4)
-    kernel = blackjax.mcmc.mclmc.build_kernel(desired_energy_var=desired_energy_var)
+    build_sig = inspect.signature(blackjax.mcmc.mclmc.build_kernel)
+    kernel = (
+        blackjax.mcmc.mclmc.build_kernel(desired_energy_var=desired_energy_var)
+        if "desired_energy_var" in build_sig.parameters
+        else blackjax.mcmc.mclmc.build_kernel()
+    )
 
     def run_chain(chain_key: PRNGKeyArray):
         k_init, k_tune, k_samp = jax.random.split(chain_key, 3)
@@ -211,7 +217,11 @@ def sample(
         Number of chains; returned leaves have leading shape ``(num_chains, num_samples)``.
     **kwargs
         Forwarded to the chosen backend (for example ``is_mass_matrix_diagonal`` for NUTS,
-        ``diagonal_preconditioning`` for MCLMC, or ``bounds`` / ``n_live`` for Nautilus).
+        ``diagonal_preconditioning`` or ``desired_energy_var`` for MCLMC, or ``bounds`` /
+        ``n_live`` for Nautilus). For high-dimensional curved posteriors (e.g. field-level
+        models with ``d >= 10^3``), pass a tight ``desired_energy_var`` (such as ``1e-7`` to
+        ``1e-6`` so ``d * desired_energy_var << 1e-2``) to suppress unadjusted symplectic
+        shadow-Hamiltonian bias on amplitude parameters.
 
     Returns
     -------
