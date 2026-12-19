@@ -49,10 +49,33 @@ In the real sky it comes mostly from the one-halo correlation between a halo's f
 
 `validation/study_mm_foreground_bias.py run 0 8` produces the realizations, in about 40 minutes each on 2 CPU threads under 4 GB, and `plot` writes the figure and `validation/results/extragalactic_bias.json`.
 
+## Survey-scale study (`nside = 2048`, $\ell_{\max} = 3000$, calibrated Battaglia tSZ)
+
+To test SPT-3G / ACT / Euclid multipoles with realistic tSZ amplitude, `validation/study_mm_foreground_bias_2048.py` upgrades the same pipeline to `nside = 2048`, $\ell_{\rm CMB} \in [30, 3000]$, $L_{\max} = 2000$ on a $25°$ cap ($f_{\rm sky} = 0.047$, $5.78 \times 10^7$ halos per realization, 4 realizations, 12 CPU threads, 23.8 GiB peak RSS), paints tSZ with `baryonify.halo_table(..., model="battaglia")` (matching Battaglia 2012 AGN pressure), and compares five temperature estimators: plain TT, point-source hardened (PSH), profile hardened (PRH, with $u_\ell \propto \sqrt{C_\ell^{\rm tSZ}}$), ideal tSZ-free cleaned gradient (GC ideal), and realistic 217 GHz tSZ-nulled cleaned gradient (GC 217 GHz, $12\,\mu\mathrm{K}$-arcmin noise, carrying 217 GHz CIB + radio).
+
+At $\ell = 3000$, the painted foreground power is $D_{3000} = 11.42\,\mu{\rm K}^2$ (tSZ 150 GHz), $30.37\,\mu{\rm K}^2$ (CIB 150 GHz), $1.07\,\mu{\rm K}^2$ (radio $< 5$ mJy, 150 GHz), and $202.06\,\mu{\rm K}^2$ (CIB 217 GHz).
+
+![Survey-scale foreground bias and mitigation at nside 2048 and lmax 3000](../figures/mm_foreground_bias_2048.png)
+
+*Fractional bias on $C_L^{\hat\kappa g}$ at `nside = 2048`, $\ell_{\max}^{\rm CMB} = 3000$, 150 GHz (4 realizations, mean and standard error). Left: plain TT by component. Center: mitigation on calibrated Battaglia tSZ alone. Right: mitigation on all foregrounds combined.*
+
+Integrated fractional bias over $100 \le L < 1500$ (and $N_L^{(0)} / N_L^{(0),\rm TT}$ noise penalty at $L = 500$):
+
+| Estimator | $N_{500}^{(0)} / N_{500}^{(0),\rm TT}$ | tSZ alone | All foregrounds (tSZ + CIB + radio) |
+|---|---:|---:|---:|
+| Plain TT | 1.00 | $-11.34 \pm 1.11\%$ | $-11.94 \pm 1.03\%$ |
+| Point-source hardened (PSH) | 1.23 | $-1.04 \pm 0.37\%$ | $-0.69 \pm 0.34\%$ |
+| Profile hardened (PRH, $u_\ell^{\rm tSZ}$) | 1.33 | $+0.75 \pm 0.35\%$ | $+1.35 \pm 0.25\%$ |
+| Cleaned gradient (ideal tSZ-free) | 1.00 | $-0.36 \pm 1.57\%$ | $-4.53 \pm 1.49\%$ |
+| Cleaned gradient (217 GHz leg) | 1.24 | $-0.35 \pm 0.78\%$ | $-7.86 \pm 3.49\%$ |
+
+Raising $\ell_{\max}$ from 2500 to 3000 and calibrating tSZ to Battaglia (2012) increases the plain TT bias from $-1.85\%$ to $-11.94\%$ (CIB alone is $-6.29 \pm 0.61\%$, radio is $-0.33 \pm 0.06\%$; partial cancellation between negative tSZ and positive CIB at 150 GHz makes the combined bias smaller than the sum of components; $Q(f, f)$ accounts for $-12.34 \pm 1.21\%$ and $2Q(T, f)$ for $+0.40 \pm 0.37\%$).
+All four mitigation methods suppress tSZ alone by $11\text{–}32\times$.
+On combined foregrounds, however, point-source hardening performs best ($-0.69 \pm 0.34\%$) because it projects out compact high-$z$ tSZ and point-like CIB simultaneously; a raw 217 GHz tSZ-nulled gradient leg cancels tSZ ($-0.35\%$) but leaves a $-7.86 \pm 3.49\%$ bias from the $6.7\times$ stronger 217 GHz CIB unless CIB is also deprojected or hardened.
+Results are stored in `validation/results/mm_foreground_bias_2048.json`.
+
 ## Limitations
 
 - Halos from `sample_halo_galaxies` follow the matter only linearly: their positions are Poisson draws on the lognormal shells, not collapsed objects that lens the CMB behind them. The correlation between foregrounds and lensing is therefore only the two-halo part, and the $2Q(T, f)$ term is a lower bound. An N-body halo lightcone gives the one-halo part.
-- The tSZ uses the S19 gas model, whose power is 0.13 to 0.24 of the Battaglia et al. (2012) pressure that Websky uses (see [`extragalactic`](../tools/extragalactic.md)), so the tSZ bias here is low.
-- This machine caps the resolution: `nside` 1024, 11 shells, CMB multipoles to 2500, $L \le 1500$, and one 30° cap. Current experiments use $\ell_{\max} = 3000$ to 4000, where the foregrounds and their bias are larger.
 - Masking of sources above 5 mJy is perfect; real masks and inpainting add their own response.
-- The kSZ, galactic dust, and frequency combinations aren't included.
+- The kSZ, galactic dust, and multi-frequency ILC combinations aren't included.
