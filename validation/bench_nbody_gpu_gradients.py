@@ -70,9 +70,12 @@ def _run_one(cfg: dict) -> dict:
     t0 = time.perf_counter()
     res = jax.block_until_ready(fn(latents, om0))
     t_first = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    res = jax.block_until_ready(fn(latents, om0))
-    t_steady = time.perf_counter() - t0
+    if cfg.get("single_call"):
+        t_steady = t_first
+    else:
+        t0 = time.perf_counter()
+        res = jax.block_until_ready(fn(latents, om0))
+        t_steady = time.perf_counter() - t0
     stats = dev.memory_stats() or {}
     out = dict(
         **cfg,
@@ -115,7 +118,7 @@ CONFIGS = [
     dict(label="emu_n512_t128_ns1024_fwd", model="emulator", mode="forward", n=512, box=1000.0, n_shells=16, nside=1024,
          shells_per_node=2, tile=128),
     dict(label="emu_n512_t64_ns1024_grad", model="emulator", mode="grad", n=512, box=1000.0, n_shells=16, nside=1024,
-         shells_per_node=2, tile=64),
+         shells_per_node=2, tile=64, single_call=True),
     dict(label="emu_n512_t64_10ops_ns1024_fwd", model="emulator", mode="forward", n=512, box=1000.0, n_shells=16, nside=1024,
          shells_per_node=2, tile=64,
          operators=["1", "delta", "delta2", "s2", "nabla2delta", "s", "delta_s", "s_s", "t", "nabla2s"]),
@@ -125,6 +128,7 @@ CONFIGS = [
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--single-json", type=str, default=None)
+    p.add_argument("--resume", action="store_true")
     p.add_argument("--out", type=Path, default=ROOT / "validation" / "results" / "subgrid_gpu_gradients.json")
     args = p.parse_args()
 
@@ -134,10 +138,14 @@ def main() -> None:
         print("RESULT_JSON:" + json.dumps(res), flush=True)
         return
 
-    results = []
+    results = json.loads(args.out.read_text()) if (args.resume and args.out.exists()) else []
+    done = {r["label"] for r in results}
     for cfg in CONFIGS:
+        if cfg["label"] in done:
+            print(f"=== Skipping {cfg['label']} (already done) ===", flush=True)
+            continue
         print(f"=== Running {cfg['label']} ===", flush=True)
-        env = dict(os.environ, XLA_PYTHON_CLIENT_PREALLOCATE="false")
+        env = dict(os.environ, XLA_PYTHON_CLIENT_PREALLOCATE="false", XLA_PYTHON_CLIENT_MEM_FRACTION="0.92")
         proc = subprocess.run(
             [sys.executable, __file__, "--single-json", json.dumps(cfg)],
             capture_output=True, text=True, env=env,

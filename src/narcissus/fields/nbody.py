@@ -1220,8 +1220,15 @@ def _emulator_apply(params: dict, x: jax.Array, omega_m: jax.Array, d1: jax.Arra
         w = w / jnp.sqrt(jnp.sum(w**2, axis=(1, 2, 3, 4), keepdims=True) + 1e-8)
         return w.transpose(2, 3, 4, 1, 0)  # (k, k, k, in, out)
 
+    use_cpu_vjp = jax.default_backend() == "cpu"
+
     def conv(x, p):
-        return _conv_valid(x, kernel(p)) + p["bias"]
+        k = kernel(p)
+        if use_cpu_vjp:
+            return _conv_valid(x, k) + p["bias"]
+        return jax.lax.conv_general_dilated(
+            x[None], k, (1, 1, 1), "VALID", dimension_numbers=("NDHWC", "DHWIO", "NDHWC")
+        )[0] + p["bias"]
 
     def down(x, p):
         # Downsampling by 2 (2^3 kernel, stride 2): output cell i takes input cells 2i + a.
