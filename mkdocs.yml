@@ -154,6 +154,7 @@ nav:
   - Studies:
       - 3x2pt closure to cosmology: studies/closure.md
       - Selection optimization: studies/selection-optimisation.md
+      - ShapePipe 5-stage pipeline emulator: studies/shapepipe-pipeline-emulator.md
       - DES Y6 source redshifts: studies/des-y6.md
       - UNIONS photometry & spec-z: studies/unions-photometry.md
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md

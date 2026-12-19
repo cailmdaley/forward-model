@@ -181,7 +181,9 @@ def _apply_frostz_passthrough(
     err = jnp.stack(err_list, axis=-1)
     ok = jnp.stack(ok_list, axis=-1)
     if gaap_scale is not None:
-        gs = jnp.asarray(gaap_scale, dtype=dtype)[:, None]
+        gs = jnp.asarray(gaap_scale, dtype=dtype)
+        if gs.ndim == 1:
+            gs = gs[:, None]
         flux = flux * gs
         err = err * gs
     elif "gaap_scale_r" in raw:
@@ -189,7 +191,9 @@ def _apply_frostz_passthrough(
         flux = flux * gs
         err = err * gs
 
-    ref_mag = frostz.reference_magnitude(flux, ok, zp_ab=zp_ab)
+    default_bp = tuple(i for i in (2, 3, 1, 0) if i < len(bands)) or (0,)
+    band_priority = tuple(frostz_cfg.get("band_priority", default_bp))
+    ref_mag = frostz.reference_magnitude(flux, ok, band_priority=band_priority, zp_ab=zp_ab)
     ln_pz, aux = frostz.log_posterior_z(
         grid, params, flux, err, ok, ref_mag, prior=prior, volume_prior=volume_prior, return_aux=True
     )
@@ -266,12 +270,17 @@ def log_density(
     )
     e_obs_raw = jnp.asarray(c_hat["e"], dtype=dtype) if (model.shapes is not None and "e" in c_hat) else None
     e_obs_safe = jnp.where(det[:, None], e_obs_raw, jnp.zeros_like(e_obs_raw)) if e_obs_raw is not None else None
-    p_det = jnp.clip(
+    p_det_hit = jnp.clip(
         transfer.detection_probability(model.detection, inputs, e=e_obs_safe).astype(dtype),
         1e-7,
         1.0 - 1e-7,
     )
-    lp = jnp.where(det, jnp.log(p_det), jnp.log1p(-p_det))
+    p_det_miss = jnp.clip(
+        transfer.detection_probability(model.detection, inputs, e=None).astype(dtype),
+        1e-7,
+        1.0 - 1e-7,
+    )
+    lp = jnp.where(det, jnp.log(p_det_hit), jnp.log1p(-p_det_miss))
 
     if model.measurement is not None:
         out_safe = {

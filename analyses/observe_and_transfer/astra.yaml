@@ -149,6 +149,86 @@ outputs:
       command: >-
         narcissus-validate validate_selection_optimise.py --artifact docs/figures/selection_optimise_closure.png --out {output} -- plot
 
+  shapepipe_emulator_pillar4_closure:
+    label: Closed-loop 5-stage ShapePipe emulator closure on 45-tile real pixel oracle
+    type: metric
+    format: json
+    description: >-
+      Validates detection (AUC = 0.9214, ECE = 0.0268), 6-band Tractor colours,
+      compositional frostz pass-through, and 3-regime shear bias m(z) across 10
+      held-out real pixel-oracle tiles including UNIONS 187.257 real-sky Balrog
+      patches (`validation/results/shapepipe_emulator_pillar4_closure.json`).
+    decisions:
+      - observation_layer
+      - transfer_emulator_architecture
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_shapepipe_emulator.py --artifact validation/results/shapepipe_emulator_pillar4_closure.json --out {output} -- closure --oracle-dir work/pillar4_oracle --work-dir work/emu_pillar4 --results-prefix validation/results/shapepipe_emulator_pillar4
+
+  shapepipe_emulator_pillar4_optimise:
+    label: Closed-loop co-optimization on 45-tile real pixel oracle (fixed held-out re-weighting)
+    type: metric
+    format: json
+    description: >-
+      Joint jax.grad optimization of 8 mitigation knobs and Stage 2-5 cuts or
+      16-parameter continuous weights on the 45-tile real pixel oracle, with
+      fixed-tile blind re-weighting verification
+      (`validation/results/shapepipe_emulator_pillar4_optimise.json`).
+    decisions:
+      - observation_layer
+      - transfer_emulator_architecture
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_shapepipe_emulator.py --artifact validation/results/shapepipe_emulator_pillar4_optimise.json --out {output} -- optimise --oracle-dir work/pillar4_oracle --work-dir work/emu_pillar4 --results-prefix validation/results/shapepipe_emulator_pillar4
+
+  shapepipe_emulator_bench_closure:
+    label: Closed-loop 6-pair mitigation benchmark closure (40 tiles, 12 counterfactuals)
+    type: metric
+    format: json
+    description: >-
+      Validates 5-stage transfer closure across all 6 UNIONS systematic and
+      mitigation pairs (`validation/results/shapepipe_emulator_bench_closure.json`).
+    decisions:
+      - observation_layer
+      - transfer_emulator_architecture
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_shapepipe_emulator.py --artifact validation/results/shapepipe_emulator_bench_closure.json --out {output} -- closure --oracle-dir work/bench_oracle_cl --work-dir work/emu_bench_cl --results-prefix validation/results/shapepipe_emulator_bench
+
+  shapepipe_emulator_bench_optimise:
+    label: Closed-loop joint mitigation-knob and weight co-optimization with blind oracle check
+    type: metric
+    format: json
+    description: >-
+      Joint jax.grad optimization of 8 mitigation knobs and Stage 2-5 cuts or
+      16-parameter continuous weights verified blindly on counterfactual
+      held-out benchmark tiles
+      (`validation/results/shapepipe_emulator_bench_optimise.json`).
+    decisions:
+      - observation_layer
+      - transfer_emulator_architecture
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_shapepipe_emulator.py --artifact validation/results/shapepipe_emulator_bench_optimise.json --out {output} -- optimise --oracle-dir work/bench_oracle_cl --work-dir work/emu_bench_cl --results-prefix validation/results/shapepipe_emulator_bench
+
+  shapepipe_emulator_pillar4_closure_fig:
+    label: Real 45-tile pixel-oracle 5-stage emulator closure figure
+    type: figure
+    format: png
+    description: >-
+      Headline figure for `docs/studies/shapepipe-pipeline-emulator.md`
+      (`docs/figures/pillar4/shapepipe_emulator_closure.png`).
+    inputs:
+      - root.plot_style
+      - shapepipe_emulator_pillar4_closure
+    recipe:
+      command: >-
+        narcissus-validate validate_shapepipe_emulator.py --artifact docs/figures/pillar4/shapepipe_emulator_closure.png --out {output} -- plot --results-prefix validation/results/shapepipe_emulator_pillar4 --figures-dir docs/figures/pillar4
+
 decisions:
   observation_layer:
     label: True-catalog to measured-catalog observation backend
@@ -224,3 +304,24 @@ findings:
     evidence:
       - artifact: selection_optimisation#committed
       - artifact: selection_optimise_closure_fig#committed
+  shapepipe_5stage_closed_loop_closure:
+    claim: >-
+      The closed-loop 5-stage transfer emulator achieves 43.1M obj/s (598,275x
+      GPU speedup) and closes 10 held-out 6-band real pixel-oracle tiles
+      (including real-sky UNIONS 187.257 patches: p2_matched +0.60 sigma,
+      p3_mismatched -0.44 sigma) to AUC = 0.9214 (ECE = 0.0268), All-WL m
+      within +0.05 sigma (-129.1 +/- 23.6 vs -127.8e-3), close blends
+      (< 1.5 arcsec) within +0.88 sigma, faint compact isolated within
+      +1.19 sigma, and 4-bin tomographic max pull = 1.61 sigma. Joint jax.grad
+      co-optimization of 8 mitigation knobs and Stage 2-5 cuts/weights cuts
+      blind counterfactual sigma(S_8) by -13.9% vs hand-mitigated (-79.0% vs
+      unmitigated) on the 6-pair benchmark, and cuts fixed-tile blind |m(z)|
+      by -52.4% (161.8 to 77.1e-3, +11.9% n_eff; sigma(S_8) noise-limited at
+      0.060 +/- 0.046 vs 0.044 +/- 0.057 on 10 constant-PSF tiles) on the
+      real pixel oracle.
+    evidence:
+      - artifact: shapepipe_emulator_pillar4_closure#committed
+      - artifact: shapepipe_emulator_pillar4_optimise#committed
+      - artifact: shapepipe_emulator_bench_closure#committed
+      - artifact: shapepipe_emulator_bench_optimise#committed
+      - artifact: shapepipe_emulator_pillar4_closure_fig#committed

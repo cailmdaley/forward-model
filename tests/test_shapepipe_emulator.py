@@ -266,8 +266,8 @@ def test_selected_sample_high_dim_and_dynamic_tomographic_shear_response():
         return jax.nn.sigmoid(phi[0] * (y["log_s2n"] - 0.9) - phi[1] * y["fracflux_r_t"] - phi[2] * y["log_rchisq_r"])
 
     def bin_prob_fn(y, inp):
-        # Smooth tomographic assignment from z_phot = z_true + dz_phot (shear shifts dz_phot via ShearCoupling!).
-        z_p = pop["z"][:, None, None] + y["dz_phot"]
+        # Smooth chunk-safe tomographic assignment (shear shifts dz_phot via ShearCoupling!).
+        z_p = (0.15 + 0.12 * (inp["mag_r"] - 20.0))[:, None, None] + y["dz_phot"]
         lo = bin_edges[:-1][None, None, None, :]
         hi = bin_edges[1:][None, None, None, :]
         return jax.nn.sigmoid((z_p[..., None] - lo) / 0.08) - jax.nn.sigmoid((z_p[..., None] - hi) / 0.08)
@@ -347,3 +347,44 @@ def test_platt_recalibration_stays_bounded_on_sharp_detection():
     assert 0.05 <= a <= 10.0 and -10.0 <= b <= 10.0
     p_hat = np.asarray(transfer.detection_probability(det, {"x": jnp.asarray(x)}))
     assert float(np.mean(np.abs(p_hat - p))) < 0.04
+
+
+def test_float32_genz_qmc_tail_bounds_and_log_density_ellipticity_slope():
+    # Extreme 8-sigma tail bounds in float32 must stay finite without 0 * inf -> NaN
+    mu = jnp.zeros((1, 2, 4), dtype=jnp.float32)
+    chol = jnp.broadcast_to(jnp.eye(4, dtype=jnp.float32)[None, None], (1, 2, 4, 4))
+    bounds = {f"y{i}": (jnp.array([8.0], dtype=jnp.float32), None) for i in range(4)}
+    y_dict, comp_w = transfer._genz_qmc_samples(
+        mu, chol, ("y0", "y1", "y2", "y3"), bounds=bounds, n_qmc=16, dtype=jnp.float32
+    )
+    assert all(bool(jnp.all(jnp.isfinite(v))) for v in y_dict.values())
+    assert bool(jnp.all(jnp.isfinite(comp_w)))
+
+    # Undetected rows in emulated.log_density must marginalize e (e=None), ignoring ellipticity_slope shift at e=0
+    model = _sixband_toy_model(seed=13)
+    det_sloped = transfer.Detection(
+        params=model.detection.params,
+        mean=model.detection.mean,
+        scale=model.detection.scale,
+        calibration=model.detection.calibration,
+        input_names=model.detection.input_names,
+        ellipticity_slope=jnp.array([-2.0, 0.15, 0.30], dtype=jnp.float64),
+    )
+    model_s = transfer.TransferModel(
+        detection=det_sloped, measurement=model.measurement, shapes=model.shapes, response=model.response
+    )
+    n = 8
+    c = {
+        **{k: jnp.full(n, float(model.detection.mean[i]), dtype=jnp.float64) for i, k in enumerate(model.detection.input_names)},
+        "e_int": jnp.zeros((n, 2), dtype=jnp.float64),
+        "gamma": jnp.zeros((n, 2), dtype=jnp.float64),
+        "kappa": jnp.zeros(n, dtype=jnp.float64),
+    }
+    cond = {"transfer": model_s, "e_psf": jnp.zeros((n, 2), dtype=jnp.float64)}
+    lat = emulated.draw_latents(jax.random.key(0), cond, n, dtype=jnp.float64)
+    c_hat = emulated.observe_sampled(c, cond, lat)
+    c_hat_miss = {**c_hat, "weight": jnp.zeros(n, dtype=jnp.float64), "e": jnp.full((n, 2), jnp.nan, dtype=jnp.float64)}
+    lp_miss = emulated.log_density(c, c_hat_miss, cond)
+    inp = {k: c[k] for k in model_s.detection.input_names}
+    p_marg = transfer.detection_probability(det_sloped, inp, e=None)
+    np.testing.assert_allclose(np.asarray(lp_miss), np.asarray(jnp.log1p(-p_marg)), rtol=1e-5, atol=1e-5)

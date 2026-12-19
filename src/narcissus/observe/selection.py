@@ -1051,6 +1051,8 @@ def selected_sample(
     - ``n_eff``: effective source number density ``(n_bins,)`` in ``arcmin^-2``
       (scaled by ``cond.get("density_scale", 1.0)``);
     - ``sigma_e``: per-component RMS raw measured ellipticity ``(n_bins,)``;
+    - ``alpha_psf``, ``alpha_psf_rms``: weighted mean and RMS PSF leakage
+      coefficient ``(n_bins,)`` from ``model.shapes``;
     - ``nz``: normalised redshift distributions ``(n_bins, n_z)`` on ``z_mid``,
       weighted by ``pop_weight * bin_prob * E[W] * R_gamma``;
     - ``z_mid``: redshift bin centres ``(n_z,)``;

@@ -1423,7 +1423,7 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
     t0 = time.perf_counter()
     jax = _jax(enable_x64=False)
     import jax.numpy as jnp
-    from scipy.stats import ks_2samp
+    from scipy.stats import kstest
     from narcissus.observe import closure, emulated, transfer
 
     model = transfer.load(work_dir / "shapepipe_5stage.npz")
@@ -1464,7 +1464,7 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
         {k: jnp.asarray(v[det_m]) for k, v in data["inputs"].items()},
         {k: jnp.asarray(v[det_m]) for k, v in data["outputs"].items()},
     )
-    pit_ks = {k: float(ks_2samp(np.asarray(v), "uniform").statistic) for k, v in pit.items()}
+    pit_ks = {k: float(kstest(np.asarray(v), "uniform").statistic) for k, v in pit.items()}
 
     true_lup = {b: luptitude_ujy(flux_ujy_from_mag(data["inputs"][f"mag_{b}"])) for b in BANDS}
     ora_mag = {b: true_lup[b] + data["outputs"][f"dmag_{b}"] for b in BANDS}
@@ -1594,8 +1594,8 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
         "isolated_ge1p5": r_near >= 1.5,
         "iso_bright_resolved": (r_near >= 1.5) & (mag_r < 23.5) & (hlr >= 0.25),
         "iso_faint_compact": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25),
-        "iso_low_faintbg": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25) & (faint_bg < fb_med),
-        "iso_high_faintbg": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25) & (faint_bg >= fb_med),
+        "iso_low_faintbg": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25) & (faint_bg <= fb_med),
+        "iso_high_faintbg": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25) & (faint_bg > fb_med),
     }
     # Add per-tile held-out strata when held-out tiles have distinct configs (e.g. Pillar 4 mitigated vs unmitigated!)
     for tid in meta["tile_ids"]:

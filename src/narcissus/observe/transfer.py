@@ -286,6 +286,8 @@ def fit_detection(
         Adam optimisation settings (cosine-decayed learning rate).
     calibration_fraction
         Fraction of rows held out for the recalibration.
+    weight_decay
+        Optional L2 penalty on MLP weight matrices, normalized by parameter count.
 
     Returns
     -------
@@ -433,7 +435,8 @@ def _norm_cdf(x: Array) -> Array:
 
 def _norm_ppf(p: Array) -> Array:
     """Standard normal inverse CDF clipped away from 0 and 1 for finite gradients."""
-    return math.sqrt(2.0) * jax.scipy.special.erfinv(2.0 * jnp.clip(p, 1e-9, 1.0 - 1e-9) - 1.0)
+    eps = jnp.asarray(1e-6 if jnp.finfo(p.dtype).eps > 1e-10 else 1e-9, dtype=p.dtype)
+    return math.sqrt(2.0) * jax.scipy.special.erfinv(2.0 * jnp.clip(p, eps, 1.0 - eps) - 1.0)
 
 
 def _sub_gaussian(
@@ -870,6 +873,8 @@ def fit_shapes(
         spin-2 convention and ellipticity definition.
     key, weight, hidden, steps, batch_size, learning_rate
         As in `fit_measurement`.
+    weight_decay
+        Optional L2 penalty on MLP weight matrices, normalized by parameter count.
 
     Returns
     -------
@@ -1823,7 +1828,7 @@ def _bce(logit: jax.Array, y: jax.Array) -> jax.Array:
 
 @jax.jit
 def _platt_step(ab, logit, y, w):
-    """One monotone damped Newton step of the weighted Platt recalibration ``logit' = a logit + b``."""
+    """One monotone damped Newton step with backtracking for weighted Platt recalibration."""
 
     def cal_loss(ab):
         return jnp.sum(w * _bce(ab[0] * logit + ab[1], y)) / jnp.sum(w)
@@ -1834,13 +1839,17 @@ def _platt_step(ab, logit, y, w):
     step = jnp.linalg.solve(H + 1e-4 * jnp.eye(2, dtype=ab.dtype), g)
     step_norm = jnp.sqrt(jnp.sum(step * step) + jnp.asarray(1e-12, dtype=ab.dtype))
     step = step * jnp.minimum(jnp.asarray(1.0, dtype=ab.dtype), jnp.asarray(0.5, dtype=ab.dtype) / step_norm)
-    ab_try = ab - step
-    ab_try = jnp.array(
-        [jnp.clip(ab_try[0], 0.05, 10.0), jnp.clip(ab_try[1], -10.0, 10.0)],
-        dtype=ab.dtype,
-    )
-    loss_try = cal_loss(ab_try)
-    return jnp.where(jnp.isfinite(loss_try) & (loss_try <= loss0), ab_try, ab)
+    best = ab
+    for alpha in (1.0, 0.5, 0.25, 0.125):
+        cand = ab - jnp.asarray(alpha, dtype=ab.dtype) * step
+        cand = jnp.array(
+            [jnp.clip(cand[0], 0.05, 10.0), jnp.clip(cand[1], -10.0, 10.0)],
+            dtype=ab.dtype,
+        )
+        lc = cal_loss(cand)
+        accept = jnp.isfinite(lc) & (lc <= loss0) & jnp.all(best == ab)
+        best = jnp.where(accept, cand, best)
+    return best
 
 
 def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int, *, precision: bool = True):

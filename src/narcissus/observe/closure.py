@@ -105,9 +105,9 @@ def _weighted_slope(e: np.ndarray, g: np.ndarray, w: np.ndarray) -> tuple[float,
     dg, de = go - float(np.sum(wo * go) / wo.sum()), eo - float(np.sum(wo * eo) / wo.sum())
     denom = float(np.sum(wo * dg * dg))
     g2_sum = float(np.sum(wo * go * go))
-    if denom <= 1e-12 * max(g2_sum, 1.0):
-        if g2_sum <= 0.0:
-            return float("nan"), float("nan")
+    if g2_sum <= 0.0:
+        return float("nan"), float("nan")
+    if denom <= 1e-12 * g2_sum:
         slope = float(np.sum(wo * go * eo) / g2_sum)
         return slope, float(math.sqrt(np.sum((wo * go * (eo - slope * go)) ** 2)) / g2_sum)
     slope = float(np.sum(wo * dg * de) / denom)
@@ -482,10 +482,12 @@ def regime_shear_closure(
             ae, se = 0.5 * (a1_e + a2_e), 0.5 * math.hypot(s1_e, s2_e)
             rmo_scale = rec.get("oracle_R_total", 1.0)
             rme_scale = rec.get("emulated_R_total", 1.0)
-            alpha_o = ao / rmo_scale if np.isfinite(rmo_scale) and rmo_scale > 0.05 else ao
-            alpha_e = ae / rme_scale if np.isfinite(rme_scale) and rme_scale > 0.05 else ae
-            alpha_o_err = so / max(abs(rmo_scale), 0.05)
-            alpha_e_err = se / max(abs(rme_scale), 0.05)
+            scale_o = rmo_scale if (np.isfinite(rmo_scale) and rmo_scale > 0.05) else 1.0
+            scale_e = rme_scale if (np.isfinite(rme_scale) and rme_scale > 0.05) else 1.0
+            alpha_o = ao / scale_o
+            alpha_e = ae / scale_e
+            alpha_o_err = so / scale_o
+            alpha_e_err = se / scale_e
             rec.update({
                 "oracle_alpha": alpha_o,
                 "oracle_alpha_err": alpha_o_err,
