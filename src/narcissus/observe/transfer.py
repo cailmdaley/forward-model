@@ -876,12 +876,14 @@ def fit_shapes(
 
     k_init, k_fit = jax.random.split(key)
     theta = (_init_mlp(k_init, (x.shape[1], *hidden, 3)), jnp.zeros(2))
-    loss = (
-        _shape_loss
-        if weight_decay == 0.0
-        else lambda th, xb, ei, ep, eo, wb: _shape_loss(th, xb, ei, ep, eo, wb)
-        + weight_decay * sum(jnp.sum(w_l**2) for w_l, _ in th[0])
-    )
+    if weight_decay == 0.0:
+        loss = _shape_loss
+    else:
+        n_w = float(sum(w_l.size for w_l, _ in theta[0]))
+        loss = lambda th, xb, ei, ep, eo, wb: (
+            _shape_loss(th, xb, ei, ep, eo, wb)
+            + (weight_decay / n_w) * sum(jnp.sum(w_l**2) for w_l, _ in th[0])
+        )
     params, c = _adam(loss, theta, (xs, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
                       batch_size=batch_size, learning_rate=learning_rate)
     return Shapes(params=params, mean=mean, scale=scale, additive=c, input_names=names)
@@ -1811,12 +1813,24 @@ def _bce(logit: jax.Array, y: jax.Array) -> jax.Array:
 
 @jax.jit
 def _platt_step(ab, logit, y, w):
-    """One Newton step of the weighted Platt recalibration ``logit' = a logit + b``."""
+    """One monotone damped Newton step of the weighted Platt recalibration ``logit' = a logit + b``."""
 
     def cal_loss(ab):
         return jnp.sum(w * _bce(ab[0] * logit + ab[1], y)) / jnp.sum(w)
 
-    return ab - jnp.linalg.solve(jax.hessian(cal_loss)(ab) + 1e-9 * jnp.eye(2), jax.grad(cal_loss)(ab))
+    loss0 = cal_loss(ab)
+    g = jax.grad(cal_loss)(ab)
+    H = jax.hessian(cal_loss)(ab)
+    step = jnp.linalg.solve(H + 1e-4 * jnp.eye(2, dtype=ab.dtype), g)
+    step_norm = jnp.sqrt(jnp.sum(step * step) + jnp.asarray(1e-12, dtype=ab.dtype))
+    step = step * jnp.minimum(jnp.asarray(1.0, dtype=ab.dtype), jnp.asarray(0.5, dtype=ab.dtype) / step_norm)
+    ab_try = ab - step
+    ab_try = jnp.array(
+        [jnp.clip(ab_try[0], 0.05, 10.0), jnp.clip(ab_try[1], -10.0, 10.0)],
+        dtype=ab.dtype,
+    )
+    loss_try = cal_loss(ab_try)
+    return jnp.where(jnp.isfinite(loss_try) & (loss_try <= loss0), ab_try, ab)
 
 
 def _mixture_params(params: Params, xs: jax.Array, n_components: int, n_out: int, *, precision: bool = True):

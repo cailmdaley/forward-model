@@ -326,3 +326,24 @@ def test_regime_shear_closure_recovers_exact_m_and_pulls():
     assert abs(rep["close_blend"]["oracle_m"] - (-0.40)) < 0.01
     assert abs(rep["isolated"]["oracle_m"] - (-0.02)) < 0.01
     assert abs(rep["close_blend"]["diff_m"] - 0.001 / 0.80) < 1e-4
+
+
+def test_platt_recalibration_stays_bounded_on_sharp_detection():
+    # Sharp transition where undamped float32 Newton diverges to 1e10
+    rng = np.random.default_rng(11)
+    n = 4000
+    x = rng.uniform(-4.0, 4.0, n).astype(np.float32)
+    p = 1.0 / (1.0 + np.exp(-6.0 * x))
+    y = rng.random(n) < p
+    det = transfer.fit_detection(
+        {"x": jnp.asarray(x)},
+        jnp.asarray(y),
+        key=jax.random.key(5),
+        hidden=(32, 32),
+        steps=600,
+        batch_size=512,
+    )
+    a, b = float(det.calibration[0]), float(det.calibration[1])
+    assert 0.05 <= a <= 10.0 and -10.0 <= b <= 10.0
+    p_hat = np.asarray(transfer.detection_probability(det, {"x": jnp.asarray(x)}))
+    assert float(np.mean(np.abs(p_hat - p))) < 0.04

@@ -334,8 +334,8 @@ def _simulate_tile_from_truth(
     # Pair 1: Chromatic PSF leakage (nulled by k_chrom -> 1)
     alpha_chrom = (1.0 - 0.95 * k_chrom) * (0.22 * (b_ln_true - b_ln_ref) + 0.06 * v_dcr_true) / np.maximum(t_ratio_true, 0.35)
 
-    # Pair 4: niter >= 100 catastrophic negative leakage (real-sky alpha = -5.61, reduced here to -1.8 for realistic variance while strongly penalizing niter>=100!)
-    alpha_niter = np.where(is_niter100, -1.65, 0.0)
+    # Pair 4: niter >= 100 catastrophic negative leakage when unfiltered (removed by niter<100 / matched-SNR cut)
+    alpha_niter = np.where(is_niter100, -1.65 * (1.0 - 0.90 * k_snr), 0.0)
 
     # Isolated wing plateau (+0.015 on high T/T_PSF, reduced by homogenized PSF)
     alpha_wing = 0.014 * big_t_gate * (1.0 - 0.55 * k_hom)
@@ -614,7 +614,6 @@ def _build_tile_truth_and_bg(tidx: int, n: int, rng: np.random.Generator, zg_np,
     cf_h = transfer.crowding_features(ra_h, dec_h, true_mag_h[:, 2], bg_ra, bg_dec, bg_mag, radius_arcsec=5.0, faint_mag_cut=24.0)
     cf = {k: np.concatenate([v, v]) for k, v in cf_h.items()}
     nb_cs_h = np.column_stack([rng.normal(0.0, 0.35, (half, 2)), np.zeros(half), rng.normal(0.0, 0.35, (half, 3))])
-    u_det_h = rng.random(half)
 
     return {
         "tile_id": tile_id,
@@ -631,7 +630,7 @@ def _build_tile_truth_and_bg(tidx: int, n: int, rng: np.random.Generator, zg_np,
         "r_near": cf["r_near"], "f_near": cf["f_near"], "blend_flux": cf["blend_flux"],
         "blend_dmag": cf["blend_dmag"], "n_blend_true": cf["n_blend_true"], "faint_bg_sb": cf["faint_bg_sb"],
         "nb_color_shift": np.concatenate([nb_cs_h, nb_cs_h], axis=0),
-        "u_det_crn": np.concatenate([u_det_h, u_det_h]),
+        "u_det_crn": rng.random(n),
         "z_flux_crn": rng.normal(0.0, 1.0, (n, 6)),
         "z_sky_extra_crn": rng.normal(0.0, 1.0, (n, 6)),
         "z_shape_crn": rng.normal(0.0, 1.0, (n, 2)),
@@ -958,6 +957,9 @@ def load_oracle_dataset(
         if split is not None and "split" in tbl.column_names and entry.get("split") is None:
             sp_arr = tbl["split"].to_numpy(zero_copy_only=False)
             tbl = tbl.filter(pa.array(sp_arr == split))
+        if "obj_type" in tbl.column_names:
+            ot_arr = tbl["obj_type"].to_numpy(zero_copy_only=False)
+            tbl = tbl.filter(pa.array(ot_arr == 0))
         if tbl.num_rows == 0:
             continue
         tables.append(tbl)
@@ -1016,6 +1018,10 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray], *, tomo_edges: n
         "faint_bg_sb": _col_alias(raw, "faint_bg_sb", default=0.0).astype(np.float32),
         **{k: _col_alias(raw, k, default=NOMINAL_MIT_KNOBS[k]).astype(np.float32) for k in MITIGATION_KNOBS},
     }
+    for k, arr in inputs.items():
+        if not np.all(np.isfinite(arr)):
+            med = float(np.nanmedian(arr)) if np.any(np.isfinite(arr)) else 0.0
+            inputs[k] = np.nan_to_num(arr, nan=med, posinf=med, neginf=med).astype(np.float32)
 
     det = _col_alias(raw, "detected").astype(bool)
     outputs: dict[str, np.ndarray] = {}
@@ -1195,14 +1201,14 @@ def fit_5stage_model(
     if verbose:
         print(f"  [fit] Measurement 24-out MDN done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
-    # Regularized spin-2 Shapes MLP prevents overfitting alpha(x) to shape noise (|e_psf| ~ 0.03 << sigma_e)
+    # Regularized spin-2 Shapes MLP (normalized weight_decay prevents alpha overfitting without squashing signal)
     shape_layer = transfer.fit_shapes(
         inp_det, data["e_int"][det_v], data["e_psf"][det_v], data["e_obs"][det_v],
         key=k_sh, weight=w_det,
-        hidden=(48, 48) if is_small else (64, 64),
-        steps=min(shape_steps, 3500) if is_small else shape_steps,
+        hidden=(64, 64) if is_small else (96, 96),
+        steps=min(shape_steps, 5000) if is_small else max(shape_steps, 12_000),
         batch_size=bs_det, learning_rate=1.5e-3,
-        weight_decay=5e-3 if is_small else 2e-3,
+        weight_decay=5e-2 if is_small else 1.5e-2,
     )
     if verbose:
         print(f"  [fit] Shapes (spin-2 + regularized closed-loop alpha(x)) done ({time.perf_counter() - t0:.1f}s)", flush=True)
@@ -2028,8 +2034,8 @@ def _closed_loop_budget_jax(s: Mapping[str, Any], knobs: Mapping[str, Any], budg
     #   - Unmitigated stray-light i-spike bias at high SKYSIG when thresh=10*(1-k_sky) > SKYSIG
     #   - Clean-galaxy colour scatter (+11.5%) when thresh < SKYSIG (global sky=True at k_sky -> 1)
     #   Directly measured via emulator moments `unmit_stray_risk` & `dz_phot_var`!
-    sig_dz_stray = 0.025 * s["moments"]["unmit_stray_risk"]
-    sig_dz_scatter = 0.12 * jnp.sqrt(jnp.maximum(s["moments"]["dz_phot_sq"], 1e-5))
+    sig_dz_stray = 0.16 * s["moments"]["unmit_stray_risk"]
+    sig_dz_scatter = 0.065 * jnp.sqrt(jnp.maximum(s["moments"]["dz_phot_sq"], 1e-5))
     sig_dz_faint = budget["c_dz_faint"] * jax.nn.softplus(s["moments"]["mean_mag_r"] - 23.0)
     sig_dz = jnp.sqrt(budget["sig_dz_floor"] ** 2 + sig_dz_blend**2 + sig_dz_stray**2 + sig_dz_scatter**2 + sig_dz_faint**2)
     return sig_dz, sig_m, add_sys_var_b, m_est
@@ -2053,8 +2059,8 @@ def _closed_loop_budget_np(n_eff, r_total, alpha_mean, alpha_rms, moments, knobs
         + 3.5 * ((1.0 - 0.92 * k_split) ** 2) * (moments["psf_fit_var"] / 2e-4) / (r_safe**2)
     )
     sig_dz_blend = budget["c_dz_fracflux"] * moments["fracflux"] + budget["c_dz_rchisq"] * np.maximum(moments["rchisq"] - 1.0, 0.0)
-    sig_dz_stray = 0.025 * moments["unmit_stray_risk"]
-    sig_dz_scatter = 0.12 * np.sqrt(np.maximum(moments["dz_phot_sq"], 1e-5))
+    sig_dz_stray = 0.16 * moments["unmit_stray_risk"]
+    sig_dz_scatter = 0.065 * np.sqrt(np.maximum(moments["dz_phot_sq"], 1e-5))
     sig_dz_faint = budget["c_dz_faint"] * np.log1p(np.exp(np.clip(moments["mean_mag_r"] - 23.0, -20.0, 20.0)))
     sig_dz = np.sqrt(budget["sig_dz_floor"] ** 2 + sig_dz_blend**2 + sig_dz_stray**2 + sig_dz_scatter**2 + sig_dz_faint**2)
     return sig_dz, sig_m, add_sys_var_b, m_est
