@@ -647,6 +647,8 @@ class MultibandTileConditions:
     y_fp_deg: float = -0.10
     correlated_noise_rho: float = 0.15
     cirrus_rms_r_ujy_arcsec2: float = 0.0
+    stray_light_amp_ujy_arcsec2: float = 0.0
+    psf_fit_noise_var: float = 0.0
     use_chromatic_psf: bool = True
     chrom_model: ChromaticPsfModel = MEGACAM_CALIBRATED_CHROM
     psf_stamp_size: int = 45
@@ -754,6 +756,8 @@ def default_unions_band_conditions(
     zenith_deg: float = 28.0,
     parallactic_rad: float = 0.45,
     cirrus_rms_r_ujy_arcsec2: float = 0.0,
+    stray_light_amp_ujy_arcsec2: float = 0.0,
+    psf_fit_noise_var: float = 0.0,
     use_chromatic_psf: bool = True,
 ) -> MultibandTileConditions:
     """Build realistic 6-band UNIONS observing conditions anchored to contract v1 zero points."""
@@ -785,6 +789,8 @@ def default_unions_band_conditions(
         zenith_deg=zenith_deg,
         parallactic_rad=parallactic_rad,
         cirrus_rms_r_ujy_arcsec2=cirrus_rms_r_ujy_arcsec2,
+        stray_light_amp_ujy_arcsec2=stray_light_amp_ujy_arcsec2,
+        psf_fit_noise_var=psf_fit_noise_var,
         use_chromatic_psf=use_chromatic_psf,
     )
 
@@ -1106,6 +1112,33 @@ def render_multiband_tile(
             band_cirrus_scale = (UNIONS_EXTINCTION_RATIOS["r"] / UNIONS_EXTINCTION_RATIOS[band]) ** 0.5
             sig = sig + (cirrus_unit * (sb_r_adu_px * band_cirrus_scale)).astype(np.float32)
 
+        if cond.stray_light_amp_ujy_arcsec2 > 0.0:
+            # Flat/ramp stray-light pedestal + localized Pan-STARRS i-band scattered-light spikes
+            rng_sl = np.random.default_rng(bg_seed + 911 + 37 * ib)
+            yy_n = np.linspace(-1.0, 1.0, cat.ny, dtype=np.float32)[:, None]
+            xx_n = np.linspace(-1.0, 1.0, cat.nx, dtype=np.float32)[None, :]
+            theta_sl = float(rng_sl.uniform(0.0, 2.0 * math.pi))
+            ramp = 0.5 + 0.5 * (math.cos(theta_sl) * xx_n + math.sin(theta_sl) * yy_n)
+            band_sl_mult = 2.4 if band == "i" else (1.3 if band == "z2" else 0.7)
+            sl_adu_px = (
+                cond.stray_light_amp_ujy_arcsec2
+                * band_sl_mult
+                * (cond.pixel_scale ** 2)
+                * (10.0 ** (0.4 * (bc.zeropoint - 23.9)))
+            )
+            sl_field = ramp * sl_adu_px
+            if band == "i":
+                # Localized scattered-light streaks/blobs characteristic of Pan-STARRS i-band
+                for _ in range(3):
+                    cx_s = float(rng_sl.uniform(0.15, 0.85)) * cat.nx
+                    cy_s = float(rng_sl.uniform(0.15, 0.85)) * cat.ny
+                    sx_s = float(rng_sl.uniform(70.0, 180.0))
+                    sy_s = float(rng_sl.uniform(20.0, 60.0))
+                    dy_g = (np.arange(cat.ny, dtype=np.float32) - cy_s)[:, None] / sy_s
+                    dx_g = (np.arange(cat.nx, dtype=np.float32) - cx_s)[None, :] / sx_s
+                    sl_field = sl_field + (2.5 * sl_adu_px) * np.exp(-0.5 * (dx_g * dx_g + dy_g * dy_g))
+            sig = sig + sl_field.astype(np.float32)
+
         if add_noise:
             # CRN per-pixel source Poisson shot noise locked across shear arms!
             rng_shot = np.random.default_rng(shot_seed + 101 * (ib + 1))
@@ -1141,6 +1174,8 @@ def render_multiband_tile(
             "use_chromatic_psf": cond.use_chromatic_psf,
             "correlated_noise_rho": cond.correlated_noise_rho,
             "cirrus_rms_r_ujy_arcsec2": cond.cirrus_rms_r_ujy_arcsec2,
+            "stray_light_amp_ujy_arcsec2": cond.stray_light_amp_ujy_arcsec2,
+            "psf_fit_noise_var": cond.psf_fit_noise_var,
         },
     )
 
@@ -1385,6 +1420,7 @@ def inject_real_sky_balrog_6band(
     *,
     arm_name: str = "noshear",
     use_chromatic_psf: bool = True,
+    psf_mismatch_dT_over_T: float = 0.0,
     zenith_deg: float = 28.0,
     parallactic_rad: float = 0.45,
     gain_eff: float = 10.0,
@@ -1395,8 +1431,9 @@ def inject_real_sky_balrog_6band(
     """Real-sky 6-band matched-PSF Balrog injection (`RENDER_POISSON_THEN_ADD_BACKGROUND`).
 
     Injects synthetic 6-band sources using the real tile's own empirical PSFs (guaranteeing
-    matched-PSF `dT/T ~ 0` per the causal finding in `real-sky-balrog-on-v2-1-0-rc2`), adds
-    CRN Poisson shot noise to the synthetic signal buffer, and adds the real-sky pixels last.
+    matched-PSF `dT/T ~ 0` when ``psf_mismatch_dT_over_T=0``, or simulating an analytical-PSF
+    mismatch when nonzero), adds CRN Poisson shot noise to the synthetic signal buffer, and
+    adds the real-sky pixels last.
     """
     seed_manifest = dict(cat.truth.metadata.seed_manifest or {})
     shot_seed = int(seed_manifest.get("shot_noise", 1001))
@@ -1404,6 +1441,13 @@ def inject_real_sky_balrog_6band(
     out_images: dict[str, np.ndarray] = {}
     for ib, band in enumerate(real_bg.bands):
         psf_s = real_bg.psf_stamps[band]
+        if abs(float(psf_mismatch_dT_over_T)) > 1e-6:
+            psf_s = np.asarray(
+                apply_chromatic_psf_shift(psf_s, dlnT=float(psf_mismatch_dT_over_T), dg1=0.0, dg2=0.0, dtype=jnp.float64),
+                dtype=np.float64,
+            )
+            psf_s = np.maximum(psf_s, 0.0)
+            psf_s /= float(np.sum(psf_s))
         chrom_shifts = None
         if band == "r" and use_chromatic_psf:
             chrom_shifts = compute_chromatic_psf_shifts(

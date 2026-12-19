@@ -891,13 +891,13 @@ def native_object_id(tile_id: str, number: np.ndarray | int) -> np.ndarray | int
     return (base + np.asarray(number, dtype=np.int64)).astype(np.int64)
 
 
-def nmgy_to_adu(flux_nmgy: np.ndarray, band: str) -> np.ndarray:
+def nmgy_to_adu(flux_nmgy: Any, band: str) -> np.ndarray:
     """Convert AB nanomaggies (`ZP=22.5`) to image counts at UNIONS contract `ZP_b`."""
     zp = UNIONS_ZEROPOINTS[band]
     return np.asarray(flux_nmgy, dtype=np.float64) * (10.0 ** (0.4 * (zp - 22.5)))
 
 
-def adu_to_ujy(counts: np.ndarray, band: str, extinction_mag: np.ndarray | float = 0.0) -> np.ndarray:
+def adu_to_ujy(counts: Any, band: str, extinction_mag: Any = 0.0) -> np.ndarray:
     """Convert image counts to dereddened micro-Janskys (`ZP=23.9`) per interface contract v1."""
     zp = UNIONS_ZEROPOINTS[band]
     ext = np.asarray(extinction_mag, dtype=np.float64)
@@ -905,7 +905,7 @@ def adu_to_ujy(counts: np.ndarray, band: str, extinction_mag: np.ndarray | float
 
 
 def maunakea_refraction_arcsec(
-    lam_nm: np.ndarray | float,
+    lam_nm: Any,
     zenith_deg: float = 45.0,
     *,
     pressure_kpa: float = MAUNAKEA_PRESSURE_KPA,
@@ -930,7 +930,7 @@ def maunakea_refraction_arcsec(
 _MULTIBAND_SED_CACHE: dict[str, Any] | None = None
 
 
-def _madau_igm_np(lam_obs_a: np.ndarray, z: np.ndarray) -> np.ndarray:
+def _madau_igm_np(lam_obs_a: Any, z: Any) -> np.ndarray:
     """Madau (1995) Lyman-series IGM transmission for observed wavelength [Angstrom]."""
     lo = np.asarray(lam_obs_a, dtype=np.float64)
     z_arr = np.asarray(z, dtype=np.float64)

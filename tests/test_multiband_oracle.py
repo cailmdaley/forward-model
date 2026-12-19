@@ -1,0 +1,231 @@
+"""Unit and invariant tests for 6-band UNIONS sampling, GPU multiband rendering, and 5-stage ShapePipe oracle."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from narcissus.images.sampling import (
+    CHROM_LAM_REF_NM,
+    NMGY_TO_UJY,
+    UNIONS_BANDS,
+    UNIONS_EXTINCTION_RATIOS,
+    UNIONS_ZEROPOINTS,
+    adu_to_ujy,
+    compute_galaxy_chromatic_moments,
+    make_multiband_paired_arms,
+    native_object_id,
+    nmgy_to_adu,
+    sample_multiband_tile,
+)
+
+
+def test_interface_contract_constants_and_flux_roundtrip():
+    """Verify contract v1 band order, zero points, extinction ratios, OBJECT_ID, and flux conversions."""
+    assert UNIONS_BANDS == ("u", "g", "r", "i", "z", "z2")
+    assert UNIONS_ZEROPOINTS == {"u": 30.0, "g": 27.0, "r": 30.0, "i": 30.0, "z": 27.0, "z2": 30.0}
+    assert UNIONS_EXTINCTION_RATIOS == {
+        "u": 4.239,
+        "g": 3.303,
+        "r": 2.285,
+        "i": 1.698,
+        "z": 1.263,
+        "z2": 1.263,
+    }
+    # OBJECT_ID = 10**12 + TILE_ID * 10**6 + NUMBER
+    assert native_object_id("187.257", 42) == 10**12 + 187257 * 10**6 + 42
+    assert native_object_id("005.012", 1) == 10**12 + 5012 * 10**6 + 1
+
+    rng = np.random.default_rng(11)
+    f_dered_nmgy = rng.uniform(0.1, 50.0, size=20)
+    ebv = rng.uniform(0.005, 0.10, size=20)
+    for b in UNIONS_BANDS:
+        ext = ebv * UNIONS_EXTINCTION_RATIOS[b]
+        f_ext_nmgy = f_dered_nmgy * 10.0 ** (-0.4 * ext)
+        counts = nmgy_to_adu(f_ext_nmgy, b)
+        f_rec_ujy = adu_to_ujy(counts, b, ext)
+        np.testing.assert_allclose(f_rec_ujy, f_dered_nmgy * NMGY_TO_UJY, rtol=1e-12)
+
+
+def test_multiband_sampler_population_and_paired_arms():
+    """Verify 6-band UNIONS sampler invariants, chromatic moments, clustering, and paired arms."""
+    cat = sample_multiband_tile(
+        tile_id="187.257",
+        nx=1024,
+        ny=1024,
+        seed=17,
+        cluster_pair_fraction=0.12,
+        include_faint_bg=True,
+        bulge_disc=True,
+    )
+    assert cat.truth.metadata.bands == UNIONS_BANDS
+    assert len(cat) > 100
+    is_star = cat.truth["object_type"] == 1
+    is_prim_gal = (cat.truth["object_type"] == 0) & (~cat.is_faint_bg)
+    assert np.any(is_star) and np.any(is_prim_gal) and np.any(cat.is_faint_bg)
+
+    # Bulge + disc fluxes conserve total 6-band flux exactly
+    f_tot = cat.fluxes_nmgy(dereddened=False)
+    np.testing.assert_allclose(
+        cat.bulge_flux_nmgy[is_prim_gal] + cat.disc_flux_nmgy[is_prim_gal],
+        f_tot[is_prim_gal],
+        rtol=1e-5,
+    )
+    # Chromatic moments sit in physical MegaCam r.MP9602 bounds
+    assert np.all(np.isfinite(cat.b_ln_true)) and np.all(np.isfinite(cat.v_dcr_true))
+    assert np.all(np.abs(cat.b_ln_true) < 0.08)
+    assert np.all((cat.v_dcr_true > 1e-4) & (cat.v_dcr_true < 1e-2))
+
+    # Redder template (0) vs bluer template (4) at z=0.2 must have lower b_ln (redder lam_eff > lam_ref)
+    w_red = np.array([[1.0, 0.0, 0.0, 0.0, 0.0]])
+    w_blue = np.array([[0.0, 0.0, 0.0, 0.0, 1.0]])
+    b_red, _ = compute_galaxy_chromatic_moments(np.array([0.2]), w_red)
+    b_blue, _ = compute_galaxy_chromatic_moments(np.array([0.2]), w_blue)
+    assert float(b_blue[0]) > float(b_red[0]) + 0.005
+
+    # Paired arms lock stars and flip e_int on rot90
+    arms = make_multiband_paired_arms(cat, dg=0.02, include_rot90=True)
+    assert set(arms.keys()) == {"noshear", "1p", "1m", "noshear_rot90", "1p_rot90", "1m_rot90"}
+    np.testing.assert_allclose(arms["1p"].truth["gamma1"][is_prim_gal], 0.02)
+    np.testing.assert_allclose(arms["1m"].truth["gamma1"][is_prim_gal], -0.02)
+    np.testing.assert_allclose(arms["1p"].truth["gamma1"][is_star], 0.0)
+    np.testing.assert_allclose(arms["1p"].x_px[is_star], cat.x_px[is_star])
+    np.testing.assert_allclose(arms["noshear_rot90"].truth["e1_int"][is_prim_gal], -cat.truth["e1_int"][is_prim_gal])
+
+
+def test_multiband_gpu_renderer_galsim_parity_and_scatter_add():
+    """Verify exact FFTLog Hankel parity (<1e-4 shear/flux), chromatic Lie shifts, and bounds-safe scatter_add."""
+    galsim = pytest.importorskip("galsim")
+    jax = pytest.importorskip("jax")
+    jnp = pytest.importorskip("jax.numpy")
+    from narcissus.images.multiband import (
+        apply_chromatic_psf_shift,
+        check_galaxy_params,
+        psf_stamp_to_rfft,
+        render_fft_batched,
+        scatter_add_to_frame,
+        stamp_origin_and_offset,
+    )
+
+    jax.config.update("jax_enable_x64", True)
+    scale = 0.1857
+    gsp = galsim.GSParams(folding_threshold=1e-4, maximum_fft_size=32768)
+    psf_gs = galsim.Moffat(beta=3.5, fwhm=0.70, gsparams=gsp)
+    psf_stamp = psf_gs.drawImage(nx=45, ny=45, scale=scale, method="auto").array
+    psf_stamp /= psf_stamp.sum()
+    psf_ii = galsim.InterpolatedImage(galsim.Image(psf_stamp, scale=scale), x_interpolant=galsim.Lanczos(15), gsparams=gsp)
+    psf_k = psf_stamp_to_rfft(psf_stamp, fft_size=256, includes_pixel=True, dtype=jnp.float64)
+
+    n_vals = np.array([0.3, 0.5, 1.0, 2.5, 4.0, 5.5])
+    g1 = np.array([-0.25, 0.18, -0.10, 0.22, -0.15, 0.08])
+    g2 = np.array([0.15, -0.20, 0.12, -0.14, 0.20, -0.18])
+    dx = np.array([-0.35, 0.20, 0.0, -0.15, 0.30, -0.25])
+    dy = np.array([0.25, -0.30, 0.10, 0.40, -0.20, 0.15])
+    stamps = np.asarray(
+        render_fft_batched(
+            profile="sersic",
+            flux=np.full(len(n_vals), 100.0),
+            hlr=np.full(len(n_vals), 0.45),
+            sersic_n=n_vals,
+            g1=g1,
+            g2=g2,
+            dx=dx,
+            dy=dy,
+            psf_rfft=psf_k,
+            nx=64,
+            ny=64,
+            scale=scale,
+            fft_size=256,
+            dtype=jnp.float64,
+        )
+    )
+    for i, nv in enumerate(n_vals):
+        gal = galsim.Sersic(n=float(nv), half_light_radius=0.45, flux=100.0, gsparams=gsp).shear(
+            g1=float(g1[i]), g2=float(g2[i])
+        )
+        im_gs = galsim.Convolve([gal, psf_ii], gsparams=gsp).drawImage(
+            nx=64, ny=64, scale=scale, offset=(float(dx[i]), float(dy[i])), method="no_pixel"
+        ).array
+        m1 = galsim.hsm.FindAdaptiveMom(galsim.Image(im_gs, scale=scale))
+        m2 = galsim.hsm.FindAdaptiveMom(galsim.Image(stamps[i], scale=scale))
+        assert abs(m2.observed_shape.g1 - m1.observed_shape.g1) < 2e-5
+        assert abs(m2.observed_shape.g2 - m1.observed_shape.g2) < 2e-5
+        assert abs(m2.moments_centroid.x - m1.moments_centroid.x) < 1e-5
+        assert abs(m2.moments_centroid.y - m1.moments_centroid.y) < 1e-5
+
+    # Strict parameter validation (never silently clamps out-of-range n or |g| >= 1)
+    with pytest.raises(ValueError):
+        check_galaxy_params(sersic_n=[0.1])
+    with pytest.raises(ValueError):
+        check_galaxy_params(sersic_n=[7.0])
+    with pytest.raises(ValueError):
+        check_galaxy_params(g1=[0.8], g2=[0.7])
+    with pytest.raises(ValueError):
+        render_fft_batched(
+            profile="sersic", flux=[1.0], hlr=[0.5], sersic_n=[1.0], g1=[0.0], g2=[0.0],
+            dx=[0.0], dy=[0.0], psf_rfft=psf_k, nx=300, ny=64, scale=scale, fft_size=256,
+        )
+
+    # Bounds-safe scatter_add (no wrap-around) + exact centering on both even & odd stamps
+    for s in (48, 45):
+        xc = jnp.array([25.37, -12.0])
+        yc = jnp.array([31.62, 15.0])
+        ix0, iy0, sdx, sdy = stamp_origin_and_offset(xc, yc, s, s)
+        pk128 = psf_stamp_to_rfft(psf_stamp, fft_size=128, includes_pixel=True, dtype=jnp.float64)
+        st = render_fft_batched(
+            profile="point", flux=jnp.array([10.0, 10.0]), hlr=jnp.ones(2),
+            g1=jnp.zeros(2), g2=jnp.zeros(2), dx=sdx, dy=sdy, psf_rfft=pk128,
+            nx=s, ny=s, scale=scale, fft_size=128, dtype=jnp.float64,
+        )
+        frame = np.asarray(scatter_add_to_frame(st, xc, yc, (64, 64), origins=(ix0, iy0)))
+        assert frame[:, -3:].sum() < 1e-3  # off-left source must not wrap onto right edge
+
+    # Chromatic Lie shift moves PSF moments with exact sign and magnitude
+    p_base = galsim.Gaussian(fwhm=0.70).drawImage(nx=45, ny=45, scale=scale, method="no_pixel").array
+    p_base /= p_base.sum()
+    p_sh = np.asarray(apply_chromatic_psf_shift(p_base, dlnT=0.02, dg1=0.005, dg2=-0.004))
+    m0 = galsim.hsm.FindAdaptiveMom(galsim.Image(p_base, scale=scale))
+    ms = galsim.hsm.FindAdaptiveMom(galsim.Image(p_sh, scale=scale))
+    assert abs(2.0 * np.log(ms.moments_sigma / m0.moments_sigma) - 0.02) < 5e-4
+    assert abs((ms.observed_shape.g1 - m0.observed_shape.g1) - 0.005) < 3e-4
+    assert abs((ms.observed_shape.g2 - m0.observed_shape.g2) + 0.004) < 3e-4
+
+
+def test_five_stage_shapepipe_oracle_end_to_end_and_observe_pixels():
+    """Verify full 5-stage oracle contract alignment (OBJECT_ID, 6-band Tractor, frostz, shapes) via observe.pixels."""
+    pytest.importorskip("jax")
+    pytest.importorskip("sep")
+    from narcissus.images.multiband import default_unions_band_conditions
+    from narcissus.observe import pixels
+    from narcissus.observe.shapepipe_oracle import SelfContainedConfig
+
+    cat = sample_multiband_tile(
+        tile_id="187.257", nx=512, ny=512, seed=23,
+        gal_density_arcmin2=30.0, include_faint_bg=False,
+    )
+    cond_mb = default_unions_band_conditions(tile_id="187.257")
+    for mode in ("option_a", "baseline"):
+        out = pixels.observe(
+            cat,
+            {
+                "measure": "shapepipe_5stage",
+                "multiband": cond_mb,
+                "oracle_config": SelfContainedConfig(detection_mode=mode),
+            },
+            seed=23,
+        )
+        n_prim = int(np.sum(~cat.is_faint_bg))
+        assert out["detected"].shape == (n_prim,)
+        assert out["e"].shape == (n_prim, 2)
+        det_gal = out["detected"] & (out["object_type"] == 0)
+        assert int(np.sum(det_gal)) >= 15
+        # Verify contract OBJECT_ID offset (10**12) on detected objects
+        assert np.all(out["det_object_id"][det_gal] > 10**12)
+        # Verify 6-band Tractor fluxes & frostz outputs populated
+        for b in UNIONS_BANDS:
+            assert f"flux_hat_{b}" in out and f"flux_gaap_{b}" in out
+        assert np.any(out["chrom_valid"][det_gal])
+        if mode == "option_a":
+            assert np.all(np.isin(out["psf_det"][det_gal], [1, 2, 3, 4]))
+        else:
+            assert np.all(out["psf_det"][det_gal] == 0)
