@@ -67,15 +67,19 @@ class EpochCondition:
     ccd_id: int = 0
 
     def to_psf_spec(self) -> PsfSpec:
-        """Convert to a :class:`narcissus.images.rendering.PsfSpec`."""
+        """Convert to a :class:`narcissus.images.rendering.PsfSpec`.
+
+        When ``psf_image`` is supplied, ``g1`` and ``g2`` are forced to zero so
+        empirical PSF stamps are never double-sheared.
+        """
         if self.psf_image is not None:
             return PsfSpec(
                 kind="interpolated",
                 image=self.psf_image,
                 scale=self.scale,
                 x_interpolant="lanczos5",
-                g1=self.g1_psf,
-                g2=self.g2_psf,
+                g1=0.0,
+                g2=0.0,
             )
         return PsfSpec(
             kind=self.psf_kind,
@@ -271,8 +275,13 @@ def render_multiepoch_scene(
         # (row, col) = (dy, dx) pixel offset from stamp centre.
         offsets_px[e, 0] = dy_px
         offsets_px[e, 1] = dx_px
-        psf_g[e, 0] = ep.g1_psf
-        psf_g[e, 1] = ep.g2_psf
+        if ep.psf_image is not None and ep.g1_psf == 0.0 and ep.g2_psf == 0.0:
+            mg1, mg2, _ = _adaptive_moments_g_sigma(psf_im)
+            psf_g[e, 0] = mg1
+            psf_g[e, 1] = mg2
+        else:
+            psf_g[e, 0] = ep.g1_psf
+            psf_g[e, 1] = ep.g2_psf
         psf_fwhm[e] = ep.fwhm
 
     if noise_cube is None:
@@ -303,6 +312,40 @@ def render_multiepoch_scene(
     }
 
 
+def _adaptive_moments_g_sigma(img: np.ndarray) -> tuple[float, float, float]:
+    """Measure adaptive-moment ``(g1, g2, sigma_px)`` of a 2D stamp."""
+    ny, nx = img.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    yc, xc = (ny - 1.0) / 2.0, (nx - 1.0) / 2.0
+    sxx, syy, sxy = 4.0, 4.0, 0.0
+    for _ in range(25):
+        det = max(sxx * syy - sxy * sxy, 1e-12)
+        dx = xx - xc
+        dy = yy - yc
+        q = (syy * dx * dx + sxx * dy * dy - 2.0 * sxy * dx * dy) / det
+        w = np.exp(-0.5 * np.minimum(q, 100.0)) * img
+        sw = float(w.sum())
+        if sw <= 0.0:
+            return 0.0, 0.0, 1.5
+        xc = float((w * xx).sum() / sw)
+        yc = float((w * yy).sum() / sw)
+        dx = xx - xc
+        dy = yy - yc
+        mxx = float((w * dx * dx).sum() / sw)
+        myy = float((w * dy * dy).sum() / sw)
+        mxy = float((w * dx * dy).sum() / sw)
+        detm = max(mxx * myy - mxy * mxy, 1e-12)
+        nxx = myy / detm - syy / det
+        nyy = mxx / detm - sxx / det
+        nxy = -mxy / detm + sxy / det
+        detn = max(nxx * nyy - nxy * nxy, 1e-12)
+        sxx, syy, sxy = nyy / detn, nxx / detn, -nxy / detn
+    tr = max(sxx + syy, 1e-6)
+    det = max(sxx * syy - sxy * sxy, 1e-12)
+    denom = tr + 2.0 * np.sqrt(det)
+    return float((sxx - syy) / denom), float(2.0 * sxy / denom), float(det ** 0.25)
+
+
 def make_counter_stretched_kernel(
     psf_stamp: np.ndarray,
     *,
@@ -324,38 +367,6 @@ def make_counter_stretched_kernel(
     psf = np.asarray(psf_stamp, dtype=np.float64)
     psf = psf / max(float(psf.sum()), 1e-30)
 
-    def _moments_g_sigma(img: np.ndarray) -> tuple[float, float, float]:
-        ny, nx = img.shape
-        yy, xx = np.mgrid[0:ny, 0:nx]
-        yc, xc = (ny - 1.0) / 2.0, (nx - 1.0) / 2.0
-        sxx, syy, sxy = 4.0, 4.0, 0.0
-        for _ in range(25):
-            det = max(sxx * syy - sxy * sxy, 1e-12)
-            dx = xx - xc
-            dy = yy - yc
-            q = (syy * dx * dx + sxx * dy * dy - 2.0 * sxy * dx * dy) / det
-            w = np.exp(-0.5 * np.minimum(q, 100.0)) * img
-            sw = float(w.sum())
-            if sw <= 0.0:
-                return 0.0, 0.0, 1.5
-            xc = float((w * xx).sum() / sw)
-            yc = float((w * yy).sum() / sw)
-            dx = xx - xc
-            dy = yy - yc
-            mxx = float((w * dx * dx).sum() / sw)
-            myy = float((w * dy * dy).sum() / sw)
-            mxy = float((w * dx * dy).sum() / sw)
-            detm = max(mxx * myy - mxy * mxy, 1e-12)
-            nxx = myy / detm - syy / det
-            nyy = mxx / detm - sxx / det
-            nxy = -mxy / detm + sxy / det
-            detn = max(nxx * nyy - nxy * nxy, 1e-12)
-            sxx, syy, sxy = nyy / detn, nxx / detn, -nxy / detn
-        tr = max(sxx + syy, 1e-6)
-        det = max(sxx * syy - sxy * sxy, 1e-12)
-        denom = tr + 2.0 * np.sqrt(det)
-        return float((sxx - syy) / denom), float(2.0 * sxy / denom), float(det ** 0.25)
-
     def _gauss_kernel(sigma_f: float, d1: float, d2: float) -> np.ndarray:
         s4 = sigma_f ** 4
         a = float(np.sqrt(s4 + d1 * d1 + d2 * d2))
@@ -367,7 +378,7 @@ def make_counter_stretched_kernel(
 
     sigma_f = base_fwhm_px / 2.3548200450309493
     d_cap = 3.0 * sigma_f * sigma_f
-    pg1, pg2, psig = _moments_g_sigma(psf)
+    pg1, pg2, psig = _adaptive_moments_g_sigma(psf)
     g2_norm = min(pg1 * pg1 + pg2 * pg2, 0.25)
     scale0 = (psig * psig) * 2.0 / (1.0 - g2_norm)
     d1 = scale0 * pg1
@@ -380,7 +391,7 @@ def make_counter_stretched_kernel(
             d2 *= d_cap / r
         ker = _gauss_kernel(sigma_f, d1, d2)
         conv = ndimage.convolve(psf, ker, mode="constant", cval=0.0)
-        rg1, rg2, rsig = _moments_g_sigma(conv)
+        rg1, rg2, rsig = _adaptive_moments_g_sigma(conv)
         if np.hypot(rg1, rg2) < 1e-4:
             break
         step = 1.6 * rsig * rsig
@@ -566,15 +577,14 @@ def detect_and_mask_stamp(
 def compute_template_snr(
     images: np.ndarray,
     weights: np.ndarray,
-    psfs: np.ndarray,
     *,
     aperture_sigma_px: float = 2.5,
 ) -> float:
     """Fixed circular Gaussian aperture S/N on the raw stamps, independent of fitted ``(g1, g2, T)``.
 
     Because the circular weight window does not adapt to the galaxy's noisy
-    fitted ellipticity or size, its noise is uncorrelated with spin-2 shape
-    noise (eliminating noisy-S/N ellipticity selection coupling).
+    fitted ellipticity, size, or ``chi2/dof``, it decouples S/N from fitted
+    shape parameters.
     """
     _n_e, ny, nx = images.shape
     cy, cx = (ny - 1.0) / 2.0, (nx - 1.0) / 2.0
@@ -600,7 +610,7 @@ def cross_ccd_exposure_covariance(
     for each exposure ``a``, aggregates weighted sums per CCD ``(W_c, S1_c, S2_c)``
     and computes exact off-diagonal pairs ``c != c'``:
       - ``xi_plus``: ``<(e1_i e1_j + e2_i e2_j)>_{ccd_i != ccd_j}``
-      - ``xi_minus_x``: ``<(e1_i e1_j - e2_i e2_j)>_{ccd_i != ccd_j}``
+      - ``xi_minus_axis``: ``<(e1_i e1_j - e2_i e2_j)>_{ccd_i != ccd_j}``
       - ``power_along_psf``: ``<e_par_i e_par_j>_{ccd_i != ccd_j}`` where ``e_par`` is
         projected onto the unit vector along the exposure's mean PSF ``(P1_a, P2_a)``
       - ``power_across_psf``: ``<e_perp_i e_perp_j>_{ccd_i != ccd_j}``

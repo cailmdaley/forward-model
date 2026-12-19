@@ -118,9 +118,25 @@ def test_template_snr_scales_with_flux():
     ep = EpochCondition(fwhm=0.70, sky_rms=15.0)
     s1 = render_multiepoch_scene(GalaxyParams(profile="gaussian", flux=1000.0, hlr=0.35), [ep])
     s2 = render_multiepoch_scene(GalaxyParams(profile="gaussian", flux=2000.0, hlr=0.35), [ep])
-    snr1 = compute_template_snr(s1["clean_images"], s1["weights"], s1["psfs"])
-    snr2 = compute_template_snr(s2["clean_images"], s2["weights"], s2["psfs"])
+    snr1 = compute_template_snr(s1["clean_images"], s1["weights"])
+    snr2 = compute_template_snr(s2["clean_images"], s2["weights"])
     assert np.isclose(snr2 / snr1, 2.0, rtol=1e-12)
+
+
+def test_empirical_psf_image_is_not_double_sheared():
+    ep_ref = EpochCondition(fwhm=0.72, g1_psf=0.05, g2_psf=-0.03, psf_kind="moffat", moffat_beta=3.0)
+    sc_ref = render_multiepoch_scene(GalaxyParams(profile="gaussian", flux=1000.0, hlr=0.3), [ep_ref])
+    stamp = sc_ref["psfs"][0]
+    ep_emp = EpochCondition(fwhm=0.72, g1_psf=0.05, g2_psf=-0.03, psf_image=stamp)
+    spec = ep_emp.to_psf_spec()
+    assert spec.g1 == 0.0 and spec.g2 == 0.0
+    # When g1_psf/g2_psf are omitted on an empirical stamp, psf_g is measured from the stamp.
+    sc_emp = render_multiepoch_scene(
+        GalaxyParams(profile="gaussian", flux=1000.0, hlr=0.3),
+        [EpochCondition(fwhm=0.72, psf_image=stamp)],
+    )
+    assert np.isclose(sc_emp["psf_g"][0, 0], 0.05, atol=0.006)
+    assert np.isclose(sc_emp["psf_g"][0, 1], -0.03, atol=0.006)
 
 
 def test_cross_ccd_exposure_covariance_unbiased():
