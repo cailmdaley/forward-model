@@ -2256,7 +2256,8 @@ def _eval_oracle_blind(
         mkeys = ("rg_metacal", "e_score_sq", "inv_t_ratio", "fracflux", "rchisq", "mean_mag_r", "f_niter100", "psf_fit_var", "unmit_stray_risk", "dz_phot_sq")
         moms = {k: np.zeros(N_TOMO_BINS) for k in mkeys}
 
-        e_obs_s, e_psf_s = ho["e_obs"][mask_sub], ho["e_psf"][mask_sub]
+        e_obs_s = np.nan_to_num(ho["e_obs"][mask_sub], nan=0.0)
+        e_psf_s = np.nan_to_num(ho["e_psf"][mask_sub], nan=0.0)
         rg_s, es_s, tr_s = ho["rg_metacal"][mask_sub], ho["e_score"][mask_sub], ho["t_ratio"][mask_sub]
         ff_s, rc_s, mr_s = ho["fracflux_r"][mask_sub], ho["rchisq_r"][mask_sub], ho["inputs"]["mag_r"][mask_sub]
         ni_s = (ho["niter"][mask_sub] >= 95.0).astype(np.float64)
