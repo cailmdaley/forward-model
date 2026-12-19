@@ -258,6 +258,7 @@ def fit_detection(
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
     calibration_fraction: float = 0.1,
+    weight_decay: float = 0.0,
 ) -> Detection:
     """Fit a calibrated detection probability by weighted logistic regression.
 
@@ -304,7 +305,14 @@ def fit_detection(
     cal_idx = jnp.nonzero(hold)[0]
 
     params = _init_mlp(k_init, (x.shape[1], *hidden, 1))
-    params = _adam(_detection_loss, params, (xs[fit_idx], y[fit_idx], w[fit_idx]),
+    if weight_decay == 0.0:
+        det_loss = _detection_loss
+    else:
+        n_w = float(sum(w_l.size for w_l, _ in params))
+        det_loss = lambda p, xb, yb, wb: (
+            _detection_loss(p, xb, yb, wb) + (weight_decay / n_w) * sum(jnp.sum(w_l**2) for w_l, _ in p)
+        )
+    params = _adam(det_loss, params, (xs[fit_idx], y[fit_idx], w[fit_idx]),
                    key=k_fit, steps=steps, batch_size=batch_size, learning_rate=learning_rate)
 
     logit = _mlp(params, xs[cal_idx])[:, 0]

@@ -104,8 +104,12 @@ def _weighted_slope(e: np.ndarray, g: np.ndarray, w: np.ndarray) -> tuple[float,
     eo, go, wo = e[ok], g[ok], w[ok]
     dg, de = go - float(np.sum(wo * go) / wo.sum()), eo - float(np.sum(wo * eo) / wo.sum())
     denom = float(np.sum(wo * dg * dg))
-    if denom <= 0.0:
-        return float("nan"), float("nan")
+    g2_sum = float(np.sum(wo * go * go))
+    if denom <= 1e-12 * max(g2_sum, 1.0):
+        if g2_sum <= 0.0:
+            return float("nan"), float("nan")
+        slope = float(np.sum(wo * go * eo) / g2_sum)
+        return slope, float(math.sqrt(np.sum((wo * go * (eo - slope * go)) ** 2)) / g2_sum)
     slope = float(np.sum(wo * dg * de) / denom)
     return slope, float(math.sqrt(np.sum((wo * dg * (de - slope * dg)) ** 2)) / denom)
 

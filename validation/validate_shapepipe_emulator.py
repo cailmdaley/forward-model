@@ -1151,20 +1151,20 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray], *, tomo_edges: n
 # ---------------------------------------------------------------------------
 
 
+def _steps_for_epochs(n_rows: int, batch_size: int, epochs: float, *, min_steps: int = 300, max_steps: int = 5000) -> int:
+    return int(np.clip(round(epochs * max(n_rows, 1) / max(batch_size, 1)), min_steps, max_steps))
+
+
 def fit_5stage_model(
     data: dict[str, Any],
     *,
     shear_step: float,
     seed: int = 42,
-    det_steps: int = 10_000,
-    meas_steps: int = 16_000,
-    shape_steps: int = 8_000,
-    resp_steps: int = 12_000,
-    coup_steps: int = 6_000,
-    batch_size: int = 4096,
+    epochs_scale: float = 1.0,
+    batch_size: int = 2048,
     verbose: bool = True,
 ):
-    """Fit the closed-loop 5-stage `TransferModel` conditioned on all 38 truth+survey+crowding+mitigation inputs."""
+    """Fit the closed-loop 5-stage `TransferModel` with epoch-calibrated steps and regularization."""
     t0 = time.perf_counter()
     jax = _jax(enable_x64=False)
     from narcissus.observe import transfer
@@ -1178,52 +1178,55 @@ def fit_5stage_model(
     out_det = {k: v[det_v] for k, v in data["outputs"].items()}
     w_det = w_all[det_v]
 
+    n_all = len(det)
     n_det = int(det_v.sum())
-    is_small = n_det < 20_000
-    bs_all = min(batch_size, max(256, len(det) // 6))
-    bs_det = min(batch_size, max(256, n_det // 6))
+    is_small = n_det < 50_000
+    bs_all = min(batch_size, max(256, n_all // 16))
+    bs_det = min(batch_size, max(256, n_det // 16))
+
+    det_steps = _steps_for_epochs(n_all, bs_all, 25.0 * epochs_scale, min_steps=350, max_steps=3500)
+    meas_steps = _steps_for_epochs(n_det, bs_det, 45.0 * epochs_scale, min_steps=500, max_steps=4500)
+    shape_steps = _steps_for_epochs(n_det, bs_det, 30.0 * epochs_scale, min_steps=400, max_steps=3000)
+    resp_steps = _steps_for_epochs(n_all, bs_all, 30.0 * epochs_scale, min_steps=400, max_steps=3500)
+    coup_steps = _steps_for_epochs(n_det, bs_det, 25.0 * epochs_scale, min_steps=300, max_steps=2500)
 
     det_layer = transfer.fit_detection(
         inp, det, key=k_det, weight=w_all,
-        hidden=(64, 64) if is_small else (128, 128, 128),
-        steps=min(det_steps, 4000) if is_small else det_steps,
-        batch_size=bs_all, learning_rate=2e-3,
+        hidden=(64, 64) if is_small else (96, 96),
+        steps=det_steps, batch_size=bs_all, learning_rate=2e-3,
+        weight_decay=2e-2 if is_small else 5e-3,
     )
     if verbose:
-        print(f"  [fit] Detection done ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [fit] Detection ({det_steps} steps, cal={np.asarray(det_layer.calibration).round(3)}) done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     meas_layer = transfer.fit_measurement(
         inp_det, out_det, key=k_meas, weight=w_det, n_components=8,
-        hidden=(96, 96) if is_small else (224, 224, 224),
-        steps=min(meas_steps, 5000) if is_small else meas_steps,
-        batch_size=bs_det, learning_rate=1.5e-3,
+        hidden=(128, 128) if is_small else (160, 160),
+        steps=meas_steps, batch_size=bs_det, learning_rate=1.5e-3,
     )
     if verbose:
-        print(f"  [fit] Measurement 24-out MDN done ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [fit] Measurement 24-out MDN ({meas_steps} steps) done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
-    # Regularized spin-2 Shapes MLP (normalized weight_decay prevents alpha overfitting without squashing signal)
     shape_layer = transfer.fit_shapes(
         inp_det, data["e_int"][det_v], data["e_psf"][det_v], data["e_obs"][det_v],
         key=k_sh, weight=w_det,
-        hidden=(64, 64) if is_small else (96, 96),
-        steps=min(shape_steps, 5000) if is_small else max(shape_steps, 12_000),
-        batch_size=bs_det, learning_rate=1.5e-3,
-        weight_decay=5e-2 if is_small else 1.5e-2,
+        hidden=(48, 48) if is_small else (64, 64),
+        steps=shape_steps, batch_size=bs_det, learning_rate=1.5e-3,
+        weight_decay=8e-2 if is_small else 1.5e-2,
     )
     if verbose:
-        print(f"  [fit] Shapes (spin-2 + regularized closed-loop alpha(x)) done ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [fit] Shapes ({shape_steps} steps) done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     e_plus = np.column_stack([data["e_arms"]["1p"][:, 0], data["e_arms"]["2p"][:, 1]])
     e_minus = np.column_stack([data["e_arms"]["1m"][:, 0], data["e_arms"]["2m"][:, 1]])
     resp_layer = transfer.fit_shear_response(
         inp, e_plus, e_minus, step=shear_step, key=k_resp, weight=w_all,
-        hidden=(64, 64) if is_small else (128, 128),
-        steps=min(resp_steps, 4000) if is_small else resp_steps,
-        batch_size=bs_all, learning_rate=1.5e-3,
-        weight_decay=1e-3 if is_small else 5e-4,
+        hidden=(64, 64) if is_small else (96, 96),
+        steps=resp_steps, batch_size=bs_all, learning_rate=1.5e-3,
+        weight_decay=1.5e-3 if is_small else 5e-4,
     )
     if verbose:
-        print(f"  [fit] True ShearResponse done ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [fit] True ShearResponse ({resp_steps} steps) done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     y_plus = {k: np.column_stack([data["y_arms"]["1p"][k][det_v], data["y_arms"]["2p"][k][det_v]]) for k in COUPLING_OBS_COLS}
     y_minus = {k: np.column_stack([data["y_arms"]["1m"][k][det_v], data["y_arms"]["2m"][k][det_v]]) for k in COUPLING_OBS_COLS}
@@ -1233,17 +1236,14 @@ def fit_5stage_model(
         e_plus=e_plus[det_v], e_minus=e_minus[det_v], y_plus=y_plus, y_minus=y_minus, y_obs=y_obs,
         step=shear_step, key=k_coup, weight=w_det,
         hidden=(48, 48) if is_small else (64, 64),
-        steps=min(coup_steps, 3000) if is_small else coup_steps,
-        batch_size=bs_det, learning_rate=2e-3,
+        steps=coup_steps, batch_size=bs_det, learning_rate=2e-3,
         obs_weight_decay=2e-4 if is_small else 5e-5,
         resp_weight_decay=1e-3 if is_small else 3e-4,
         huber_delta=2.0,
     )
     if verbose:
-        print(f"  [fit] ShearCoupling done ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [fit] ShearCoupling ({coup_steps} steps) done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
-    # e_abs is in INPUT_COLS and lensed analytically in _lensing_inputs / _eval_emulator_arms,
-    # so det_layer captures sheared detection selection directly without double-counting.
     return transfer.TransferModel(
         detection=det_layer, measurement=meas_layer, shapes=shape_layer, response=resp_layer, coupling=coup_layer
     )
@@ -1284,11 +1284,7 @@ def cmd_fit(oracle_dir: Path, work_dir: Path, *, seed: int = 42, fast: bool = Fa
     )
     model = fit_5stage_model(
         data, shear_step=meta["shear_step"], seed=seed,
-        det_steps=4000 if fast else 12_000,
-        meas_steps=6000 if fast else 18_000,
-        shape_steps=4000 if fast else 8_000,
-        resp_steps=5000 if fast else 14_000,
-        coup_steps=3000 if fast else 7_000,
+        epochs_scale=0.6 if fast else 1.0,
     )
     from narcissus.observe import transfer
 
@@ -1635,11 +1631,26 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
             s_off_e = _measure_alpha_slope_lnfwhm(nsn["e"], dn["e_psf"], dn["inputs"]["fwhm_r"], w_no_e, 0.72)
             s_on_o = _measure_alpha_slope_lnfwhm(data["e_obs"], data["e_psf"], data["inputs"]["fwhm_r"], w0_o_wl, 0.72)
             s_on_e = _measure_alpha_slope_lnfwhm(ns_emu["e"], data["e_psf"], data["inputs"]["fwhm_r"], w0_e_wl, 0.72)
+            def _pred_slope(alpha_p, fwhm_a, w_a, r_sc):
+                ok = np.isfinite(alpha_p) & (w_a > 0)
+                edges = np.quantile(fwhm_a[ok], [0.0, 0.25, 0.50, 0.75, 1.0])
+                xs, ys = [], []
+                for lo, hi in zip(edges[:-1], edges[1:]):
+                    m = ok & (fwhm_a >= lo) & (fwhm_a <= hi + 1e-9)
+                    if m.sum() < 40:
+                        continue
+                    xs.append(float(np.mean(np.log(fwhm_a[m] / 0.72))))
+                    ys.append(float(np.sum(w_a[m] * alpha_p[m]) / max(float(w_a[m].sum()), 1e-12)) / max(r_sc, 0.2))
+                return float(np.polyfit(xs, ys, 1)[0]) if len(xs) >= 2 else float("nan")
+
+            s_off_e_pred = _pred_slope(nsn["alpha_pred"], dn["inputs"]["fwhm_r"], w_no_e, 0.72)
+            s_on_e_pred = _pred_slope(ns_emu["alpha_pred"], data["inputs"]["fwhm_r"], w0_e_wl, 0.72)
             mitigation_closure["pair5_fixnoise_seeing_slope"] = {
-                "oracle_off": s_off_o, "emulated_off": s_off_e,
-                "oracle_on": s_on_o, "emulated_on": s_on_e,
+                "oracle_off": s_off_o, "emulated_off": s_off_e, "emulated_pred_off": s_off_e_pred,
+                "oracle_on": s_on_o, "emulated_on": s_on_e, "emulated_pred_on": s_on_e_pred,
                 "oracle_reduction_frac": float(1.0 - abs(s_on_o) / max(abs(s_off_o), 1e-6)),
                 "emulated_reduction_frac": float(1.0 - abs(s_on_e) / max(abs(s_off_e), 1e-6)),
+                "emulated_pred_reduction_frac": float(1.0 - abs(s_on_e_pred) / max(abs(s_off_e_pred), 1e-6)),
             }
 
         # Pair 5c: Matched-PSF Balrog shift (no_matched_psf vs matched_psf)
@@ -1797,7 +1808,11 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
             print(f"    cs={row['counter_psf_strength']:.2f}: ora={row['oracle_alpha']:+.4f}±{row['oracle_alpha_err']:.4f}, emu={row['emulated_alpha']:+.4f} (pred={row['emulated_alpha_pred']:+.4f})", flush=True)
     if "pair5_fixnoise_seeing_slope" in mitigation_closure:
         f5 = mitigation_closure["pair5_fixnoise_seeing_slope"]
-        print(f"  Pair 5 fixnoise d_alpha/d_lnFWHM: ora {f5['oracle_off']:+.3f} -> {f5['oracle_on']:+.3f} ({f5['oracle_reduction_frac']*100:.0f}% cut) | emu {f5['emulated_off']:+.3f} -> {f5['emulated_on']:+.3f} ({f5['emulated_reduction_frac']*100:.0f}% cut)", flush=True)
+        print(
+            f"  Pair 5 fixnoise d_alpha/d_lnFWHM: ora {f5['oracle_off']:+.3f} -> {f5['oracle_on']:+.3f} ({f5['oracle_reduction_frac']*100:.0f}% cut) | "
+            f"emu_pred {f5['emulated_pred_off']:+.3f} -> {f5['emulated_pred_on']:+.3f} ({f5['emulated_pred_reduction_frac']*100:.0f}% cut)",
+            flush=True,
+        )
     return report
 
 
@@ -1860,9 +1875,7 @@ def cmd_sample_eff(oracle_dir: Path, out_json: Path, *, n_seeds: int = 3, fast: 
         d_sub = extract_features_and_targets(raw_sub, tomo_edges=tomo_edges)
         model = fit_5stage_model(
             d_sub, shear_step=step, seed=seed,
-            det_steps=3000 if fast else 7000, meas_steps=4000 if fast else 9000,
-            shape_steps=3000 if fast else 7000, resp_steps=4000 if fast else 9000,
-            coup_steps=2000 if fast else 4000, verbose=False,
+            epochs_scale=0.55 if fast else 0.75, verbose=False,
         )
         ns_e, e_arms = _eval_emulator_arms(model, ho, shear_step=step, seed=777)
         emu_wl_arms = {
@@ -2754,7 +2767,7 @@ def cmd_plot(results_prefix: Path, figures_dir: Path) -> None:
         cs_x = [r["counter_psf_strength"] for r in cs_rows]
         ax1.errorbar(cs_x, [r["oracle_alpha"] for r in cs_rows], yerr=[r["oracle_alpha_err"] for r in cs_rows],
                      fmt="o-", color="#1f4e79", lw=2.0, capsize=3, label="Held-out pixel oracle")
-        ax1.plot(cs_x, [r["emulated_alpha"] for r in cs_rows], "s--", color="#d95f02", lw=1.8, ms=6, label="5-stage emulator")
+        ax1.plot(cs_x, [r.get("emulated_alpha_pred", r["emulated_alpha"]) for r in cs_rows], "s--", color="#d95f02", lw=1.8, ms=6, label="5-stage emulator $\\langle\\alpha(x)\\rangle/R$")
         ax1.axhline(0.0, color="0.5", ls=":", lw=1.0)
         cs_learned = op["headline_gains"]["learned_counter_psf_strength_weights"]
         ax1.axvline(cs_learned, color="#1b9e77", ls="--", lw=1.6, label=f"jax.grad optimum ({cs_learned:.2f})")
