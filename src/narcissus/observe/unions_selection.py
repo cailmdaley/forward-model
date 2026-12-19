@@ -372,7 +372,14 @@ def prepare_calibrated_sample_cache(
             f"{susceptibility.output_names!r}."
         )
 
-    r_obj, a_obj, var_e_obj, state0, d_kap, d_shr = cache["layer_chunks"]
+    layer_chunks = cache["layer_chunks"]
+    if len(layer_chunks) == 7:
+        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr, c_r = layer_chunks
+        has_prescaled_shr = True
+    else:
+        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr = layer_chunks
+        c_r = None
+        has_prescaled_shr = False
     dp_det, dw_m, dmu_m, dchol_m, dinp = d_shr
     inp0 = state0[4]
     hlr = inp0["hlr"]
@@ -384,11 +391,17 @@ def prepare_calibrated_sample_cache(
     feats = jnp.stack([jnp.ones_like(res_r), res_r, mag_c], axis=-1)
     c_j = jnp.asarray(susceptibility.coeffs, dtype=dmu_m.dtype)
     dy_dshu = geom[..., None] * jnp.einsum("...f,fk->...k", feats, c_j)
+    if has_prescaled_shr:
+        scale_geom = 0.5 * a_obj * e_abs
+        dy_dshu = dy_dshu * scale_geom[..., None]
     dmu_cal = jnp.broadcast_to(dy_dshu[:, :, None, :], dmu_m.shape)
     d_shr_cal = (dp_det, jnp.zeros_like(dw_m), dmu_cal, jnp.zeros_like(dchol_m), dinp)
 
     out = dict(cache)
-    out["layer_chunks"] = (r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_cal)
+    if has_prescaled_shr:
+        out["layer_chunks"] = (r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_cal, c_r)
+    else:
+        out["layer_chunks"] = (r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_cal)
     return out
 
 
