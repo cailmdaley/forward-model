@@ -1889,7 +1889,7 @@ def _solve_upper(prec: jax.Array, z: jax.Array) -> jax.Array:
 
 def _shape_coefficients(params: Params, xs: jax.Array):
     out = _mlp(params, xs)
-    return out[:, 0], out[:, 1], out[:, 2]
+    return out[:, 0], out[:, 1], jnp.clip(out[:, 2], -8.0, 2.0)
 
 
 def _detection_loss(params, xb, yb, wb):

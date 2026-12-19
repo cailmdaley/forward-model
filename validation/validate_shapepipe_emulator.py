@@ -1223,7 +1223,7 @@ def fit_5stage_model(
         inp, e_plus, e_minus, step=shear_step, key=k_resp, weight=w_all,
         hidden=(64, 64) if is_small else (96, 96),
         steps=resp_steps, batch_size=bs_all, learning_rate=1.5e-3,
-        weight_decay=1.5e-3 if is_small else 5e-4,
+        weight_decay=3e-4 if is_small else 1e-4,
     )
     if verbose:
         print(f"  [fit] True ShearResponse ({resp_steps} steps) done ({time.perf_counter() - t0:.1f}s)", flush=True)
@@ -1324,11 +1324,21 @@ def _eval_emulator_arms(model, data: dict[str, Any], *, shear_step: float, seed:
 
     coup = model.coupling
     dxi_map: dict[str, np.ndarray] = {}
-    if coup is not None and coup.obs_params is not None and coup.obs_output_names:
+    delta_r_obj = np.zeros(n, dtype=np.float32)
+    if coup is not None:
         xc = (transfer._stack(inp, coup.input_names) - coup.mean) / coup.scale
-        dxi_all = np.asarray(transfer._mlp(coup.obs_params, xc))
-        for j, name in enumerate(coup.obs_output_names):
-            dxi_map[name] = dxi_all[:, j]
+        if coup.obs_params is not None and coup.obs_output_names:
+            dxi_all = np.asarray(transfer._mlp(coup.obs_params, xc))
+            for j, name in enumerate(coup.obs_output_names):
+                dxi_map[name] = dxi_all[:, j]
+        if coup.resp_params is not None and coup.resp_output_names:
+            # Apply R_gamma(x, y) = R_0(x) + c_R(x) . (y - E[y | x]) identically to selection.selected_sample
+            cr_all = np.asarray(transfer._mlp(coup.resp_params, xc), dtype=np.float32)
+            wm_c, mum_c, _ = transfer._sub_gaussian(model.measurement, inp, coup.resp_output_names)
+            ey_c = np.asarray(jnp.sum(wm_c[..., None] * mum_c, axis=1), dtype=np.float32)
+            for j, name in enumerate(coup.resp_output_names):
+                delta_r_obj = delta_r_obj + cr_all[:, j] * (ns_np[name] - ey_c[:, j])
+            delta_r_obj = np.clip(delta_r_obj, -0.5, 0.5)
 
     xsh = (transfer._stack(inp, model.shapes.input_names) - model.shapes.mean) / model.shapes.scale
     a_c, alpha_c, log_sig_c = transfer._shape_coefficients(model.shapes.params, xsh)
@@ -1337,7 +1347,7 @@ def _eval_emulator_arms(model, data: dict[str, Any], *, shear_step: float, seed:
     e_sq_exp = np.maximum(
         (np.asarray(a_c) ** 2) * (e_int_np[:, 0] ** 2 + e_int_np[:, 1] ** 2)
         + (np.asarray(alpha_c) ** 2) * (e_psf_np[:, 0] ** 2 + e_psf_np[:, 1] ** 2)
-        + 2.0 * np.exp(2.0 * np.asarray(log_sig_c)),
+        + 2.0 * np.exp(2.0 * np.clip(np.asarray(log_sig_c), -8.0, 2.0)),
         1e-3,
     )
 
@@ -1351,8 +1361,11 @@ def _eval_emulator_arms(model, data: dict[str, Any], *, shear_step: float, seed:
         e_l = transfer.lensed_ellipticity(e_int, g_arr)
         inp_a = {**inp_a, "e_abs": jnp.sqrt(jnp.sum(e_l**2, axis=-1) + 1e-12)}
         out_a = transfer.apply(model, inp_a, lat, selection="expected", e_int=e_int, e_psf=e_psf, gamma=g_arr)
+        e_out_a = np.asarray(out_a["e"]).copy()
+        e_out_a[:, 0] += delta_r_obj * gvec[0]
+        e_out_a[:, 1] += delta_r_obj * gvec[1]
         arm_dict: dict[str, np.ndarray] = {
-            "e": np.asarray(out_a["e"]),
+            "e": e_out_a,
             "weight": np.asarray(out_a["weight"]) * data["pop_weight"],
             "p_det": np.asarray(out_a["p_det"]),
             "rg_metacal": np.asarray(out_a["rg_metacal"]),
@@ -2268,9 +2281,14 @@ def _eval_oracle_blind(
             moms["dz_phot_sq"][b] = float(np.sum(wb * dz2_s) / s1)
             r_meta[b] = moms["rg_metacal"][b]
 
-            a1, _ = closure._weighted_slope(e_obs_s[:, 0], e_psf_s[:, 0], wb)
-            a2, _ = closure._weighted_slope(e_obs_s[:, 1], e_psf_s[:, 1], wb)
-            alpha_m[b] = 0.5 * (a1 + a2) if np.isfinite(a1) and np.isfinite(a2) else 0.0
+            a1, se1_m = closure._weighted_slope(e_obs_s[:, 0], e_psf_s[:, 0], wb)
+            a2, se2_m = closure._weighted_slope(e_obs_s[:, 1], e_psf_s[:, 1], wb)
+            if np.isfinite(a1) and np.isfinite(a2):
+                a_raw = 0.5 * (a1 + a2)
+                se_raw = 0.5 * math.hypot(se1_m, se2_m) if np.isfinite(se1_m) and np.isfinite(se2_m) else 0.0
+                alpha_m[b] = math.copysign(math.sqrt(max(a_raw * a_raw - se_raw * se_raw, 0.0)), a_raw)
+            else:
+                alpha_m[b] = 0.0
             # Estimate population RMS alpha across seeing x close-pair x colour strata (noise-debiased)
             fh_s = ho["inputs"]["fwhm_r"][mask_sub]
             rn_s = ho["inputs"]["r_near"][mask_sub]
@@ -2307,7 +2325,7 @@ def _eval_oracle_blind(
                 wbo = 0.5 * (wp_b[both] + wm_b[both])
                 rg_c.append(float(np.sum(wbo * (ep_b[both] - em_b[both])) / (2.0 * shear_step * max(float(wbo.sum()), 1e-30))))
             r_tot[b], r_g[b] = 0.5 * (rt_c[0] + rt_c[1]), 0.5 * (rg_c[0] + rg_c[1])
-            nz_b = np.bincount(zi_s, weights=wb * rg_s, minlength=len(Z_HIST_EDGES) - 1)
+            nz_b = np.maximum(np.bincount(zi_s, weights=wb * np.clip(rg_s, 0.0, 2.0), minlength=len(Z_HIST_EDGES) - 1), 0.0)
             nz[b] = nz_b / max(float(np.sum(nz_b * dz)), 1e-30)
 
         sig_dz, sig_m, add_sys_b, m_est = _closed_loop_budget_np(n_eff, r_tot, alpha_m, alpha_rms, moms, knobs, budget)
