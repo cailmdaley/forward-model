@@ -37,7 +37,7 @@ Without a mask, a companion sheared with the galaxy and an unsheared one change 
 The unsheared companion dilutes the shape response (shear part −0.281 ± 0.006).
 The sheared companion moves with the shear and changes the selection (−0.186 ± 0.019).
 The [neighbor mask](neighbours.md) removes 73% of the change for sheared companions and 81% for unsheared ones.
-We computed the numbers with `scripts/validate_response.py`.
+We computed the numbers with `validation/validate_response.py`.
 
 ![Selection response against its closed form, and the change of response from a companion](../figures/response_validation.png)
 

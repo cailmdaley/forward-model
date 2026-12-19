@@ -9,6 +9,8 @@ import pytest
 
 from narcissus.observe import transfer
 
+pytestmark = pytest.mark.decision("observe_and_transfer.transfer_emulator_architecture")
+
 jax.config.update("jax_enable_x64", True)
 
 N = 40_000

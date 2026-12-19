@@ -43,7 +43,7 @@ If you omit `prior_mean` and `pix_noise_std`, `solve_map_latents` returns the ma
 | Gaussian RTO, then lognormal transform | 0.999, 0.998 | 1.001, 1.001 | 11.0 s |
 | RTO through the lognormal model | 1.018, 1.047 | 0.995, 0.987 | 21.5 s |
 
-Numbers from `scripts/validate_condition.py` (8 threads).
+Numbers from `validation/validate_condition.py` (8 threads).
 
 ![Cross-correlation with truth and power inside and outside the mask for each conditioning method at nside 512](../figures/condition_diagnostics_nside512.png)
 

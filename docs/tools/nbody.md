@@ -56,7 +56,7 @@ For each model, we paint 20 shells to $z = 1.42$ from the reference's linear pow
 - On the one lightcone both can run ($256^3$ particles), `nbody` is 22 times faster than `jax-fli`, and the two agree in convergence power to 5% at $\ell \le 450$ and in skewness to 2%.
 - On a periodic box, `nbody` takes 0.65 to 1.14 times the time of `pmwd`, and its gradient fits $448^3$ particles on one 40 GB A100, more than the other differentiable PM codes we tested.
 
-Numbers from `scripts/validate_nbody.py` and `scripts/bench_nbody.py`.
+Numbers from `validation/validate_nbody.py` and `validation/bench_nbody.py`.
 
 ![Shell and convergence statistics of lognormal, 2LPT and PM shells against the N-body lightcone](../figures/nbody_validation.png)
 
@@ -70,7 +70,7 @@ We checked the SuperEasy massive-neutrino response against CAMB:
 - Reverse-mode $\partial / \partial m_\nu$ matches central finite differences to $2.89 \times 10^{-8}$ (`pm_particles`) and $3.19 \times 10^{-8}$ (`pm_shells`).
 - On 2 CPU threads ($64^3$, $2\times$ mesh, 10 steps), a run with SuperEasy takes 1.93 s against 1.71 s without it (1.13×).
 
-Numbers in `results/nbody_neutrinos_validation.json`, from `scripts/validate_nbody_neutrinos.py`.
+Numbers in `validation/results/nbody_neutrinos_validation.json`, from `validation/validate_nbody_neutrinos.py`.
 
 ![SuperEasy massive neutrino transfer ratio and paired PM suppression against CAMB](../figures/nbody_neutrinos.png)
 

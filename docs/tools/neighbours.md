@@ -36,7 +36,7 @@ Give `match` a radius of at least half the separation below which the detection 
 
 On simulated pairs in 0.7 arcsec seeing, SEP (the SExtractor algorithms as a library) separates half of the companions at 1.3 arcsec when the two fluxes are within a factor of 2.2.
 In a field of 100 sources per arcmin², 14% of detected objects have a hidden companion with at least a tenth of their flux within 2 arcsec.
-We computed the numbers with `scripts/validate_neighbours.py`.
+We computed the numbers with `validation/validate_neighbours.py`.
 
 ![Neighbor mask of one source, deblended fraction against separation, and companions of random sources](../figures/neighbours_validation.png)
 

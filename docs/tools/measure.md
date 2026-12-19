@@ -42,7 +42,7 @@ We ran the single-tile checks on UNIONS tile 253.246, and the real-sky injection
 | Shear bias of real-sky injections with no real source within 1.5″ (27,250 galaxies) | the synthetic isolated grid, $+3.57\pm5.34\times10^{-3}$ | $m_{\mathrm{iso}} = +5.20\pm11.27\times10^{-3}$, consistent with zero |
 | `run_metadetect_cell` on a cutout of tile `CFIS.181.308.r` | the UNIONS SExtractor catalog | 79.4% matched within 0.75″; log-S/N correlation 0.975 |
 
-The matcher's unit tests are in `tests/test_slice1_measure.py`; we ran the adapter checks on real data with `scripts/validate_measure_real_unions.py`.
+The matcher's unit tests are in `tests/test_slice1_measure.py`; we ran the adapter checks on real data with `validation/validate_measure_real_unions.py`.
 
 ## Limitations
 

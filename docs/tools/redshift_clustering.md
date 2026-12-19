@@ -33,7 +33,7 @@ With the full covariance, the fitting functions apply a Hartlap correction.
 - **Closure on twelve 4800 deg² lognormal mock skies** with four DES/UNIONS-like source bins, evolving source bias, and source magnification: on 1.5–5 cMpc, `fit_nz_shift_stretch` recovers $\langle z\rangle$ with a largest offset of $+0.0062 \pm 0.0033$ (Bin 1), and the mock-to-mock scatter is 0.59 to 1.29 times the mean posterior error.
 - **A mismatched bias-evolution prior** biases the mean redshift low. On the same mocks, when we impose $b_u \propto (1+z)^{\alpha}$ with $\alpha = 1 \pm 1$ on flat source bias, Bin 3 shifts by $-0.0156 \pm 0.0017$. With unmodeled magnification and an omitted matter correlation term as well, the shift reaches $-0.0203 \pm 0.0045$, well short of the $-0.075$ to $-0.082$ low reading of the DES Y6 clustering-alone recipe.
 
-We computed the numbers with `scripts/validate_redshift_clustering.py`.
+We computed the numbers with `validation/validate_redshift_clustering.py`.
 
 ![12-sky WZ closure and error-bar calibration across four tomographic bins](../figures/wz_closure_bins.png)
 

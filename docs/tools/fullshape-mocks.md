@@ -38,7 +38,7 @@ For gradients, paint continuous weights with `lagrangian_bias_weights`, `sample_
   We measure $\sigma_{\rm NMAD} = 0.01017$ for an input of 0.01.
 - **Gradients.** Reverse-mode gradients through boxes, lightcones, and survey effects match finite differences; a forward and gradient pass at $32^3$ takes 13 ms (2LPT) and 205 ms (5-step particle mesh) on 8 CPUs.
 
-`scripts/validate_fullshape_mocks.py` and `tests/test_fullshape_mocks.py` produce these numbers.
+`validation/validate_fullshape_mocks.py` and `tests/test_fullshape_mocks.py` produce these numbers.
 
 ## Limitations
 

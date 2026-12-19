@@ -207,6 +207,7 @@ class TransferModel:
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:observe_and_transfer.transfer_emulator_architecture]
 def fit_detection(
     inputs: Mapping[str, jax.Array],
     detected: jax.Array,
@@ -300,6 +301,7 @@ def detection_probability(
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:observe_and_transfer.transfer_emulator_architecture]
 def fit_measurement(
     inputs: Mapping[str, jax.Array],
     outputs: Mapping[str, jax.Array],
@@ -783,6 +785,8 @@ def lensed_ellipticity(
     return jnp.stack([(nr * dr + ni * di) / d2, (ni * dr - nr * di) / d2], axis=-1)
 
 
+# @sc [decision:observe_and_transfer.transfer_emulator_architecture,label:invariant] transfer-response-pair-weighting
+# Weight 1-pair rows 0.5 and 2-pair rows 1.0 during shear-response regression to avoid 4-arm intersection selection bias.
 def fit_shear_response(
     inputs: Mapping[str, jax.Array],
     e_plus: jax.Array,
@@ -1182,6 +1186,7 @@ def observer(
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:observe_and_transfer.transfer_emulator_architecture]
 def neighbour_features(
     ra: np.ndarray,
     dec: np.ndarray,

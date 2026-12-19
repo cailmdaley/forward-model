@@ -71,4 +71,4 @@ No weighting, including the true one, undoes additive stars: they dilute the clu
 - At DESI-like densities, flexible mitigation codes without feature selection or a mock-calibrated correction over-correct by 4% to 18%.
   Linear methods are safe unless the contamination is strongly nonlinear.
 
-`scripts/validate_selection.py` and `scripts/validate_selection_mitigation.py` produce these numbers.
+`validation/validate_selection.py` and `validation/validate_selection_mitigation.py` produce these numbers.

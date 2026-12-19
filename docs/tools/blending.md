@@ -36,7 +36,7 @@ For bins with an outlier bump, pass `g_template` to add a high-redshift template
 - **Noiseless recovery** in all three pairing schemes: within $10^{-12}$.
 
 Scaling from the 25-tile UNIONS pilot ($\sigma_m = 2.8\times10^{-3}$ non-tomographic), you need 49 tiles to reach $\sigma_m = 2\times10^{-3}$ without tomography, and 352 for the worst of four bins.
-We computed the numbers with `scripts/validate_blending.py`.
+We computed the numbers with `validation/validate_blending.py`.
 
 ![Synthetic 25-tile recovery of slice response excess, effective n(z), joint (m, Delta z) parameters, and tile-count precision scaling](../figures/blending_validation.png)
 

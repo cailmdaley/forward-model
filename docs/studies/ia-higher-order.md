@@ -53,5 +53,5 @@ To turn these results into $\Delta\chi^2$ for a survey, we'd need a cluster run 
 With a halo catalog that includes shapes, we'd replace the tidal central template.
 
 ```bash
-OMP_NUM_THREADS=2 python scripts/plot_ia_higher_order.py   # 20 min, 6.4 GB; caches its catalogue stage
+OMP_NUM_THREADS=2 python validation/plot_ia_higher_order.py   # 20 min, 6.4 GB; caches its catalogue stage
 ```

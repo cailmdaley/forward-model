@@ -39,7 +39,7 @@ Download the weight files with `BCemu.download.download_emulators("BCemu2025")`;
 - HMcode-2020 at each BAHAMAS run's $T_{\rm AGN}$, without fitting, reaches 0.63%–0.89% rms; the best-fit $A_{\rm mod}$ reaches 2.4%–4.6%.
 - Through 65 shells of 100 Mpc, the convergence-spectrum suppression of three source bins agrees with CCL to $5.0\times10^{-4}$ for $20 \le \ell \le 3000$; the `suppress_shells` filter agrees with the spectrum route to $3.4\times10^{-4}$.
 
-Numbers from `scripts/validate_baryons.py`.
+Numbers from `validation/validate_baryons.py`.
 
 ![Baryonic suppression of six simulations with the BCemu fit and HMcode-2020; rms residuals of BCemu, A_mod and HMcode for all fifteen; and the convergence-spectrum suppression through shells against CCL](../figures/baryons_validation.png)
 

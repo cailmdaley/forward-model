@@ -43,7 +43,7 @@ To run a fitted model under the shared observation signature `observe(c, cond, l
 ## Validation
 
 We trained on 20 million DES Y6 Balrog injections (Anbajagane et al. 2025) and checked on 5 million from sky regions held out of training.
-`scripts/validate_transfer.py` produces these numbers.
+`validation/validate_transfer.py` produces these numbers.
 
 - **Detection:** AUC 0.970, expected calibration error 0.0010; completeness against true $i$ is within 0.0065 in every bin.
 - **Measured quantities:** in bins of true $i$ below 23.5, medians of measured-minus-true magnitude are within 0.007 mag, and 16–84% widths are within 1.6%.

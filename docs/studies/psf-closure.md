@@ -8,7 +8,7 @@ Real UNIONS $r$-band exposures integrate for roughly 200 s, whereas short exposu
 To measure how atmospheric amplitude and the crossing scale $\theta_*$ against the star-noise floor move with exposure time, we ran paired phase-screen simulations across 4 exposures and 8 MegaCam CCDs ($4 \times 2$, $783.6\,\mathrm{arcmin}^2$, 55 stars/CCD, $10^5$ photons/stamp, 1024 m screens at 0.5 m pixels, `kcrit = 0.2`, $L_0 = 50$ m, DIMM $0.75''$, MASS $0.45''$, airmass $1.20$):
 
 ```bash
-OMP_NUM_THREADS=2 python scripts/validate_psf_exptime.py
+OMP_NUM_THREADS=2 python validation/validate_psf_exptime.py
 ```
 
 | Exposure time | Correlated $\sigma_{e,\mathrm{atm}}$ | Correlated $\sigma_{T,\mathrm{atm}}/T$ | $P_e(14')$ [$\mathrm{arcmin}^2$] | $P_T(14')$ [$\mathrm{arcmin}^2$] | Crossing $\theta_{*,e}$ | Crossing $\theta_{*,T}$ |
@@ -22,13 +22,13 @@ Against the MegaCam training-star noise floor ($P_{\mathrm{noise}} = 2.01 \times
 - Correlated atmospheric ellipticity RMS falls as $t_{\mathrm{exp}}^{-0.57}$ (near the $t_{\mathrm{exp}}^{-1/2}$ frozen-flow averaging expectation), dropping $3.7\times$ from 20 s to 200 s.
 - Large-scale ellipticity power $P_e(14')$ drops $12.3\times$ between 20 s and 200 s.
 - The ellipticity crossing scale moves outward from $6.1'$ at 20 s to $11.1'$ at 60 s ($\propto t_{\mathrm{exp}}^{0.55}$), and at 200 s sits beyond the $14'$ half-width of the 8-CCD sub-array, extrapolating to $\theta_* \approx 21'$–$25'$.
-That scaling reconciles the $6.3'$ crossing in our 20 s benchmark (`scripts/validate_psf_closure.py`) with ShapePipe's 30' atmospheric term on real 200 s UNIONS exposures and explains why 1'–5' scales on 200 s exposures are dominated by star noise rather than frozen-flow turbulence.
+That scaling reconciles the $6.3'$ crossing in our 20 s benchmark (`validation/validate_psf_closure.py`) with ShapePipe's 30' atmospheric term on real 200 s UNIONS exposures and explains why 1'–5' scales on 200 s exposures are dominated by star noise rather than frozen-flow turbulence.
 
 To run the full 40-CCD, 100-exposure, 200 s scaling study with un-wrapped 4096 m screens at 0.35 m pixels on a Slurm cluster (~10–15 CPU core-hours, ~4–8 GB RAM per worker):
 
 ```bash
-sbatch --cpus-per-task=32 --mem=128G --time=02:00:00 slurm/run.sh \
-    python scripts/validate_psf_exptime.py --full-cluster
+sbatch --cpus-per-task=32 --mem=128G --time=02:00:00 validation/slurm/run.sh \
+    python validation/validate_psf_exptime.py --full-cluster
 ```
 
 ## Calibration of MegaCam physical components
@@ -51,15 +51,16 @@ On the exact same `atmosphere` key (`fold_in(key(20260), 0)`), switching from th
 - Full 80k photon shooting injected $\sqrt{0.00346^2 - 0.00121^2} = 0.00324$ white Monte Carlo ellipticity noise into the truth moments `total` themselves (nearly $5\times$ larger than the 200 s atmosphere).
 - That white truth noise inflated $W_{1\mathrm{exp}}$ from $0.00121$ to $0.00346$ and $W_{\mathrm{pool}}$ from $0.00108$ to $0.00343$, added in quadrature to `fp6+gp8` ($0.00254 \to 0.00425$, squeezing `fp6 / W_1exp` from $2.10\times$ down to $1.23\times$), and drove even the exact oracle Wiener predictor's shrinkage slope to $-0.92$ (attenuation bias from noisy `e_true`).
 
-Component additivity on the 20 s, 8-CCD benchmark (`OMP_NUM_THREADS=2 python scripts/validate_psf_closure.py`, 3,120 stars, $10^5$ photons/stamp) holds to 0.33% RMS in $T$ (mean $-0.13\%$) and $0.00125 / 0.00144$ RMS in $M_{1,2}/T$.
+Component additivity on the 20 s, 8-CCD benchmark (`OMP_NUM_THREADS=2 python validation/validate_psf_closure.py`, 3,120 stars, $10^5$ photons/stamp) holds to 0.33% RMS in $T$ (mean $-0.13\%$) and $0.00125 / 0.00144$ RMS in $M_{1,2}/T$.
 
 ## Calibration to the UNIONS sky floor statistic (36 CCDs, 200 s)
 
-To verify that `psf.benchmark` reproduces the real-sky PSF floor rather than under-predicting unmodeled per-CCD structure, we project each CCD-exposure's noise-free ellipticity field onto orthonormal Legendre polynomials of degrees 0–2, remove the exact static camera map (`optics`, `ccd_terms`, `chip_flatness`, `diffusion`), subtract a leave-one-CCD-out degree-6 focal-plane polynomial fitted to the exposure's other 35 CCDs, and compare what remains with the S/N-weighted per-CCD degree-2 fit noise:
+To verify that `psf.benchmark` reproduces the real-sky PSF floor rather than under-predicting unmodeled per-CCD structure, we project each CCD-exposure's noise-free reduced-shear ellipticity field onto orthonormal Legendre polynomials of degrees 0–2, remove the exact static camera map (`optics`, `ccd_terms`, `chip_flatness`, `diffusion`), subtract a leave-one-CCD-out degree-6 focal-plane polynomial fitted to the exposure's other 35 CCDs, and compare what remains with the S/N-weighted per-CCD degree-2 fit noise.
+Both sides use reduced shear $g$: UNIONS reserve stars measure HSM `HSM_G1/G2`, and Narcissus defines $M_1 = (Q_{xx} - Q_{yy}) / 2$ and $M_2 = Q_{xy}$, so $M_k / T = g_k / (1 + |g|^2)$ matches reduced shear $g$ (not distortion $2g$) to relative $O(|g|^2)$:
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
-    python scripts/validate_psf_sky_floor.py --level drift --n-keys 8 --workers 8 --with-models
+    python validation/validate_psf_sky_floor.py --level drift --n-keys 8 --workers 8 --with-models
 ```
 
 | Dataset (36 CCDs, 200 s) | Field left [$10^{-6}$] (deg 0 / 1 / 2) | Fit noise [$10^{-6}$] | Left / fit | Wiener / fit | 2–4 min corr (deg 0 / 1 / 2) |
@@ -93,7 +94,7 @@ We ran $N = 16$ independent keys on 8 cores of a Fir Slurm node (11.6 wall-minut
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
-    python scripts/run_psf_benchmark_ladder.py --n-keys 16 --workers 8
+    python validation/run_psf_benchmark_ladder.py --n-keys 16 --workers 8
 ```
 
 ### Calibrated 7-level ladder: ellipticity RMS, variance over Wiener floors, and oracle verification
@@ -121,12 +122,12 @@ What the calibrated ladder shows:
 At `5.6 core-min/key` across all 7 levels on Fir, $N = 64$ costs `~358 core-min` (~6.0 CPU core-hours, or `~12 min` wall time on 32 cores):
 
 ```bash
-sbatch --cpus-per-task=32 --mem=64G --time=01:00:00 slurm/run.sh \
-    python scripts/run_psf_benchmark_ladder.py --n-keys 64 --workers 32
+sbatch --cpus-per-task=32 --mem=64G --time=01:00:00 validation/slurm/run.sh \
+    python validation/run_psf_benchmark_ladder.py --n-keys 64 --workers 32
 ```
 
 ## Real-data and chromatic checks
 
-- **Chromatic PSF** (`scripts/validate_psf_chromatic.py`): matches `galsim.ChromaticAtmosphere` to $5.3 \times 10^{-5}$ in size and $2.2 \times 10^{-5}$ in ellipticity in MegaCam $r$.
-- **Real UNIONS stars** (`scripts/validate_psf_real_unions.py`, 200 exposures, 40,869 reserve stars): `fp6` cuts mean $\delta T / T$ bias $13\times$ ($-0.712\% \to -0.055\%$) against ShapePipe PSFEx; Piff reaches $r(g_1) = 0.9972$ and $r(T) = 0.9946$.
-- **Wind anisotropy on 20 s exposures** (`scripts/validate_psf_closure.py`): isotropic `gp8` leaves a $1.41$ along- vs across-wind residual anisotropy ratio and cuts $\rho_1(0.64')$ from $2.18 \times 10^{-5}$ to $9.9 \times 10^{-6}$.
+- **Chromatic PSF** (`validation/validate_psf_chromatic.py`): matches `galsim.ChromaticAtmosphere` to $5.3 \times 10^{-5}$ in size and $2.2 \times 10^{-5}$ in ellipticity in MegaCam $r$.
+- **Real UNIONS stars** (`validation/validate_psf_real_unions.py`, 200 exposures, 40,869 reserve stars): `fp6` cuts mean $\delta T / T$ bias $13\times$ ($-0.712\% \to -0.055\%$) against ShapePipe PSFEx; Piff reaches $r(g_1) = 0.9972$ and $r(T) = 0.9946$.
+- **Wind anisotropy on 20 s exposures** (`validation/validate_psf_closure.py`): isotropic `gp8` leaves a $1.41$ along- vs across-wind residual anisotropy ratio and cuts $\rho_1(0.64')$ from $2.18 \times 10^{-5}$ to $9.9 \times 10^{-6}$.
