@@ -1063,9 +1063,9 @@ def fit_shear_coupling(
     steps: int = 20_000,
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
-    obs_weight_decay: float = 1e-5,
+    obs_weight_decay: float = 3e-5,
     resp_weight_decay: float = 1e-4,
-    huber_delta: float | None = None,
+    huber_delta: float | None = 2.0,
     chunk_size: int = 32_768,
 ) -> ShearCoupling:
     """Fit residual observable-shear shifts and response-residual slopes from paired sheared arms.
@@ -1101,8 +1101,8 @@ def fit_shear_coupling(
     obs_weight_decay, resp_weight_decay
         L2 regularisation on MLP weight matrices.
     huber_delta
-        Optional Huber transition scale; ``None`` uses exact weighted MSE so
-        conditional expectations remain unbiased under skewed heavy-tailed noise.
+        Optional Huber transition scale (default ``2.0``) limiting leverage from
+        boundary coordinate singularities; ``None`` uses exact weighted MSE.
     chunk_size
         Rows evaluated per chunk when computing baseline MDN means and geometric JVPs.
     """

@@ -1171,6 +1171,7 @@ def selected_sample(
                     dr_y = jnp.zeros_like(w_y)
                     for k_i, name in enumerate(outputs):
                         dr_y = dr_y + c_r[:, None, None, k_i] * (y[name].astype(dtype) - y_bar[:, None, None, k_i])
+                    dr_y = jnp.clip(dr_y, -0.5, 0.5)
                     wr_y = w_y * (r_obj[:, None, None] + dr_y)
                 else:
                     wr_y = w_y * r_obj[:, None, None]

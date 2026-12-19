@@ -451,7 +451,6 @@ def _fit_response_and_coupling(
         sub = pair_idx
     det_rows = np.flatnonzero(det)[sub]
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
-    y_obs = {k: np.asarray(d[f"out_{k}"][sub], dtype=np.float32) for k in ("dmag_i", "log_s2n", "log_T_ratio")}
     coupling = transfer.fit_shear_coupling(
         measurement,
         shapes,
@@ -461,14 +460,13 @@ def _fit_response_and_coupling(
         e_minus=arms[sub][:, [1, 3]],
         y_plus=y_plus,
         y_minus=y_minus,
-        y_obs=y_obs,
+        y_obs=None,
         step=STEP,
         weight=w_det[sub],
         hidden=(32, 32),
         steps=min(steps, 25_000),
-        obs_weight_decay=1e-5,
-        resp_weight_decay=1e-4,
-        huber_delta=None,
+        obs_weight_decay=3e-5,
+        huber_delta=2.0,
         key=key_coup,
     )
     return response, coupling, int(has_pair.sum())
