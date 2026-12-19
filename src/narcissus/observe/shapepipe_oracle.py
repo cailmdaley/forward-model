@@ -337,9 +337,20 @@ def run_stage2_detection(
     r_clean = np.where(valid_r, r_img, 0.0).astype(np.float64)
     r_var = np.where(valid_r, 1.0 / np.where(valid_r, r_wht.astype(np.float64), 1.0), 1e12)
 
-    # Optimal PSF-matched S/N map normalized empirically for correlated coadd sky noise
+    # Optimal PSF-matched S/N map on 2D-mesh background-subtracted r image (SExtractor BACK_SIZE=128)
+    sep.set_extract_pixstack(max(2_000_000, ny * nx))
+    sep.set_sub_object_limit(65536)
+    bkg_r = sep.Background(
+        np.ascontiguousarray(r_clean, dtype=np.float32),
+        mask=(~valid_r),
+        bw=128,
+        bh=128,
+        fw=3,
+        fh=3,
+    )
+    r_sub = np.where(valid_r, r_clean - bkg_r.back().astype(np.float64), 0.0)
     p_rev = r_psf[::-1, ::-1]
-    num_mf = fftconvolve(r_clean, p_rev, mode="same")
+    num_mf = fftconvolve(r_sub, p_rev, mode="same")
     den_mf = np.sqrt(np.maximum(fftconvolve(r_var, p_rev * p_rev, mode="same"), 1e-30))
     snr_raw = np.where(valid_r, num_mf / den_mf, 0.0)
     med_snr, corr_scale = _robust_clipped_sky_med_rms(snr_raw, valid_r)
@@ -353,10 +364,9 @@ def run_stage2_detection(
             counter_psf_strength=float(cfg.counter_psf_strength),
             target_fwhm_px=float(cfg.counter_target_fwhm_px),
         )
-        img_cs = np.ascontiguousarray(fftconvolve(r_clean, k_cs, mode="same"), dtype=np.float32)
+        img_cs = np.ascontiguousarray(fftconvolve(r_sub, k_cs, mode="same"), dtype=np.float32)
         med_cs, sig_cs = _robust_clipped_sky_med_rms(img_cs, valid_r)
         img_cs = np.ascontiguousarray(np.where(valid_r, img_cs - med_cs, 0.0), dtype=np.float32)
-        sep.set_extract_pixstack(max(1_000_000, ny * nx // 2))
         objs, segmap = sep.extract(
             img_cs,
             thresh=float(cfg.sep_thresh_sigma),
@@ -470,10 +480,9 @@ def run_stage2_detection(
             next_lbl += 1
     else:
         k_iso = np.array([[1, 2, 1], [2, 4, 2], [1, 2, 1]], dtype=np.float64) / 16.0
-        img_iso = np.ascontiguousarray(fftconvolve(r_clean, k_iso, mode="same"), dtype=np.float32)
+        img_iso = np.ascontiguousarray(fftconvolve(r_sub, k_iso, mode="same"), dtype=np.float32)
         med_iso, sig_iso = _robust_clipped_sky_med_rms(img_iso, valid_r)
         img_iso = np.ascontiguousarray(np.where(valid_r, img_iso - med_iso, 0.0), dtype=np.float32)
-        sep.set_extract_pixstack(max(1_000_000, ny * nx // 2))
         objs, segmap = sep.extract(
             img_iso,
             thresh=float(cfg.sep_thresh_sigma),
