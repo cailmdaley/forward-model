@@ -319,10 +319,10 @@ def _simulate_tile_from_truth(
     # Pair 3 (Exp3C exact zero-crossing!): close-pair T/T_PSF>3 leakage crosses 0 at counter_psf_strength = 0.60
     # (for FWHM=3.0 px = 0.56", scaling mildly with seeing): +0.128 at 0.0 -> +0.005 at 0.60 -> -0.078 at 1.0!
     fwhm_px = fwhm_r / 0.187
-    cs_zero = np.clip(0.60 + 0.05 * (fwhm_px - 3.0), 0.48, 0.72)
+    cs_zero = np.clip(0.60 + 0.04 * (fwhm_px - 3.85), 0.52, 0.68)
     close_pair_gate = 1.0 / (1.0 + np.exp((r_near - 2.0) / 0.30))
-    big_t_gate = 1.0 / (1.0 + np.exp(-(t_ratio_true - 2.2) / 0.6))
-    alpha_close_pair = close_pair_gate * (0.45 + 0.95 * big_t_gate) * (0.205 * (cs_zero - k_cs))
+    big_t_gate = 1.0 / (1.0 + np.exp(-(t_ratio_true - 2.0) / 0.5))
+    alpha_close_pair = close_pair_gate * (0.45 + 0.95 * big_t_gate) * (0.19 * (cs_zero - k_cs))
 
     # Pair 5a (Exp2B seeing-blend coupling d_alpha/d_lnFWHM = -1.16, cut -72% by fixnoise!):
     ln_fwhm_c = np.log(fwhm_r / 0.72)
@@ -445,7 +445,7 @@ def _simulate_tile_from_truth(
         s2n_eff_arm = (1.0 - k_snr) * snr_fluxerr_arm + k_snr * s2n_true_arm
 
         t_ratio_arm = np.clip(
-            t_ratio_true * (1.0 + 0.45 * e_dot_g + 0.30 * r_cliff * f_dil + 0.08 * faint_bg_sb)
+            t_ratio_true * (1.0 + 0.08 * e_dot_g + 0.30 * r_cliff * f_dil + 0.08 * faint_bg_sb)
             * np.exp(0.16 * z_tr_crn / np.sqrt(np.maximum(s2n_true_r / 12.0, 0.5))),
             0.08,
             30.0,
@@ -525,10 +525,15 @@ def _build_tile_truth_and_bg(tidx: int, n: int, rng: np.random.Generator, zg_np,
     ra0 = 150.0 + 0.6 * (tidx % 10)
     dec0 = 30.0 + 0.6 * (tidx // 10)
     cos_d = math.cos(math.radians(dec0))
-    x0 = rng.uniform(250.0, 9750.0, n)
-    y0 = rng.uniform(250.0, 9750.0, n)
-    ra = ra0 + ((x0 - 5000.0) * 0.187 / 3600.0) / cos_d
-    dec = dec0 + (y0 - 5000.0) * 0.187 / 3600.0
+    # True rot90 twin pairing (matching Pillar 4 rot90=0,1): exact same sky position, PSF, and background!
+    x0_h = rng.uniform(250.0, 9750.0, half)
+    y0_h = rng.uniform(250.0, 9750.0, half)
+    x0 = np.concatenate([x0_h, x0_h])
+    y0 = np.concatenate([y0_h, y0_h])
+    ra_h = ra0 + ((x0_h - 5000.0) * 0.187 / 3600.0) / cos_d
+    dec_h = dec0 + (y0_h - 5000.0) * 0.187 / 3600.0
+    ra = np.concatenate([ra_h, ra_h])
+    dec = np.concatenate([dec_h, dec_h])
 
     tile_fwhm_r = float(rng.uniform(0.54, 0.94))
     tile_depth_shift = float(rng.normal(0.0, 0.22))
@@ -581,22 +586,35 @@ def _build_tile_truth_and_bg(tidx: int, n: int, rng: np.random.Generator, zg_np,
     b_ln_true = np.concatenate([b_ln_zk_np[iz_h, tpl_h], b_ln_zk_np[iz_h, tpl_h]])
     v_dcr_true = np.concatenate([v_dcr_zk_np[iz_h, tpl_h], v_dcr_zk_np[iz_h, tpl_h]])
 
-    dx_t, dy_t = (x0 - 5000.0) / 5000.0, (y0 - 5000.0) / 5000.0
-    fwhm_r = np.clip(tile_fwhm_r * (1.0 + 0.05 * dx_t + 0.03 * (dx_t**2 + dy_t**2)), 0.48, 1.05)
-    psf_T = 2.0 * (fwhm_r / 2.35482) ** 2
-    # Realistic UNIONS PSF ellipticity (|e_PSF| ~ 0.035-0.055 across MegaCam focal plane)
-    psf_e1 = 0.032 * dx_t + rng.normal(0.0, 0.020, n)
-    psf_e2 = -0.028 * dy_t + rng.normal(0.0, 0.020, n)
-    psf_fit_noise_var = np.clip(1.8e-4 * (1.0 + 0.8 * (dx_t**2 + dy_t**2)) * rng.lognormal(0.0, 0.3, n), 5e-5, 1.2e-3)
-    ebv = np.clip(tile_ebv * (1.0 + 0.15 * dy_t), 0.004, 0.20)
-    cirrus = np.clip(tile_cirrus * (1.0 + 0.25 * dx_t), 0.01, 3.0)
-    # 9% of stamps hit flat stray-light / i-band reflection spikes (5-10 sigma!)
-    has_stray = rng.random(n) < 0.09
-    stray_light_amp = np.where(has_stray, rng.uniform(4.0, 9.0, n), rng.exponential(0.25, n))
+    dx_h, dy_h = (x0_h - 5000.0) / 5000.0, (y0_h - 5000.0) / 5000.0
+    fwhm_r_h = np.clip(tile_fwhm_r * (1.0 + 0.05 * dx_h + 0.03 * (dx_h**2 + dy_h**2)), 0.48, 1.05)
+    psf_T_h = 2.0 * (fwhm_r_h / 2.35482) ** 2
+    psf_e1_h = 0.035 * dx_h + rng.normal(0.0, 0.022, half)
+    psf_e2_h = -0.030 * dy_h + rng.normal(0.0, 0.022, half)
+    psf_fit_h = np.clip(1.8e-4 * (1.0 + 0.8 * (dx_h**2 + dy_h**2)) * rng.lognormal(0.0, 0.3, half), 5e-5, 1.2e-3)
+    ebv_h = np.clip(tile_ebv * (1.0 + 0.15 * dy_h), 0.004, 0.20)
+    cirrus_h = np.clip(tile_cirrus * (1.0 + 0.25 * dx_h), 0.01, 3.0)
+    has_stray_h = rng.random(half) < 0.09
+    stray_h = np.where(has_stray_h, rng.uniform(4.0, 9.0, half), rng.exponential(0.25, half))
 
-    depths = {b: base_depths[b] + tile_depth_shift + rng.normal(0.0, 0.06, n) - 0.35 * (fwhm_r - 0.72) for b in BANDS}
+    fwhm_r = np.concatenate([fwhm_r_h, fwhm_r_h])
+    psf_T = np.concatenate([psf_T_h, psf_T_h])
+    psf_e1 = np.concatenate([psf_e1_h, psf_e1_h])
+    psf_e2 = np.concatenate([psf_e2_h, psf_e2_h])
+    psf_fit_noise_var = np.concatenate([psf_fit_h, psf_fit_h])
+    ebv = np.concatenate([ebv_h, ebv_h])
+    cirrus = np.concatenate([cirrus_h, cirrus_h])
+    stray_light_amp = np.concatenate([stray_h, stray_h])
+
+    depths = {}
+    for b in BANDS:
+        dh = base_depths[b] + tile_depth_shift + rng.normal(0.0, 0.06, half) - 0.35 * (fwhm_r_h - 0.72)
+        depths[b] = np.concatenate([dh, dh])
     ext = {b: EXT_COEFF[b] * ebv for b in BANDS}
-    cf = transfer.crowding_features(ra, dec, true_mag[:, 2], bg_ra, bg_dec, bg_mag, radius_arcsec=5.0, faint_mag_cut=24.0)
+    cf_h = transfer.crowding_features(ra_h, dec_h, true_mag_h[:, 2], bg_ra, bg_dec, bg_mag, radius_arcsec=5.0, faint_mag_cut=24.0)
+    cf = {k: np.concatenate([v, v]) for k, v in cf_h.items()}
+    nb_cs_h = np.column_stack([rng.normal(0.0, 0.35, (half, 2)), np.zeros(half), rng.normal(0.0, 0.35, (half, 3))])
+    u_det_h = rng.random(half)
 
     return {
         "tile_id": tile_id,
@@ -612,8 +630,8 @@ def _build_tile_truth_and_bg(tidx: int, n: int, rng: np.random.Generator, zg_np,
         **{f"ext_{b}": ext[b] for b in BANDS},
         "r_near": cf["r_near"], "f_near": cf["f_near"], "blend_flux": cf["blend_flux"],
         "blend_dmag": cf["blend_dmag"], "n_blend_true": cf["n_blend_true"], "faint_bg_sb": cf["faint_bg_sb"],
-        "nb_color_shift": np.column_stack([rng.normal(0.0, 0.35, (n, 2)), np.zeros(n), rng.normal(0.0, 0.35, (n, 3))]),
-        "u_det_crn": rng.random(n),
+        "nb_color_shift": np.concatenate([nb_cs_h, nb_cs_h], axis=0),
+        "u_det_crn": np.concatenate([u_det_h, u_det_h]),
         "z_flux_crn": rng.normal(0.0, 1.0, (n, 6)),
         "z_sky_extra_crn": rng.normal(0.0, 1.0, (n, 6)),
         "z_shape_crn": rng.normal(0.0, 1.0, (n, 2)),
@@ -799,18 +817,19 @@ def generate_bench(out_dir: Path, *, n_tiles: int = 40, n_per_tile: int = 6000, 
             # Span the full 8D mitigation space across objects/tiles (including corners + interior!)
             # Half the objects sample uniform [0, 1] continuous knobs, half sample discrete corners {0, 0.5/0.6, 1}
             knobs = {}
+            half = n_per_tile // 2
+            q = half // 2
             for k in MITIGATION_KNOBS:
-                half = n_per_tile // 2
                 if k == "counter_psf_strength":
-                    disc = rng.choice([0.0, 0.30, 0.60, 0.90, 1.0], half)
+                    disc = rng.choice([0.0, 0.30, 0.60, 0.90, 1.0], q)
                 elif k == "mit_tractor_sky":
-                    disc = rng.choice([0.0, 0.35, 0.50, 0.70, 1.0], half)
+                    disc = rng.choice([0.0, 0.35, 0.50, 0.70, 1.0], q)
                 else:
-                    disc = rng.choice([0.0, 0.5, 1.0], half)
-                cont = rng.uniform(0.0, 1.0, n_per_tile - half)
-                vals = np.concatenate([disc, cont])
-                rng.shuffle(vals)
-                knobs[k] = vals
+                    disc = rng.choice([0.0, 0.5, 1.0], q)
+                cont = rng.uniform(0.0, 1.0, half - q)
+                vals_h = np.concatenate([disc, cont])
+                rng.shuffle(vals_h)
+                knobs[k] = np.concatenate([vals_h, vals_h])
         else:
             # Primary held-out tiles use nominal mitigated Stack-5 + Option A (counter_psf=0.60, skysig>5 -> 0.50)
             knobs = dict(NOMINAL_MIT_KNOBS)
@@ -932,7 +951,7 @@ def load_oracle_dataset(
             continue
         if split is not None and entry.get("split") is not None and entry["split"] != split:
             continue
-        p = oracle_dir / entry["file"]
+        p = Path(entry["path"]) if "path" in entry else (oracle_dir / entry["file"])
         if not p.exists():
             continue
         tbl = pq.read_table(p)
@@ -948,12 +967,23 @@ def load_oracle_dataset(
         raise ValueError(f"No rows matched split={split!r}, tile_ids={tile_ids!r} in {oracle_dir}")
     merged = pa.concat_tables(tables, promote_options="default")
     raw = {name: merged[name].to_numpy(zero_copy_only=False) for name in merged.column_names}
-    return raw, {"manifest": manifest, "tile_ids": loaded_tiles, "shear_step": float(manifest.get("shear_step", 0.02))}
+    tomo_edges = np.asarray(manifest.get("tomo_bin_edges", TOMO_EDGES), dtype=np.float64)
+    oracle_source = manifest.get(
+        "oracle_source",
+        "pillar4_pixel_oracle" if "schema_version" in manifest else "unknown",
+    )
+    return raw, {
+        "manifest": manifest,
+        "oracle_source": oracle_source,
+        "tile_ids": loaded_tiles,
+        "shear_step": float(manifest.get("shear_step", 0.02)),
+        "tomo_edges": tomo_edges,
+    }
 
 
-def extract_features_and_targets(raw: Mapping[str, np.ndarray]) -> dict[str, Any]:
+def extract_features_and_targets(raw: Mapping[str, np.ndarray], *, tomo_edges: np.ndarray = TOMO_EDGES) -> dict[str, Any]:
     n = len(next(iter(raw.values())))
-    r_near = np.clip(_col_alias(raw, "r_near", "blend_dist", default=5.0).astype(np.float64), 0.05, 10.0)
+    r_near = np.clip(_col_alias(raw, "r_near", "blend_dist", default=5.0).astype(np.float64), 0.05, 25.0)
     f_near = np.clip(_col_alias(raw, "f_near", default=0.0).astype(np.float64), 0.0, 1e4)
     mag_r = _col_alias(raw, "mag_r").astype(np.float64)
     depth_r = _col_alias(raw, "depth_r", default=24.9).astype(np.float64)
@@ -999,8 +1029,8 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray]) -> dict[str, Any
 
     rchisq_r = np.clip(np.nan_to_num(_col_alias(raw, "rchisq_r", "RCHISQ_r", default=1.0).astype(np.float64), nan=1.0), 0.1, 100.0)
     fracflux_r = np.clip(np.nan_to_num(_col_alias(raw, "fracflux_r", "FRACFLUX_r", default=0.0).astype(np.float64), nan=0.0), 0.0, 50.0)
-    skysig_r = np.clip(np.nan_to_num(_col_alias(raw, "skysig_r", "SKYSIG_r", default=0.5).astype(np.float64), nan=0.5), 0.0, 50.0)
-    skysig_i = np.clip(np.nan_to_num(_col_alias(raw, "skysig_i", "SKYSIG_i", default=0.5).astype(np.float64), nan=0.5), 0.0, 50.0)
+    skysig_r = np.clip(np.abs(np.nan_to_num(_col_alias(raw, "skysig_r", "SKYSIG_r", default=0.5).astype(np.float64), nan=0.5)), 0.0, 50.0)
+    skysig_i = np.clip(np.abs(np.nan_to_num(_col_alias(raw, "skysig_i", "SKYSIG_i", default=0.5).astype(np.float64), nan=0.5)), 0.0, 50.0)
     z_phot = np.nan_to_num(_col_alias(raw, "z_phot", "Z_PHOT", default=inputs["z_true"]).astype(np.float64), nan=0.5)
     b_ln = np.nan_to_num(_col_alias(raw, "b_ln", "B_LN", default=inputs["b_ln_true"]).astype(np.float64), nan=0.0)
     s2n = np.clip(np.nan_to_num(_col_alias(raw, "s2n", "NGMIX_SNR", default=15.0).astype(np.float64), nan=5.0), 1.0, 1e4)
@@ -1008,9 +1038,10 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray]) -> dict[str, Any
     t_ratio = np.clip(np.nan_to_num(_col_alias(raw, "t_ratio", "T_ratio", default=0.8).astype(np.float64), nan=0.5), 0.02, 50.0)
     rg11 = np.nan_to_num(_col_alias(raw, "rg_11", "R_g", default=0.78).astype(np.float64), nan=0.75)
     rg22 = np.nan_to_num(_col_alias(raw, "rg_22", "R_g", default=rg11).astype(np.float64), nan=0.75)
-    rg_metacal = np.clip(0.5 * (rg11 + rg22), 0.05, 1.5)
+    rg_metacal = np.clip(0.5 * (rg11 + rg22), -4.0, 4.0)
     e_score = np.clip(np.nan_to_num(_col_alias(raw, "e_score", default=0.10).astype(np.float64), nan=0.10), 0.005, 2.0)
     niter = np.clip(np.nan_to_num(_col_alias(raw, "niter", default=18.0).astype(np.float64), nan=18.0), 1.0, 200.0)
+    shape_flags = _col_alias(raw, "shape_flags", default=0).astype(np.int32)
 
     outputs["log_rchisq_r"] = np.log10(rchisq_r).astype(np.float32)
     outputs["fracflux_r_t"] = np.arcsinh(fracflux_r / 0.1).astype(np.float32)
@@ -1031,13 +1062,15 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray]) -> dict[str, Any
         _col_alias(raw, "e1", default=0.0).astype(np.float32),
         _col_alias(raw, "e2", default=0.0).astype(np.float32),
     ])
+    det_shape = det & (shape_flags == 0) & np.isfinite(e_obs[:, 0]) & np.isfinite(e_obs[:, 1])
 
     sel_arms, e_arms, rg_arms, y_arms, tomo_arms = {}, {}, {}, {}, {}
     for arm in ("1p", "1m", "2p", "2m"):
-        sel_a = _col_alias(raw, f"detected_{arm}", default=det).astype(bool)
-        sel_arms[arm] = sel_a
+        sf_a = _col_alias(raw, f"shape_flags_{arm}", default=0).astype(np.int32)
         e1_a = _col_alias(raw, f"e1_{arm}", default=e_obs[:, 0]).astype(np.float32)
         e2_a = _col_alias(raw, f"e2_{arm}", default=e_obs[:, 1]).astype(np.float32)
+        sel_a = _col_alias(raw, f"detected_{arm}", default=det).astype(bool) & (sf_a == 0) & np.isfinite(e1_a) & np.isfinite(e2_a)
+        sel_arms[arm] = sel_a
         e_arms[arm] = np.where(sel_a[:, None], np.column_stack([e1_a, e2_a]), np.nan).astype(np.float32)
         rga1 = _col_alias(raw, f"rg_11_{arm}", default=rg11).astype(np.float32)
         rga2 = _col_alias(raw, f"rg_22_{arm}", default=rg22).astype(np.float32)
@@ -1045,7 +1078,7 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray]) -> dict[str, Any
         zp_a = _col_alias(raw, f"z_phot_{arm}", default=z_phot).astype(np.float64)
         tomo_arms[arm] = _col_alias(
             raw, f"tomo_bin_{arm}",
-            default=np.where((zp_a >= TOMO_EDGES[0]) & (zp_a < TOMO_EDGES[-1]), np.searchsorted(TOMO_EDGES, zp_a, side="right") - 1, -1),
+            default=np.where((zp_a >= tomo_edges[0]) & (zp_a < tomo_edges[-1]), np.searchsorted(tomo_edges, zp_a, side="right") - 1, -1),
         ).astype(np.int8)
 
         fr_a = _col_alias(raw, f"flux_r_{arm}", default=_col_alias(raw, "flux_r", default=flux_ujy_from_mag(mag_r))).astype(np.float64)
@@ -1079,6 +1112,8 @@ def extract_features_and_targets(raw: Mapping[str, np.ndarray]) -> dict[str, Any
         "inputs": {k: inputs[k] for k in INPUT_COLS},
         "outputs": {k: outputs[k] for k in OUTPUT_COLS},
         "detected": det,
+        "det_shape": det_shape,
+        "shape_flags": shape_flags,
         "psf_det": _col_alias(raw, "psf_det", "PSF_DET", default=det.astype(np.int8)).astype(np.int8),
         "n_blend": _col_alias(raw, "n_blend", "N_BLEND", default=1).astype(np.int16),
         "tomo_bin": _col_alias(raw, "tomo_bin", default=-1).astype(np.int8),
@@ -1117,9 +1152,9 @@ def fit_5stage_model(
     seed: int = 42,
     det_steps: int = 10_000,
     meas_steps: int = 16_000,
-    shape_steps: int = 14_000,
-    resp_steps: int = 14_000,
-    coup_steps: int = 8_000,
+    shape_steps: int = 8_000,
+    resp_steps: int = 12_000,
+    coup_steps: int = 6_000,
     batch_size: int = 4096,
     verbose: bool = True,
 ):
@@ -1128,73 +1163,83 @@ def fit_5stage_model(
     jax = _jax(enable_x64=False)
     from narcissus.observe import transfer
 
-    k_det, k_meas, k_sh, k_resp, k_sel, k_coup = jax.random.split(jax.random.key(seed), 6)
+    k_det, k_meas, k_sh, k_resp, k_coup = jax.random.split(jax.random.key(seed), 5)
     inp = data["inputs"]
     det = data["detected"]
+    det_v = data["det_shape"]
     w_all = data["pop_weight"]
-    inp_det = {k: v[det] for k, v in inp.items()}
-    out_det = {k: v[det] for k, v in data["outputs"].items()}
-    w_det = w_all[det]
+    inp_det = {k: v[det_v] for k, v in inp.items()}
+    out_det = {k: v[det_v] for k, v in data["outputs"].items()}
+    w_det = w_all[det_v]
+
+    n_det = int(det_v.sum())
+    is_small = n_det < 20_000
+    bs_all = min(batch_size, max(256, len(det) // 6))
+    bs_det = min(batch_size, max(256, n_det // 6))
 
     det_layer = transfer.fit_detection(
-        inp, det, key=k_det, weight=w_all, hidden=(128, 128, 128), steps=det_steps, batch_size=batch_size, learning_rate=2e-3
+        inp, det, key=k_det, weight=w_all,
+        hidden=(64, 64) if is_small else (128, 128, 128),
+        steps=min(det_steps, 4000) if is_small else det_steps,
+        batch_size=bs_all, learning_rate=2e-3,
     )
     if verbose:
         print(f"  [fit] Detection done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     meas_layer = transfer.fit_measurement(
-        inp_det, out_det, key=k_meas, weight=w_det, n_components=8, hidden=(224, 224, 224),
-        steps=meas_steps, batch_size=batch_size, learning_rate=1.5e-3,
+        inp_det, out_det, key=k_meas, weight=w_det, n_components=8,
+        hidden=(96, 96) if is_small else (224, 224, 224),
+        steps=min(meas_steps, 5000) if is_small else meas_steps,
+        batch_size=bs_det, learning_rate=1.5e-3,
     )
     if verbose:
         print(f"  [fit] Measurement 24-out MDN done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
-    # Higher-capacity Shapes MLP so alpha(x, counter_psf_strength, fwhm_r, faint_bg_sb, mit_fixnoise, mit_chromatic_psf) is crisp!
+    # Regularized spin-2 Shapes MLP prevents overfitting alpha(x) to shape noise (|e_psf| ~ 0.03 << sigma_e)
     shape_layer = transfer.fit_shapes(
-        inp_det, data["e_int"][det], data["e_psf"][det], data["e_obs"][det],
-        key=k_sh, weight=w_det, hidden=(160, 160, 128), steps=shape_steps, batch_size=batch_size, learning_rate=1.5e-3,
+        inp_det, data["e_int"][det_v], data["e_psf"][det_v], data["e_obs"][det_v],
+        key=k_sh, weight=w_det,
+        hidden=(48, 48) if is_small else (64, 64),
+        steps=min(shape_steps, 3500) if is_small else shape_steps,
+        batch_size=bs_det, learning_rate=1.5e-3,
+        weight_decay=5e-3 if is_small else 2e-3,
     )
     if verbose:
-        print(f"  [fit] Shapes (spin-2 + closed-loop alpha(x)) done ({time.perf_counter() - t0:.1f}s)", flush=True)
+        print(f"  [fit] Shapes (spin-2 + regularized closed-loop alpha(x)) done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     e_plus = np.column_stack([data["e_arms"]["1p"][:, 0], data["e_arms"]["2p"][:, 1]])
     e_minus = np.column_stack([data["e_arms"]["1m"][:, 0], data["e_arms"]["2m"][:, 1]])
     resp_layer = transfer.fit_shear_response(
         inp, e_plus, e_minus, step=shear_step, key=k_resp, weight=w_all,
-        hidden=(160, 160), steps=resp_steps, batch_size=batch_size, learning_rate=1.5e-3, weight_decay=2e-4,
+        hidden=(64, 64) if is_small else (128, 128),
+        steps=min(resp_steps, 4000) if is_small else resp_steps,
+        batch_size=bs_all, learning_rate=1.5e-3,
+        weight_decay=1e-3 if is_small else 5e-4,
     )
     if verbose:
         print(f"  [fit] True ShearResponse done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
-    sel_plus = np.column_stack([data["sel_arms"]["1p"], data["sel_arms"]["2p"]])
-    sel_minus = np.column_stack([data["sel_arms"]["1m"], data["sel_arms"]["2m"]])
-    n_sel_sub = min(len(det), 80_000)
-    rng_s = np.random.default_rng(seed + 13)
-    sub_s = np.sort(rng_s.choice(len(det), n_sel_sub, replace=False)) if len(det) > n_sel_sub else np.arange(len(det))
-    det_cal = transfer.fit_shear_selection(
-        det_layer, shape_layer, resp_layer,
-        {k: v[sub_s] for k, v in inp.items()},
-        data["e_int"][sub_s], data["e_psf"][sub_s],
-        sel_plus[sub_s], sel_minus[sub_s], e_plus[sub_s], e_minus[sub_s],
-        step=shear_step, key=k_sel, n_mc=8,
-    )
-    if verbose:
-        print(f"  [fit] ShearSelection slope={np.asarray(det_cal.ellipticity_slope).round(4)} ({time.perf_counter() - t0:.1f}s)", flush=True)
-
-    y_plus = {k: np.column_stack([data["y_arms"]["1p"][k][det], data["y_arms"]["2p"][k][det]]) for k in COUPLING_OBS_COLS}
-    y_minus = {k: np.column_stack([data["y_arms"]["1m"][k][det], data["y_arms"]["2m"][k][det]]) for k in COUPLING_OBS_COLS}
+    y_plus = {k: np.column_stack([data["y_arms"]["1p"][k][det_v], data["y_arms"]["2p"][k][det_v]]) for k in COUPLING_OBS_COLS}
+    y_minus = {k: np.column_stack([data["y_arms"]["1m"][k][det_v], data["y_arms"]["2m"][k][det_v]]) for k in COUPLING_OBS_COLS}
     y_obs = {k: out_det[k] for k in ("log_s2n", "log_t_ratio", "fracflux_r_t", "log_rchisq_r")}
     coup_layer = transfer.fit_shear_coupling(
         meas_layer, shape_layer, resp_layer, inp_det,
-        e_plus=e_plus[det], e_minus=e_minus[det], y_plus=y_plus, y_minus=y_minus, y_obs=y_obs,
-        step=shear_step, key=k_coup, weight=w_det, hidden=(64, 64), steps=coup_steps,
-        batch_size=batch_size, learning_rate=2e-3, obs_weight_decay=5e-5, resp_weight_decay=3e-4, huber_delta=2.0,
+        e_plus=e_plus[det_v], e_minus=e_minus[det_v], y_plus=y_plus, y_minus=y_minus, y_obs=y_obs,
+        step=shear_step, key=k_coup, weight=w_det,
+        hidden=(48, 48) if is_small else (64, 64),
+        steps=min(coup_steps, 3000) if is_small else coup_steps,
+        batch_size=bs_det, learning_rate=2e-3,
+        obs_weight_decay=2e-4 if is_small else 5e-5,
+        resp_weight_decay=1e-3 if is_small else 3e-4,
+        huber_delta=2.0,
     )
     if verbose:
         print(f"  [fit] ShearCoupling done ({time.perf_counter() - t0:.1f}s)", flush=True)
 
+    # e_abs is in INPUT_COLS and lensed analytically in _lensing_inputs / _eval_emulator_arms,
+    # so det_layer captures sheared detection selection directly without double-counting.
     return transfer.TransferModel(
-        detection=det_cal, measurement=meas_layer, shapes=shape_layer, response=resp_layer, coupling=coup_layer
+        detection=det_layer, measurement=meas_layer, shapes=shape_layer, response=resp_layer, coupling=coup_layer
     )
 
 
@@ -1224,20 +1269,20 @@ def cmd_fit(oracle_dir: Path, work_dir: Path, *, seed: int = 42, fast: bool = Fa
     t0 = time.perf_counter()
     work_dir.mkdir(parents=True, exist_ok=True)
     raw, meta = load_oracle_dataset(oracle_dir, split="train")
-    data = extract_features_and_targets(raw)
+    data = extract_features_and_targets(raw, tomo_edges=meta["tomo_edges"])
     active_knobs = [k for k in MITIGATION_KNOBS if float(np.std(data["inputs"][k])) > 1e-4]
     print(
         f"Training closed-loop 5-stage emulator on {len(meta['tile_ids'])} train tiles "
-        f"({data['n']:,} objects, {int(data['detected'].sum()):,} detected, active_knobs={active_knobs})",
+        f"({data['n']:,} objects, {int(data['detected'].sum()):,} detected, {int(data['det_shape'].sum()):,} valid shapes, active_knobs={active_knobs})",
         flush=True,
     )
     model = fit_5stage_model(
         data, shear_step=meta["shear_step"], seed=seed,
         det_steps=4000 if fast else 12_000,
         meas_steps=6000 if fast else 18_000,
-        shape_steps=5000 if fast else 16_000,
-        resp_steps=5000 if fast else 16_000,
-        coup_steps=3000 if fast else 8_000,
+        shape_steps=4000 if fast else 8_000,
+        resp_steps=5000 if fast else 14_000,
+        coup_steps=3000 if fast else 7_000,
     )
     from narcissus.observe import transfer
 
@@ -1318,7 +1363,7 @@ def _eval_emulator_arms(model, data: dict[str, Any], *, shear_step: float, seed:
 
 def _wl_mask_oracle(data: dict[str, Any], *, s2n_min: float = 10.0, tr_min: float = 0.4, use_inflated_snr: bool = False) -> np.ndarray:
     snr_col = data["snr_flux_err"] if use_inflated_snr else data["s2n"]
-    return data["detected"] & (snr_col >= s2n_min) & (data["t_ratio"] >= tr_min)
+    return data["det_shape"] & (snr_col >= s2n_min) & (data["t_ratio"] >= tr_min)
 
 
 def _wl_mask_arm_oracle(data: dict[str, Any], arm: str, *, s2n_min: float = 10.0, tr_min: float = 0.4, use_inflated_snr: bool = False) -> np.ndarray:
@@ -1359,10 +1404,11 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
 
     model = transfer.load(work_dir / "shapepipe_5stage.npz")
     raw, meta = load_oracle_dataset(oracle_dir, split="held_out")
-    data = extract_features_and_targets(raw)
+    tomo_edges = meta["tomo_edges"]
+    data = extract_features_and_targets(raw, tomo_edges=tomo_edges)
     step = meta["shear_step"]
     n = data["n"]
-    print(f"Running closed-loop held-out closure on {len(meta['tile_ids'])} tiles ({n:,} objects)...", flush=True)
+    print(f"Running closed-loop held-out closure on {len(meta['tile_ids'])} tiles ({n:,} objects, source={meta['oracle_source']})...", flush=True)
 
     ns_emu, emu_arms = _eval_emulator_arms(model, data, shear_step=step, seed=777)
 
@@ -1445,7 +1491,7 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
             "frostz": {
                 "grid": fz_grid, "params": fz_params, "bands": BANDS, "prior": "flat",
                 "volume_prior": vol_prior, "b_ln_zk": b_ln_zk, "v_dcr_zk": v_dcr_zk,
-                "flux_soft": FLUX_SOFT_UJY, "zp_ab": ZP_UJY, "bin_edges": jnp.asarray(TOMO_EDGES, dtype=jnp.float32),
+                "flux_soft": FLUX_SOFT_UJY, "zp_ab": ZP_UJY, "bin_edges": jnp.asarray(tomo_edges, dtype=jnp.float32),
             },
         }
         out_sub = emulated.observe(c_sub, cond_sub, {k: v[s:e] for k, v in lat_all.items()})
@@ -1454,7 +1500,7 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
 
     frostz_closure: dict[str, Any] = {"bins": {}}
     for bi in range(N_TOMO_BINS):
-        lo, hi = float(TOMO_EDGES[bi]), float(TOMO_EDGES[bi + 1])
+        lo, hi = float(tomo_edges[bi]), float(tomo_edges[bi + 1])
         mo = det_m & (z_phot_ora >= lo) & (z_phot_ora < hi)
         me_mdn = (p_det_emu > 0.0) & (z_phot_emu_mdn >= lo) & (z_phot_emu_mdn < hi)
         me_fz = (p_det_emu > 0.0) & (z_phot_emu_fz >= lo) & (z_phot_emu_fz < hi)
@@ -1507,11 +1553,11 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
     fb_med = float(np.median(faint_bg))
     regimes = {
         "all_wl": np.ones(n, dtype=bool),
-        "tomo_bin_0": (z_true >= 0.10) & (z_true < 0.40),
-        "tomo_bin_1": (z_true >= 0.40) & (z_true < 0.70),
-        "tomo_bin_2": (z_true >= 0.70) & (z_true < 1.00),
-        "tomo_bin_3": (z_true >= 1.00) & (z_true < 1.50),
-        "high_z_tail": z_true >= 1.20,
+        "tomo_bin_0": (z_true >= tomo_edges[0]) & (z_true < tomo_edges[1]),
+        "tomo_bin_1": (z_true >= tomo_edges[1]) & (z_true < tomo_edges[2]),
+        "tomo_bin_2": (z_true >= tomo_edges[2]) & (z_true < tomo_edges[3]),
+        "tomo_bin_3": (z_true >= tomo_edges[3]) & (z_true < tomo_edges[4]),
+        "high_z_tail": z_true >= tomo_edges[-1],
         "close_blend_lt1p5": r_near < 1.5,
         "rnear_0_0p75": r_near < 0.75,
         "rnear_0p75_1p0": (r_near >= 0.75) & (r_near < 1.0),
@@ -1527,6 +1573,10 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
         "iso_low_faintbg": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25) & (faint_bg < fb_med),
         "iso_high_faintbg": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25) & (faint_bg >= fb_med),
     }
+    # Add per-tile held-out strata when held-out tiles have distinct configs (e.g. Pillar 4 mitigated vs unmitigated!)
+    for tid in meta["tile_ids"]:
+        if len(meta["tile_ids"]) <= 10:
+            regimes[f"tile_{tid}"] = data["tile_id"] == tid
     shear_regimes = closure.regime_shear_closure(
         ora_wl_arms, emu_wl_arms, shear_step=step, regimes=regimes,
         metacal_r_oracle=data["rg_metacal"], metacal_r_emulated=ns_emu["rg_metacal"],
@@ -1557,10 +1607,14 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
                 noshear_weight_oracle=wo_c, noshear_weight_emulated=we_c,
                 e_psf=dc["e_psf"], noshear_e_oracle=dc["e_obs"], noshear_e_emulated=nsc["e"],
             )["close_bigT"]
+            em_alpha_pred = float(
+                np.sum(we_c * nsc["alpha_pred"]) / max(float(we_c.sum()), 1e-12) / max(rep_c.get("emulated_R_total", 0.6), 0.2)
+            )
             cs_sweep.append({
                 "counter_psf_strength": cs_val,
                 "oracle_alpha": rep_c["oracle_alpha"], "oracle_alpha_err": rep_c["oracle_alpha_err"],
                 "emulated_alpha": rep_c["emulated_alpha"], "emulated_alpha_err": rep_c["emulated_alpha_err"],
+                "emulated_alpha_pred": em_alpha_pred,
             })
         mitigation_closure["pair3_counter_stretch_sweep"] = cs_sweep
 
@@ -1678,11 +1732,14 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
     emu_s_per_tile = 18_000.0 / obj_per_sec
     speedup_vs_pixel = 250.0 / emu_s_per_tile
 
-    tomo_m_pulls = [abs(shear_regimes[f"tomo_bin_{b}"]["pull_m_sigma"]) for b in range(N_TOMO_BINS)]
-    tomo_m_rms = float(np.sqrt(np.mean([(shear_regimes[f"tomo_bin_{b}"]["diff_m"]) ** 2 for b in range(N_TOMO_BINS)])))
+    tomo_m_pulls = [abs(shear_regimes[f"tomo_bin_{b}"]["pull_m_sigma"]) for b in range(N_TOMO_BINS) if np.isfinite(shear_regimes[f"tomo_bin_{b}"].get("pull_m_sigma", float("nan")))]
+    tomo_m_diffs = [shear_regimes[f"tomo_bin_{b}"]["diff_m"] for b in range(N_TOMO_BINS) if np.isfinite(shear_regimes[f"tomo_bin_{b}"].get("diff_m", float("nan")))]
+    tomo_m_rms = float(np.sqrt(np.mean(np.square(tomo_m_diffs)))) if tomo_m_diffs else float("nan")
+    max_tomo_pull = float(max(tomo_m_pulls)) if tomo_m_pulls else float("nan")
 
     report = {
-        "oracle_source": meta["manifest"].get("oracle_source", "unknown"),
+        "oracle_source": meta["oracle_source"],
+        "tomo_edges": tomo_edges.tolist(),
         "n_held_out_tiles": len(meta["tile_ids"]),
         "held_out_tile_ids": meta["tile_ids"],
         "n_objects": n,
@@ -1699,7 +1756,7 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
         "summary": {
             "det_auc": cal["auc"], "det_ece": cal["ece"], "det_brier": cal["brier"],
             "max_colour_bias_diff": max(abs(v["diff_bias"]) for v in colour_closure.values()),
-            "tomo_m_rms": tomo_m_rms, "max_tomo_m_pull_sigma": max(tomo_m_pulls),
+            "tomo_m_rms": tomo_m_rms, "max_tomo_m_pull_sigma": max_tomo_pull,
             "all_wl_oracle_m": shear_regimes["all_wl"]["oracle_m"],
             "all_wl_emulated_m": shear_regimes["all_wl"]["emulated_m"],
             "all_wl_pull_sigma": shear_regimes["all_wl"]["pull_m_sigma"],
@@ -1731,7 +1788,7 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
     if "pair3_counter_stretch_sweep" in mitigation_closure:
         print("  Pair 3 counter_psf_strength alpha sweep:", flush=True)
         for row in mitigation_closure["pair3_counter_stretch_sweep"]:
-            print(f"    cs={row['counter_psf_strength']:.2f}: ora={row['oracle_alpha']:+.4f}±{row['oracle_alpha_err']:.4f}, emu={row['emulated_alpha']:+.4f}", flush=True)
+            print(f"    cs={row['counter_psf_strength']:.2f}: ora={row['oracle_alpha']:+.4f}±{row['oracle_alpha_err']:.4f}, emu={row['emulated_alpha']:+.4f} (pred={row['emulated_alpha_pred']:+.4f})", flush=True)
     if "pair5_fixnoise_seeing_slope" in mitigation_closure:
         f5 = mitigation_closure["pair5_fixnoise_seeing_slope"]
         print(f"  Pair 5 fixnoise d_alpha/d_lnFWHM: ora {f5['oracle_off']:+.3f} -> {f5['oracle_on']:+.3f} ({f5['oracle_reduction_frac']*100:.0f}% cut) | emu {f5['emulated_off']:+.3f} -> {f5['emulated_on']:+.3f} ({f5['emulated_reduction_frac']*100:.0f}% cut)", flush=True)
@@ -1745,7 +1802,12 @@ def cmd_closure(oracle_dir: Path, work_dir: Path, out_json: Path) -> dict[str, A
 
 def _select_active_tiles(tile_meta: list[dict[str, Any]], k: int) -> list[str]:
     feats = np.array([
-        [float(t.get("fwhm_r_med", 0.72)), float(t.get("depth_r_med", 24.9)), float(t.get("blend_frac", 0.08)), float(t.get("faint_bg_med", 0.15))]
+        [
+            float(t.get("fwhm_r_med", t.get("spec", {}).get("seeing_r", 0.72))),
+            float(t.get("depth_r_med", 24.9 + float(t.get("spec", {}).get("depth_shift_mag", 0.0)))),
+            float(t.get("blend_frac", t.get("spec", {}).get("cluster_pair_fraction", 0.15))),
+            float(t.get("faint_bg_med", t.get("spec", {}).get("faint_bg_density", 80.0))),
+        ]
         for t in tile_meta
     ], dtype=np.float64)
     z = (feats - feats.mean(axis=0)) / np.maximum(feats.std(axis=0), 1e-6)
@@ -1763,7 +1825,8 @@ def cmd_sample_eff(oracle_dir: Path, out_json: Path, *, n_seeds: int = 3, fast: 
     from narcissus.observe import closure
 
     raw_ho, meta_ho = load_oracle_dataset(oracle_dir, split="held_out")
-    ho = extract_features_and_targets(raw_ho)
+    tomo_edges = meta_ho["tomo_edges"]
+    ho = extract_features_and_targets(raw_ho, tomo_edges=tomo_edges)
     step = meta_ho["shear_step"]
     manifest = meta_ho["manifest"]
     train_tiles = [t for t in manifest.get("tiles", []) if t.get("split") == "train"]
@@ -1778,17 +1841,17 @@ def cmd_sample_eff(oracle_dir: Path, out_json: Path, *, n_seeds: int = 3, fast: 
     z_true, r_near, mag_r, hlr = ho["inputs"]["z_true"], ho["inputs"]["r_near"], ho["inputs"]["mag_r"], ho["inputs"]["hlr"]
     regimes = {
         "all_wl": np.ones(ho["n"], dtype=bool),
-        "tomo_bin_0": (z_true >= 0.10) & (z_true < 0.40),
-        "tomo_bin_1": (z_true >= 0.40) & (z_true < 0.70),
-        "tomo_bin_2": (z_true >= 0.70) & (z_true < 1.00),
-        "tomo_bin_3": (z_true >= 1.00) & (z_true < 1.50),
+        "tomo_bin_0": (z_true >= tomo_edges[0]) & (z_true < tomo_edges[1]),
+        "tomo_bin_1": (z_true >= tomo_edges[1]) & (z_true < tomo_edges[2]),
+        "tomo_bin_2": (z_true >= tomo_edges[2]) & (z_true < tomo_edges[3]),
+        "tomo_bin_3": (z_true >= tomo_edges[3]) & (z_true < tomo_edges[4]),
         "close_blend": r_near < 1.5,
         "faint_compact": (r_near >= 1.5) & (mag_r >= 23.5) & (hlr < 0.25),
     }
 
     def _eval_subset(tids: list[str], seed: int) -> dict[str, float]:
         raw_sub, _ = load_oracle_dataset(oracle_dir, tile_ids=set(tids))
-        d_sub = extract_features_and_targets(raw_sub)
+        d_sub = extract_features_and_targets(raw_sub, tomo_edges=tomo_edges)
         model = fit_5stage_model(
             d_sub, shear_step=step, seed=seed,
             det_steps=3000 if fast else 7000, meas_steps=4000 if fast else 9000,
@@ -1859,7 +1922,7 @@ def cmd_sample_eff(oracle_dir: Path, out_json: Path, *, n_seeds: int = 3, fast: 
         n_req = float((amp / 2e-3) ** (1.0 / max(alpha, 0.1))) if amp > 2e-3 else float(ns_arr[0])
         fits[strat] = {"amp": amp, "alpha": alpha, "tiles_for_2e3": n_req}
 
-    out = {"oracle_source": manifest.get("oracle_source", "unknown"), "budgets": budgets, "curves": curves, "power_law_fits": fits}
+    out = {"oracle_source": meta_ho["oracle_source"], "budgets": budgets, "curves": curves, "power_law_fits": fits}
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(out, indent=2))
     print(f"Sample-efficiency done ({time.perf_counter()-t0:.1f}s): tiles for <2e-3: random={fits['random']['tiles_for_2e3']:.1f}, active={fits['active_stratified']['tiles_for_2e3']:.1f}", flush=True)
@@ -2294,9 +2357,10 @@ def cmd_optimise(oracle_dir: Path, work_dir: Path, out_json: Path, *, n_opt_pop:
     active_knobs = json.loads(ak_path.read_text())["active_knobs"] if ak_path.exists() else list(MITIGATION_KNOBS)
 
     raw_tr, meta_tr = load_oracle_dataset(oracle_dir, split="train")
-    tr = extract_features_and_targets(raw_tr)
+    tomo_edges = meta_tr["tomo_edges"]
+    tr = extract_features_and_targets(raw_tr, tomo_edges=tomo_edges)
     raw_ho, meta_ho = load_oracle_dataset(oracle_dir, split="held_out")
-    ho_nom = extract_features_and_targets(raw_ho)
+    ho_nom = extract_features_and_targets(raw_ho, tomo_edges=tomo_edges)
     step = meta_tr["shear_step"]
 
     # Build optimization population strictly from TRAINING tiles (excluding knobs so cond broadcasts them differentiably!)
@@ -2311,7 +2375,7 @@ def cmd_optimise(oracle_dir: Path, work_dir: Path, out_json: Path, *, n_opt_pop:
         "e_psf": jnp.asarray(tr["e_psf"][pick], dtype=jnp.float64),
     }
 
-    tomo_edges_j = jnp.asarray(TOMO_EDGES, dtype=jnp.float64)
+    tomo_edges_j = jnp.asarray(tomo_edges, dtype=jnp.float64)
 
     def bin_prob_fn(y, inp):
         zp = inp["z_true"][:, None, None] + y["dz_phot"]
@@ -2561,7 +2625,7 @@ def cmd_optimise(oracle_dir: Path, work_dir: Path, out_json: Path, *, n_opt_pop:
     )
 
     out = {
-        "oracle_source": meta_ho["manifest"].get("oracle_source", "unknown"),
+        "oracle_source": meta_ho["oracle_source"],
         "active_knobs": active_knobs,
         "density_scale": density_scale,
         "budget": budget,
@@ -2652,7 +2716,8 @@ def cmd_plot(results_prefix: Path, figures_dir: Path) -> None:
             "s--", color="#d95f02", lw=1.8, ms=5.5, label=f"Emulator (RMS={cl['summary']['tomo_m_rms']*1e3:.2f}×10⁻³)")
     ax.axhline(0.0, color="0.5", ls=":", lw=1.0)
     ax.set_xticks(bx)
-    ax.set_xticklabels([f"Bin {b+1}\n[{TOMO_EDGES[b]:.1f},{TOMO_EDGES[b+1]:.1f})" for b in range(N_TOMO_BINS)])
+    t_edges = cl.get("tomo_edges", TOMO_EDGES.tolist())
+    ax.set_xticklabels([f"Bin {b+1}\n[{t_edges[b]:.2f},{t_edges[b+1]:.2f})" for b in range(N_TOMO_BINS)])
     ax.set_ylabel(r"Multiplicative bias $m \times 10^3$")
     ax.set_title("Stages 4–5: Tomographic $m(z)$ Closure")
     ax.legend(frameon=False, fontsize=8.5)

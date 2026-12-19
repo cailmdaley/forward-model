@@ -843,6 +843,7 @@ def fit_shapes(
     steps: int = 20_000,
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
+    weight_decay: float = 0.0,
 ) -> Shapes:
     """Fit the spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + sigma n``.
 
@@ -875,7 +876,13 @@ def fit_shapes(
 
     k_init, k_fit = jax.random.split(key)
     theta = (_init_mlp(k_init, (x.shape[1], *hidden, 3)), jnp.zeros(2))
-    params, c = _adam(_shape_loss, theta, (xs, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
+    loss = (
+        _shape_loss
+        if weight_decay == 0.0
+        else lambda th, xb, ei, ep, eo, wb: _shape_loss(th, xb, ei, ep, eo, wb)
+        + weight_decay * sum(jnp.sum(w_l**2) for w_l, _ in th[0])
+    )
+    params, c = _adam(loss, theta, (xs, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
                       batch_size=batch_size, learning_rate=learning_rate)
     return Shapes(params=params, mean=mean, scale=scale, additive=c, input_names=names)
 
