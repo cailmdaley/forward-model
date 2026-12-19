@@ -1,13 +1,15 @@
 """Millimeter foreground bias in CMB lensing x galaxies on a real N-body particle-halo lightcone.
 
-Replaces the lognormal shells and Poisson-drawn linear-bias haloes of `study_mm_foreground_bias.py`
-with a `512^3` particle-mesh N-body lightcone (`fields.nbody.pm_shells`) and real FoF+SO haloes
+Replaces the lognormal shells and Poisson-drawn linear-bias halos of `study_mm_foreground_bias.py`
+with a `512^3` particle-mesh N-body lightcone (`fields.nbody.pm_shells`) and real FoF+SO halos
 found directly in the evolved particles (`fields.halos.pm_lightcone_halos`). Every halo's tSZ, CIB,
-and radio emission sits directly on its own collapsed dark-matter lensing convergence peak, so the
-dominant one-halo bispectrum term `2 Q(T, f) x g ~ <f kappa g>` is physically present.
+radio emission, and HOD galaxies sit directly on the same collapsed dark-matter peaks that lens
+the CMB.
 
-Runs 8 realizations on GPU + CPU, decomposes the bias into `Q(f, f) x g` and `2 Q(T, f) x g` for
-both plain and point-source-hardened TT quadratic estimators, and writes
+Runs 8 realizations on GPU + CPU, decomposes the bias into `Q(f, f) x g` (including the 150 GHz
+CIB-tSZ cross-bispectrum cancellation and the extended-profile residual after point-source
+hardening) and `2 Q(T, f) x g` (which vanishes in expectation by `T_u -> -T_u` parity), records
+the direct foreground-lensing cross-correlation `r(L)`, and writes
 `validation/results/extragalactic_bias_halos.json` and `docs/figures/extragalactic_bias_halos.png`.
 """
 
@@ -298,6 +300,7 @@ def summarize_and_plot(data_dir: Path, out_json: Path, out_fig: Path) -> None:
             "radio": lambda r: r[f"{prefix}_radio"] - r[f"{prefix}_none"],
             "all": lambda r: r[f"{prefix}_all"] - r[f"{prefix}_none"],
             "all_fgfg": lambda r: r[f"{prefix}_fgfg"],
+            "cross_fgfg": lambda r: r[f"{prefix}_fgfg"] - r[f"{prefix}_cib_fgfg"] - r[f"{prefix}_tsz_fgfg"],
             "all_2TF": lambda r: r[f"{prefix}_all"] - r[f"{prefix}_none"] - r[f"{prefix}_fgfg"],
             "all_hardened": lambda r: r[f"{prefix}_bh_all"] - r[f"{prefix}_bh_none"],
             "all_hardened_fgfg": lambda r: r[f"{prefix}_bh_fgfg"],
@@ -323,35 +326,43 @@ def summarize_and_plot(data_dir: Path, out_json: Path, out_fig: Path) -> None:
             }
         return res
 
-    # Foregrounds D_ell at ell = 2500
+    # Foregrounds D_ell at ell = 2500 and direct foreground x kappa_true correlation r(L)
     ell_c = np.arange(LMAX_CMB + 1)
     dl_fac = ell_c * (ell_c + 1) / (2.0 * math.pi)
     fg_d2500 = {}
+    fg_kappa_r = {}
     for idx, name in enumerate(("cib", "radio", "tsz")):
         cl_m = np.mean([r["cl_fg"][idx] for r in runs], axis=0)
         fg_d2500[name] = float(np.mean((dl_fac * cl_m)[2450:2501]))
+        r_arr = np.array([
+            binned(r["cl_fg_kappa"][idx]) / np.sqrt(np.maximum(binned(r["cl_fg"][idx][: LMAX_OUT + 1]) * binned(r["cl_kk_true"]), 1e-30))
+            for r in runs
+        ])
+        fg_kappa_r[name] = {
+            "mean": r_arr.mean(0).tolist(),
+            "err": (r_arr.std(0, ddof=1) / math.sqrt(len(runs)) if len(runs) > 1 else np.zeros(r_arr.shape[1])).tolist(),
+        }
 
     out = {
         "n_seeds": len(runs),
         "L_edges": edges.tolist(),
+        "L_centers": lc.tolist(),
         "n_halo_mean": float(np.mean([r["n_halo"] for r in runs])),
         "n_halo_tsz_mean": float(np.mean([r["n_halo_tsz"] for r in runs])),
         "n_gal_mean": float(np.mean([r["n_gal"] for r in runs])),
         "n_gal_hod_mean": float(np.mean([r["n_gal_hod"] for r in runs])),
         "fg_D2500_uK2": fg_d2500,
+        "fg_kappa_r": fg_kappa_r,
         "euclid_galaxies": _agg("cl_kg", "cl_kg_true"),
         "hod_galaxies": _agg("cl_kgh", "cl_kgh_true"),
     }
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(out, indent=2) + "\n")
 
-    # Compare against the earlier lognormal-drawn halo lower bound if available
-    lognorm_f = RESULTS / "extragalactic_bias.json"
-    lognorm = json.loads(lognorm_f.read_text()) if lognorm_f.exists() else None
-
     plt.style.use(str(STYLE))
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.0), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.1), sharey=True)
     eg_res = out["euclid_galaxies"]
+    hod_res = out["hod_galaxies"]
 
     # Panel 1: By component (plain + hardened)
     ax = axes[0]
@@ -364,41 +375,36 @@ def summarize_and_plot(data_dir: Path, out_json: Path, out_fig: Path) -> None:
     ):
         ax.errorbar(lc * (1 + 0.015 * len(ax.lines)), eg_res[k]["frac_mean"], eg_res[k]["frac_err"],
                     color=col, marker="o", ms=3.5, capsize=0, label=lab)
-    ax.set_title("N-body haloes: bias by component")
+    ax.set_title("N-body halos: bias by component")
     ax.set_ylabel(r"$\Delta C_L^{\hat\kappa g} / C_L^{\kappa g}$")
     ax.legend(fontsize=7.2, loc="lower left")
 
-    # Panel 2: Plain QE split into Q(f,f) and 2Q(T,f) vs lognormal lower bound
+    # Panel 2: Decomposition of plain TT QE (Q(f,f), CIB-tSZ cross cancellation, zero-mean 2Q(T,f))
     ax = axes[1]
     for k, col, ls, lab in (
-        ("all", "C3", "-", "total (N-body haloes)"),
-        ("all_fgfg", "C0", "-", r"$Q(f, f)$: $\langle f f g \rangle$"),
-        ("all_2TF", "C2", "-", r"$2Q(T, f)$: $\langle f \kappa g \rangle$ (1h+2h)"),
+        ("all_fgfg", "C3", "-", r"all $Q(f, f)$"),
+        ("cib_fgfg", "C1", "--", r"CIB $Q(f, f)$"),
+        ("tsz_fgfg", "C0", "--", r"tSZ $Q(f, f)$"),
+        ("cross_fgfg", "C5", "-", r"$2Q(\mathrm{CIB}, \mathrm{tSZ})$ cross"),
+        ("all_2TF", "0.45", ":", r"$2Q(T, f)$ (zero-mean parity)"),
     ):
         ax.errorbar(lc * (1 + 0.015 * len(ax.lines)), eg_res[k]["frac_mean"], eg_res[k]["frac_err"],
-                    color=col, ls=ls, marker="o", ms=3.5, capsize=0, label=lab)
-    if lognorm is not None:
-        ax.errorbar(lc, lognorm["all_2TF"]["frac_mean"], lognorm["all_2TF"]["frac_err"],
-                    color="0.45", ls="--", marker="s", ms=3.0, capsize=0,
-                    label=r"$2Q(T, f)$, lognormal haloes (no 1h)")
-    ax.set_title(r"Plain TT QE: $Q(f,f)$ vs $2Q(T,f)$")
+                    color=col, ls=ls, marker="o", ms=3.3, capsize=0, label=lab)
+    ax.set_title(r"Plain TT QE: $Q(f,f)$ cross-cancellation")
     ax.legend(fontsize=7.0, loc="lower left")
 
-    # Panel 3: Hardened QE + HOD galaxies comparison
+    # Panel 3: Euclid g vs real N-body halo HOD g (plain and point-source hardened Q(f,f))
     ax = axes[2]
-    for k, col, ls, lab in (
-        ("all_hardened", "C4", "-", "hardened total (Euclid $g$)"),
-        ("all_hardened_fgfg", "C0", "--", r"hardened $Q(f,f)$"),
-        ("all_hardened_2TF", "C2", "-", r"hardened $2Q(T,f)$"),
+    for res_d, k, col, ls, mk, lab in (
+        (eg_res, "all_fgfg", "C3", "-", "o", r"plain $Q(f,f)$ (Euclid $g$)"),
+        (hod_res, "all_fgfg", "C3", "--", "^", r"plain $Q(f,f)$ (halo HOD $g$)"),
+        (eg_res, "all_hardened_fgfg", "C4", "-", "o", r"hardened $Q(f,f)$ (Euclid $g$)"),
+        (hod_res, "all_hardened_fgfg", "C4", "--", "^", r"hardened $Q(f,f)$ (halo HOD $g$)"),
+        (hod_res, "all_2TF", "0.45", ":", "s", r"$2Q(T,f)$ (halo HOD $g$)"),
     ):
-        ax.errorbar(lc * (1 + 0.015 * len(ax.lines)), eg_res[k]["frac_mean"], eg_res[k]["frac_err"],
-                    color=col, ls=ls, marker="o", ms=3.5, capsize=0, label=lab)
-    hod_res = out["hod_galaxies"]
-    ax.errorbar(lc * 1.03, hod_res["all"]["frac_mean"], hod_res["all"]["frac_err"],
-                color="C3", ls=":", marker="^", ms=3.5, capsize=0, label="all plain QE (halo HOD $g$)")
-    ax.errorbar(lc * 1.045, hod_res["all_hardened"]["frac_mean"], hod_res["all_hardened"]["frac_err"],
-                color="k", ls=":", marker="^", ms=3.5, capsize=0, label="hardened (halo HOD $g$)")
-    ax.set_title("Point-source hardened & HOD galaxies")
+        ax.errorbar(lc * (1 + 0.015 * len(ax.lines)), res_d[k]["frac_mean"], res_d[k]["frac_err"],
+                    color=col, ls=ls, marker=mk, ms=3.5, capsize=0, label=lab)
+    ax.set_title("Extended-profile residual after hardening")
     ax.legend(fontsize=7.0, loc="lower left")
 
     for a in axes:
@@ -412,7 +418,7 @@ def summarize_and_plot(data_dir: Path, out_json: Path, out_fig: Path) -> None:
     for gname in ("euclid_galaxies", "hod_galaxies"):
         print(f"=== {gname} (summed 100 <= L < 1000) ===", flush=True)
         for k in ("cib", "cib_fgfg", "cib_2TF", "tsz", "tsz_fgfg", "tsz_2TF", "radio",
-                  "all", "all_fgfg", "all_2TF", "all_hardened", "all_hardened_fgfg", "all_hardened_2TF"):
+                  "all", "all_fgfg", "cross_fgfg", "all_2TF", "all_hardened", "all_hardened_fgfg", "all_hardened_2TF"):
             v = out[gname][k]
             print(f"  {k:20s}: {100*v['sum_100_1000_mean']:+6.2f} +/- {100*v['sum_100_1000_err']:.2f}%", flush=True)
 
