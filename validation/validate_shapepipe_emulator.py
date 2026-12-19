@@ -163,8 +163,8 @@ def build_unions_frostz_model(*, dtype=None):
 
     dt = jnp.float32 if dtype is None else dtype
     lib = population._library()
-    wave_um = np.asarray(lib["galaxy_wave"], dtype=np.float64) * 1e-4
-    t_fnu_base = np.asarray(lib["galaxy_sed"], dtype=np.float64) * (wave_um[None, :] ** 2)
+    wave_um = np.asarray(lib["galaxy_wavelength"], dtype=np.float64) * 1e-4
+    t_fnu_base = np.asarray(lib["galaxy_templates"], dtype=np.float64) * (wave_um[None, :] ** 2)
     weights_grid = [
         [1.0, 0.0, 0.0, 0.0, 0.0], [0.7, 0.3, 0.0, 0.0, 0.0], [0.4, 0.6, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0, 0.0], [0.2, 0.5, 0.3, 0.0, 0.0], [0.0, 0.5, 0.5, 0.0, 0.0],
