@@ -1063,9 +1063,9 @@ def fit_shear_coupling(
     steps: int = 20_000,
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
-    obs_weight_decay: float = 1e-3,
-    resp_weight_decay: float = 1e-2,
-    huber_delta: float = 1.0,
+    obs_weight_decay: float = 1e-5,
+    resp_weight_decay: float = 1e-4,
+    huber_delta: float | None = None,
     chunk_size: int = 32_768,
 ) -> ShearCoupling:
     """Fit residual observable-shear shifts and response-residual slopes from paired sheared arms.
@@ -1101,7 +1101,8 @@ def fit_shear_coupling(
     obs_weight_decay, resp_weight_decay
         L2 regularisation on MLP weight matrices.
     huber_delta
-        Huber transition scale protecting against extreme finite-difference outliers.
+        Optional Huber transition scale; ``None`` uses exact weighted MSE so
+        conditional expectations remain unbiased under skewed heavy-tailed noise.
     chunk_size
         Rows evaluated per chunk when computing baseline MDN means and geometric JVPs.
     """
@@ -1173,7 +1174,7 @@ def fit_shear_coupling(
         p_init = _init_mlp(ki, (x_np.shape[1], *hidden, k_o))
         w_last, b_last = p_init[-1]
         p_init = [*p_init[:-1], (w_last * 0.1, b_last)]
-        loss_o = partial(_huber_vec_loss, delta=float(huber_delta), weight_decay=float(obs_weight_decay))
+        loss_o = partial(_huber_vec_loss, delta=huber_delta, weight_decay=float(obs_weight_decay))
         obs_params = _adam(
             loss_o, p_init, (xs_np[idx_o], dxi_target, w_o),
             key=kf, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
@@ -1219,7 +1220,7 @@ def fit_shear_coupling(
         p_init = _init_mlp(ki, (x_np.shape[1], *hidden, k_r))
         w_last, b_last = p_init[-1]
         p_init = [*p_init[:-1], (w_last * 0.05, b_last)]
-        loss_r = partial(_response_slope_loss, delta=float(huber_delta), weight_decay=float(resp_weight_decay))
+        loss_r = partial(_response_slope_loss, delta=huber_delta, weight_decay=float(resp_weight_decay))
         resp_params = _adam(
             loss_r, p_init, (xs_np[idx_r], dy_feat, dr_target, w_r),
             key=kf, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
@@ -1667,19 +1668,23 @@ def _huber(r: jax.Array, delta: float) -> jax.Array:
     return jnp.where(abs_r <= delta, 0.5 * r * r, delta * (abs_r - 0.5 * delta))
 
 
-def _huber_vec_loss(params, xb, yb, wb, *, delta: float = 1.0, weight_decay: float = 0.0):
+def _huber_vec_loss(params, xb, yb, wb, *, delta: float | None = None, weight_decay: float = 0.0):
     pred = _mlp(params, xb)
-    err = jnp.mean(_huber(pred - yb, delta), axis=-1)
+    diff = pred - yb
+    per_elem = 0.5 * diff * diff if delta is None else _huber(diff, float(delta))
+    err = jnp.mean(per_elem, axis=-1)
     loss = jnp.sum(wb * err) / jnp.sum(wb)
     if weight_decay == 0.0:
         return loss
     return loss + weight_decay * sum(jnp.sum(w * w) for w, _ in params)
 
 
-def _response_slope_loss(params, xb, dyb, drb, wb, *, delta: float = 1.0, weight_decay: float = 0.0):
+def _response_slope_loss(params, xb, dyb, drb, wb, *, delta: float | None = None, weight_decay: float = 0.0):
     slopes = _mlp(params, xb)
     pred = jnp.sum(slopes * dyb, axis=-1)
-    loss = jnp.sum(wb * _huber(pred - drb, delta)) / jnp.sum(wb)
+    diff = pred - drb
+    per_row = 0.5 * diff * diff if delta is None else _huber(diff, float(delta))
+    loss = jnp.sum(wb * per_row) / jnp.sum(wb)
     if weight_decay == 0.0:
         return loss
     return loss + weight_decay * sum(jnp.sum(w * w) for w, _ in params)

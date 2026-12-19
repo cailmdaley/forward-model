@@ -466,9 +466,9 @@ def _fit_response_and_coupling(
         weight=w_det[sub],
         hidden=(32, 32),
         steps=min(steps, 25_000),
-        obs_weight_decay=1e-3,
-        resp_weight_decay=1e-2,
-        huber_delta=1.0,
+        obs_weight_decay=1e-5,
+        resp_weight_decay=1e-4,
+        huber_delta=None,
         key=key_coup,
     )
     return response, coupling, int(has_pair.sum())
