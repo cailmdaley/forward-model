@@ -13,7 +13,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "rendering", "injection", "coaddition"],
+    ["psf", "sampling", "rendering", "injection", "coaddition", "systematics"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
@@ -35,5 +35,17 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "inject_arms",
         ],
         "coaddition": ["CoaddSet", "coadd", "coadd_psf_stamps"],
+        "systematics": [
+            "CompanionSpec",
+            "EpochCondition",
+            "SEXTRACTOR_GAUSS_3P0_7X7",
+            "ab_mag_to_adu",
+            "compose_reduced_shear",
+            "compute_template_snr",
+            "cross_ccd_exposure_covariance",
+            "detect_and_mask_stamp",
+            "make_counter_stretched_kernel",
+            "render_multiepoch_scene",
+        ],
     },
 )
