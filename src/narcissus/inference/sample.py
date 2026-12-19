@@ -217,7 +217,11 @@ def sample(
         Number of chains; returned leaves have leading shape ``(num_chains, num_samples)``.
     **kwargs
         Forwarded to the chosen backend (for example ``is_mass_matrix_diagonal`` for NUTS,
-        ``diagonal_preconditioning`` for MCLMC, or ``bounds`` / ``n_live`` for Nautilus).
+        ``diagonal_preconditioning`` or ``desired_energy_var`` for MCLMC, or ``bounds`` /
+        ``n_live`` for Nautilus). For high-dimensional curved posteriors (e.g. field-level
+        models with ``d >= 10^3``), pass a tight ``desired_energy_var`` (such as ``1e-7`` to
+        ``1e-6`` so ``d * desired_energy_var << 1e-2``) to suppress unadjusted symplectic
+        shadow-Hamiltonian bias on amplitude parameters.
 
     Returns
     -------

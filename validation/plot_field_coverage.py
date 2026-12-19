@@ -104,7 +104,7 @@ def main() -> None:
         ax.hist(zs, bins=bins, density=True, histtype="step", lw=1.6, color=col, label=f"{lbl} ($\\sigma_z$={summary[key]['std_z']:.2f})")
 
     ax.text(
-        0.03, 0.56,
+        0.03, 0.76,
         rf"$\kappa$ map $r = {field_sum['kappa_corr_mean']:.3f} \pm {field_sum['kappa_corr_std']:.3f}$" "\n"
         f"Pix 68% cov: {100*field_sum['pixel_coverage_68_mean']:.1f}%\n"
         f"Pix 95% cov: {100*field_sum['pixel_coverage_95_mean']:.1f}%",
@@ -113,6 +113,7 @@ def main() -> None:
     ax.set_xlabel(r"Standardized residual $z = (\theta_{\mathrm{true}} - \bar{\theta}) / \sigma_\theta$")
     ax.set_ylabel("Density")
     ax.set_xlim(-3.4, 3.4)
+    ax.set_ylim(0.0, 0.52)
     ax.set_title(r"(c) Standardized residuals & $\kappa$ map")
     ax.legend(loc="upper right", fontsize=7.8)
 
