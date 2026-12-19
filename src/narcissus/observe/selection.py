@@ -972,7 +972,7 @@ def _layer_state_for_chunk(
             c_r = jnp.stack(cr_cols, axis=-1)
 
     d_shr_eff = (dp_eff, dw_eff, dmu_eff, dchol_eff, dinp_eff)
-    return r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r
+    return r_obj, a_obj, alpha_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r
 
 
 def prepare_sample_cache(
@@ -1130,7 +1130,7 @@ def selected_sample(
     )
 
     def _eval_from_layer(layer_state, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid):
-        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r = layer_state
+        r_obj, a_obj, alpha_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r = layer_state
         p_det0, w_m0, mu_m0, chol_m0, inp0 = state0
         use_dyn_bins = bin_prob_fn is not None and model.measurement is not None
 
@@ -1231,6 +1231,8 @@ def selected_sample(
             s1 = jnp.einsum("n,nb->b", wp, e_w1)
             s2 = jnp.einsum("n,nb->b", wp, e_w2)
             ve = jnp.einsum("n,nb->b", wp * var_e_obj, e_w2)
+            sa = jnp.einsum("n,nb->b", wp * alpha_obj, e_w1)
+            sa2 = jnp.einsum("n,nb->b", wp * (alpha_obj**2), e_w1)
             sr = jnp.einsum("n,nb->b", wp, e_wr)
             ssel = jnp.einsum("n,nb->b", wp, dw_dshear_eff + rsel_extra)
             skap = jnp.einsum("n,nb->b", wp, dw_dkappa)
@@ -1242,13 +1244,15 @@ def selected_sample(
             s1 = jnp.einsum("nb,n->b", wb, e_w1)
             s2 = jnp.einsum("nb,n->b", wb, e_w2)
             ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
+            sa = jnp.einsum("nb,n->b", wb, e_w1 * alpha_obj)
+            sa2 = jnp.einsum("nb,n->b", wb, e_w1 * (alpha_obj**2))
             sr = jnp.einsum("nb,n->b", wb, e_wr)
             ssel = jnp.einsum("nb,n->b", wb, dw_dshear_eff + rsel_extra)
             skap = jnp.einsum("nb,n->b", wb, dw_dkappa)
             w_nz = wb * (e_wr * c_z_in)[:, None]
             nz_chunk = jnp.zeros((n_bins, n_z), dtype=dtype).at[:, c_z_idx].add(w_nz.T)
             mom_sums = {k: jnp.einsum("nb,n->b", wb, v) for k, v in e_mom.items()}
-        return s1, s2, ve, sr, ssel, skap, nz_chunk, mom_sums
+        return s1, s2, ve, sa, sa2, sr, ssel, skap, nz_chunk, mom_sums
 
     if cache is not None:
         chunks = (
@@ -1262,18 +1266,18 @@ def selected_sample(
         )
         if n_chunks == 1:
             one = jax.tree_util.tree_map(lambda x: x[0], chunks)
-            s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _eval_from_layer(*one)
+            s1, s2, ve, sa, sa2, sr, ssel, skap, nz_raw, mom_sums = _eval_from_layer(*one)
         else:
             outs = jax.lax.map(lambda c: _eval_from_layer(*c), chunks)
-            s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
-            mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
+            s1, s2, ve, sa, sa2, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:9])
+            mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[9])
     else:
         def _chunk_eval(c_inp, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_e_psf_sq, c_valid):
             ls = _layer_state_for_chunk(model, c_inp, c_e_abs, c_e_psf_sq, outputs, lensing_fn, dtype)
             return _eval_from_layer(ls, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid)
 
         if n_chunks == 1:
-            s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _chunk_eval(
+            s1, s2, ve, sa, sa2, sr, ssel, skap, nz_raw, mom_sums = _chunk_eval(
                 inp_all, pop_w, bin_prob, z_idx, z_in, e_abs, e_psf_sq, mask_chunks[0]
             )
         else:
@@ -1288,8 +1292,8 @@ def selected_sample(
                 mask_chunks,
             )
             outs = jax.lax.map(lambda c: _chunk_eval(*c), chunks)
-            s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
-            mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
+            s1, s2, ve, sa, sa2, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:9])
+            mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[9])
 
     density_scale = jnp.asarray(cond.get("density_scale", 1.0), dtype=dtype)
     eps = jnp.asarray(1e-30, dtype=dtype)
@@ -1299,6 +1303,8 @@ def selected_sample(
     frac = s1 / jnp.maximum(pop_w_tot, eps)
     n_eff = density_scale * (s1**2) / (jnp.maximum(pop_w_tot, eps) * s2_safe)
     sigma_e = jnp.sqrt(jnp.maximum(ve / s2_safe, eps))
+    alpha_psf = sa / s1_safe
+    alpha_psf_rms = jnp.sqrt(jnp.maximum(sa2 / s1_safe, eps))
     r_gamma = sr / s1_safe
     r_sel = ssel / s1_safe
     r_total = r_gamma + r_sel
@@ -1310,6 +1316,8 @@ def selected_sample(
     result: dict[str, Any] = {
         "n_eff": n_eff,
         "sigma_e": sigma_e,
+        "alpha_psf": alpha_psf,
+        "alpha_psf_rms": alpha_psf_rms,
         "nz": nz,
         "z_mid": z_mid,
         "R_gamma": r_gamma,

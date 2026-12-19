@@ -32,6 +32,7 @@ import ast
 import fnmatch
 import io
 import json
+import os
 import re
 import shlex
 import sys
@@ -382,17 +383,22 @@ def _scan_contracts_file(path: Path, rel_path: str) -> tuple[list[Tag], list[str
     return tags, errors
 
 
+def _iter_repo_files(root: Path):
+    """Yield files under ``root`` in sorted order while pruning ``_SKIP_DIRS`` before descending."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        base = Path(dirpath)
+        for name in sorted(filenames):
+            yield base / name
+
+
 def scan_tags(root: Path) -> tuple[list[Tag], list[str]]:
     """Scan all Python and ``CONTRACTS`` files under ``root`` for ``@sc`` tags."""
     root = Path(root).resolve()
     tags: list[Tag] = []
     errors: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+    for path in _iter_repo_files(root):
         rel = path.relative_to(root)
-        if any(part in _SKIP_DIRS for part in rel.parts):
-            continue
         rel_str = rel.as_posix()
         if path.name == "CONTRACTS":
             found, errs = _scan_contracts_file(path, rel_str)
@@ -771,9 +777,7 @@ def import_violations(root: Path, package_rel: str = "src/narcissus") -> list[st
     package = root / package_rel
     if not package.is_dir():
         return []
-    contract_files = [
-        p for p in sorted(root.rglob("CONTRACTS")) if not any(part in _SKIP_DIRS for part in p.parts)
-    ]
+    contract_files = [p for p in _iter_repo_files(root) if p.name == "CONTRACTS"]
     rules: list[dict[str, Any]] = []
     for cf in contract_files:
         scope = cf.parent.resolve()

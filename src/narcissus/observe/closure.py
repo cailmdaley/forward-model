@@ -399,8 +399,11 @@ def regime_shear_closure(
     metacal_r_emulated: ArrayLike | None = None,
     noshear_weight_oracle: ArrayLike | None = None,
     noshear_weight_emulated: ArrayLike | None = None,
+    e_psf: ArrayLike | None = None,
+    noshear_e_oracle: ArrayLike | None = None,
+    noshear_e_emulated: ArrayLike | None = None,
 ) -> dict[str, dict[str, float]]:
-    """Stratified paired-arm closure of ``R_total``, ``R_gamma``, ``R_sel``, and ``m = R_total / R_metacal - 1``.
+    """Stratified paired-arm closure of ``R_total``, ``R_gamma``, ``R_sel``, ``m``, and PSF leakage ``alpha``.
 
     Uses matched-object influence functions so paired difference standard errors
     and pull ``(emulated - oracle) / sigma_diff`` account for shared truth
@@ -409,6 +412,9 @@ def regime_shear_closure(
     step = float(shear_step)
     rm_o = None if metacal_r_oracle is None else np.asarray(metacal_r_oracle, dtype=np.float64)
     rm_e = None if metacal_r_emulated is None else np.asarray(metacal_r_emulated, dtype=np.float64)
+    ep_arr = None if e_psf is None else np.asarray(e_psf, dtype=np.float64)
+    e0_o = None if noshear_e_oracle is None else np.asarray(noshear_e_oracle, dtype=np.float64)
+    e0_e = None if noshear_e_emulated is None else np.asarray(noshear_e_emulated, dtype=np.float64)
     w0_o = (
         np.asarray(noshear_weight_oracle, dtype=np.float64)
         if noshear_weight_oracle is not None
@@ -462,6 +468,26 @@ def regime_shear_closure(
                 "diff_m": dm,
                 "diff_m_err": dm_err,
                 "pull_m_sigma": float(dm / dm_err) if np.isfinite(dm_err) and dm_err > 0 else float("nan"),
+            })
+        if ep_arr is not None and e0_o is not None and e0_e is not None and o["n_obj"] > 0:
+            a1_o, s1_o = _weighted_slope(e0_o[m, 0], ep_arr[m, 0], w0_o[m])
+            a2_o, s2_o = _weighted_slope(e0_o[m, 1], ep_arr[m, 1], w0_o[m])
+            a1_e, s1_e = _weighted_slope(e0_e[m, 0], ep_arr[m, 0], w0_e[m])
+            a2_e, s2_e = _weighted_slope(e0_e[m, 1], ep_arr[m, 1], w0_e[m])
+            ao, so = 0.5 * (a1_o + a2_o), 0.5 * math.hypot(s1_o, s2_o)
+            ae, se = 0.5 * (a1_e + a2_e), 0.5 * math.hypot(s1_e, s2_e)
+            rmo_scale = rec.get("oracle_R_total", 1.0)
+            rme_scale = rec.get("emulated_R_total", 1.0)
+            alpha_o = ao / rmo_scale if np.isfinite(rmo_scale) and rmo_scale > 0.05 else ao
+            alpha_e = ae / rme_scale if np.isfinite(rme_scale) and rme_scale > 0.05 else ae
+            alpha_o_err = so / max(abs(rmo_scale), 0.05)
+            alpha_e_err = se / max(abs(rme_scale), 0.05)
+            rec.update({
+                "oracle_alpha": alpha_o,
+                "oracle_alpha_err": alpha_o_err,
+                "emulated_alpha": alpha_e,
+                "emulated_alpha_err": alpha_e_err,
+                "diff_alpha": alpha_e - alpha_o,
             })
         out[name] = rec
     return out

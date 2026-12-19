@@ -285,14 +285,18 @@ def test_selected_sample_high_dim_and_dynamic_tomographic_shear_response():
     res = selection.selected_sample(phi0, model, pop, cond)
     assert res["R_sel"].shape == (3,)
     assert res["nz"].shape == (3, 18)
+    assert res["alpha_psf"].shape == (3,) and res["alpha_psf_rms"].shape == (3,)
     # Nonzero shear-through-flux tomographic selection response from dz_phot ShearCoupling!
     assert bool(jnp.all(jnp.isfinite(res["R_sel"]))) and float(jnp.max(jnp.abs(res["R_sel"]))) > 1e-4
 
-    def obj(phi):
-        s = selection.selected_sample(phi, model, pop, cond)
-        return jnp.sum(s["R_total"] + s["n_eff"] + s["moments"]["fracflux"])
+    # Differentiate jointly wrt selection weights AND a broadcasted conditioning knob (e.g. counter_psf_strength / r_near)
+    pop_no_r = {k: v for k, v in pop.items() if k != "r_near"}
 
-    check_grads(obj, (phi0,), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
+    def obj(phi, r_knob):
+        s = selection.selected_sample(phi, model, pop_no_r, {**cond, "r_near": r_knob})
+        return jnp.sum(s["R_total"] + s["n_eff"] + s["alpha_psf"] ** 2 + s["moments"]["fracflux"])
+
+    check_grads(obj, (phi0, jnp.asarray(2.0, dtype=jnp.float64)), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-3)
 
 
 def test_regime_shear_closure_recovers_exact_m_and_pulls():
