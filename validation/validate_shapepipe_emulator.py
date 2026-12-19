@@ -1186,7 +1186,7 @@ def fit_5stage_model(
 
     det_steps = _steps_for_epochs(n_all, bs_all, 25.0 * epochs_scale, min_steps=350, max_steps=3500)
     meas_steps = _steps_for_epochs(n_det, bs_det, 45.0 * epochs_scale, min_steps=500, max_steps=4500)
-    shape_steps = _steps_for_epochs(n_det, bs_det, 30.0 * epochs_scale, min_steps=400, max_steps=3000)
+    shape_steps = _steps_for_epochs(n_det, bs_det, 65.0 * epochs_scale, min_steps=600, max_steps=4500)
     resp_steps = _steps_for_epochs(n_all, bs_all, 30.0 * epochs_scale, min_steps=400, max_steps=3500)
     coup_steps = _steps_for_epochs(n_det, bs_det, 25.0 * epochs_scale, min_steps=300, max_steps=2500)
 
@@ -1211,8 +1211,8 @@ def fit_5stage_model(
         inp_det, data["e_int"][det_v], data["e_psf"][det_v], data["e_obs"][det_v],
         key=k_sh, weight=w_det,
         hidden=(48, 48) if is_small else (64, 64),
-        steps=shape_steps, batch_size=bs_det, learning_rate=1.5e-3,
-        weight_decay=8e-2 if is_small else 1.5e-2,
+        steps=shape_steps, batch_size=bs_det, learning_rate=2e-3,
+        weight_decay=3e-2 if is_small else 3e-3,
     )
     if verbose:
         print(f"  [fit] Shapes ({shape_steps} steps) done ({time.perf_counter() - t0:.1f}s)", flush=True)
@@ -1342,10 +1342,14 @@ def _eval_emulator_arms(model, data: dict[str, Any], *, shear_step: float, seed:
     )
 
     emu_arms: dict[str, dict[str, np.ndarray]] = {}
+    e_abs0 = inp["e_abs"]
+    zero_k = jnp.zeros(n, dtype=jnp.float32)
     for arm, gvec in (("1p", [shear_step, 0.0]), ("1m", [-shear_step, 0.0]), ("2p", [0.0, shear_step]), ("2m", [0.0, -shear_step])):
         g_arr = jnp.broadcast_to(jnp.asarray(gvec, dtype=jnp.float32), (n, 2))
+        shear_u = (e_int[:, 0] * gvec[0] + e_int[:, 1] * gvec[1]) / jnp.maximum(e_abs0, 1e-6)
+        inp_a = transfer._lensing_inputs(inp, zero_k, shear_u, e_abs0)
         e_l = transfer.lensed_ellipticity(e_int, g_arr)
-        inp_a = {**inp, "e_abs": jnp.sqrt(jnp.sum(e_l**2, axis=-1) + 1e-12)}
+        inp_a = {**inp_a, "e_abs": jnp.sqrt(jnp.sum(e_l**2, axis=-1) + 1e-12)}
         out_a = transfer.apply(model, inp_a, lat, selection="expected", e_int=e_int, e_psf=e_psf, gamma=g_arr)
         arm_dict: dict[str, np.ndarray] = {
             "e": np.asarray(out_a["e"]),
