@@ -1214,7 +1214,8 @@ def fit_shear_coupling(
     n_tot = x_np.shape[0]
     w_base = np.ones(n_tot, dtype=np.float64) if weight is None else np.asarray(weight, dtype=np.float64)
     mean_np = np.mean(x_np, axis=0).astype(np.float32)
-    scale_np = np.maximum(np.std(x_np, axis=0), 1e-6).astype(np.float32)
+    std_np = np.std(x_np, axis=0)
+    scale_np = np.where(std_np > 1e-8, std_np, 1.0).astype(np.float32)
     xs_np = ((x_np - mean_np) / scale_np).astype(np.float32)
 
     ep = np.asarray(e_plus, dtype=np.float64)
@@ -1797,7 +1798,8 @@ def _stack(columns: Mapping[str, jax.Array], names: Sequence[str]) -> jax.Array:
 
 def _moments(x: jax.Array) -> tuple[jax.Array, jax.Array]:
     mean = jnp.mean(x, axis=0)
-    return mean, jnp.maximum(jnp.std(x, axis=0), 1e-6)
+    std = jnp.std(x, axis=0)
+    return mean, jnp.where(std > 1e-8, std, 1.0)
 
 
 def _init_mlp(key: jax.Array, sizes: Sequence[int]) -> Params:
