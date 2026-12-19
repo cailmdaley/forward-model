@@ -39,6 +39,7 @@ redshift priors:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Sequence
 
@@ -593,6 +594,7 @@ def log_posterior_z(
     k_best = jnp.argmax(jnp.max(lnp_zk, axis=1), axis=1)
     return ln_pz, {
         "ln_unnorm": ln_unnorm,
+        "lnp_zk": lnp_zk,
         "logdet_v": logdet_v,
         "chi2_min": -2.0 * best_lnl,
         "k_best": k_best,
@@ -788,6 +790,77 @@ def tomographic_weights(pz: ArrayLike, zg: ArrayLike, bin_edges: ArrayLike | Seq
     t = jnp.clip((edges[:, None] - z[:-1]) / dz, 0.0, 1.0)  # fraction of each grid interval below each edge
     cumulative = jnp.pad(dz * (t - 0.5 * t**2), ((0, 0), (0, 1))) + jnp.pad(dz * 0.5 * t**2, ((0, 0), (1, 0)))
     return jnp.asarray(pz) @ jnp.diff(cumulative, axis=0).T
+
+
+def tabulate_chromatic_moments(
+    wave_um: np.ndarray,
+    t0: np.ndarray,
+    zg: np.ndarray,
+    filter_lam_um: np.ndarray,
+    filter_trans: np.ndarray,
+    *,
+    lam_ref_nm: float = 644.20,
+    zenith_deg: float = 45.0,
+    pressure_hpa: float = 615.0,
+    temp_c: float = 2.0,
+    apply_igm: bool = True,
+    dtype=np.float32,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Tabulate photon-weighted ``(b_ln, V_DCR)`` for every ``(z, template)`` through an r-band filter.
+
+    ``b_ln = -<ln(lam / lam_ref_nm)>`` and ``V_DCR = Var[R(lam)]`` in ``arcsec^2``
+    at ``zenith_deg`` (default 45 deg, Maunakea 615 hPa / 2 C Edlen dry-air refractivity).
+    Matches the Stage 4 ``frostz_sed`` interface contract (``lam_ref_nm = 644.20``).
+    """
+    w = np.asarray(wave_um, dtype=np.float64)
+    z_arr = np.asarray(zg, dtype=np.float64)
+    t_arr = np.maximum(np.asarray(t0, dtype=np.float64), 0.0)
+    lam_f = np.asarray(filter_lam_um, dtype=np.float64)
+    trans_f = np.clip(np.asarray(filter_trans, dtype=np.float64), 0.0, None)
+    dln = float(np.log(w[1] / w[0]))
+
+    def _dcr_arcsec(lam_obs_um: np.ndarray) -> np.ndarray:
+        sig2 = 1.0 / np.maximum(lam_obs_um, 0.15) ** 2
+        n_m1_std = (8342.54 + 2406147.0 / np.maximum(130.0 - sig2, 1.0) + 15998.0 / np.maximum(38.9 - sig2, 1.0)) * 1e-8
+        n_m1 = n_m1_std * (pressure_hpa / 1013.25) * (288.15 / (273.15 + temp_c))
+        return n_m1 * math.tan(math.radians(zenith_deg)) * 206264.806247
+
+    nz, n_k = len(z_arr), t_arr.shape[0]
+    b_ln = np.zeros((nz, n_k), dtype=np.float64)
+    v_dcr = np.zeros((nz, n_k), dtype=np.float64)
+    for iz, z in enumerate(z_arr):
+        lo = w * (1.0 + z)
+        tr = np.interp(lo, lam_f, trans_f, left=0.0, right=0.0)
+        if apply_igm:
+            tr = tr * madau_igm(lo, float(z))
+        # Photon-weighted rate per d ln(lam) for F_nu template t0
+        pw = (t_arr * (tr * dln)[None, :])  # (K, nlam)
+        norm = np.maximum(pw.sum(axis=1), 1e-30)
+        ln_ratio = -np.log(np.maximum(lo * 1000.0, 1.0) / float(lam_ref_nm))
+        dcr = _dcr_arcsec(lo)
+        b_ln[iz] = (pw @ ln_ratio) / norm
+        dcr_mean = (pw @ dcr) / norm
+        dcr2_mean = (pw @ (dcr * dcr)) / norm
+        v_dcr[iz] = np.maximum(dcr2_mean - dcr_mean * dcr_mean, 0.0)
+    return b_ln.astype(dtype), v_dcr.astype(dtype)
+
+
+def posterior_chromatic_moments(
+    lnp_zk: jax.Array,
+    b_ln_zk: jax.Array,
+    v_dcr_zk: jax.Array,
+    lntw: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Posterior-averaged ``(b_ln, V_DCR)`` over the joint ``(z, template)`` posterior.
+
+    Differentiable with respect to ``lnp_zk`` (and therefore input fluxes).
+    """
+    ln_w = jnp.asarray(lnp_zk) + jnp.asarray(lntw, dtype=lnp_zk.dtype)[None, :, None]
+    n_obj, nz, n_k = ln_w.shape
+    w_zk = jax.nn.softmax(ln_w.reshape(n_obj, nz * n_k), axis=1).reshape(n_obj, nz, n_k)
+    b_ln = jnp.einsum("nzk,zk->n", w_zk, jnp.asarray(b_ln_zk, dtype=w_zk.dtype))
+    v_dcr = jnp.einsum("nzk,zk->n", w_zk, jnp.asarray(v_dcr_zk, dtype=w_zk.dtype))
+    return b_ln, v_dcr
 
 
 def shot_noise_matrix(weights: ArrayLike, area: ArrayLike) -> jax.Array:
@@ -1026,12 +1099,14 @@ __all__ = [
     "log_prior_zk",
     "madau_igm",
     "make_zgrid",
+    "posterior_chromatic_moments",
     "posterior_summaries",
     "posterior_z",
     "prepare_photometry",
     "prior_penalty",
     "reference_magnitude",
     "shot_noise_matrix",
+    "tabulate_chromatic_moments",
     "template_fluxes",
     "template_spectra",
     "tomographic_nz",

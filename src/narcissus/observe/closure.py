@@ -22,7 +22,7 @@ from scipy.stats import rankdata
 
 from narcissus.fields import sht
 
-__all__ = ["closure"]
+__all__ = ["closure", "regime_shear_closure"]
 
 _RESERVED = frozenset({"ra", "dec", "p_det", "weight", "e", "e_int", "gamma", "kappa"})
 
@@ -325,3 +325,143 @@ def closure(
         "condition_density": _condition_density(w_ora, w_emu, conditions, cond_b),
         "angular_power_spectrum": aps,
     }
+
+
+def _weighted_mean_if(vals: np.ndarray, weights: np.ndarray) -> tuple[float, np.ndarray]:
+    """Weighted mean and per-object influence function."""
+    ok = np.isfinite(vals) & np.isfinite(weights) & (weights > 0.0)
+    w = np.where(ok, weights, 0.0)
+    s = float(w.sum())
+    if s <= 0.0:
+        return float("nan"), np.zeros_like(w)
+    v = np.where(ok, vals, 0.0)
+    mean = float(np.sum(w * v) / s)
+    return mean, w * (v - mean) / s
+
+
+def _arm_response_with_if(arms: Mapping[str, Mapping[str, ArrayLike]], step: float, mask: np.ndarray) -> dict[str, Any]:
+    """Paired-arm response with influence functions restricted to boolean ``mask``."""
+    m = np.asarray(mask, dtype=bool)
+    n = int(m.sum())
+    if n == 0:
+        return {
+            "R_gamma": float("nan"), "R_gamma_err": float("nan"),
+            "R_total": float("nan"), "R_total_err": float("nan"),
+            "R_sel": float("nan"), "R_sel_err": float("nan"),
+            "psi_t": np.zeros(0, dtype=np.float64), "psi_g": np.zeros(0, dtype=np.float64),
+            "n_obj": 0, "n_both": 0,
+        }
+    r_g, r_t, n_both = [], [], 0
+    psi_t = np.zeros(n, dtype=np.float64)
+    psi_g = np.zeros(n, dtype=np.float64)
+    for comp, (kp, km) in enumerate((("1p", "1m"), ("2p", "2m"))):
+        ep = np.asarray(arms[kp]["e"], dtype=np.float64)[m, comp]
+        em = np.asarray(arms[km]["e"], dtype=np.float64)[m, comp]
+        wp = np.asarray(arms[kp]["weight"], dtype=np.float64)[m]
+        wm = np.asarray(arms[km]["weight"], dtype=np.float64)[m]
+        ok_p, ok_m = np.isfinite(ep) & (wp > 0.0), np.isfinite(em) & (wm > 0.0)
+        wp0, wm0 = np.where(ok_p, wp, 0.0), np.where(ok_m, wm, 0.0)
+        ep0, em0 = np.where(ok_p, ep, 0.0), np.where(ok_m, em, 0.0)
+        sp, sm = float(wp0.sum()), float(wm0.sum())
+        if sp <= 0.0 or sm <= 0.0:
+            r_t.append(float("nan"))
+        else:
+            mp, mm = float(np.sum(wp0 * ep0) / sp), float(np.sum(wm0 * em0) / sm)
+            r_t.append((mp - mm) / (2.0 * step))
+            psi_t += 0.5 * (wp0 * (ep0 - mp) / sp - wm0 * (em0 - mm) / sm) / (2.0 * step)
+        both = ok_p & ok_m
+        wb0 = np.where(both, 0.5 * (wp0 + wm0), 0.0)
+        sb = float(wb0.sum())
+        ri = np.where(both, (ep0 - em0) / (2.0 * step), 0.0)
+        if sb <= 0.0:
+            r_g.append(float("nan"))
+        else:
+            rg = float(np.sum(wb0 * ri) / sb)
+            r_g.append(rg)
+            psi_g += 0.5 * wb0 * (ri - rg) / sb
+        n_both += int(both.sum())
+    rg_m, rt_m = 0.5 * (r_g[0] + r_g[1]), 0.5 * (r_t[0] + r_t[1])
+    return {
+        "R_gamma": rg_m, "R_gamma_err": float(math.sqrt(np.sum(psi_g * psi_g))),
+        "R_total": rt_m, "R_total_err": float(math.sqrt(np.sum(psi_t * psi_t))),
+        "R_sel": rt_m - rg_m, "R_sel_err": float(math.sqrt(np.sum((psi_t - psi_g) ** 2))),
+        "psi_t": psi_t, "psi_g": psi_g, "n_obj": n, "n_both": n_both // 2,
+    }
+
+
+def regime_shear_closure(
+    oracle_arms: Mapping[str, Mapping[str, ArrayLike]],
+    emulated_arms: Mapping[str, Mapping[str, ArrayLike]],
+    *,
+    shear_step: float,
+    regimes: Mapping[str, ArrayLike],
+    metacal_r_oracle: ArrayLike | None = None,
+    metacal_r_emulated: ArrayLike | None = None,
+    noshear_weight_oracle: ArrayLike | None = None,
+    noshear_weight_emulated: ArrayLike | None = None,
+) -> dict[str, dict[str, float]]:
+    """Stratified paired-arm closure of ``R_total``, ``R_gamma``, ``R_sel``, and ``m = R_total / R_metacal - 1``.
+
+    Uses matched-object influence functions so paired difference standard errors
+    and pull ``(emulated - oracle) / sigma_diff`` account for shared truth
+    objects across the oracle and emulator.
+    """
+    step = float(shear_step)
+    rm_o = None if metacal_r_oracle is None else np.asarray(metacal_r_oracle, dtype=np.float64)
+    rm_e = None if metacal_r_emulated is None else np.asarray(metacal_r_emulated, dtype=np.float64)
+    w0_o = (
+        np.asarray(noshear_weight_oracle, dtype=np.float64)
+        if noshear_weight_oracle is not None
+        else 0.5 * (np.asarray(oracle_arms["1p"]["weight"], dtype=np.float64) + np.asarray(oracle_arms["1m"]["weight"], dtype=np.float64))
+    )
+    w0_e = (
+        np.asarray(noshear_weight_emulated, dtype=np.float64)
+        if noshear_weight_emulated is not None
+        else 0.5 * (np.asarray(emulated_arms["1p"]["weight"], dtype=np.float64) + np.asarray(emulated_arms["1m"]["weight"], dtype=np.float64))
+    )
+
+    out: dict[str, dict[str, float]] = {}
+    for name, mask_raw in regimes.items():
+        m = np.asarray(mask_raw, dtype=bool)
+        o = _arm_response_with_if(oracle_arms, step, m)
+        e = _arm_response_with_if(emulated_arms, step, m)
+        diff_rt = e["R_total"] - o["R_total"]
+        diff_rt_err = float(math.sqrt(np.sum((e["psi_t"] - o["psi_t"]) ** 2))) if o["n_obj"] > 0 else float("nan")
+        rec: dict[str, float] = {
+            "n_obj": float(o["n_obj"]),
+            "n_both_oracle": float(o["n_both"]),
+            "oracle_R_gamma": o["R_gamma"],
+            "oracle_R_gamma_err": o["R_gamma_err"],
+            "emulated_R_gamma": e["R_gamma"],
+            "oracle_R_sel": o["R_sel"],
+            "emulated_R_sel": e["R_sel"],
+            "oracle_R_total": o["R_total"],
+            "oracle_R_total_err": o["R_total_err"],
+            "emulated_R_total": e["R_total"],
+            "emulated_R_total_err": e["R_total_err"],
+            "diff_R_total": diff_rt,
+            "diff_R_total_err": diff_rt_err,
+            "pull_R_total_sigma": float(diff_rt / diff_rt_err) if np.isfinite(diff_rt_err) and diff_rt_err > 0 else float("nan"),
+        }
+        if rm_o is not None and rm_e is not None and o["n_obj"] > 0:
+            rmo_val, psi_rmo = _weighted_mean_if(rm_o[m], w0_o[m])
+            rme_val, psi_rme = _weighted_mean_if(rm_e[m], w0_e[m])
+            m_o = o["R_total"] / rmo_val - 1.0 if np.isfinite(rmo_val) and rmo_val > 0 else float("nan")
+            m_e = e["R_total"] / rme_val - 1.0 if np.isfinite(rme_val) and rme_val > 0 else float("nan")
+            psi_mo = (o["psi_t"] - (1.0 + m_o) * psi_rmo) / rmo_val if np.isfinite(m_o) else np.zeros(o["n_obj"])
+            psi_me = (e["psi_t"] - (1.0 + m_e) * psi_rme) / rme_val if np.isfinite(m_e) else np.zeros(o["n_obj"])
+            dm = m_e - m_o
+            dm_err = float(math.sqrt(np.sum((psi_me - psi_mo) ** 2)))
+            rec.update({
+                "oracle_R_metacal": rmo_val,
+                "emulated_R_metacal": rme_val,
+                "oracle_m": m_o,
+                "oracle_m_err": float(math.sqrt(np.sum(psi_mo * psi_mo))),
+                "emulated_m": m_e,
+                "emulated_m_err": float(math.sqrt(np.sum(psi_me * psi_me))),
+                "diff_m": dm,
+                "diff_m_err": dm_err,
+                "pull_m_sigma": float(dm / dm_err) if np.isfinite(dm_err) and dm_err > 0 else float("nan"),
+            })
+        out[name] = rec
+    return out

@@ -810,8 +810,10 @@ def _default_lensing(
             out[k] = jnp.arcsinh(jnp.sinh(v) * mu * shear_t)
         elif k == "hlr":
             out[k] = v * jnp.sqrt(mu * shear_t)
-        elif k == "blend_flux":
+        elif k in ("blend_flux", "log_f_near"):
             out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)
+        elif k == "f_near":
+            out[k] = v / mu
         elif k == "blend_dmag":
             out[k] = jnp.where(v < 10.0, v - dm, v)
         else:
@@ -1070,14 +1072,16 @@ def selected_sample(
     cuts_fn = cond.get("cuts_fn")
     weight_fn = cond.get("weight_fn")
     summary_fn = cond.get("summary_fn")
+    bin_prob_fn = cond.get("bin_prob_fn")
     lensing_fn = cond.get("lensing_fn")
     outputs_cfg = cond.get("outputs")
-    n_quad = int(cond.get("n_quad", 6 if (weight_fn is None and summary_fn is None) else 4))
+    n_quad = int(cond.get("n_quad", 6 if (weight_fn is None and summary_fn is None and bin_prob_fn is None) else 4))
+    n_qmc = int(cond.get("n_qmc", 64))
     cache = cond.get("cache")
 
     if cache is not None:
         dtype = cache["dtype"]
-        n_bins = cache["n_bins"]
+        n_bins = int(cond.get("n_bins", cache["n_bins"]))
         pop_w_tot = cache["pop_w_tot"]
         z_edges = cache["z_edges"]
         n_z = z_edges.shape[0] - 1
@@ -1090,7 +1094,7 @@ def selected_sample(
             model, population, cond
         )
         n = pop_w.shape[0]
-        n_bins = bin_prob.shape[1]
+        n_bins = int(cond.get("n_bins", bin_prob.shape[1]))
         pop_w_tot = jnp.sum(pop_w)
         n_z = z_edges.shape[0] - 1
         dz = jnp.diff(z_edges)
@@ -1128,18 +1132,34 @@ def selected_sample(
     def _eval_from_layer(layer_state, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid):
         r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r = layer_state
         p_det0, w_m0, mu_m0, chol_m0, inp0 = state0
+        use_dyn_bins = bin_prob_fn is not None and model.measurement is not None
 
         def _expected_weight_from_state(st):
             p_d, wm, mum, chm, inp_l = st
             if model.measurement is None:
                 return p_d
             bounds = cuts_fn(phi, inp_l) if cuts_fn is not None else (phi if weight_fn is None else None)
+            if use_dyn_bins:
+                def _w_bin(y: dict[str, Array]) -> Array:
+                    w_y = weight_fn(y, phi, inp_l).astype(dtype) if weight_fn is not None else jnp.ones_like(
+                        next(iter(y.values())), dtype=dtype
+                    )
+                    bp_y = bin_prob_fn(y, inp_l).astype(dtype)
+                    return w_y[..., None] * bp_y
+
+                ew = transfer._expectation_from_gaussian(
+                    wm, mum, chm, _w_bin, outputs, bounds=bounds, n_quad=n_quad, n_qmc=n_qmc
+                )
+                return p_d[:, None] * ew.astype(dtype)
             if weight_fn is None:
                 if not bounds:
                     return p_d
-                return p_d * transfer._box_prob_from_gaussian(wm, mum, chm, outputs, bounds, n_quad=n_quad).astype(dtype)
+                if len(outputs) <= 3:
+                    return p_d * transfer._box_prob_from_gaussian(wm, mum, chm, outputs, bounds, n_quad=n_quad).astype(dtype)
+                _, w_qmc = transfer._genz_qmc_samples(mum, chm, outputs, bounds, n_qmc=n_qmc, dtype=dtype)
+                return p_d * jnp.sum(wm * jnp.sum(w_qmc, axis=-1), axis=-1).astype(dtype)
             ew = transfer._expectation_from_gaussian(
-                wm, mum, chm, lambda y: weight_fn(y, phi, inp_l), outputs, bounds=bounds, n_quad=n_quad
+                wm, mum, chm, lambda y: weight_fn(y, phi, inp_l), outputs, bounds=bounds, n_quad=n_quad, n_qmc=n_qmc
             )
             return p_d * ew.astype(dtype)
 
@@ -1149,12 +1169,15 @@ def selected_sample(
             e_w2 = p_det0
             e_wr = p_det0 * r_obj
             e_mom: dict[str, Array] = {}
-        elif weight_fn is None and summary_fn is None and not has_resp_slope:
-            p_box = (
-                transfer._box_prob_from_gaussian(w_m0, mu_m0, chol_m0, outputs, bounds0, n_quad=n_quad).astype(dtype)
-                if bounds0
-                else jnp.ones_like(p_det0)
-            )
+        elif not use_dyn_bins and weight_fn is None and summary_fn is None and not has_resp_slope:
+            if bounds0:
+                if len(outputs) <= 3:
+                    p_box = transfer._box_prob_from_gaussian(w_m0, mu_m0, chol_m0, outputs, bounds0, n_quad=n_quad).astype(dtype)
+                else:
+                    _, w_qmc = transfer._genz_qmc_samples(mu_m0, chol_m0, outputs, bounds0, n_qmc=n_qmc, dtype=dtype)
+                    p_box = jnp.sum(w_m0 * jnp.sum(w_qmc, axis=-1), axis=-1).astype(dtype)
+            else:
+                p_box = jnp.ones_like(p_det0)
             e_w1 = p_det0 * p_box
             e_w2 = e_w1
             e_wr = e_w1 * r_obj
@@ -1172,40 +1195,59 @@ def selected_sample(
                     for k_i, name in enumerate(outputs):
                         dr_y = dr_y + c_r[:, None, None, k_i] * (y[name].astype(dtype) - y_bar[:, None, None, k_i])
                     dr_y = jnp.clip(dr_y, -0.5, 0.5)
-                    wr_y = w_y * (r_obj[:, None, None] + dr_y)
+                    r_y = r_obj[:, None, None] + dr_y
                 else:
-                    wr_y = w_y * r_obj[:, None, None]
+                    r_y = r_obj[:, None, None]
                 moms = summary_fn(y, inp0) if summary_fn is not None else {}
-                return w_y, w_y * w_y, wr_y, {k: w_y * v.astype(dtype) for k, v in moms.items()}
+                if use_dyn_bins:
+                    bp_y = bin_prob_fn(y, inp0).astype(dtype)  # (N, C, M, B)
+                    wb_y = w_y[..., None] * bp_y
+                    wb2_y = (w_y * w_y)[..., None] * bp_y
+                    wbr_y = wb_y * r_y[..., None]
+                    return wb_y, wb2_y, wbr_y, {k: wb_y * v.astype(dtype)[..., None] for k, v in moms.items()}
+                return w_y, w_y * w_y, w_y * r_y, {k: w_y * v.astype(dtype) for k, v in moms.items()}
 
             w1_c, w2_c, wr_c, mom_c = transfer._expectation_from_gaussian(
-                w_m0, mu_m0, chol_m0, _fused, outputs, bounds=bounds0, n_quad=n_quad
+                w_m0, mu_m0, chol_m0, _fused, outputs, bounds=bounds0, n_quad=n_quad, n_qmc=n_qmc
             )
-            e_w1 = p_det0 * w1_c.astype(dtype)
-            e_w2 = p_det0 * w2_c.astype(dtype)
-            e_wr = p_det0 * wr_c.astype(dtype)
-            e_mom = {k: p_det0 * v.astype(dtype) for k, v in mom_c.items()}
+            p_scale = p_det0[:, None] if use_dyn_bins else p_det0
+            e_w1 = p_scale * w1_c.astype(dtype)
+            e_w2 = p_scale * w2_c.astype(dtype)
+            e_wr = p_scale * wr_c.astype(dtype)
+            e_mom = {k: p_scale * v.astype(dtype) for k, v in mom_c.items()}
 
         _, dw_dkappa = jax.jvp(_expected_weight_from_state, (state0,), (d_kap,))
         _, dw_dshear_eff = jax.jvp(_expected_weight_from_state, (state0,), (d_shr_eff,))
 
         if model.detection.ellipticity_slope is not None:
             beta = model.detection.ellipticity_slope[0].astype(dtype)
-            rsel_extra = 2.0 * beta * r_obj * e_w1 * (1.0 - p_det0) * var_e_obj
+            rsel_scale = (2.0 * beta * r_obj * (1.0 - p_det0) * var_e_obj)
+            rsel_extra = (rsel_scale[:, None] * e_w1) if use_dyn_bins else (rsel_scale * e_w1)
         else:
-            rsel_extra = jnp.zeros_like(p_det0)
+            rsel_extra = jnp.zeros_like(e_w1)
 
-        wb = (c_pop_w * c_valid)[:, None] * c_bin_prob
-        s1 = jnp.einsum("nb,n->b", wb, e_w1)
-        s2 = jnp.einsum("nb,n->b", wb, e_w2)
-        ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
-        sr = jnp.einsum("nb,n->b", wb, e_wr)
-        ssel = jnp.einsum("nb,n->b", wb, dw_dshear_eff + rsel_extra)
-        skap = jnp.einsum("nb,n->b", wb, dw_dkappa)
-
-        w_nz = wb * (e_wr * c_z_in)[:, None]
-        nz_chunk = jnp.zeros((n_bins, n_z), dtype=dtype).at[:, c_z_idx].add(w_nz.T)
-        mom_sums = {k: jnp.einsum("nb,n->b", wb, v) for k, v in e_mom.items()}
+        if use_dyn_bins:
+            wp = c_pop_w * c_valid
+            s1 = jnp.einsum("n,nb->b", wp, e_w1)
+            s2 = jnp.einsum("n,nb->b", wp, e_w2)
+            ve = jnp.einsum("n,nb->b", wp * var_e_obj, e_w2)
+            sr = jnp.einsum("n,nb->b", wp, e_wr)
+            ssel = jnp.einsum("n,nb->b", wp, dw_dshear_eff + rsel_extra)
+            skap = jnp.einsum("n,nb->b", wp, dw_dkappa)
+            w_nz = (wp * c_z_in)[:, None] * e_wr
+            nz_chunk = jnp.zeros((n_bins, n_z), dtype=dtype).at[:, c_z_idx].add(w_nz.T)
+            mom_sums = {k: jnp.einsum("n,nb->b", wp, v) for k, v in e_mom.items()}
+        else:
+            wb = (c_pop_w * c_valid)[:, None] * c_bin_prob
+            s1 = jnp.einsum("nb,n->b", wb, e_w1)
+            s2 = jnp.einsum("nb,n->b", wb, e_w2)
+            ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
+            sr = jnp.einsum("nb,n->b", wb, e_wr)
+            ssel = jnp.einsum("nb,n->b", wb, dw_dshear_eff + rsel_extra)
+            skap = jnp.einsum("nb,n->b", wb, dw_dkappa)
+            w_nz = wb * (e_wr * c_z_in)[:, None]
+            nz_chunk = jnp.zeros((n_bins, n_z), dtype=dtype).at[:, c_z_idx].add(w_nz.T)
+            mom_sums = {k: jnp.einsum("nb,n->b", wb, v) for k, v in e_mom.items()}
         return s1, s2, ve, sr, ssel, skap, nz_chunk, mom_sums
 
     if cache is not None:

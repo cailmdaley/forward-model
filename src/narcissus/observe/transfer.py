@@ -60,6 +60,7 @@ __all__ = [
     "measurement_expectation",
     "sample_measurement",
     "fit_shapes",
+    "shapes_log_prob",
     "fit_shear_response",
     "fit_shear_selection",
     "fit_shear_coupling",
@@ -69,6 +70,7 @@ __all__ = [
     "apply",
     "observer",
     "neighbour_features",
+    "crowding_features",
     "save",
     "load",
 ]
@@ -552,30 +554,98 @@ def _box_prob_from_gaussian(
     return jnp.sum(weights * prob_c, axis=-1)
 
 
+def _antithetic_qmc_unit(d: int, n_qmc: int) -> np.ndarray:
+    """Deterministic mirrored-antithetic Halton points on ``(0, 1)^d``, shape ``(M, d)``."""
+    from scipy.stats.qmc import Halton
+
+    m_half = max(int(n_qmc) // 2, d + 2)
+    sampler = Halton(d=d, scramble=False)
+    sampler.fast_forward(1)
+    u_half = np.clip(sampler.random(m_half), 1e-6, 1.0 - 1e-6)
+    return np.concatenate([u_half, 1.0 - u_half], axis=0)
+
+
+def _antithetic_qmc_normal(d: int, n_qmc: int) -> np.ndarray:
+    """Deterministic antithetic Cholesky-whitened Halton normal nodes, exact zero mean and identity covariance."""
+    from scipy.stats import norm
+
+    u = _antithetic_qmc_unit(d, n_qmc)
+    z = norm.ppf(u)
+    cov = (z.T @ z) / float(len(z))
+    chol = np.linalg.cholesky(cov + 1e-12 * np.eye(d))
+    return np.linalg.solve(chol, z.T).T
+
+
+def _genz_qmc_samples(
+    mu: Array,
+    chol: Array,
+    out_names: tuple[str, ...],
+    bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]] | None,
+    *,
+    n_qmc: int,
+    dtype: Any,
+) -> tuple[dict[str, Array], Array]:
+    """Sequential Genz-Cholesky transform on antithetic QMC points for arbitrary dimension ``D``."""
+    d = len(out_names)
+    n, n_comp = mu.shape[:2]
+    has_bounds = bounds is not None and any(
+        bounds.get(name, (None, None)) != (None, None) for name in out_names
+    )
+    if not has_bounds:
+        z_pts = jnp.asarray(_antithetic_qmc_normal(d, n_qmc), dtype=dtype)
+        y_pts = mu[:, :, None, :] + jnp.einsum("ncjk,mk->ncmj", chol, z_pts)
+        m_pts = z_pts.shape[0]
+        return {name: y_pts[..., k] for k, name in enumerate(out_names)}, jnp.full(
+            (n, n_comp, m_pts), 1.0 / m_pts, dtype=dtype
+        )
+
+    u_pts = jnp.asarray(_antithetic_qmc_unit(d, n_qmc), dtype=dtype)
+    m_pts = u_pts.shape[0]
+    lo_list = [bounds.get(name, (None, None))[0] for name in out_names]
+    hi_list = [bounds.get(name, (None, None))[1] for name in out_names]
+    z_cols: list[Array] = []
+    y_dict: dict[str, Array] = {}
+    p_tot = jnp.ones((n, n_comp, m_pts), dtype=dtype)
+    for j, name in enumerate(out_names):
+        mean_j = jnp.broadcast_to(mu[..., j : j + 1], (n, n_comp, m_pts))
+        for k in range(j):
+            mean_j = mean_j + chol[..., j, k : k + 1] * z_cols[k]
+        sd_j = chol[..., j, j : j + 1]
+        pe_j = _bound_prob(lo_list[j], mean_j, sd_j, is_upper=False, n=n, dtype=dtype)
+        pd_j = _bound_prob(hi_list[j], mean_j, sd_j, is_upper=True, n=n, dtype=dtype)
+        p_j = jnp.maximum(pd_j - pe_j, 0.0)
+        z_j = _norm_ppf(pe_j + p_j * u_pts[None, None, :, j])
+        z_cols.append(z_j)
+        y_dict[name] = mean_j + sd_j * z_j
+        p_tot = p_tot * p_j
+    return y_dict, p_tot / float(m_pts)
+
+
 def measurement_box_prob(
     model: Measurement,
     inputs: Mapping[str, Float[ArrayLike, " n"]],
     bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]],
     *,
     n_quad: int = 6,
+    n_qmc: int = 64,
 ) -> Float[Array, " n"]:
     """Exact smooth probability ``P(lo <= y <= hi | inputs)`` under the measurement MDN.
 
-    Supports cuts on 1, 2, or 3 measured outputs using Genz's Cholesky transform
-    with Gauss-Legendre quadrature (closed-form normal CDF in 1D, 1D quadrature
-    in 2D, 2D quadrature in 3D). Differentiable with respect to ``inputs`` and
-    every finite bound in ``bounds``.
+    Uses Genz's Cholesky transform with Gauss-Legendre quadrature for 1–3
+    outputs and antithetic Halton QMC Genz-Cholesky for 4+ outputs.
+    Differentiable with respect to ``inputs`` and every finite bound in ``bounds``.
     """
     outputs = tuple(bounds)
     d = len(outputs)
     if d == 0:
         n = jnp.asarray(next(iter(inputs.values()))).shape[0]
         return jnp.ones(n, dtype=model.out_mean.dtype)
-    if d > 3:
-        raise ValueError(f"measurement_box_prob supports up to 3 bounded outputs; got {d}")
 
     weights, mu, chol = _sub_gaussian(model, inputs, outputs)
-    return _box_prob_from_gaussian(weights, mu, chol, outputs, bounds, n_quad=n_quad)
+    if d <= 3:
+        return _box_prob_from_gaussian(weights, mu, chol, outputs, bounds, n_quad=n_quad)
+    _, w_qmc = _genz_qmc_samples(mu, chol, outputs, bounds, n_qmc=n_qmc, dtype=weights.dtype)
+    return jnp.sum(weights * jnp.sum(w_qmc, axis=-1), axis=-1)
 
 
 def _expectation_from_gaussian(
@@ -587,11 +657,20 @@ def _expectation_from_gaussian(
     bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]] | None = None,
     *,
     n_quad: int = 4,
+    n_qmc: int = 64,
 ) -> Any:
-    """Evaluate exact quadrature expectation from precomputed Gaussian-mixture moments."""
+    """Evaluate exact quadrature (D <= 3) or antithetic QMC Genz-Cholesky (D > 3) expectation."""
     d = len(out_names)
     n, n_comp = weights.shape
     dtype = weights.dtype
+    if d > 3:
+        y_dict, w_qmc = _genz_qmc_samples(mu, chol, out_names, bounds, n_qmc=n_qmc, dtype=dtype)
+        vals = fn(y_dict)
+        comp_w = weights[:, :, None] * w_qmc
+        return jax.tree_util.tree_map(
+            lambda v: jnp.sum(comp_w.reshape(comp_w.shape + (1,) * (v.ndim - 3)) * v, axis=(1, 2)),
+            vals,
+        )
     has_bounds = bounds is not None and any(
         bounds.get(name, (None, None)) != (None, None) for name in out_names
     )
@@ -691,23 +770,25 @@ def measurement_expectation(
     outputs: Sequence[str],
     bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]] | None = None,
     n_quad: int = 4,
+    n_qmc: int = 64,
 ) -> Any:
-    """Exact smooth expectation ``E[1_{y in bounds} fn(y) | inputs]`` under the measurement MDN.
+    """Smooth expectation ``E[1_{y in bounds} fn(y) | inputs]`` under the measurement MDN.
 
-    Supports 1, 2, or 3 outputs in ``outputs``. Without finite bounds, uses
-    tensor-product Gauss-Hermite quadrature on each Gaussian component; with
-    any finite bound, uses Genz's transform with tensor-product Gauss-Legendre
-    quadrature on ``[0, 1]^D``. ``fn`` receives a dict mapping each name in
-    ``outputs`` to an array of shape ``(N, C, M)`` and returns an array or
-    pytree of arrays with leading shape ``(N, C, M)``. Differentiable.
+    Uses exact tensor-product Gauss-Hermite / Genz Gauss-Legendre quadrature for
+    1–3 outputs, and component-exact antithetic Halton QMC Genz-Cholesky for 4+
+    outputs. ``fn`` receives a dict mapping each name in ``outputs`` to an array
+    of shape ``(N, C, M)`` and returns an array or pytree of arrays with leading
+    shape ``(N, C, M)``. Differentiable.
     """
     out_names = tuple(outputs)
     d = len(out_names)
-    if d < 1 or d > 3:
-        raise ValueError(f"measurement_expectation supports 1 to 3 outputs; got {d}")
+    if d < 1:
+        raise ValueError(f"measurement_expectation requires at least 1 output; got {d}")
 
     weights, mu, chol = _sub_gaussian(model, inputs, out_names)
-    return _expectation_from_gaussian(weights, mu, chol, fn, out_names, bounds=bounds, n_quad=n_quad)
+    return _expectation_from_gaussian(
+        weights, mu, chol, fn, out_names, bounds=bounds, n_quad=n_quad, n_qmc=n_qmc
+    )
 
 
 def sample_measurement(
@@ -1035,8 +1116,10 @@ def _lensing_inputs(
             out[k] = jnp.arcsinh(jnp.sinh(v) * mu * shear_t)
         elif k == "hlr":
             out[k] = v * jnp.sqrt(mu * shear_t)
-        elif k == "blend_flux":
+        elif k in ("blend_flux", "log_f_near"):
             out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)
+        elif k == "f_near":
+            out[k] = v / mu
         elif k == "blend_dmag":
             out[k] = jnp.where(v < 10.0, v - dm, v)
         else:
@@ -1235,6 +1318,27 @@ def fit_shear_coupling(
         resp_params=resp_params,
         resp_output_names=resp_names,
     )
+
+
+def shapes_log_prob(
+    shapes: Shapes,
+    inputs: Mapping[str, Float[ArrayLike, " n"]],
+    e_int: Float[ArrayLike, " n 2"],
+    e_psf: Float[ArrayLike, " n 2"],
+    e_obs: Float[ArrayLike, " n 2"],
+    *,
+    response: ShearResponse | None = None,
+    gamma: Float[ArrayLike, " n 2"] | None = None,
+) -> Float[Array, " n"]:
+    """Log density ``log p(e_obs | inputs, e_int, e_psf, gamma)`` under the spin-2 shape layer."""
+    xs = (_stack(inputs, shapes.input_names) - shapes.mean) / shapes.scale
+    a, alpha, log_sigma = _shape_coefficients(shapes.params, xs)
+    mu = a[:, None] * jnp.asarray(e_int) + alpha[:, None] * jnp.asarray(e_psf) + shapes.additive
+    if response is not None and gamma is not None:
+        xr = (_stack(inputs, response.input_names) - response.mean) / response.scale
+        mu = mu + _mlp(response.params, xr)[:, :1] * jnp.asarray(gamma, dtype=mu.dtype)
+    r = jnp.asarray(e_obs, dtype=mu.dtype) - mu
+    return -0.5 * jnp.sum(r**2, axis=-1) * jnp.exp(-2.0 * log_sigma) - 2.0 * log_sigma - math.log(2.0 * math.pi)
 
 
 def sample_shapes(
@@ -1520,6 +1624,120 @@ def neighbour_features(
     blend_dmag[obj[sel]] = neighbour_mag[nb[sel]] - np.asarray(mag)[obj[sel]]
     blend_dist[obj[sel]] = dist[sel]
     return {"blend_flux": blend_flux, "blend_dmag": blend_dmag, "blend_dist": blend_dist}
+
+
+def crowding_features(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    mag: np.ndarray,
+    neighbour_ra: np.ndarray,
+    neighbour_dec: np.ndarray,
+    neighbour_mag: np.ndarray,
+    *,
+    radius_arcsec: float = 5.0,
+    faint_mag_cut: float = 24.0,
+    ref_mag: float = 24.0,
+    exclude_arcsec: float = 0.0,
+) -> dict[str, np.ndarray]:
+    """Extended local blending and faint-background crowding features for real-sky Balrog regimes.
+
+    Separates detected/bright neighbours (``neighbour_mag < faint_mag_cut``)
+    from faint undetected background crowding (``neighbour_mag >= faint_mag_cut``),
+    returning ``blend_flux``, ``blend_dmag``, ``blend_dist`` (matching
+    `neighbour_features`) plus:
+
+    - ``r_near``: distance [arcsec] to nearest bright neighbour (``radius_arcsec`` if none).
+    - ``blend_prox``: ``1 / (r_near + 0.25)`` [arcsec^-1], resolving the sharp ``1.5"`` cliff.
+    - ``f_near``: flux ratio ``F_near / F_obj`` of the nearest bright neighbour (``0`` if none).
+    - ``log_f_near``: ``log10(1 + f_near)``.
+    - ``n_blend_true``: count of bright neighbours within ``radius_arcsec``.
+    - ``faint_bg_sb``: ``log10(1 + sum_{m >= faint_mag_cut} 10^(-0.4 (m - ref_mag)) exp(-d^2/(2 sigma^2)))``,
+      measuring local unresolved faint-background crowding.
+    """
+    from scipy.spatial import cKDTree
+
+    mag_arr = np.asarray(mag, dtype=np.float64)
+    n_obj = len(mag_arr)
+    nra = np.asarray(neighbour_ra, dtype=np.float64)
+    ndec = np.asarray(neighbour_dec, dtype=np.float64)
+    nmag = np.asarray(neighbour_mag, dtype=np.float64)
+
+    def unit(r, d):
+        r, d = np.radians(r), np.radians(d)
+        return np.column_stack([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
+
+    if len(nra) == 0:
+        r_near = np.full(n_obj, float(radius_arcsec), dtype=np.float64)
+        return {
+            "blend_flux": np.zeros(n_obj, dtype=np.float64),
+            "blend_dmag": np.full(n_obj, 10.0, dtype=np.float64),
+            "blend_dist": r_near.copy(),
+            "r_near": r_near,
+            "blend_prox": 1.0 / (r_near + 0.25),
+            "f_near": np.zeros(n_obj, dtype=np.float64),
+            "log_f_near": np.zeros(n_obj, dtype=np.float64),
+            "n_blend_true": np.zeros(n_obj, dtype=np.float64),
+            "faint_bg_sb": np.zeros(n_obj, dtype=np.float64),
+        }
+
+    tree = cKDTree(unit(nra, ndec))
+    chord = 2.0 * np.sin(np.radians(radius_arcsec / 3600.0) / 2.0)
+    pairs = tree.query_ball_point(unit(np.asarray(ra, dtype=np.float64), np.asarray(dec, dtype=np.float64)), chord, return_sorted=False)
+    counts = np.fromiter((len(p) for p in pairs), np.int64, len(pairs))
+    obj = np.repeat(np.arange(n_obj, dtype=np.int64), counts)
+    nb = np.concatenate([np.asarray(p, np.int64) for p in pairs]) if counts.sum() else np.zeros(0, np.int64)
+    v_obj = unit(np.asarray(ra, dtype=np.float64)[obj], np.asarray(dec, dtype=np.float64)[obj])
+    v_nb = unit(nra[nb], ndec[nb])
+    dist = np.degrees(2.0 * np.arcsin(np.clip(np.linalg.norm(v_obj - v_nb, axis=1) / 2.0, 0.0, 1.0))) * 3600.0
+    keep = dist > exclude_arcsec
+    obj, nb, dist = obj[keep], nb[keep], dist[keep]
+
+    sigma = radius_arcsec / 2.0
+    gauss = np.exp(-0.5 * (dist / sigma) ** 2)
+    flux_nb = 10.0 ** (-0.4 * nmag[nb]) * gauss
+    total = np.bincount(obj, flux_nb, minlength=n_obj)
+    blend_flux = np.log10(1.0 + total / (10.0 ** (-0.4 * mag_arr)))
+
+    blend_dmag = np.full(n_obj, 10.0, dtype=np.float64)
+    blend_dist = np.full(n_obj, float(radius_arcsec), dtype=np.float64)
+    if len(obj):
+        order_mag = np.lexsort((nmag[nb], obj))
+        first_m = np.ones(len(order_mag), bool)
+        first_m[1:] = obj[order_mag][1:] != obj[order_mag][:-1]
+        sel_m = order_mag[first_m]
+        blend_dmag[obj[sel_m]] = nmag[nb[sel_m]] - mag_arr[obj[sel_m]]
+        blend_dist[obj[sel_m]] = dist[sel_m]
+
+    bright = nmag[nb] < faint_mag_cut
+    obj_b, nb_b, dist_b = obj[bright], nb[bright], dist[bright]
+    r_near = np.full(n_obj, float(radius_arcsec), dtype=np.float64)
+    f_near = np.zeros(n_obj, dtype=np.float64)
+    n_blend_true = np.bincount(obj_b, minlength=n_obj).astype(np.float64)
+    if len(obj_b):
+        order_d = np.lexsort((dist_b, obj_b))
+        first_d = np.ones(len(order_d), bool)
+        first_d[1:] = obj_b[order_d][1:] != obj_b[order_d][:-1]
+        sel_d = order_d[first_d]
+        o_sel = obj_b[sel_d]
+        r_near[o_sel] = dist_b[sel_d]
+        f_near[o_sel] = 10.0 ** (-0.4 * (nmag[nb_b[sel_d]] - mag_arr[o_sel]))
+
+    faint = ~bright
+    faint_flux = 10.0 ** (-0.4 * (nmag[nb[faint]] - ref_mag)) * gauss[faint]
+    faint_sum = np.bincount(obj[faint], faint_flux, minlength=n_obj)
+    faint_bg_sb = np.log10(1.0 + faint_sum)
+
+    return {
+        "blend_flux": blend_flux,
+        "blend_dmag": blend_dmag,
+        "blend_dist": blend_dist,
+        "r_near": r_near,
+        "blend_prox": 1.0 / (r_near + 0.25),
+        "f_near": f_near,
+        "log_f_near": np.log10(1.0 + f_near),
+        "n_blend_true": n_blend_true,
+        "faint_bg_sb": faint_bg_sb,
+    }
 
 
 # ---------------------------------------------------------------------------
