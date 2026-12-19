@@ -815,12 +815,11 @@ def find_halos(
 
     h = float(cosmo.h)
     om = float(cosmo.omega_m)
+    w0 = float(cosmo.w0)
     rho_crit_0 = _RHO_CRIT_H2 * h * h
     rho_m_com = om * rho_crit_0
-    bg = nbody.background(cosmo)
-    a = 1.0 / (1.0 + float(z))
-    e_z = float(bg.at(bg.e, jnp.asarray(a)))
-    rho_c_com = rho_crit_0 * e_z * e_z / (1.0 + float(z)) ** 3
+    e2_z = om * (1.0 + float(z)) ** 3 + (1.0 - om) * (1.0 + float(z)) ** (3.0 * (1.0 + w0))
+    rho_c_com = rho_crit_0 * e2_z / (1.0 + float(z)) ** 3
     m_part = rho_m_com * (box_size**3) / float(n_tot)
 
     r_link = float(linking_length) * box_size / (n_tot ** (1.0 / 3.0))
@@ -984,6 +983,8 @@ def tile_halos_lightcone(
         raise ValueError(f"Expected {n_shells} box halo catalogs, got {len(box_halos)}")
     L = float(box_halos[0].box_size if box_size is None else box_size)
     bg = nbody.background(cosmo)
+    chi_grid = np.asarray(bg.chi, dtype=np.float64)[::-1]
+    z_grid = np.expm1(-np.asarray(bg.ln_a, dtype=np.float64))[::-1]
     cos_cap = math.cos(math.radians(sky_cap_deg)) if sky_cap_deg is not None else -2.0
     has_vel = any(cat.vel is not None for cat in box_halos)
 
@@ -1033,8 +1034,7 @@ def tile_halos_lightcone(
             chi_s = chi[sel]
             ra_s = np.degrees(np.mod(np.arctan2(r_s[:, 1], r_s[:, 0]), 2.0 * math.pi))
             dec_s = np.degrees(np.arcsin(np.clip(r_s[:, 2] / np.maximum(chi_s, 1e-12), -1.0, 1.0)))
-            a_s = np.asarray(bg.a_of_chi(jnp.asarray(chi_s)), dtype=np.float64)
-            z_s = 1.0 / a_s - 1.0
+            z_s = np.interp(chi_s, chi_grid, z_grid)
 
             cols["ra"].append(ra_s)
             cols["dec"].append(dec_s)
